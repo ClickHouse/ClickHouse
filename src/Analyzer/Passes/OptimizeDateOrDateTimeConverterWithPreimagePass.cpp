@@ -32,6 +32,7 @@ class OptimizeDateOrDateTimeConverterWithPreimageVisitor
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     explicit OptimizeDateOrDateTimeConverterWithPreimageVisitor(ContextPtr context) : Base(std::move(context)) { }
 
@@ -131,6 +132,9 @@ public:
         if (!preimage_range)
             return;
 
+        if (readsGroupByKey(node))
+            return;
+
         const auto new_node = generateOptimizedDateFilter(comparator, argument_node, *preimage_range);
 
         if (!new_node)
@@ -140,7 +144,7 @@ public:
     }
 
 private:
-    [[nodiscard]] QueryTreeNodePtr generateOptimizedDateFilter(
+    QueryTreeNodePtr generateOptimizedDateFilter(
         const String & comparator, const QueryTreeNodePtr & column_node, const FieldInterval & range) const
     {
         const DateLUTImpl & date_lut = DateLUT::instance("UTC");

@@ -32,7 +32,8 @@
 namespace Poco {
 
 
-[[clang::no_destroy]] FastMutex EnvironmentImpl::_mutex;
+EnvironmentImpl::StringMap EnvironmentImpl::_map;
+FastMutex EnvironmentImpl::_mutex;
 
 
 std::string EnvironmentImpl::getImpl(const std::string& name)
@@ -59,7 +60,11 @@ void EnvironmentImpl::setImpl(const std::string& name, const std::string& value)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	if (setenv(name.c_str(), value.c_str(), 1))
+	std::string var = name;
+	var.append("=");
+	var.append(value);
+	std::swap(_map[name], var);
+	if (putenv((char*) _map[name].c_str()))
 	{
 		std::string msg = "cannot set environment variable: ";
 		msg.append(name);

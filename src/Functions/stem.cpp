@@ -35,6 +35,21 @@ namespace ErrorCodes
 namespace
 {
 
+bool isValidStemWordType(const IDataType & type)
+{
+    if (isStringOrFixedString(type))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        const IDataType & nested = *array_type->getNestedType();
+        if (isStringOrFixedString(nested))
+            return true;
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&nested))
+            return isStringOrFixedString(*nullable_type->getNestedType());
+    }
+    return false;
+}
+
 /// Snowball keeps the length, the capacity and all offsets of a word as `int`, without overflow checks:
 /// it takes the input length as `int`, adds a small constant to it when it allocates its buffer,
 /// and a stemmer can make the word longer than the input (for example, the Serbian one transliterates
@@ -159,21 +174,39 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionStem>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 2; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return
-            "(StringOrFixedString, const String) -> String"
-            " OR (Array(StringOrFixedString), const String) -> Array(String)"
-            " OR (Array(Nullable(StringOrFixedString)), const String) -> Array(Nullable(String))";
+        FunctionArgumentDescriptors args{
+            {"word", &isValidStemWordType, nullptr, "String, FixedString, Array(String), Array(FixedString), Array(Nullable(String)), or Array(Nullable(FixedString))"},
+            {"language", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
+        };
+        validateFunctionArguments(*this, arguments, args);
+
+        const IDataType & arg0 = *arguments[0].type;
+
+        if (isStringOrFixedString(arg0))
+            return std::make_shared<DataTypeString>();
+
+        const auto & array_type = assert_cast<const DataTypeArray &>(arg0);
+        const IDataType & nested = *array_type.getNestedType();
+
+        if (isStringOrFixedString(nested))
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+
+        /// Array(Nullable(String/FixedString))
+        const auto & nullable_type = assert_cast<const DataTypeNullable &>(nested);
+        chassert(isStringOrFixedString(*nullable_type.getNestedType()));
+        return std::make_shared<DataTypeArray>(
+            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnConst * language_col = checkAndGetColumn<ColumnConst>(arguments[1].column.get());
         chassert(language_col);

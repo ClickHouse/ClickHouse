@@ -218,6 +218,9 @@ ContextMutablePtr copyContextAndApplySettingsFromDictionaryConfig(
     auto context_copy = Context::createCopy(context);
     auto changes = readSettingsFromDictionaryConfig(config, config_prefix);
     context_copy->applySettingsChanges(changes);
+    /// A dictionary is loaded without a user, so what its source returns (a file, a response of an HTTP server,
+    /// the output of a command) must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    context_copy->forbidExpressionsInInputData();
     return context_copy;
 }
 

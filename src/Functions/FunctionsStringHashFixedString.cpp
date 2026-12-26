@@ -23,6 +23,12 @@
 #    include <Common/Crypto/OpenSSLInitializer.h>
 #endif
 
+#if USE_SHA3IUF
+extern "C" {
+    #include <sha3.h>
+}
+#endif
+
 
 /// Instatiating only the functions that require FunctionStringHashFixedString in a separate file
 /// to better parallelize the build procedure and avoid MSan build failure
@@ -34,6 +40,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int OPENSSL_ERROR;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
@@ -168,33 +175,6 @@ struct RIPEMD160Impl
         length = RIPEMD160_DIGEST_LENGTH
     };
 };
-
-/// The original Keccak-256 with the `0x01` padding, as used by Ethereum, not the `SHA3-256` of FIPS 202.
-/// OpenSSL has no `EVP_keccak_256`, so the digest is fetched by name from the `default` provider.
-/// The FIPS provider does not have it.
-struct Keccak256Impl
-{
-    static constexpr auto name = "keccak256";
-    static constexpr bool available_in_fips_mode = false;
-    enum
-    {
-        length = 32
-    };
-
-    static const EVP_MD * provider()
-    {
-        /// Fetched once and never freed, like the digests that `EVP_sha256` and friends return.
-        /// If the fetch throws, the next call tries again.
-        static const EVP_MD * const md = []
-        {
-            EVP_MD * fetched = EVP_MD_fetch(nullptr, "KECCAK-256", nullptr);
-            if (!fetched)
-                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_fetch failed for KECCAK-256: {}", getOpenSSLErrors());
-            return fetched;
-        }();
-        return md;
-    }
-};
 #endif
 
 template <typename Impl>
@@ -233,6 +213,22 @@ struct ImplBLAKE3
 
 #endif
 
+#if USE_SHA3IUF
+struct Keccak256Impl
+{
+    static constexpr auto name = "keccak256";
+    enum
+    {
+        length = 32
+    };
+
+    static void apply(const char * begin, size_t size, unsigned char * out_char_data)
+    {
+        sha3_HashBuffer(256, SHA3_FLAGS_KECCAK, begin, static_cast<unsigned>(size), out_char_data, static_cast<unsigned>(Keccak256Impl::length));
+    }
+};
+#endif
+
 template <typename Impl>
 class FunctionStringHashFixedString final : public IFunction
 {
@@ -240,24 +236,28 @@ public:
     static constexpr auto name = Impl::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionStringHashFixedString>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(String | FixedString | IPv6) -> FixedString(" + std::to_string(Impl::length) + ")";
+        if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0]))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
+
+        return std::make_shared<DataTypeFixedString>(Impl::length);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Disable default Variant implementation for compatibility.
     /// Hash values must remain stable, so we don't want the Variant adaptor to change hash computation.
-    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+    bool useDefaultImplementationForVariant() const override { return false; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto hasher = Impl();
 
@@ -325,7 +325,7 @@ public:
     }
 };
 
-#if USE_SSL || USE_BLAKE3
+#if USE_SSL || USE_BLAKE3 || USE_SHA3IUF
 REGISTER_FUNCTION(HashFixedStrings)
 {
 #    if USE_SSL
@@ -580,8 +580,8 @@ SELECT hex(BLAKE3('ABC'))
     factory.registerFunction<FunctionBLAKE3>(documentation_BLAKE3);
 #    endif
 
-#    if USE_SSL
-    using FunctionKeccak256 = FunctionStringHashFixedString<OpenSSLProvider<Keccak256Impl>>;
+#   if USE_SHA3IUF
+    using FunctionKeccak256 = FunctionStringHashFixedString<GenericProvider<Keccak256Impl>>;
 
     FunctionDocumentation::Description description_keccak256 = R"(
 Calculates the Keccak-256 cryptographic hash of the given string.

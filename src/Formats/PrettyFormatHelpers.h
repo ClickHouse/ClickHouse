@@ -37,13 +37,7 @@ String highlightTrailingSpaces(String source);
 /// rendered on a single line by construction - padded to a fixed width by `Vertical`, and put into
 /// the one-line header and footer by the `Pretty*` formats - so there a line feed only deforms the
 /// output instead of breaking the line in a meaningful way.
-/// With `sanitize_for_terminal`, `ESC` is replaced as well, and so is whatever else a terminal
-/// could take for a control: the C1 controls and the bytes that are not UTF-8, with U+FFFD (see
-/// `sanitizeTerminalOutput`). It is for the data that is not trusted to carry escape sequences
-/// (see `FormatSettings::sanitize_data_for_terminal`): the only ones in the result are those of
-/// the highlighting. There is no default for it, so that every caller has to make the choice.
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal);
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace = false, bool replace_line_feeds = false);
 
 /// Streaming counterpart of `replaceControlCharactersWithPictures`: a `WriteBuffer` that forwards
 /// everything written to it to the underlying buffer, replacing non-printable control characters

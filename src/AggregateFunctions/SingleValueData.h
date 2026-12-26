@@ -25,22 +25,19 @@ struct SingleValueDataBase
     static constexpr UInt32 MAX_STORAGE_SIZE = 64;
 
     virtual ~SingleValueDataBase() = default;
-    [[nodiscard]] virtual bool has() const = 0;
+    virtual bool has() const = 0;
     virtual void insertResultInto(IColumn &, const DataTypePtr & type) const = 0;
     virtual void write(WriteBuffer &, const ISerialization &) const = 0;
     virtual void read(ReadBuffer &, const ISerialization &, const DataTypePtr & type, Arena *) = 0;
 
-    [[nodiscard]] virtual bool isEqualTo(const IColumn & column, size_t row_num) const = 0;
-    [[nodiscard]] virtual bool isEqualTo(const SingleValueDataBase &) const = 0;
+    virtual bool isEqualTo(const IColumn & column, size_t row_num) const = 0;
+    virtual bool isEqualTo(const SingleValueDataBase &) const = 0;
     virtual void set(const IColumn &, size_t row_num, Arena *) = 0;
     virtual void set(const SingleValueDataBase &, Arena *) = 0;
     virtual bool setIfSmaller(const IColumn &, size_t row_num, Arena *) = 0;
     virtual bool setIfSmaller(const SingleValueDataBase &, Arena *) = 0;
     virtual bool setIfGreater(const IColumn &, size_t row_num, Arena *) = 0;
     virtual bool setIfGreater(const SingleValueDataBase &, Arena *) = 0;
-    /// Whether `setIfSmaller` / `setIfGreater` with the same argument would replace the value, without replacing it.
-    [[nodiscard]] virtual bool wouldSetIfSmaller(const SingleValueDataBase &) const = 0;
-    [[nodiscard]] virtual bool wouldSetIfGreater(const SingleValueDataBase &) const = 0;
 
     /// Given a column, sets the internal value to the smallest or greatest value from the column
     /// Used to implement batch min/max
@@ -52,8 +49,8 @@ struct SingleValueDataBase
     /// Given a column returns the index of the smallest or greatest value in it
     /// Doesn't return anything if the column is empty
     /// There are used to implement argMin / argMax
-    [[nodiscard]] virtual std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
-    [[nodiscard]] virtual std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
+    virtual std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
+    virtual std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
     virtual std::optional<size_t> getSmallestIndexNotNullIf(
         const IColumn & column, const UInt8 * __restrict null_map, const UInt8 * __restrict if_map, size_t row_begin, size_t row_end) const;
     virtual std::optional<size_t> getGreatestIndexNotNullIf(
@@ -82,15 +79,6 @@ struct SingleValueDataBase
     M(Decimal256) \
     M(DateTime64)
 
-/// The 512-bit types do not fit into `SingleValueDataNumeric` and `SingleValueDataBaseMemoryBlock`, and making
-/// room for them there would enlarge the state of `min`, `max`, `any`, `argMin` and `argMax` for every type.
-/// So they have `SingleValueDataFixed` only: it is used where the type of the data is known at compile time,
-/// and the composite data, which is built in a memory block, takes the generic implementation for them.
-#define FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(M) \
-    M(UInt512) \
-    M(Int512) \
-    M(Decimal512)
-
 /// For numeric values (without inheritance, for performance sensitive functions and JIT)
 template <typename T>
 struct SingleValueDataFixed
@@ -106,7 +94,7 @@ struct SingleValueDataFixed
 
     static constexpr size_t serialized_size_bound = sizeof(bool) + sizeof(T);
 
-    [[nodiscard]] bool has() const { return has_value; }
+    bool has() const { return has_value; }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const;
 
     /// `out` is either a WriteBuffer or a raw `char *` cursor; both are advanced past the state.
@@ -119,8 +107,8 @@ struct SingleValueDataFixed
     }
 
     void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *);
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t index) const;
-    [[nodiscard]] bool isEqualTo(const Self & to) const;
+    bool isEqualTo(const IColumn & column, size_t index) const;
+    bool isEqualTo(const Self & to) const;
 
     void set(const IColumn & column, size_t row_num, Arena *);
     void set(const Self & to, Arena *);
@@ -130,8 +118,6 @@ struct SingleValueDataFixed
 
     bool setIfSmaller(const Self & to, Arena * arena);
     bool setIfGreater(const Self & to, Arena * arena);
-    [[nodiscard]] bool wouldSetIfSmaller(const Self & to) const;
-    [[nodiscard]] bool wouldSetIfGreater(const Self & to) const;
     bool setIfSmaller(const IColumn & column, size_t row_num, Arena * arena);
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena);
     void setSmallest(const IColumn & column, size_t row_begin, size_t row_end, Arena *);
@@ -151,8 +137,8 @@ struct SingleValueDataFixed
         size_t row_end,
         Arena *);
 
-    [[nodiscard]] std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
-    [[nodiscard]] std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
+    std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
+    std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const;
     std::optional<size_t> getSmallestIndexNotNullIf(
         const IColumn & column, const UInt8 * __restrict null_map, const UInt8 * __restrict if_map, size_t row_begin, size_t row_end) const;
     std::optional<size_t> getGreatestIndexNotNullIf(
@@ -204,11 +190,6 @@ struct SingleValueDataFixed
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
-#define DISPATCH(TYPE) extern template struct SingleValueDataFixed<TYPE>;
-
-FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
-#undef DISPATCH
-
 /// For numeric values inheriting from SingleValueDataBase
 template <typename T>
 struct SingleValueDataNumeric final : public SingleValueDataBase
@@ -223,7 +204,7 @@ private:
     {
         char memory[base_memory_reserved_size];
         Base & get() { return *reinterpret_cast<Base *>(memory); }
-        [[nodiscard]] const Base & get() const { return *reinterpret_cast<const Base *>(memory); }
+        const Base & get() const { return *reinterpret_cast<const Base *>(memory); }
     };
     static_assert(sizeof(Base) <= base_memory_reserved_size);
 
@@ -235,20 +216,18 @@ public:
     SingleValueDataNumeric();
     ~SingleValueDataNumeric() override;
 
-    [[nodiscard]] bool has() const override;
+    bool has() const override;
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & serialization) const override;
     void read(ReadBuffer & buf, const ISerialization & serialization, const DataTypePtr &, Arena * arena) override;
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t index) const override;
-    [[nodiscard]] bool isEqualTo(const SingleValueDataBase & to) const override;
+    bool isEqualTo(const IColumn & column, size_t index) const override;
+    bool isEqualTo(const SingleValueDataBase & to) const override;
 
     void set(const IColumn & column, size_t row_num, Arena * arena) override;
     void set(const SingleValueDataBase & to, Arena * arena) override;
 
     bool setIfSmaller(const SingleValueDataBase & to, Arena * arena) override;
     bool setIfGreater(const SingleValueDataBase & to, Arena * arena) override;
-    [[nodiscard]] bool wouldSetIfSmaller(const SingleValueDataBase & other) const override;
-    [[nodiscard]] bool wouldSetIfGreater(const SingleValueDataBase & other) const override;
     bool setIfSmaller(const IColumn & column, size_t row_num, Arena * arena) override;
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena) override;
     void setSmallest(const IColumn & column, size_t row_begin, size_t row_end, Arena * arena) override;
@@ -268,8 +247,8 @@ public:
         size_t row_end,
         Arena * arena) override;
 
-    [[nodiscard]] std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const override;
-    [[nodiscard]] std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const override;
+    std::optional<size_t> getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const override;
+    std::optional<size_t> getGreatestIndex(const IColumn & column, size_t row_begin, size_t row_end) const override;
     std::optional<size_t> getSmallestIndexNotNullIf(
         const IColumn & column,
         const UInt8 * __restrict null_map,
@@ -318,23 +297,23 @@ private:
         char small_data[MAX_SMALL_STRING_SIZE];
     };
 
-    [[nodiscard]] bool isSmall() const { return capacity == 0; }
+    bool isSmall() const { return capacity == 0; }
     char * getDataMutable();
-    [[nodiscard]] const char * getData() const;
-    [[nodiscard]] std::string_view getStringView() const;
+    const char * getData() const;
+    std::string_view getStringView() const;
     void allocateLargeDataIfNeeded(UInt32 size_to_reserve, Arena * arena);
     void changeImpl(std::string_view value, Arena * arena);
 
 public:
     static constexpr bool is_compilable = false;
 
-    [[nodiscard]] bool has() const override { return size != 0; }
+    bool has() const override { return size != 0; }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & /*serialization*/) const override;
     void read(ReadBuffer & buf, const ISerialization & /*serialization*/, const DataTypePtr & /*type*/, Arena * arena) override;
 
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t row_num) const override;
-    [[nodiscard]] bool isEqualTo(const SingleValueDataBase &) const override;
+    bool isEqualTo(const IColumn & column, size_t row_num) const override;
+    bool isEqualTo(const SingleValueDataBase &) const override;
     void set(const IColumn & column, size_t row_num, Arena * arena) override;
     void set(const SingleValueDataBase &, Arena * arena) override;
 
@@ -343,8 +322,6 @@ public:
 
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena) override;
     bool setIfGreater(const SingleValueDataBase &, Arena * arena) override;
-    [[nodiscard]] bool wouldSetIfSmaller(const SingleValueDataBase & other) const override;
-    [[nodiscard]] bool wouldSetIfGreater(const SingleValueDataBase & other) const override;
 
     static bool allocatesMemoryInArena() { return true; }
 };
@@ -361,13 +338,13 @@ private:
     Field value;
 
 public:
-    [[nodiscard]] bool has() const override { return !value.isNull(); }
+    bool has() const override { return !value.isNull(); }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & serialization) const override;
     void read(ReadBuffer & buf, const ISerialization & serialization, const DataTypePtr & type, Arena *) override;
 
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t row_num) const override;
-    [[nodiscard]] bool isEqualTo(const SingleValueDataBase & other) const override;
+    bool isEqualTo(const IColumn & column, size_t row_num) const override;
+    bool isEqualTo(const SingleValueDataBase & other) const override;
     void set(const IColumn & column, size_t row_num, Arena *) override;
     void set(const SingleValueDataBase & other, Arena *) override;
 
@@ -375,8 +352,6 @@ public:
     bool setIfSmaller(const SingleValueDataBase & other, Arena *) override;
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena) override;
     bool setIfGreater(const SingleValueDataBase & other, Arena *) override;
-    [[nodiscard]] bool wouldSetIfSmaller(const SingleValueDataBase & other) const override;
-    [[nodiscard]] bool wouldSetIfGreater(const SingleValueDataBase & other) const override;
 
     static bool allocatesMemoryInArena() { return false; }
 };
@@ -396,13 +371,13 @@ private:
     ColumnPtr value;
 
 public:
-    [[nodiscard]] bool has() const override { return value.operator bool(); }
+    bool has() const override { return value.operator bool(); }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & serialization) const override;
     void read(ReadBuffer & buf, const ISerialization & serialization, const DataTypePtr & type, Arena *) override;
 
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t row_num) const override;
-    [[nodiscard]] bool isEqualTo(const SingleValueDataBase & other) const override;
+    bool isEqualTo(const IColumn & column, size_t row_num) const override;
+    bool isEqualTo(const SingleValueDataBase & other) const override;
     void set(const IColumn & column, size_t row_num, Arena *) override;
     void set(const SingleValueDataBase & other, Arena *) override;
 
@@ -410,8 +385,6 @@ public:
     bool setIfSmaller(const SingleValueDataBase & other, Arena *) override;
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena) override;
     bool setIfGreater(const SingleValueDataBase & other, Arena *) override;
-    [[nodiscard]] bool wouldSetIfSmaller(const SingleValueDataBase & other) const override;
-    [[nodiscard]] bool wouldSetIfGreater(const SingleValueDataBase & other) const override;
 
     static bool allocatesMemoryInArena() { return false; }
 };
@@ -427,13 +400,13 @@ struct SingleValueReference final : public SingleValueDataBase
     ColumnPtr column_ref;
     size_t row_number{};
 
-    [[nodiscard]] bool has() const override { return column_ref != nullptr; }
+    bool has() const override { return column_ref != nullptr; }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & /*serialization*/) const override;
     void read(ReadBuffer & buf, const ISerialization & /*serialization*/, const DataTypePtr & /*type*/, Arena * arena) override;
 
-    [[nodiscard]] bool isEqualTo(const IColumn & column, size_t row_num) const override;
-    [[nodiscard]] bool isEqualTo(const SingleValueDataBase &) const override;
+    bool isEqualTo(const IColumn & column, size_t row_num) const override;
+    bool isEqualTo(const SingleValueDataBase &) const override;
     void set(const IColumn & column, size_t row_num, Arena * arena) override;
     void set(const SingleValueDataBase &, Arena * arena) override;
 
@@ -442,8 +415,6 @@ struct SingleValueReference final : public SingleValueDataBase
 
     bool setIfGreater(const IColumn & column, size_t row_num, Arena * arena) override;
     bool setIfGreater(const SingleValueDataBase &, Arena * arena) override;
-    [[nodiscard]] bool wouldSetIfSmaller(const SingleValueDataBase & other) const override;
-    [[nodiscard]] bool wouldSetIfGreater(const SingleValueDataBase & other) const override;
 
     static bool allocatesMemoryInArena() { return false; }
 };
@@ -469,7 +440,6 @@ createAggregateFunctionSingleValue(const String & name, const DataTypes & argume
     if (which.idx == TypeIndex::TYPE) \
         return new AggregateFunctionTemplate<SingleValueDataFixed<TYPE>, isMin...>(argument_types); /// NOLINT
     FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-    FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
     if (which.idx == TypeIndex::Date)
@@ -495,7 +465,7 @@ struct SingleValueDataBaseMemoryBlock
         SingleValueDataGenericWithColumn>
         memory;
     SingleValueDataBase & get() { return *reinterpret_cast<SingleValueDataBase *>(&memory); }
-    [[nodiscard]] const SingleValueDataBase & get() const { return *reinterpret_cast<const SingleValueDataBase *>(&memory); }
+    const SingleValueDataBase & get() const { return *reinterpret_cast<const SingleValueDataBase *>(&memory); }
 };
 
 static_assert(alignof(SingleValueDataBaseMemoryBlock) == 8);
@@ -505,11 +475,6 @@ static_assert(alignof(SingleValueDataBaseMemoryBlock) == 8);
 void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMemoryBlock & data);
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx);
-
-/// Whether the comparisons of the single-value states order the values of `type` totally, so that the extreme
-/// of several values does not depend on their order. Floating point is excluded, because a `NaN` compares as
-/// neither larger nor smaller, and so are compound types, which may contain floating-point elements.
-bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type);
 
 /// Bridges the single-value Data classes to IAggregateFunction's bulk serialization hooks: only the
 /// fixed-width ones declare a bound, the string and generic ones keep the per-state path.

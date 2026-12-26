@@ -20,6 +20,9 @@
 #include <Parsers/parseQuery.h>
 
 
+namespace fs = std::filesystem;
+
+
 namespace DB
 {
 namespace Setting
@@ -232,20 +235,6 @@ static void fillStatusColumnsWithNulls(MutableColumns & res_columns, size_t & co
     res_columns[col++]->insert(Field{});
 }
 
-static void fillStatusColumnsWithError(MutableColumns & res_columns, size_t & col, const ExecutionStatus & error)
-{
-    /// status
-    res_columns[col++]->insert(static_cast<Int8>(Status::UNKNOWN));
-    /// exception_code
-    res_columns[col++]->insert(error.code);
-    /// exception_text
-    res_columns[col++]->insert(error.message);
-    /// query_finish_time
-    res_columns[col++]->insert(Field{});
-    /// query_duration_ms
-    res_columns[col++]->insert(Field{});
-}
-
 static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
                                 Coordination::GetResponse & finished_data,
                                 UInt64 query_create_time_ms)
@@ -281,7 +270,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
     auto component_guard = Coordination::setCurrentComponent("StorageSystemDDLWorkerQueue::fillData");
     const bool show_secrets = canDisplaySecrets(context);
     auto & ddl_worker = context->getDDLWorker();
-    String ddl_zookeeper_path = ddl_worker.getQueueDir();
+    fs::path ddl_zookeeper_path = ddl_worker.getQueueDir();
     zkutil::ZooKeeperPtr zookeeper = ddl_worker.getZooKeeperFromContext();
     Strings ddl_task_paths = zookeeper->getChildren(ddl_zookeeper_path);
 
@@ -293,10 +282,10 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
 
     for (const auto & task_path : ddl_task_paths)
     {
-        ddl_task_full_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path));
+        ddl_task_full_paths.push_back(ddl_zookeeper_path / task_path);
         /// List status dirs. Active host may become finished, so we list active first.
-        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "active"));
-        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "finished"));
+        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "active");
+        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "finished");
     }
 
     auto ddl_tasks_info = zookeeper->tryGet(ddl_task_full_paths);
@@ -312,17 +301,15 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             continue;
         }
 
-        DDLTask task{ddl_task_paths[i], ddl_task_full_paths[i]};
-        std::optional<ExecutionStatus> parse_error;
+        DDLTask task{ddl_task_paths[i], ddl_zookeeper_path / ddl_task_paths[i]};
         try
         {
             task.entry.parse(task_info.data);
         }
-        catch (const Exception & e)
+        catch (Exception & e)
         {
-            /// Show an unreadable entry, e.g. of an unsupported format version, with what was parsed and its error.
-            LOG_WARNING(getLogger("StorageSystemDDLWorkerQueue"), "Cannot parse DDL entry {}: {}", task.entry_path, e.message());
-            parse_error.emplace(e.code(), e.message());
+            e.addMessage("On parsing DDL entry {}: {}", task.entry_path, task_info.data);
+            throw;
         }
 
         ASTPtr query = tryParseDDLQuery(context, task);
@@ -353,7 +340,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             std::vector<std::string> finished_status_paths;
             finished_status_paths.reserve(finished_hosts.names.size());
             for (const auto & host_id_str : finished_hosts.names)
-                finished_status_paths.push_back(zkutil::joinZooKeeperPath(task.entry_path, "finished", host_id_str));
+                finished_status_paths.push_back(fs::path(task.entry_path) / "finished" / host_id_str);
 
             auto finished_statuses = zookeeper->tryGet(finished_status_paths);
             for (size_t host_idx = 0; host_idx < finished_hosts.names.size(); ++host_idx)
@@ -376,7 +363,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         }
         else
         {
-            throw Coordination::Exception::fromPath(finished_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "finished"));
+            throw Coordination::Exception::fromPath(finished_hosts.error, fs::path(task.entry_path) / "finished");
         }
 
         /// Process active nodes
@@ -403,12 +390,12 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             /// then recursively remove everything except "query-xxx/finished"
             /// and then remove "query-xxx" and "query-xxx/finished".
             is_removing_task = is_removing_task ||
-                (zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "finished")) && !zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "active"))) ||
+                (zookeeper->exists(fs::path(task.entry_path) / "finished") && !zookeeper->exists(fs::path(task.entry_path) / "active")) ||
                 !zookeeper->exists(task.entry_path);
         }
         else
         {
-            throw Coordination::Exception::fromPath(active_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "active"));
+            throw Coordination::Exception::fromPath(active_hosts.error, fs::path(task.entry_path) / "active");
         }
 
         /// Process the rest hosts
@@ -432,10 +419,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             res_columns[col++]->insert(Field{});
             /// port
             res_columns[col++]->insert(Field{});
-            if (parse_error)
-                fillStatusColumnsWithError(res_columns, col, *parse_error);
-            else
-                fillStatusColumnsWithNulls(res_columns, col, Status::UNKNOWN);
+            fillStatusColumnsWithNulls(res_columns, col, Status::UNKNOWN);
         }
     }
 }

@@ -4,8 +4,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
 
-#include <optional>
-
 
 namespace DB
 {
@@ -21,52 +19,12 @@ namespace BackupUtils
 /// Initializes a DDLRenamingMap from a BACKUP or RESTORE query.
 DDLRenamingMap makeRenamingMap(const ASTBackupQuery::Elements & elements);
 
-/// Whether a specified name is the name of the `system.named_collections` table.
-bool isSystemNamedCollectionsTable(const QualifiedTableName & table_name);
-
-/// Whether a DATABASE or ALL element of the query selects the data of the `system.named_collections`
-/// table. An element selecting the table but excluding its data (`EXCEPT DATA FROM TABLES`) keeps
-/// only the table's definition in the backup, which exports no collection.
-bool wildcardSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elements & elements);
-
-/// Whether a TABLE element of the query names the `system.named_collections` table without excluding
-/// its data through `EXCEPT DATA FROM TABLE`.
-bool explicitSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elements & elements);
-
-/// Excludes `system.named_collections` from every wildcard (DATABASE or ALL) element selecting its
-/// data, through the element's `EXCEPT TABLES` clause. `BackupsWorker` rewrites a dispatched ON
-/// CLUSTER query this way when the initiating user may not read the collection values: the hosts
-/// then skip the export, and - unlike a forwarded, resolved `backup_named_collections = false` - the
-/// rewritten query stays accepted by hosts predating that setting. An element already excluding the
-/// table's data exports nothing and is left as written, keeping the table's definition in the backup.
-void excludeSystemNamedCollectionsFromWildcardSelection(ASTBackupQuery::Elements & elements);
-
-/// Returns access required to execute BACKUP query. `backup_named_collections` is the value of the
-/// backup setting of the same name; it decides whether selecting the data of the
-/// `system.named_collections` table requires the rights to read the collections' values (see
-/// `BackupSettings`). A selection excluding the table's data requires none of those rights.
-/// `backup_create_database_for_tables` is the setting of the same name; when set, a `TABLE` element
-/// also stores its database's `CREATE DATABASE` query (which can carry engine credentials), so it
-/// then requires `BACKUP` on the whole database, as `BACKUP DATABASE` does.
-AccessRightsElements getRequiredAccessToBackup(
-    const ASTBackupQuery::Elements & elements,
-    std::optional<bool> backup_named_collections,
-    bool backup_create_database_for_tables = false);
-
-/// An older server accepted the `disk` of a BigLake catalog together with Google credentials, which `CREATE` refuses:
-/// the data files would be read with the credentials of the disk, not of the catalog. Removes `disk` from such a
-/// definition, so it is the one `CREATE` accepts and the credentials of the catalog read the data files.
-/// Returns whether it was removed.
-bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create);
+/// Returns access required to execute BACKUP query.
+AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & elements);
 
 /// Checks the definition of a restored table - it must correspond to the definition from the backup.
-/// `restoring_user_name` is the user who runs the `RESTORE`, if the comparison is done for one (empty otherwise).
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name = {});
-bool compareRestoredDatabaseDef(
-    const IAST & restored_database_create_query,
-    const IAST & create_query_from_backup,
-    const IAST * create_query_from_backup_with_disk,
-    const ContextPtr & global_context);
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
+bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
 
 /// Returns true if this table should be skipped while making a backup because it's an inner table.
 bool isInnerTable(const QualifiedTableName & table_name);

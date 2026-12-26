@@ -39,8 +39,7 @@ FileDictionarySource::FileDictionarySource(
     , context(context_)
 {
     auto user_files_path = context->getUserFilesPath();
-    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL
-        && !fileOrSymlinkPathStartsWith(filepath, user_files_path))
+    if (created_from_ddl && !fileOrSymlinkPathStartsWith(filepath, user_files_path))
         throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", filepath, user_files_path);
 }
 
@@ -147,6 +146,8 @@ Setting fields:
 | `format` | The file format. All the formats described in [Formats](/reference/formats/index) are supported. |
 
 When a dictionary with source `FILE` is created via DDL command (`CREATE DICTIONARY ...`), the source file needs to be located in the `user_files` directory to prevent DB users from accessing arbitrary files on the ClickHouse node.
+
+Since version 26.12, the user also needs the `READ ON FILE` grant to create it, as for the [`file`](/reference/functions/table-functions/file) table function.
 
 **See Also**
 

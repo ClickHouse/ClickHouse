@@ -16,6 +16,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 
 #include <Functions/Regexps.h>
@@ -85,7 +86,7 @@ namespace
         ReadBufferFromString buffer(raw);
         auto col = data_type->createColumn();
         auto serialization = data_type->getDefaultSerialization();
-        serialization->deserializeWholeText(*col, buffer, getDefaultFormatSettings());
+        serialization->deserializeWholeText(*col, buffer, FormatSettings{});
         return (*col)[0];
     }
     catch (...)
@@ -144,7 +145,7 @@ struct RegExpTreeDictionary::RegexTreeNode
         VectorWithMemoryTracking<StringPiece> pieces;
         String original_value;
 
-        [[nodiscard]] constexpr bool containsBackRefs() const { return !pieces.empty(); }
+        constexpr bool containsBackRefs() const { return !pieces.empty(); }
     };
 
     UnorderedMapWithMemoryTracking<String, AttributeValue> attributes;
@@ -310,6 +311,7 @@ void RegExpTreeDictionary::initGraph()
 
 void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTracking<UInt64> & visited, UInt64 & topology_id)
 {
+    checkStackSize();
     visited.insert(node_idx);
     for (UInt64 child_idx : regex_nodes[node_idx]->children)
         /// there is a cycle when dfs the graph.
@@ -456,7 +458,7 @@ public:
     {
     }
 
-    [[nodiscard]] constexpr bool collecting() const { return collect_values_limit != std::nullopt; }
+    constexpr bool collecting() const { return collect_values_limit != std::nullopt; }
 
     // Add a name-value pair to the collection if there's space
     void add(const String & attr_name, Field field, UnorderedSetWithMemoryTracking<String> * const defaults = nullptr)
@@ -507,7 +509,7 @@ public:
     }
 
     // Returns the number of full attributes
-    [[nodiscard]] size_t attributesFull() const { return n_full_attributes; }
+    size_t attributesFull() const { return n_full_attributes; }
 };
 
 std::pair<String, bool> processBackRefs(const String & data, const re2::RE2 & searcher, const VectorWithMemoryTracking<StringPiece> & pieces)
@@ -539,6 +541,7 @@ bool RegExpTreeDictionary::setAttributes(
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & defaults,
     size_t key_index) const
 {
+    checkStackSize();
 
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
@@ -588,6 +591,7 @@ bool RegExpTreeDictionary::setAttributesShortCircuit(
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     UnorderedSetWithMemoryTracking<String> * defaults) const
 {
+    checkStackSize();
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
     visited_nodes.emplace(id);
@@ -683,15 +687,15 @@ struct MatchContext
         std::sort(matched_idx_sorted_list.begin(), matched_idx_sorted_list.end());
     }
 
-    [[nodiscard]] bool contains(UInt64 idx) const
+    bool contains(UInt64 idx) const
     {
         return matched_idx_set.contains(idx);
     }
 };
 
 UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
-    ColumnString::CharsView keys_data,
-    ColumnString::OffsetsView keys_offsets,
+    const ColumnString::Chars & keys_data,
+    const ColumnString::Offsets & keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
@@ -752,12 +756,24 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
         if (use_vectorscan)
         {
             /// pre-select all the possible matches
-            hs_error_t err = MultiRegexps::scan(
+            auto on_match = [](unsigned int id,
+                            unsigned long long /* from */, // NOLINT
+                            unsigned long long /* to */, // NOLINT
+                            unsigned int /* flags */,
+                            void * context) -> int
+            {
+                static_cast<MatchContext *>(context)->insertIdx(id);
+                return 0;
+            };
+
+            hs_error_t err = hs_scan(
                 origin_db.get(),
                 begin,
                 static_cast<unsigned>(length),
+                0,
                 smart_scratch.get(),
-                [&](unsigned int id) { match_result.insertIdx(id); });
+                on_match,
+                &match_result);
 
             if (err != HS_SUCCESS)
                 throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Failed to scan data with vectorscan");
@@ -861,19 +877,6 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
         result.emplace(name_, std::move(mutable_ptr));
 
     return result;
-}
-
-Block RegExpTreeDictionary::getReadHeader(Block) const
-{
-    auto string_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    return Block
-    {
-        {std::make_shared<DataTypeUInt64>(), kId},
-        {std::make_shared<DataTypeUInt64>(), kParentId},
-        {std::make_shared<DataTypeString>(), kRegExp},
-        {string_array_type, kKeys},
-        {string_array_type, kValues},
-    };
 }
 
 Pipe RegExpTreeDictionary::read(const Names & , size_t max_block_size, size_t) const
@@ -1030,6 +1033,8 @@ void registerDictionaryRegExpTree(DictionaryFactory & factory)
 
     factory.registerLayout("regexp_tree", create_layout, true, true, Documentation{
         .description = R"DOCS_MD(
+import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
 # Regular expression tree dictionary layout
 
 ## Overview {#overview}

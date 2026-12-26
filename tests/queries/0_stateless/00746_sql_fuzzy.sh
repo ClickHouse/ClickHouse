@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-coverage, no-msan
+# Tags: no-fasttest, no-coverage
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -23,4 +23,5 @@ done
 
 $CLICKHOUSE_CLIENT -q "SELECT 'Still alive'"
 
-# To replay the queries, run `cat clickhouse-server.log | grep -aF "<Debug> executeQuery: (from " | sed -E 's/^.*executeQuery: \(from [^ ]+\) (.*)/\1;/' | clickhouse-client -n --ignore-error`.
+# Query replay:
+# cat clickhouse-server.log  | grep -aF "<Debug> executeQuery: (from " | sed -E 's/^.*executeQuery: \(from [^ ]+\) (.*)/\1;/' | clickhouse-client -n --ignore-error

@@ -4,7 +4,8 @@
 #include <Backups/BackupConcurrencyCheck.h>
 #include <Backups/BackupCoordinationFileInfos.h>
 #include <Backups/BackupCoordinationReplicatedAccess.h>
-#include <Backups/BackupCoordinationReplicatedDirectories.h>
+#include <Backups/BackupCoordinationReplicatedSQLObjects.h>
+#include <Backups/BackupCoordinationReplicatedWorkloadEntities.h>
 #include <Backups/BackupCoordinationReplicatedTables.h>
 #include <Backups/BackupCoordinationKeeperMapTables.h>
 #include <Backups/BackupSettings.h>
@@ -61,13 +62,6 @@ public:
     void addReplicatedWorkloadEntitiesDir(const String & loader_zk_path, WorkloadEntityType entity_type, const String & dir_path) override;
     Strings getReplicatedWorkloadEntitiesDirs(const String & loader_zk_path, WorkloadEntityType entity_type) const override;
 
-    void addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path) override;
-    Strings getReplicatedNamedCollectionsDirs(const String & replication_id) const override;
-
-    /// A backup without ON CLUSTER has no initiating host: the query itself takes the decision
-    /// against its own user (see `backupNamedCollections`).
-    bool doesInitiatorTakeNamedCollectionsExportDecision() const override { return true; }
-
     void addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup) override;
     String getKeeperMapDataPath(const String & table_zookeeper_root_path) const override;
 
@@ -78,8 +72,6 @@ public:
     void addFileInfos(BackupFileInfos && file_infos) override;
     const BackupFileInfos & getFileInfos() const override;
     void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const override;
-    size_t getNumEntries() const override;
-    UInt64 getSizeOfEntries() const override;
     bool startWritingFile(size_t data_file_index) override;
 
     ZooKeeperRetriesInfo getOnClusterInitializationKeeperRetriesInfo() const override;
@@ -90,9 +82,8 @@ private:
 
     BackupCoordinationReplicatedTables replicated_tables TSA_GUARDED_BY(replicated_tables_mutex);
     BackupCoordinationReplicatedAccess replicated_access TSA_GUARDED_BY(replicated_access_mutex);
-    BackupCoordinationReplicatedDirectories<std::pair<String, UserDefinedSQLObjectType>> replicated_sql_objects TSA_GUARDED_BY(replicated_sql_objects_mutex);
-    BackupCoordinationReplicatedDirectories<std::pair<String, WorkloadEntityType>> replicated_workload_entities TSA_GUARDED_BY(replicated_workload_entities_mutex);
-    BackupCoordinationReplicatedDirectories<String> replicated_named_collections TSA_GUARDED_BY(replicated_named_collections_mutex);
+    BackupCoordinationReplicatedSQLObjects replicated_sql_objects TSA_GUARDED_BY(replicated_sql_objects_mutex);
+    BackupCoordinationReplicatedWorkloadEntities replicated_workload_entities TSA_GUARDED_BY(replicated_workload_entities_mutex);
     BackupCoordinationFileInfos file_infos TSA_GUARDED_BY(file_infos_mutex);
     BackupCoordinationKeeperMapTables keeper_map_tables TSA_GUARDED_BY(keeper_map_tables_mutex);
     BackupCoordinationKeeperMapTables rocksdb_tables TSA_GUARDED_BY(rocksdb_tables_mutex);
@@ -102,7 +93,6 @@ private:
     mutable std::mutex replicated_access_mutex;
     mutable std::mutex replicated_sql_objects_mutex;
     mutable std::mutex replicated_workload_entities_mutex;
-    mutable std::mutex replicated_named_collections_mutex;
     mutable std::mutex file_infos_mutex;
     mutable std::mutex writing_files_mutex;
     mutable std::mutex keeper_map_tables_mutex;

@@ -31,23 +31,12 @@ public:
 
     static Ptr create(const ColumnPtr & nested_column_, const ColumnPtr & indexes_)
     {
-        /// The underlying columns may be shared with the caller (the nested
-        /// column is in particular intentionally shared with the source block
-        /// during lazy join replication). `assumeMutable` here would
-        /// `chassert(use_count() == 1)` and abort. Bypass via `const_cast` +
-        /// `getPtr` — equivalent to the old `assumeMutable` fast path. The
-        /// result is returned as `Ptr` (immutable), and any mutation must go
-        /// through `IColumn::mutate`, which deep-clones shared sub-columns at
-        /// the proper time.
-        return Base::create(
-            const_cast<IColumn *>(nested_column_.get())->getPtr(),
-            const_cast<IColumn *>(indexes_.get())->getPtr());
+        return Base::create(nested_column_->assumeMutable(), indexes_->assumeMutable());
     }
 
     static Ptr create(const ColumnPtr & nested_column_)
     {
-        /// Same rationale as the two-argument overload above.
-        return Base::create(const_cast<IColumn *>(nested_column_.get())->getPtr());
+        return Base::create(nested_column_->assumeMutable());
     }
 
     static MutablePtr create(MutableColumnPtr && nested_column_, MutableColumnPtr && indexes_)
@@ -67,9 +56,7 @@ public:
 
     static Ptr create(const ColumnPtr & nested_column_, ColumnIndex && indexes_)
     {
-        /// The nested column may be shared with the caller; same rationale as the
-        /// `create(const ColumnPtr &, const ColumnPtr &)` overload above.
-        return Base::create(const_cast<IColumn *>(nested_column_.get())->getPtr(), std::move(indexes_));
+        return Base::create(nested_column_->assumeMutable(), std::move(indexes_));
     }
 
     bool isReplicated() const override { return true; }
@@ -121,10 +108,10 @@ public:
     void insertManyDefaults(size_t length) override;
 
     void popBack(size_t n) override;
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
-    void filter(FilterView filt) override;
-    void expand(FilterView mask, bool inverted) override;
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    void filter(const Filter & filt) override;
+    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & res_indexes, size_t limit) const override;
 
@@ -170,7 +157,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(OffsetsView offsets) const override;
+    ColumnPtr replicate(const Offsets & offsets) const override;
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
@@ -242,7 +229,7 @@ private:
     static std::atomic<UInt64> global_id_counter;
 };
 
-ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets);
+ColumnPtr convertOffsetsToIndexes(const IColumn::Offsets & offsets);
 
 /// For some columns like Const/LowCardinality/Int* lazy replication is useless and can lead to worse performance.
 bool isLazyReplicationUseful(const ColumnPtr & column);

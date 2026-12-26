@@ -15,7 +15,7 @@
 #include <Columns/ColumnTuple.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -40,7 +40,7 @@ public:
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
     using ValueColumnType = ColumnVectorOrDecimal<ValueType>;
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return "timeSeriesLastTwoSamples";
     }
@@ -78,7 +78,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace the value with the bigger one
-                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
+                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
                 }
                 else
                 {
@@ -108,7 +108,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace first sample value with the bigger one
-                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
+                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
                 }
                 else if (timestamp > timestamps[1])
                 {
@@ -119,7 +119,7 @@ public:
                 else if (timestamp == timestamps[1])
                 {
                     /// Replace second sample value with the bigger one
-                    values[1] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[1], value);
+                    values[1] = timeseriesMaxValueForDuplicateTimestamp(values[1], value);
                 }
             }
         }
@@ -188,19 +188,19 @@ public:
                 make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
-    [[nodiscard]] bool hasTrivialDestructor() const override
+    bool hasTrivialDestructor() const override
     {
         return std::is_trivially_destructible_v<Data>;
     }
 
-    [[nodiscard]] size_t alignOfData() const override
+    size_t alignOfData() const override
     {
         return alignof(Data);
     }
 
-    [[nodiscard]] size_t sizeOfData() const override
+    size_t sizeOfData() const override
     {
         return sizeof(Data);
     }

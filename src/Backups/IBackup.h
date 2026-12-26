@@ -7,7 +7,6 @@
 #include <memory>
 #include <optional>
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <Disks/WriteMode.h>
 #include <IO/WriteSettings.h>
@@ -32,6 +31,7 @@ public:
     virtual ~IBackup() = default;
 
     /// Name of the backup.
+    //virtual const String & getName() const = 0;
     virtual const String & getNameForLogging() const = 0;
 
     enum class OpenMode : uint8_t
@@ -170,12 +170,6 @@ public:
     /// Puts a new entry to the backup.
     virtual void writeFile(const BackupFileInfo & file_info, BackupEntryPtr entry) = 0;
 
-    /// Writes one pack object bundling several small data files.
-    /// `members` are the pack's unique data files (already deduplicated); each writes its physical suffix.
-    /// Called once per pack; calls for different packs and per-entry `writeFile` calls may run concurrently.
-    using PackMembers = VectorWithMemoryTracking<std::pair<const BackupFileInfo *, BackupEntryPtr>>;
-    virtual void writeFilePack(size_t pack_id, const PackMembers & members) = 0;
-
     virtual void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept = 0;
 
     /// Whether it's possible to add new entries to the backup in multiple threads.
@@ -191,9 +185,6 @@ public:
 
     /// Try to remove all files copied to the backup. Could be used after setIsCorrupted().
     virtual bool tryRemoveAllFiles() noexcept = 0;
-
-    /// Try to remove the lock file of a backup which wrote nothing else. Could be used after setIsCorrupted().
-    virtual bool tryRemoveLockFileIfNothingWritten() noexcept = 0;
 };
 
 using BackupPtr = std::shared_ptr<const IBackup>;

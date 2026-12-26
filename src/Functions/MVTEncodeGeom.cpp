@@ -4,6 +4,8 @@
 
 #include "config.h"
 
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/box.hpp>
 
 #if USE_WAGYU
 #include <mapbox/geometry/wagyu/wagyu.hpp>
@@ -19,8 +21,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/geometry.h>
 #include <Functions/geometryConverters.h>
-#include <Common/Geometry/ClipLines.h>
-#include <Common/Geometry/Measures.h>
 
 
 namespace DB
@@ -36,8 +36,10 @@ namespace ErrorCodes
 namespace
 {
 
-using BPoint = Geo::Point;
-using BBox = Geo::Box;
+namespace bg = boost::geometry;
+
+using BPoint = CartesianPoint;
+using BBox = bg::model::box<BPoint>;
 
 /// Global discriminators of the `Geometry` Variant. The order is fixed and new geo types are appended.
 namespace GeoDisc
@@ -74,13 +76,13 @@ struct Projection
 
     void operator()(BPoint & p) const
     {
-        const double lon = std::clamp(p.x, -180.0, 180.0);
-        const double lat = std::clamp(p.y, -latitude_limit, latitude_limit);
+        const double lon = std::clamp(bg::get<0>(p), -180.0, 180.0);
+        const double lat = std::clamp(bg::get<1>(p), -latitude_limit, latitude_limit);
         const double mercator_x = mercator_max * (lon + 180.0) / 360.0;
         const double mercator_y
             = mercator_max * (0.5 - std::log(std::tan((lat + 90.0) / 360.0 * std::numbers::pi)) / (2.0 * std::numbers::pi));
-        p.x = (mercator_x - tile_x_begin) * scale;
-        p.y = (mercator_y - tile_y_begin) * scale;
+        bg::set<0>(p, (mercator_x - tile_x_begin) * scale);
+        bg::set<1>(p, (mercator_y - tile_y_begin) * scale);
     }
 };
 
@@ -97,10 +99,10 @@ inline Float64 roundCoordinate(Float64 value)
 template <typename Geometry>
 void roundToGrid(Geometry & geometry)
 {
-    Geo::forEachPoint(geometry, [](BPoint & p)
+    bg::for_each_point(geometry, [](BPoint & p)
     {
-        p.x = roundCoordinate(p.x);
-        p.y = roundCoordinate(p.y);
+        bg::set<0>(p, roundCoordinate(bg::get<0>(p)));
+        bg::set<1>(p, roundCoordinate(bg::get<1>(p)));
     });
 }
 
@@ -110,31 +112,31 @@ void roundToGrid(Geometry & geometry)
 /// whole integers after roundToGrid, so the Float64 <-> Int64 casts are exact.
 using WagyuRing = mapbox::geometry::linear_ring<Int64>;
 
-WagyuRing toWagyuRing(const Geo::Ring & ring)
+WagyuRing toWagyuRing(const Ring<BPoint> & ring)
 {
     WagyuRing out;
     out.reserve(ring.size());
     for (const auto & p : ring)
-        out.emplace_back(static_cast<Int64>(p.x), static_cast<Int64>(p.y));
+        out.emplace_back(static_cast<Int64>(bg::get<0>(p)), static_cast<Int64>(bg::get<1>(p)));
     return out;
 }
 
-Geo::MultiPolygon fromWagyu(const mapbox::geometry::multi_polygon<Int64> & solution)
+MultiPolygon<BPoint> fromWagyu(const mapbox::geometry::multi_polygon<Int64> & solution)
 {
-    Geo::MultiPolygon result;
+    MultiPolygon<BPoint> result;
     result.reserve(solution.size());
     for (const auto & poly : solution)
     {
         if (poly.empty())
             continue;
-        Geo::Polygon out;
+        Polygon<BPoint> out;
         for (const auto & pt : poly.front()) /// the first ring is the exterior, the rest are holes
-            out.outer.emplace_back(static_cast<Float64>(pt.x), static_cast<Float64>(pt.y));
+            out.outer().emplace_back(static_cast<Float64>(pt.x), static_cast<Float64>(pt.y));
         for (size_t i = 1; i < poly.size(); ++i)
         {
-            out.inners.emplace_back();
+            out.inners().emplace_back();
             for (const auto & pt : poly[i])
-                out.inners.back().emplace_back(static_cast<Float64>(pt.x), static_cast<Float64>(pt.y));
+                out.inners().back().emplace_back(static_cast<Float64>(pt.x), static_cast<Float64>(pt.y));
         }
         result.push_back(std::move(out));
     }
@@ -142,34 +144,34 @@ Geo::MultiPolygon fromWagyu(const mapbox::geometry::multi_polygon<Int64> & solut
 }
 
 /// Sutherland-Hodgman clip of a ring against the axis-aligned box [lo_x, hi_x] x [lo_y, hi_y]. Unlike
-/// an intersection of polygons it works on any ring, including self-intersecting ("bow-tie") ones, and it bounds the
+/// bg::intersection it works on any ring, including self-intersecting ("bow-tie") ones, and it bounds the
 /// output coordinates to the box so the Int64 arithmetic in wagyu (slopes_equal) cannot overflow for geometry
 /// far from the tile. The clipped ring may still be self-intersecting and may include connector edges along the
 /// box boundary; wagyu repairs it into valid MVT polygons. Clip-introduced crossing points are rounded back to
 /// the integer grid (the input ring is already snapped).
-Geo::Ring clipRingToBox(const Geo::Ring & ring, Float64 lo_x, Float64 lo_y, Float64 hi_x, Float64 hi_y)
+Ring<BPoint> clipRingToBox(const Ring<BPoint> & ring, Float64 lo_x, Float64 lo_y, Float64 hi_x, Float64 hi_y)
 {
-    Geo::Ring poly = ring;
+    Ring<BPoint> poly = ring;
     /// Drop a duplicate closing vertex; the clip treats the vertex list as implicitly closed.
-    if (poly.size() >= 2 && poly.front().x == poly.back().x && poly.front().y == poly.back().y)
+    if (poly.size() >= 2 && bg::get<0>(poly.front()) == bg::get<0>(poly.back()) && bg::get<1>(poly.front()) == bg::get<1>(poly.back()))
         poly.pop_back();
 
     /// Clip the vertex list against one half-plane: axis 0 = x, axis 1 = y; keep_lower keeps coord >= bound,
     /// otherwise coord <= bound.
-    auto clip_edge = [](const Geo::Ring & input, int axis, Float64 bound, bool keep_lower)
+    auto clip_edge = [](const Ring<BPoint> & input, int axis, Float64 bound, bool keep_lower)
     {
-        Geo::Ring output;
+        Ring<BPoint> output;
         const size_t n = input.size();
         if (n == 0)
             return output;
-        auto coord = [axis](const BPoint & p) { return axis == 0 ? p.x : p.y; };
+        auto coord = [axis](const BPoint & p) { return axis == 0 ? bg::get<0>(p) : bg::get<1>(p); };
         auto inside = [&](const BPoint & p) { return keep_lower ? coord(p) >= bound : coord(p) <= bound; };
         auto intersect = [axis, bound](const BPoint & a, const BPoint & b)
         {
-            const Float64 ax = a.x;
-            const Float64 ay = a.y;
-            const Float64 bx = b.x;
-            const Float64 by = b.y;
+            const Float64 ax = bg::get<0>(a);
+            const Float64 ay = bg::get<1>(a);
+            const Float64 bx = bg::get<0>(b);
+            const Float64 by = bg::get<1>(b);
             if (axis == 0)
             {
                 const Float64 t = (bound - ax) / (bx - ax);
@@ -211,13 +213,13 @@ Geo::Ring clipRingToBox(const Geo::Ring & ring, Float64 lo_x, Float64 lo_y, Floa
 /// Accumulates the per-row tile-space geometries into a `Geometry` (Variant) result column.
 struct GeometryVariantBuilder
 {
-    PointSerializer point;
-    MultiPointSerializer multi_point;
-    LineStringSerializer line_string;
-    MultiLineStringSerializer multi_line_string;
-    PolygonSerializer polygon;
-    MultiPolygonSerializer multi_polygon;
-    RingSerializer ring;
+    PointSerializer<BPoint> point;
+    MultiPointSerializer<BPoint> multi_point;
+    LineStringSerializer<BPoint> line_string;
+    MultiLineStringSerializer<BPoint> multi_line_string;
+    PolygonSerializer<BPoint> polygon;
+    MultiPolygonSerializer<BPoint> multi_polygon;
+    RingSerializer<BPoint> ring;
     ColumnVariant::ColumnDiscriminators::MutablePtr discriminators = ColumnVariant::ColumnDiscriminators::create();
 
     void addNull() { discriminators->insertValue(ColumnVariant::NULL_DISCRIMINATOR); }
@@ -228,19 +230,19 @@ struct GeometryVariantBuilder
         discriminators->insertValue(GeoDisc::Point);
     }
 
-    void addMultiPoint(const Geo::MultiPoint & value)
+    void addMultiPoint(const MultiPoint<BPoint> & value)
     {
         multi_point.add(value);
         discriminators->insertValue(GeoDisc::MultiPoint);
     }
 
-    void addMultiLineString(const Geo::MultiLineString & value)
+    void addMultiLineString(const MultiLineString<BPoint> & value)
     {
         multi_line_string.add(value);
         discriminators->insertValue(GeoDisc::MultiLineString);
     }
 
-    void addMultiPolygon(const Geo::MultiPolygon & value)
+    void addMultiPolygon(const MultiPolygon<BPoint> & value)
     {
         multi_polygon.add(value);
         discriminators->insertValue(GeoDisc::MultiPolygon);
@@ -277,18 +279,18 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMVTEncodeGeom>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool useDefaultImplementationForConstants() const override { return true; }
     /// Disabled: the result `Geometry` (a Variant) cannot be wrapped in Nullable, so the default null adaptor would
     /// strip nullability and evaluate null rows with the default value, leaking a spurious feature. Nullability is
     /// handled explicitly in executeImpl (any null argument yields a NULL geometry for that row).
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() < 4 || arguments.size() > 7)
             throw Exception(
@@ -320,7 +322,7 @@ public:
         return DataTypeFactory::instance().get("Geometry");
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto full = arguments;
         for (auto & a : full)
@@ -403,9 +405,9 @@ public:
             projection(p);
             /// Snap to the integer pixel grid before clipping, so a coordinate a fraction of a pixel outside the
             /// tile rounds onto the boundary pixel and is kept rather than dropped.
-            p.x = roundCoordinate(p.x);
-            p.y = roundCoordinate(p.y);
-            if (clip && !Geo::coveredBy(p, box))
+            bg::set<0>(p, roundCoordinate(bg::get<0>(p)));
+            bg::set<1>(p, roundCoordinate(bg::get<1>(p)));
+            if (clip && !bg::covered_by(p, box))
             {
                 builder.addNull();
                 return;
@@ -413,18 +415,18 @@ public:
             builder.addPoint(p);
         };
 
-        auto process_multipoint = [&](const Geo::MultiPoint & points, const Projection & projection, const BBox & box, bool clip)
+        auto process_multipoint = [&](const MultiPoint<BPoint> & points, const Projection & projection, const BBox & box, bool clip)
         {
             /// Snap to the integer pixel grid before clipping (see process_point). Clipping a point set
             /// keeps the points inside the window and drops the rest.
-            Geo::MultiPoint result;
+            MultiPoint<BPoint> result;
             result.reserve(points.size());
             for (BPoint p : points)
             {
                 projection(p);
-                p.x = roundCoordinate(p.x);
-                p.y = roundCoordinate(p.y);
-                if (clip && !Geo::coveredBy(p, box))
+                bg::set<0>(p, roundCoordinate(bg::get<0>(p)));
+                bg::set<1>(p, roundCoordinate(bg::get<1>(p)));
+                if (clip && !bg::covered_by(p, box))
                     continue;
                 result.push_back(p);
             }
@@ -436,20 +438,20 @@ public:
             builder.addMultiPoint(result);
         };
 
-        auto process_lines = [&](Geo::MultiLineString lines, const Projection & projection, const BBox & box, bool clip)
+        auto process_lines = [&](MultiLineString<BPoint> lines, const Projection & projection, const BBox & box, bool clip)
         {
-            Geo::forEachPoint(lines, projection);
+            bg::for_each_point(lines, projection);
             /// Snap to the integer pixel grid before clipping (see process_point), then round again after clipping
             /// because intersecting with the box can introduce fractional crossing points on its edges.
             roundToGrid(lines);
-            Geo::MultiLineString result;
+            MultiLineString<BPoint> result;
             if (clip)
-                result = Geo::clipLinesByBox(lines, box);
+                bg::intersection(lines, box, result);
             else
                 result = std::move(lines);
             /// A single empty input is wrapped into a Multi container holding one empty element, so the
             /// container is non-empty despite having no vertices; check the vertex count to map it to NULL.
-            if (Geo::pointCount(result) == 0)
+            if (bg::num_points(result) == 0)
             {
                 builder.addNull();
                 return;
@@ -458,22 +460,22 @@ public:
             builder.addMultiLineString(result);
         };
 
-        auto process_polygons = [&](Geo::MultiPolygon polygons, const Projection & projection, [[maybe_unused]] const BBox & box, bool clip)
+        auto process_polygons = [&](MultiPolygon<BPoint> polygons, const Projection & projection, [[maybe_unused]] const BBox & box, bool clip)
         {
-            Geo::forEachPoint(polygons, projection);
+            bg::for_each_point(polygons, projection);
             /// Snap to the integer pixel grid before clipping (clip-vs-snap ordering, matching PostGIS).
             roundToGrid(polygons);
 
             /// A single empty input is wrapped into a Multi container holding one empty element, so the
             /// container is non-empty despite having no vertices; check the vertex count to map it to NULL.
-            if (Geo::pointCount(polygons) == 0)
+            if (bg::num_points(polygons) == 0)
             {
                 builder.addNull();
                 return;
             }
 
 #if USE_WAGYU
-            /// Validate (and optionally clip) with wagyu: unlike an intersection of polygons it repairs self-intersections
+            /// Validate (and optionally clip) with wagyu: unlike bg::intersection it repairs self-intersections
             /// and nested rings into MVT-valid polygons. Both the clipping and non-clipping paths run through
             /// wagyu (as PostGIS does); the only difference is the clip window - the tile-plus-buffer box when
             /// clipping, otherwise the full 2^31 coordinate range so realistic geometry is validated but not
@@ -488,24 +490,24 @@ public:
             Float64 hi_y = max_wagyu_coordinate;
             if (clip)
             {
-                lo_x = box.min_corner.x;
-                lo_y = box.min_corner.y;
-                hi_x = box.max_corner.x;
-                hi_y = box.max_corner.y;
+                lo_x = bg::get<bg::min_corner, 0>(box);
+                lo_y = bg::get<bg::min_corner, 1>(box);
+                hi_x = bg::get<bg::max_corner, 0>(box);
+                hi_y = bg::get<bg::max_corner, 1>(box);
             }
 
             namespace wg = mapbox::geometry::wagyu;
             wg::wagyu<Int64> clipper;
-            auto add_clipped = [&](const Geo::Ring & ring)
+            auto add_clipped = [&](const Ring<BPoint> & ring)
             {
-                const Geo::Ring clipped = clipRingToBox(ring, lo_x, lo_y, hi_x, hi_y);
+                const Ring<BPoint> clipped = clipRingToBox(ring, lo_x, lo_y, hi_x, hi_y);
                 if (clipped.size() >= 3)
                     clipper.add_ring(toWagyuRing(clipped), wg::polygon_type_subject);
             };
             for (const auto & poly : polygons)
             {
-                add_clipped(poly.outer);
-                for (const auto & inner : poly.inners)
+                add_clipped(poly.outer());
+                for (const auto & inner : poly.inners())
                     add_clipped(inner);
             }
 
@@ -520,13 +522,13 @@ public:
             mapbox::geometry::multi_polygon<Int64> solution;
             clipper.execute(wg::clip_type_intersection, solution, wg::fill_type_even_odd, wg::fill_type_even_odd);
 
-            Geo::MultiPolygon result = fromWagyu(solution);
-            if (Geo::pointCount(result) == 0)
+            MultiPolygon<BPoint> result = fromWagyu(solution);
+            if (bg::num_points(result) == 0)
             {
                 builder.addNull();
                 return;
             }
-            Geo::correct<Geo::Cartesian>(result);
+            bg::correct(result);
             builder.addMultiPolygon(result);
 #else
             if (clip)
@@ -536,36 +538,36 @@ public:
                     "pass clip = false to project the polygon without clipping");
             /// Without wagyu the unclipped path still emits the projected geometry, repairing only ring orientation
             /// and closure (self-intersections are not repaired - that needs wagyu).
-            Geo::correct<Geo::Cartesian>(polygons);
+            bg::correct(polygons);
             builder.addMultiPolygon(polygons);
 #endif
         };
 
         /// Dispatch a single Boost geometry value (the right overload is chosen by type).
         auto dispatch = [&](const BPoint & g, const Projection & pr, const BBox & b, bool c) { process_point(g, pr, b, c); };
-        auto dispatch_line = [&](const Geo::LineString & g, const Projection & pr, const BBox & b, bool c)
+        auto dispatch_line = [&](const LineString<BPoint> & g, const Projection & pr, const BBox & b, bool c)
         {
-            Geo::MultiLineString m;
+            MultiLineString<BPoint> m;
             m.push_back(g);
             process_lines(std::move(m), pr, b, c);
         };
-        auto dispatch_mline = [&](const Geo::MultiLineString & g, const Projection & pr, const BBox & b, bool c) { process_lines(g, pr, b, c); };
-        auto dispatch_mpoint = [&](const Geo::MultiPoint & g, const Projection & pr, const BBox & b, bool c) { process_multipoint(g, pr, b, c); };
-        auto dispatch_ring = [&](const Geo::Ring & g, const Projection & pr, const BBox & b, bool c)
+        auto dispatch_mline = [&](const MultiLineString<BPoint> & g, const Projection & pr, const BBox & b, bool c) { process_lines(g, pr, b, c); };
+        auto dispatch_mpoint = [&](const MultiPoint<BPoint> & g, const Projection & pr, const BBox & b, bool c) { process_multipoint(g, pr, b, c); };
+        auto dispatch_ring = [&](const Ring<BPoint> & g, const Projection & pr, const BBox & b, bool c)
         {
-            Geo::Polygon poly;
-            poly.outer = g;
-            Geo::MultiPolygon m;
+            Polygon<BPoint> poly;
+            poly.outer() = g;
+            MultiPolygon<BPoint> m;
             m.push_back(std::move(poly));
             process_polygons(std::move(m), pr, b, c);
         };
-        auto dispatch_polygon = [&](const Geo::Polygon & g, const Projection & pr, const BBox & b, bool c)
+        auto dispatch_polygon = [&](const Polygon<BPoint> & g, const Projection & pr, const BBox & b, bool c)
         {
-            Geo::MultiPolygon m;
+            MultiPolygon<BPoint> m;
             m.push_back(g);
             process_polygons(std::move(m), pr, b, c);
         };
-        auto dispatch_mpolygon = [&](const Geo::MultiPolygon & g, const Projection & pr, const BBox & b, bool c) { process_polygons(g, pr, b, c); };
+        auto dispatch_mpolygon = [&](const MultiPolygon<BPoint> & g, const Projection & pr, const BBox & b, bool c) { process_polygons(g, pr, b, c); };
 
         const auto geometry_type = removeNullable(arguments[0].type);
 
@@ -578,13 +580,13 @@ public:
             {
                 return converter(variant.getVariantPtrByGlobalDiscriminator(disc));
             };
-            auto points = convert_sub(GeoDisc::Point, [](ColumnPtr c) { return c ? ColumnToPointsConverter::convert(c) : VectorWithMemoryTracking<BPoint>{}; });
-            auto lines = convert_sub(GeoDisc::LineString, [](ColumnPtr c) { return c ? ColumnToLineStringsConverter::convert(c) : VectorWithMemoryTracking<Geo::LineString>{}; });
-            auto mlines = convert_sub(GeoDisc::MultiLineString, [](ColumnPtr c) { return c ? ColumnToMultiLineStringsConverter::convert(c) : VectorWithMemoryTracking<Geo::MultiLineString>{}; });
-            auto mpoints = convert_sub(GeoDisc::MultiPoint, [](ColumnPtr c) { return c ? ColumnToMultiPointsConverter::convert(c) : VectorWithMemoryTracking<Geo::MultiPoint>{}; });
-            auto rings = convert_sub(GeoDisc::Ring, [](ColumnPtr c) { return c ? ColumnToRingsConverter::convert(c) : VectorWithMemoryTracking<Geo::Ring>{}; });
-            auto polygons = convert_sub(GeoDisc::Polygon, [](ColumnPtr c) { return c ? ColumnToPolygonsConverter::convert(c) : VectorWithMemoryTracking<Geo::Polygon>{}; });
-            auto mpolygons = convert_sub(GeoDisc::MultiPolygon, [](ColumnPtr c) { return c ? ColumnToMultiPolygonsConverter::convert(c) : VectorWithMemoryTracking<Geo::MultiPolygon>{}; });
+            auto points = convert_sub(GeoDisc::Point, [](ColumnPtr c) { return c ? ColumnToPointsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<BPoint>{}; });
+            auto lines = convert_sub(GeoDisc::LineString, [](ColumnPtr c) { return c ? ColumnToLineStringsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<LineString<BPoint>>{}; });
+            auto mlines = convert_sub(GeoDisc::MultiLineString, [](ColumnPtr c) { return c ? ColumnToMultiLineStringsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<MultiLineString<BPoint>>{}; });
+            auto mpoints = convert_sub(GeoDisc::MultiPoint, [](ColumnPtr c) { return c ? ColumnToMultiPointsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<MultiPoint<BPoint>>{}; });
+            auto rings = convert_sub(GeoDisc::Ring, [](ColumnPtr c) { return c ? ColumnToRingsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<Ring<BPoint>>{}; });
+            auto polygons = convert_sub(GeoDisc::Polygon, [](ColumnPtr c) { return c ? ColumnToPolygonsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<Polygon<BPoint>>{}; });
+            auto mpolygons = convert_sub(GeoDisc::MultiPolygon, [](ColumnPtr c) { return c ? ColumnToMultiPolygonsConverter<BPoint>::convert(c) : VectorWithMemoryTracking<MultiPolygon<BPoint>>{}; });
 
             for (size_t row = 0; row < input_rows_count; ++row)
             {
@@ -617,7 +619,7 @@ public:
         }
         else
         {
-            callOnGeometryDataType(geometry_type, [&](const auto & converter_type)
+            callOnGeometryDataType<BPoint>(geometry_type, [&](const auto & converter_type)
             {
                 using Converter = std::decay_t<decltype(converter_type)>::Type;
                 auto geometries = Converter::convert(full[0].column);
@@ -630,19 +632,19 @@ public:
                     }
                     Projection projection; BBox box; bool clip = false;
                     row_context(row, projection, box, clip);
-                    if constexpr (std::is_same_v<Converter, ColumnToPointsConverter>)
+                    if constexpr (std::is_same_v<Converter, ColumnToPointsConverter<BPoint>>)
                         dispatch(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToLineStringsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToLineStringsConverter<BPoint>>)
                         dispatch_line(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToMultiLineStringsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToMultiLineStringsConverter<BPoint>>)
                         dispatch_mline(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToMultiPointsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToMultiPointsConverter<BPoint>>)
                         dispatch_mpoint(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToRingsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToRingsConverter<BPoint>>)
                         dispatch_ring(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToPolygonsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToPolygonsConverter<BPoint>>)
                         dispatch_polygon(geometries[row], projection, box, clip);
-                    else if constexpr (std::is_same_v<Converter, ColumnToMultiPolygonsConverter>)
+                    else if constexpr (std::is_same_v<Converter, ColumnToMultiPolygonsConverter<BPoint>>)
                         dispatch_mpolygon(geometries[row], projection, box, clip);
                 }
             });
