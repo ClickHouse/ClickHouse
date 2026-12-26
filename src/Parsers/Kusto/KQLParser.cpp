@@ -1438,6 +1438,13 @@ KQLOperatorPtr KQLParser::parseSummarize()
     auto op = std::make_shared<KQLOperator>();
     op->kind = KQLOperatorKind::Summarize;
 
+    const auto parse_summarize_expression = [&]
+    {
+        if (at(KQLTokenType::Asterisk))
+            fail("'*' is not supported in 'summarize'");
+        return parseNamedExpression();
+    };
+
     /// `summarize by X` aggregates nothing and just groups - the aggregation list is optional.
     /// Only its expressions may call aggregate functions; the `by` keys may not.
     if (!atKeyword("by"))
@@ -1445,7 +1452,7 @@ KQLOperatorPtr KQLParser::parseSummarize()
         in_aggregation = true;
         do
         {
-            op->expressions.push_back(parseNamedExpression());
+            op->expressions.push_back(parse_summarize_expression());
         } while (consume(KQLTokenType::Comma));
         in_aggregation = false;
     }
@@ -1454,7 +1461,7 @@ KQLOperatorPtr KQLParser::parseSummarize()
     {
         do
         {
-            op->by_expressions.push_back(parseNamedExpression());
+            op->by_expressions.push_back(parse_summarize_expression());
         } while (consume(KQLTokenType::Comma));
     }
 
