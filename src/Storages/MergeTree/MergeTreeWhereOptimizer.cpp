@@ -940,12 +940,13 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             behind_range = behind_range || !keeps_finite_set;
         }
         const bool has_key_columns_behind_range = last_pk_pos > min_valid_pk_pos;
-        /// The wide key columns up to the last one with a condition. The other key columns are as cheap to read as their compressed size tells.
+        /// All wide key columns, also the ones behind a key column without conditions: the costs of two wide key columns must be comparable.
+        /// The other key columns are as cheap to read as their compressed size tells.
         NameSet wide_key_columns;
         if (has_key_columns_behind_range)
         {
             const auto & primary_key = storage_metadata->getPrimaryKey();
-            for (size_t i = 0; i <= static_cast<size_t>(last_pk_pos); ++i)
+            for (size_t i = 0; i < primary_key.column_names.size(); ++i)
                 if (canHaveWideValues(*primary_key.data_types[i]))
                     wide_key_columns.insert(primary_key.column_names[i]);
         }

@@ -11,6 +11,7 @@ SET move_primary_key_columns_to_end_of_prewhere = 1, move_all_conditions_to_prew
 DROP TABLE IF EXISTS t_behind_range_wide;
 DROP TABLE IF EXISTS t_behind_range_compact;
 DROP TABLE IF EXISTS t_behind_range_narrow;
+DROP TABLE IF EXISTS t_behind_range_gap;
 
 -- `c2` and `c3` are wide but compress to almost nothing, `c4` and `v` are narrow and compress worse.
 CREATE TABLE t_behind_range_wide (c1 DateTime('UTC'), c2 String, c3 String, c4 String, v String, w String)
@@ -136,6 +137,23 @@ WHERE explain ILIKE '%Prewhere filter column: and(%(%id, %or(%(%c1, %';
 
 SELECT count() FROM t_behind_range_narrow WHERE c1 >= '2020-01-01 00:00:00' AND id = 7 AND url = repeat('x', 200) AND status < 250;
 
+-- There is no condition on `unused`, a key column between two wide ones. Both compress well, but `wide` is much larger without compression.
+CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), selective String, unused UInt8, wide String)
+ENGINE = MergeTree ORDER BY (c1, selective, unused, wide)
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+
+INSERT INTO t_behind_range_gap SELECT
+    toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat(toString(number % 100), repeat('x', 100)), number % 2, repeat('z', 800)
+FROM numbers(50000);
+
+-- The narrower one of the two wide key columns runs first.
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = concat('7', repeat('x', 100)))
+WHERE explain ILIKE '%Prewhere filter column: and(%(%selective, %(%wide, %(%c1, %';
+
+SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = concat('7', repeat('x', 100));
+
+DROP TABLE t_behind_range_gap;
 DROP TABLE t_behind_range_narrow;
 DROP TABLE t_behind_range_wide;
 DROP TABLE t_behind_range_compact;
