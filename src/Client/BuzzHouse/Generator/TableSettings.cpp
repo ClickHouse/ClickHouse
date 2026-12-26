@@ -55,6 +55,7 @@ static const auto bucketsRangeNonZeroSetting = CHSetting(
 static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"adaptive_codec_selection_period", bucketsRangeNonZeroSetting},
     {"adaptive_write_buffer_initial_size", bytesRangeNonZeroSetting},
+    {"add_implicit_is_deleted_column_constraint_for_replacing_engine", trueOrFalseSetting},
     {"add_implicit_sign_column_constraint_for_collapsing_engine", trueOrFalseSetting},
     {"add_minmax_index_for_block_number_column", trueOrFalseSetting},
     {"add_minmax_index_for_block_offset_column", trueOrFalseSetting},
@@ -198,6 +199,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {},
          false)},
+    {"exclude_materialize_statistics_on_merge",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"c0", "c1", "c2", "c3", "c4"}); }, {}, false)},
     {"execute_merges_on_single_replica_time_threshold", highRangeSetting},
     {"finished_mutations_to_keep", rowsRangeSetting},
     {"force_read_through_cache_for_merges", trueOrFalseSetting},
@@ -347,6 +350,11 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"max_row_mask_update_coalescing_commands", rowsRangeSetting},
     {"max_row_mask_update_coalescing_key_bytes", bytesRangeSetting},
     {"max_row_mask_update_coalescing_keys", rowsRangeSetting},
+    {"max_shared_typed_paths_to_store_separately_in_compact_parts",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1024)); },
+         {"0", "1", "2", "8", "1024"},
+         false)},
     {"max_suspicious_broken_parts", highRangeSetting},
     {"max_suspicious_broken_parts_bytes", bytesRangeSetting},
     {"max_table_size_bytes_compressed", bytesRangeSetting},

@@ -8,6 +8,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Authentication.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/Credentials.h>
 #include <Access/User.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/ClientCharsets.h>
@@ -113,7 +114,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
-    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
@@ -896,30 +896,45 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
 {
     try
     {
-        /// Logs a login failure and throws if there is no such user.
-        session->getAuthenticationTypesOrLogInFailure(user_name);
-
-        /// For compatibility with the JavaScript MySQL client, the `mysql_native_password` plugin (Native41) is used
-        /// when it can fully authenticate the user. Otherwise the `sha256_password` plugin is used: it transmits the
-        /// actual password string, which is then checked via the `BasicCredentials` path, the same as for the native
-        /// and HTTP protocols. See `Authentication::mysqlNative41CannotVerify`.
-        /// The user can be altered while the client is answering, so this choice is only a hint: `IAccessStorage::authenticateImpl`
-        /// re-checks it against the snapshot of the user it authenticates with and rejects Native41 credentials if needed.
-        const auto user = session->globalContext()->getAccessControl().read<User>(user_name);
-        if (std::ranges::any_of(user->authentication_methods, DB::Authentication::mysqlNative41CannotVerify))
+        /// The reply to the client's first answer depends only on whether that answer logs the user in, never on the user,
+        /// so it does not reveal whether the user exists or how it is identified. Native41 (needed by the JavaScript MySQL
+        /// client) checks it only for a user it can verify (see `Authentication::mysqlNative41CannotVerify`); every other
+        /// case, a failed check included, gets the `sha256_password` exchange, which transmits the actual password.
+        /// A name that no storage has yet gets it too: an external user directory (`ldap`) can create the user on authentication.
+        std::exception_ptr native41_failure;
+        /// A client without `CLIENT_PLUGIN_AUTH` (the JavaScript MySQL client) names no plugin: it answers for the plugin of the Handshake.
+        if (auth_plugin_name.empty() || auth_plugin_name == auth_plugin->getName())
         {
-            authPluginSSL();
+            const auto credentials = auth_plugin->readCredentials(user_name, initial_auth_response, packet_endpoint, secure_connection);
+            const auto user = session->globalContext()->getAccessControl().tryRead<User>(user_name);
+            if (user && !std::ranges::any_of(user->authentication_methods, DB::Authentication::mysqlNative41CannotVerify))
+            {
+                try
+                {
+                    session->authenticate(*credentials, socket().peerAddress());
+                    LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
+                    return;
+                }
+                catch (const Exception &)
+                {
+                    /// Already logged and counted: it is rethrown after the exchange below, without authenticating again.
+                    native41_failure = std::current_exception();
+                }
+            }
         }
 
-        std::optional<String> auth_response = auth_plugin_name == auth_plugin->getName() ? std::make_optional<String>(initial_auth_response) : std::nullopt;
-        auth_plugin->authenticate(user_name, *session, auth_response, packet_endpoint, secure_connection, socket().peerAddress());
+        authPluginSSL();
+        const auto credentials = auth_plugin->readCredentials(user_name, std::nullopt, packet_endpoint, secure_connection);
+        if (native41_failure)
+            std::rethrow_exception(native41_failure);
+        session->authenticate(*credentials, socket().peerAddress());
     }
-    catch (const Exception & exc)
+    catch (const Exception &)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
-        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
-        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
+        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user, or a missing one-time password),
+        /// so the reply does not reveal whether the user exists.
+        packet_endpoint->sendPacket(ERRPacket(ErrorCodes::AUTHENTICATION_FAILED, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
