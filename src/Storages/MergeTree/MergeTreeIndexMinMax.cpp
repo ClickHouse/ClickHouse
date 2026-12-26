@@ -717,6 +717,11 @@ ExpressionActionsPtr tryBuildMinMaxActions(
     {
         if (hasTypeThatCanContainNulls(index_data_types[i]))
             return nullptr;
+        /// The batched path reads the stored bytes of a `Bool` as they are, but a byte other than 0 and 1 is
+        /// seen as `true` by some functions (`b IN (true)`), so the bounds have to be widened as in
+        /// `MergeTreeIndexGranuleMinMax::widenBoolBounds`. Leave such columns on the scalar path.
+        if (getBoolBoundsKind(index_data_types[i]) != NO_BOOL_BOUNDS)
+            return nullptr;
         /// A `LowCardinality` input would make every comparison node return `LowCardinality(UInt8)`,
         /// and `can_be_true` is consumed as a plain `ColumnUInt8`. The bounds are read as full columns
         /// in `getPossibleGranules`, so the DAG works on the nested type.

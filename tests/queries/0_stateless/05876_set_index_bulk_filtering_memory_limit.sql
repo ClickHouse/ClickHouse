@@ -15,7 +15,7 @@ SET use_statistics_for_part_pruning = 0;
 DROP TABLE IF EXISTS t_set_bulk_memory;
 CREATE TABLE t_set_bulk_memory (v UInt64, INDEX idx v TYPE set(10000) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO t_set_bulk_memory SELECT number * 2 FROM numbers(6000000);
 OPTIMIZE TABLE t_set_bulk_memory FINAL;
