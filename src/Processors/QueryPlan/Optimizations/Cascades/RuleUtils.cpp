@@ -234,11 +234,11 @@ static bool equalKeysHaveEqualPartitionValues(
     if (!table_function || QueryPlanOptimizations::mergesCanChangePartitionKeyColumns(read_step, table_function->getArgumentNames()))
         return false;
 
-    /// `ALTER` can change the time zone of a `DateTime` column. A layout function that uses the time zone has this
-    /// column as its only argument; a function of several arguments can only hash the value of a `DateTime`.
-    const auto & argument_types = layout_function.getArgumentTypes();
-    const bool depends_on_time_zone = argument_types.size() == 1 && WhichDataType(argument_types.front()).isDateTime();
-    if (!depends_on_time_zone)
+    /// The parts can also be in other partitions after an `ALTER` of the time zone of a `DateTime` column, or after
+    /// merges with a TTL that the table no longer has. The smallest and the largest values of several columns are not
+    /// values of one row, so only a function of one column can be checked. A function that uses a time zone always
+    /// has one argument.
+    if (layout_function.getArgumentNames().size() != 1)
         return true;
 
     const auto analysis = read_step.getOrCreateAnalyzedResult();

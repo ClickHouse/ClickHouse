@@ -52,7 +52,20 @@ Expression ((Project names + Projection))
                   ReadFromMergeTree (ParallelRead default.t_moved_ttl)
 36	4096
 36	4096
--- 5. join by the day, all rows are in the partitions of the current key: co-located
+-- 5. the same after the TTL was removed: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (ParallelRead default.t_moved_ttl)
+36	4096
+36	4096
+-- 6. join by the day, all rows are in the partitions of the current key: co-located
 Expression ((Project names + Projection))
   MergingAggregated
     GatherExchange

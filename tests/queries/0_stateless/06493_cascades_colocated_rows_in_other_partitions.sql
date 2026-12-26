@@ -99,7 +99,13 @@ EXPLAIN SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GRO
 SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GROUP BY v);
 SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GROUP BY v) SETTINGS make_distributed_plan = 0, allow_aggregate_partitions_independently = 0;
 
-SELECT '-- 5. join by the day, all rows are in the partitions of the current key: co-located';
+SELECT '-- 5. the same after the TTL was removed: not co-located';
+ALTER TABLE t_moved_ttl REMOVE TTL;
+EXPLAIN SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GROUP BY v);
+SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GROUP BY v);
+SELECT count(), sum(c) FROM (SELECT v, count() AS c FROM t_moved_ttl GROUP BY v) SETTINGS make_distributed_plan = 0, allow_aggregate_partitions_independently = 0;
+
+SELECT '-- 6. join by the day, all rows are in the partitions of the current key: co-located';
 EXPLAIN SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JOIN t_moved_zone_right AS r ON l.ts = r.ts;
 SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JOIN t_moved_zone_right AS r ON l.ts = r.ts;
 SELECT count(), sum(l.w), sum(r.w) FROM t_moved_zone_right AS l INNER JOIN t_moved_zone_right AS r ON l.ts = r.ts SETTINGS make_distributed_plan = 0;
