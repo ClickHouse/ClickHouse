@@ -562,6 +562,31 @@ private:
     static constexpr bool is_able_to_parallelize_merge = Data::is_able_to_parallelize_merge;
     static constexpr bool is_parallelize_merge_prepare_needed = Data::is_parallelize_merge_prepare_needed;
     static constexpr bool is_uniques_hash_set = detail::IsUniquesHashSet<DataSet>::value;
+    static constexpr bool is_uniq_exact_set = detail::IsUniqExactSet<DataSet>::value;
+
+    /// GROUP BY without `-If` where every row has a place and the values are the keys: inserts the rows one by one, as the
+    /// base class does. An insert into a large set is a cache miss, so it prefetches the cell of a row ahead. A two-level set
+    /// in the Robin Hood mode is filled up to 0.9, and an insert that waits for its cell costs about two times more there.
+    void addBatchWithPrefetch(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, const IColumn & column) const
+    {
+        using Traits = detail::AggregateFunctionUniqTraits<T, ColumnType>;
+        using Key = typename DataSet::value_type;
+        static constexpr size_t look_ahead = 16;
+
+        size_t row = row_begin;
+        for (; row + look_ahead < row_end; ++row)
+        {
+            const Key ahead = Traits::value(column, row + look_ahead);
+            this->data(places[row + look_ahead] + place_offset).set.prefetch(ahead);
+            const Key key = Traits::value(column, row);
+            this->data(places[row] + place_offset).set.template insert<const Key &, SetLevelHint::unknown>(key);
+        }
+        for (; row < row_end; ++row)
+        {
+            const Key key = Traits::value(column, row);
+            this->data(places[row] + place_offset).set.template insert<const Key &, SetLevelHint::unknown>(key);
+        }
+    }
 
 public:
     explicit AggregateFunctionUniq(const DataTypes & argument_types_)
@@ -628,9 +653,26 @@ public:
         if constexpr (std::is_same_v<Data, AggregateFunctionUniqUniquesHashSetData>)
             addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
         else
+        {
+            if constexpr (is_uniq_exact_set && is_able_to_parallelize_merge)
+            {
+                /// The values of the other types are hashed with `SipHash` to get the keys.
+                static constexpr bool value_is_key = !std::is_same_v<T, std::string_view> && !std::is_same_v<T, IPv6>;
+                if constexpr (value_is_key)
+                {
+                    /// The set of the first row tells whether the sets are large. The sets of many small groups are not.
+                    if (if_argument_pos < 0 && row_begin < row_end && this->data(places[row_begin] + place_offset).set.isTwoLevel())
+                    {
+                        addBatchWithPrefetch(row_begin, row_end, places, place_offset, *columns[0]);
+                        return;
+                    }
+                }
+            }
+
             /// Unlike its addBatch, the base's non-null variant skips the per-row places[] test.
             IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>::addBatchWithNonNullPlaces(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        }
     }
 
     void ALWAYS_INLINE addBatchSinglePlace(
