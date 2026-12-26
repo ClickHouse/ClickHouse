@@ -42,7 +42,7 @@ private:
         bool for_disk_s3_ = true,
         const S3CredentialsRefreshCallback & credentials_refresh_callback_ = {},
         bool client_restricts_server_credentials_ = true)
-        : uri(std::move(uri_))
+        : uri(uri_)
         , disk_name(disk_name_)
         , client(std::move(client_))
         , client_restricts_server_credentials(client_restricts_server_credentials_)
@@ -102,45 +102,6 @@ public:
         size_t max_keys,
         bool with_tags,
         const std::optional<std::string> & start_after) const override;
-
-    bool supportsDelimitedListing() const override { return true; }
-
-    /// Directory buckets accept a `Delimiter` only when the `Prefix` ends with '/', so the delimiter walk
-    /// must start at a '/' boundary (or the bucket root). For a glob whose fixed prefix ends mid-component,
-    /// the caller may widen the walk to the preceding boundary (see the base declaration).
-    bool supportsDelimitedListingFromPrefix(const std::string & key_prefix) const override
-    {
-        if (client.get()->isS3ExpressBucket())
-            return key_prefix.empty() || key_prefix.ends_with('/');
-        return true;
-    }
-
-    /// S3 Express / directory buckets reject `StartAfter` and only allow the '/' delimiter.
-    bool supportsStartAfterListing() const override { return !client.get()->isS3ExpressBucket(); }
-
-    /// Directory buckets return `ListObjectsV2` results in no particular order.
-    bool listsKeysInLexicographicOrder() const override { return !client.get()->isS3ExpressBucket(); }
-
-    /// Keyspace splitting of flat directories resumes by key, so it is available exactly where `StartAfter`
-    /// is; without it, flat ranges are paginated serially and only the hierarchical delimiter walk runs
-    /// in parallel.
-    bool supportsListingKeyspaceSplit() const override { return supportsStartAfterListing(); }
-
-    /// The same fallback `iterate` and `listObjectsSingleLevel` apply to `max_keys = 0`.
-    size_t getListObjectsDefaultPageSize() const override;
-
-    /// From the limits of S3: a key of at most 1024 bytes, an `ETag` (a quoted MD5, with a part-count
-    /// suffix for multipart uploads), and at most 10 tags per object of at most 128 + 256 Unicode
-    /// characters (up to 4 bytes each in UTF-8).
-    size_t getListedObjectPayloadBytesUpperBound(bool with_tags) const override;
-
-    ObjectStorageListResult listObjectsSingleLevel(
-        const std::string & path_prefix,
-        const std::string & delimiter,
-        size_t max_keys,
-        bool with_tags,
-        const std::string & start_after,
-        const std::string & continuation_token) const override;
 
     bool supportsPrefixListing() const override { return true; }
 
@@ -212,12 +173,6 @@ public:
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
-    const S3Capabilities & getS3Capabilities() const { return s3_capabilities; }
-
-    /// Return S3 request settings + S3 auth settings
-    /// S3 auth settings contain temporary credentials from ClickHouse client, not the
-    /// original Auth settings.
-    std::unique_ptr<S3Settings> getS3SettingsForExternalClients() const;
 
     ObjectStoragePtr cloneImpl() const override;
 

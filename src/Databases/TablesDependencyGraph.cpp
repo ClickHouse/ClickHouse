@@ -1,7 +1,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
-#include <ranges>
+#include <boost/range/adaptor/reversed.hpp>
 
 #include <fmt/ranges.h>
 
@@ -475,11 +475,7 @@ std::vector<StorageID> TablesDependencyGraph::getTables() const
 void TablesDependencyGraph::mergeWith(const TablesDependencyGraph & other)
 {
     for (const auto & other_node : other.nodes)
-    {
-        if (other_node->dependencies.empty() && findNode(other_node->storage_id))
-            continue;
         addDependencies(other_node->storage_id, TablesDependencyGraph::getDependencies(*other_node));
-    }
 }
 
 
@@ -586,7 +582,7 @@ bool TablesDependencyGraph::hasCyclicDependencies() const
 std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() const
 {
     std::vector<StorageID> res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
@@ -599,7 +595,7 @@ std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() 
 String TablesDependencyGraph::describeCyclicDependencies() const
 {
     String res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;

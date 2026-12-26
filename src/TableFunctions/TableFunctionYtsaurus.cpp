@@ -30,12 +30,6 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool enable_ytsaurus_table_function;
-    extern const SettingsBool ytsaurus_check_table_schema;
-}
-
-namespace YTsaurusSetting
-{
-    extern const YTsaurusSettingsBool check_table_schema;
 }
 
 namespace
@@ -94,14 +88,9 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'ytsaurus' must have arguments.");
 
-    /// A copy, since `CREATE TABLE ... AS ytsaurus(...)` stores this call as the definition of the table, which must keep the
-    /// SETTINGS argument removed below.
-    ASTs args = func_args.arguments->children;
+    ASTs & args = func_args.arguments->children;
 
     YTsaurusSettings yt_settings;
-    const auto & settings = context->getSettingsRef();
-
-    yt_settings[YTsaurusSetting::check_table_schema] = settings[Setting::ytsaurus_check_table_schema];
 
     for (auto it = args.begin(); it != args.end(); ++it)
     {
@@ -175,7 +164,7 @@ A table with the specified structure for reading data in the specified ytsaurus 
 
 - [ytsaurus engine](/reference/engines/table-engines/integrations/ytsaurus)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        ytsaurusSecretArguments(), {.named_collection_argument = 0});
+        ytsaurusSecretArguments());
 }
 
 }

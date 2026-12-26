@@ -205,8 +205,8 @@ Similar to [cutToFirstSignificantSubdomainCustomWithWWW](#cutToFirstSignificantS
     {
     {
         "RFC 3986 parsing preserving www with custom TLD list",
-        "SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')",
-        "www.foo"
+        "SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')",
+        "example.custom"
     }
     };
     FunctionDocumentation::IntroducedIn cutToFirstSignificantSubdomainCustomWithWWWRFC_introduced_in = {22, 10};

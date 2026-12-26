@@ -1,4 +1,5 @@
 ---
+slug: /integrations/postgresql/connecting-to-postgresql
 title: 'Connecting ClickHouse to PostgreSQL'
 keywords: ['clickhouse', 'postgres', 'postgresql', 'connect', 'integrate', 'table', 'engine']
 description: 'Page describing the various ways to connect PostgreSQL to ClickHouse'
@@ -39,12 +40,7 @@ This article is to illustrate basic methods of integration using one table.
   CREATE DATABASE db_in_psg;
   ```
 
-4. Connect to the new database in `psql` (if using a GUI client, reconnect to `db_in_psg` and verify `SELECT current_database();`):
-  ```text
-  \connect db_in_psg
-  ```
-
-5. Create a new table:
+4. Create a new table:
   ```sql
   CREATE TABLE table1 (
       id         integer primary key,
@@ -52,7 +48,7 @@ This article is to illustrate basic methods of integration using one table.
   );
   ```
 
-6. Let's add a few rows for testing:
+5. Let's add a few rows for testing:
   ```sql
   INSERT INTO table1
     (id, column1)

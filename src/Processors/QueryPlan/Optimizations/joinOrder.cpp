@@ -177,13 +177,14 @@ void QueryGraph::buildColumnEquivalences()
 
 bool QueryGraph::areTransitivelyConnected(const BitSet & left, const BitSet & right) const
 {
-    for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
+    for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
     {
         auto member_rel = member.getSourceRelations().getSingleBit();
 
         if (!member_rel || !left.test(*member_rel))
             continue;
 
+        auto equiv_class = column_equivalences.getClass(member);
         if (!equiv_class)
             continue;
 
@@ -310,12 +311,13 @@ static void cleanupJoinPredicates(
             using ConstClassPtr = EquivClasses::ConstClassPtr;
             UnorderedSetWithMemoryTracking<ConstClassPtr> visited;
 
-            for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
+            for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
             {
                 auto member_rel = member.getSourceRelations().getSingleBit();
                 if (!member_rel || !left_rels.test(*member_rel))
                     continue;
 
+                auto equiv_class = column_equivalences.getClass(member);
                 if (!equiv_class || !visited.insert(equiv_class).second)
                     continue;
 

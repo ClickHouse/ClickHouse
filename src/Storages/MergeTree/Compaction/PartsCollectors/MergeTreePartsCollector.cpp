@@ -105,12 +105,6 @@ auto constructPreconditionsPredicate(const StoragePolicyPtr & storage_policy, co
             if (part->version->isRemovalTIDLocked())
                 return std::unexpected(PreformattedMessage::create("Part {} is locked for removal", part->name));
         }
-        else if (!part->version->isVisibleByLatestSnapshot())
-        {
-            /// Active parts include parts whose commit the latest snapshot has not reached;
-            /// a transaction begun after selection might not see them
-            return std::unexpected(PreformattedMessage::create("Part {} is not visible in the latest snapshot", part->name));
-        }
 
         chassert(merge_pred);
         return merge_pred->canUsePartInMerges(part);

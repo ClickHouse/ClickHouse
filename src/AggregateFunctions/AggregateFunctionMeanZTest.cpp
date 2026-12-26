@@ -41,9 +41,9 @@ public:
     AggregateFunctionMeanZTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>({arguments}, params, createResultType())
     {
-        pop_var_x = getStatisticalTestParameter(params, 0, Data::name, "population_variance_x");
-        pop_var_y = getStatisticalTestParameter(params, 1, Data::name, "population_variance_y");
-        confidence_level = getStatisticalTestParameter(params, 2, Data::name, "confidence_level");
+        pop_var_x = params.at(0).safeGet<Float64>();
+        pop_var_y = params.at(1).safeGet<Float64>();
+        confidence_level = params.at(2).safeGet<Float64>();
 
         if (!std::isfinite(pop_var_x) || !std::isfinite(pop_var_y) || !std::isfinite(confidence_level))
         {
@@ -72,10 +72,10 @@ public:
     {
         DataTypes types
         {
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -86,7 +86,7 @@ public:
             "confidence_interval_high"
         };
 
-        return make_intrusive<DataTypeTuple>(
+        return std::make_shared<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );

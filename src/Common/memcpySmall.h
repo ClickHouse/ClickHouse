@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/MemorySanitizer.h>
-#include <base/simd.h>
 
 #include <cstring>
 #include <sys/types.h> /// ssize_t
@@ -10,7 +9,8 @@
 #    include <emmintrin.h>
 #endif
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#    include <arm_neon.h>
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 
@@ -64,7 +64,7 @@ inline void memcpySmallAllowReadWriteOverflow15(void * __restrict dst, const voi
     detail::memcpySmallAllowReadWriteOverflow15Impl(reinterpret_cast<char *>(dst), reinterpret_cast<const char *>(src), n);
 }
 
-#elif CH_SIMD_ARM /// Implementation for arm platform, similar to x86
+#elif defined(__aarch64__) && defined(__ARM_NEON) /// Implementation for arm platform, similar to x86
 
 namespace detail
 {
@@ -73,13 +73,13 @@ inline void memcpySmallAllowReadWriteOverflow15Impl(char * __restrict dst, const
     __msan_unpoison_overflow_15(src, n);
     while (n > 0)
     {
-        __builtin_memcpy(dst, src, 16);
+        vst1q_s8(reinterpret_cast<signed char *>(dst), vld1q_s8(reinterpret_cast<const signed char *>(src)));
 
         dst += 16;
         src += 16;
         n -= 16;
 
-        /// Avoid clang loop-idiom optimization, which transforms the loop of 16-byte copies to a call of memcpy
+        /// Avoid clang loop-idiom optimization, which transforms vst1q_s8 to built-in memcpy
         __asm__ __volatile__("" : : : "memory");
     }
 }

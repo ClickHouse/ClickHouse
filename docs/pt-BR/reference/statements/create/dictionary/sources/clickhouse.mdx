@@ -1,8 +1,8 @@
 ---
 slug: /sql-reference/statements/create/dictionary/sources/clickhouse
-title: 'Fonte de dados de dicionário do ClickHouse'
+title: 'Fonte de dicionário do ClickHouse'
 sidebarTitle: 'ClickHouse'
-description: 'Configure uma tabela do ClickHouse como fonte de dados de dicionário.'
+description: 'Configure uma tabela do ClickHouse como fonte de dicionário.'
 doc_type: 'reference'
 ---
 
@@ -50,69 +50,25 @@ Exemplo de configurações:
 
 Campos de configuração:
 
-| Configuração       | Descrição                                                                                                                                                                                                                                                                                                                |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `host`             | O host do ClickHouse. Se for um host local, a consulta será processada sem nenhuma atividade de rede. Para melhorar a tolerância a falhas, você pode criar uma tabela [Distributed](/pt-BR/reference/engines/table-engines/special/distributed) e informá-la nas configurações subsequentes. Opcional, `localhost` por padrão. |
-| `port`             | A porta do servidor ClickHouse. Opcional; por padrão, a porta deste servidor.                                                                                                                                                                                                                                            |
-| `user`             | Nome do usuário do ClickHouse. Opcional; veja [abaixo](#sql-security).                                                                                                                                                                                                                                                   |
-| `password`         | Senha do usuário do ClickHouse. Opcional; veja [abaixo](#sql-security).                                                                                                                                                                                                                                                  |
-| `db`               | Nome do banco de dados.                                                                                                                                                                                                                                                                                                  |
-| `table`            | Nome da tabela.                                                                                                                                                                                                                                                                                                          |
-| `where`            | Critério de seleção. Opcional.                                                                                                                                                                                                                                                                                           |
-| `invalidate_query` | Consulta para verificar o status do dicionário. Opcional. Leia mais na seção [Atualizando os dados do dicionário usando LIFETIME](/pt-BR/reference/statements/create/dictionary/lifetime).                                                                                                                                     |
-| `secure`           | Use SSL para a conexão.                                                                                                                                                                                                                                                                                                  |
-| `query`            | Consulta personalizada. Opcional. Suas colunas são mapeadas para o dicionário pelo nome, então dê a cada uma o nome do atributo que ela preenche. Consulte [ordem das colunas de uma consulta personalizada](/pt-BR/reference/statements/create/dictionary/sources/overview#custom-query-column-order).                        |
+| Configuração       | Descrição                                                                                                                                                                                                                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`             | O host do ClickHouse. Se for um host local, a consulta será processada sem nenhuma atividade de rede. Para melhorar a tolerância a falhas, você pode criar uma tabela [Distributed](/pt-BR/reference/engines/table-engines/special/distributed) e informá-la nas configurações subsequentes.            |
+| `port`             | A porta do servidor ClickHouse.                                                                                                                                                                                                                                                                   |
+| `user`             | Nome do usuário do ClickHouse.                                                                                                                                                                                                                                                                    |
+| `password`         | Senha do usuário do ClickHouse.                                                                                                                                                                                                                                                                   |
+| `db`               | Nome do banco de dados.                                                                                                                                                                                                                                                                           |
+| `table`            | Nome da tabela.                                                                                                                                                                                                                                                                                   |
+| `where`            | Critério de seleção. Opcional.                                                                                                                                                                                                                                                                    |
+| `invalidate_query` | Consulta para verificar o status do dicionário. Opcional. Leia mais na seção [Atualizando os dados do dicionário usando LIFETIME](/pt-BR/reference/statements/create/dictionary/lifetime).                                                                                                              |
+| `secure`           | Use SSL para a conexão.                                                                                                                                                                                                                                                                           |
+| `query`            | Consulta personalizada. Opcional. Suas colunas são mapeadas para o dicionário pelo nome, então dê a cada uma o nome do atributo que ela preenche. Consulte [ordem das colunas de uma consulta personalizada](/pt-BR/reference/statements/create/dictionary/sources/overview#custom-query-column-order). |
 
 <Note>
   Os campos `table` ou `where` não podem ser usados junto com o campo `query`. Além disso, é obrigatório declarar um dos campos `table` ou `query`.
 </Note>
 
 <Note>
-  No ClickHouse Cloud, quando um usuário diferente de `default` cria o dicionário, a fonte de dados deve especificar tanto `user` quanto `password`, e `user` não pode ser `default`. Caso contrário, `CREATE DICTIONARY` falhará com o erro `BAD_ARGUMENTS`. Use um usuário dedicado que tenha permissão de `SELECT` na tabela da fonte de dados.
+  No ClickHouse Cloud, quando um usuário diferente de `default` cria o dicionário, a fonte deve especificar tanto `user` quanto `password`, e `user` não pode ser `default`. Caso contrário, `CREATE DICTIONARY` falhará com o erro `BAD_ARGUMENTS`. Use um usuário dedicado que tenha permissão de `SELECT` na tabela de origem.
 </Note>
-
-## Leitura a partir do mesmo servidor sem credenciais {#sql-security}
-
-Quando a fonte de dados é o próprio servidor que contém o dicionário (`host` é omitido ou é um endereço local, e `port` é omitida ou é a porta do servidor), as consultas da fonte de dados são executadas dentro do servidor, sem uma conexão de rede.
-
-Se `user` ou `password` for especificado, o servidor ainda assim autentica esse usuário, e as consultas são executadas com os privilégios dele.
-
-Se nenhum dos dois for especificado, as consultas são executadas conforme definido pelo `SQL SECURITY` do dicionário, assim como as consultas de uma [visão materializada atualizável](/pt-BR/reference/statements/create/view#refreshable-materialized-view):
-
-```sql
-CREATE DICTIONARY ids_dict (id UInt64, value String)
-PRIMARY KEY id
-SOURCE(CLICKHOUSE(TABLE 'ids'))
-LAYOUT(HASHED())
-LIFETIME(60)
-DEFINER = dict_reader SQL SECURITY DEFINER;
-```
-
-| Cláusula                                                   | As consultas da fonte de dados são executadas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEFINER = user SQL SECURITY DEFINER`                      | Com os privilégios, as funções padrão e as configurações de `user`, tal como estiverem no momento de cada consulta. O usuário precisa de `SELECT` na tabela da fonte de dados. Especificar um usuário diferente de você mesmo exige o privilégio `SET DEFINER` para esse usuário. Assim como em uma visão, o usuário não pode ser removido enquanto o dicionário existir, se o dicionário estiver em um banco de dados cujas tabelas têm UUIDs (`Atomic`, `Replicated`); em outros bancos de dados, o definer não é rastreado, e o dicionário deixa de ser carregado depois que o usuário é removido. |
-| `DEFINER = CURRENT_USER`, ou apenas `SQL SECURITY DEFINER` | O mesmo, tendo como definer o usuário que cria o dicionário.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `SQL SECURITY NONE`                                        | Sem usuário e sem verificação de privilégios. Exige o privilégio `ALLOW SQL SECURITY NONE`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-
-`SQL SECURITY INVOKER` não é suportado: os dados de um dicionário são carregados uma única vez e compartilhados por todos os seus leitores. Use `CREATE OR REPLACE DICTIONARY` para alterar a cláusula.
-
-As `SETTINGS` do dicionário são aplicadas sobre as configurações do definer, respeitando as restrições do definer: um valor que o definer não tem permissão para definir é ajustado para o valor permitido mais próximo ou ignorado. A exceção é `additional_table_filters`: se o definer não tiver permissão para alterar essa configuração, o dicionário deixa de ser carregado, em vez de carregar as linhas que seus filtros excluem.
-
-Se a cláusula for omitida, o resultado depende da configuração [`dictionaries_without_credentials_use_sql_security`](/pt-BR/reference/settings/server-settings/settings/access-control#access_control_improvements) na seção `access_control_improvements` da configuração do servidor:
-
-* Habilitada: a cláusula `DEFINER = CURRENT_USER SQL SECURITY DEFINER` é gravada na definição do dicionário, de modo que o dicionário lê a fonte de dados com os privilégios do usuário que o criou. Um dicionário definido em um arquivo de configuração não tem criador e lê a fonte de dados sem usuário, como em `SQL SECURITY NONE`.
-* Desabilitada (padrão): a fonte de dados se autentica como o usuário `default` com senha vazia, portanto o dicionário só pode ser carregado se esse usuário existir.
-
-Um dicionário criado sem a cláusula continua lendo como o usuário `default` depois que a configuração é habilitada, até ser recriado. `RESTORE` recria o dicionário: com a configuração habilitada, o usuário que executa o `RESTORE` se torna o definer de um dicionário que não tem a cláusula no backup. Se o dicionário já existir, `RESTORE` o aceita com essa cláusula, mas não com outro definer nem com `SQL SECURITY NONE`, a menos que `allow_different_table_def` esteja definido.
-
-A exceção é `RESTORE ... ON CLUSTER`. Seus hosts executam a consulta sem esse usuário, a menos que as consultas `ON CLUSTER` sejam executadas como o usuário que as iniciou (a configuração do servidor `distributed_ddl_use_initial_user_and_roles` com `distributed_ddl_entry_format_version` 8 ou superior); por isso, eles restauram esse dicionário tal como está no backup: sem a cláusula, lendo como o usuário `default`.
-
-A cláusula só pode ser especificada para uma fonte de dados ClickHouse que lê do mesmo servidor e não tem `user` nem `password`, seja na definição, seja em sua coleção nomeada. Caso contrário, `CREATE DICTIONARY` falha com um erro `BAD_ARGUMENTS`, e a configuração não adiciona a cláusula: essa fonte de dados se autentica como antes.
-
-Um dicionário com a cláusula nunca lê sua fonte de dados como outro usuário. Se a fonte de dados acabar sendo outro servidor (por exemplo, em uma réplica em que o `host` da definição não é um endereço local) ou se a coleção nomeada da fonte de dados receber `user` ou `password` posteriormente, o dicionário deixa de ser carregado.
-
-Com `ON CLUSTER`, o iniciador verifica a cláusula e resolve o definer antes de a consulta ser enviada aos hosts. Assim como no caso de uma visão, o definer deve existir em todos os hosts: em um host onde ele não existe, a consulta falha com um erro `UNKNOWN_USER`. Isso inclui a cópia persistente `<user>:definer` de um definer proveniente do diretório de usuários `memory`, que é criada no iniciador.
-
-Uma versão do servidor sem suporte à cláusula não consegue interpretar a definição de um dicionário que a contenha. Use a cláusula e habilite a configuração somente depois que todos os servidores do cluster tiverem passado por upgrade e, antes de um downgrade, recrie esses dicionários sem a cláusula.
 
 {/*AUTOGENERATED_END*/}
