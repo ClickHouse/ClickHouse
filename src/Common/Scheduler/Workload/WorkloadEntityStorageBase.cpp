@@ -742,8 +742,10 @@ void WorkloadEntityStorageBase::updateRoleResources()
                 Context::WarningType::DEPRECATED_CPU_RESOURCE_SYNTAX,
                 PreformattedMessage::create(
                     "These resources use the deprecated `MASTER THREAD` / `WORKER THREAD` syntax: {}. "
-                    "One resource with `CONSUME CPU` schedules all query threads, and a resource with only `MASTER THREAD` schedules nothing. "
-                    "Use `CREATE OR REPLACE RESOURCE <name> (CONSUME CPU)` instead.",
+                    "Replace the one with `WORKER THREAD` using `CREATE OR REPLACE RESOURCE <name> (CONSUME CPU)`: it schedules all query threads. "
+                    "A resource with only `MASTER THREAD` schedules nothing: remove it from the `FOR` clauses of workloads and drop it, "
+                    "or replace it the same way if there is no other CPU resource. "
+                    "If replicas share the definitions, do this after all of them are upgraded.",
                     fmt::join(deprecated_cpu_resources, ", ")));
     }
 }

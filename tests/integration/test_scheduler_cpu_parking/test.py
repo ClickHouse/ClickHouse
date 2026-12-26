@@ -16,6 +16,7 @@ node = cluster.add_instance(
     stay_alive=True,
     main_configs=[
         "configs/00_cpu_slot_parking.xml",
+        "configs/stateless_worker.xml",
     ],
     with_zookeeper=True,
 )
@@ -206,6 +207,51 @@ def test_parking_disabled_no_parks(with_custom_config):
     # With cpu_slot_parking disabled the executor never publishes the lease, so the same
     # throttled read must not park at all (zero-overhead-when-off gate).
     assert get_profile_event(query_id, "ConcurrencyControlParks") == 0
+
+
+def run_dictionary_with_distributed_plan(query_id):
+    # A lookup in a `direct` dictionary runs a nested query on the thread of the outer query, which holds the only CPU
+    # slot. The tasks of its distributed plan need a slot of the same workload.
+    node.query(
+        """
+        create resource cpu (consume cpu);
+        create workload all settings max_concurrent_threads = 1;
+        drop dictionary if exists dict_distributed;
+        create or replace view dict_source as
+            select number % 10 as k, sum(cityHash64(number)) as v from numbers(1000000) group by k;
+        create dictionary dict_distributed (k UInt64, v UInt64) primary key k
+            source(clickhouse(table 'dict_source' db 'default')) layout(direct())
+            settings(make_distributed_plan = 1, max_rows_to_group_by = 0);
+    """
+    )
+    result = node.query(
+        "select countIf(dictGet('dict_distributed', 'v', number) != 0) from numbers(10) "
+        "settings workload = 'all', max_threads = 1, make_distributed_plan = 0",
+        query_id=query_id,
+        timeout=60,
+    )
+    assert result == "10\n"
+    node.query("system flush logs")
+    return get_profile_event(query_id, "DistributedPlanRemoteTasks")
+
+
+def test_distributed_plan_on_parkable_slot():
+    assert run_dictionary_with_distributed_plan("distributed_plan_parkable") > 0
+
+
+@pytest.mark.parametrize(
+    "with_custom_config",
+    [
+        pytest.param(
+            {"node": {"cpu_slot_parking": "false"}},
+            id="cpu-slot-parking-disabled",
+        )
+    ],
+    indirect=True,
+)
+def test_no_distributed_plan_on_slot_that_cannot_be_parked(with_custom_config):
+    # The tasks would wait for the slot that the outer query keeps, so the plan stays local.
+    assert run_dictionary_with_distributed_plan("distributed_plan_not_parkable") == 0
 
 
 def test_parked_query_still_renews_cpu_slot():

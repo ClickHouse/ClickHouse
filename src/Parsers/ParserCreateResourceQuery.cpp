@@ -188,11 +188,12 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 |---|---|---|
 | `READ DISK disk_name`, `WRITE DISK disk_name` | Reads from or writes to the disk `disk_name`, see [Resources](/concepts/features/configuration/server-config/workload-scheduling#resources) | v24.11.0 |
 | `READ ANY DISK`, `WRITE ANY DISK` | Reads from or writes to any disk | v24.11.0 |
-| `MASTER THREAD`, `WORKER THREAD` | CPU, see [CPU scheduling](/concepts/features/configuration/server-config/workload-scheduling#cpu_scheduling) | v25.4.0 |
+| `CONSUME CPU` | CPU, see [CPU scheduling](/concepts/features/configuration/server-config/workload-scheduling#cpu_scheduling) | v27.1.0 |
+| `MASTER THREAD`, `WORKER THREAD` | Deprecated syntax for CPU: `WORKER THREAD` acts as `CONSUME CPU`, `MASTER THREAD` alone schedules nothing | v25.4.0 |
 | `QUERY` | Query slots, see [Query slot scheduling](/concepts/features/configuration/server-config/workload-scheduling#query_scheduling) | v25.6.0 |
 | `MEMORY RESERVATION` | Memory, see [Memory reservations](/concepts/features/configuration/server-config/workload-scheduling#memory-reservations) | v26.6.2 |
 
-The access modes of one resource must be of one kind: disk, CPU threads, `QUERY` or `MEMORY RESERVATION`. Each of `MASTER THREAD`, `WORKER THREAD`, `QUERY` and `MEMORY RESERVATION` belongs to at most one resource. `CREATE OR REPLACE RESOURCE` cannot change the kind of a resource: drop it and create it again.
+The access modes of one resource must be of one kind: disk, CPU, `QUERY` or `MEMORY RESERVATION`. Each of `CONSUME CPU`, `QUERY` and `MEMORY RESERVATION` belongs to at most one resource. `CREATE OR REPLACE RESOURCE` cannot change the kind of a resource: drop it and create it again.
 
 <Note>
 `MEMORY RESERVATION` is in beta: its SQL surface and behavior may change in future releases.
@@ -209,14 +210,14 @@ Resources are stored like workloads, see [Storage](/reference/statements/create/
 ## Example {#example}
 
 ```sql title="Query"
-CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE cpu (CONSUME CPU);
 CREATE RESOURCE local_io (READ DISK default, WRITE DISK default);
 SELECT name, read_disks, write_disks, unit, create_query FROM system.resources ORDER BY name;
 ```
 
 ```text title="Response"
 ┌─name─────┬─read_disks──┬─write_disks─┬─unit──────────┬─create_query─────────────────────────────────────────────────────┐
-│ cpu      │ []          │ []          │ CPUNanosecond │ CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)               │
+│ cpu      │ []          │ []          │ CPUNanosecond │ CREATE RESOURCE cpu (CONSUME CPU)                                │
 │ local_io │ ['default'] │ ['default'] │ IOByte        │ CREATE RESOURCE local_io (READ DISK default, WRITE DISK default) │
 └──────────┴─────────────┴─────────────┴───────────────┴──────────────────────────────────────────────────────────────────┘
 ```
