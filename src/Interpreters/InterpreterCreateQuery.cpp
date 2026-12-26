@@ -65,6 +65,7 @@
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/TTLDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
@@ -2937,8 +2938,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
+    /// Before the query is sent to other hosts or replicas and stored.
+    if (create.storage && create.storage->ttl_table)
+        qualifyTTLToTableDestinations(*create.storage->ttl_table, current_database);
+
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
     auto mode = getTableLoadingStrictnessLevel(create);
+
+    /// The inner table is created by an internal query, which would not check the grants of the destination.
+    if (isFreshDefinition(mode) && create.targets)
+    {
+        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
+            if (inner_engine->ttl_table && hasTTLToTable(*inner_engine->ttl_table))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL TO TABLE is not supported for the inner table of a view");
+    }
 
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
@@ -5171,6 +5184,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Settings that send the table's data elsewhere, e.g. the move destination of a queue, need the grants of that place.
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
     required_access.append_range(StorageFactory::instance().getCreateAccess(create));
+    if (create.storage && create.storage->ttl_table)
+        required_access.append_range(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
 
     /// Required here, not where the collections are read: `ON CLUSTER`, `Replicated` databases and the loading of a dictionary
     /// read them with full access.
@@ -5194,6 +5209,12 @@ void InterpreterCreateQuery::checkEngineSettingsAccess(const ASTCreateQuery & cr
 
     getContext()->checkAccess(StorageFactory::instance().getExportAccess(create));
     getContext()->checkAccess(StorageFactory::instance().getCreateAccess(create));
+    if (create.storage && create.storage->ttl_table)
+    {
+        getContext()->checkAccess(getTTLToTableAccess(*create.storage->ttl_table, create.getDatabase(), create.getTable()));
+        if (hasTTLToTable(*create.storage->ttl_table))
+            checkNoRowPolicyForTTLToTable(create.getDatabase(), create.getTable(), getContext());
+    }
 }
 
 void InterpreterCreateQuery::checkDictionaryEngineAccess(ASTCreateQuery & create) const

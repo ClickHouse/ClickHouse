@@ -305,6 +305,13 @@ StorageMergeTree::StorageMergeTree(
             "The `leader_election` setting cannot be used with a table that has a `UNIQUE KEY`");
     }
 
+    /// The rule moves partitions, and partition operations are not supported under `leader_election`.
+    if ((*getSettings())[MergeTreeSetting::leader_election] && metadata_.table_ttl.getTTLToTable())
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting cannot be used with a table that has a `TTL ... TO TABLE` rule");
+    }
+
     /// Every disk of the policy is validated to be shared below, before the parts are loaded; keep using
     /// exactly that policy, so that a configuration reload cannot add a non-shared disk to it.
     if ((*getSettings())[MergeTreeSetting::leader_election])
@@ -1460,10 +1467,19 @@ void StorageMergeTree::alter(
             /// so `~MergeTreeMutationEntry` removes it on unwinding. Writing it before the
             /// durable commit keeps durable metadata and the mutation file in lockstep. See #80648.
             std::optional<PreparedMutationEntry> prepared;
+            bool moves_started_for_ttl_to_table = false;
             try
             {
                 changeSettings(new_metadata.getSettingsChanges(), table_lock_holder);
                 checkTTLExpressions(new_metadata, old_metadata);
+
+                /// The moves job runs the `TTL ... TO TABLE` rule. Started before the commit, because starting it can throw.
+                if (new_metadata.table_ttl.getTTLToTable() && background_workers_enabled && !shutdown_called.load())
+                {
+                    moves_started_for_ttl_to_table = background_moves_assignee.start();
+                    if (shutdown_called.load())
+                        background_moves_assignee.finish();
+                }
 
                 /// Validate setting-dependent metadata against the just-applied settings
                 /// before the durable commit; otherwise `setProperties` below can reject it
@@ -1482,6 +1498,8 @@ void StorageMergeTree::alter(
             catch (...)
             {
                 LOG_ERROR(log, "Failed to commit metadata changes, reverting settings");
+                if (moves_started_for_ttl_to_table)
+                    background_moves_assignee.finish();
                 changeSettings(old_metadata.getSettingsChanges(), table_lock_holder);
                 /// `prepared` destructor removes the orphan `mutation_*.txt` (is_registered == false).
                 throw;
@@ -1658,6 +1676,9 @@ void StorageMergeTree::alter(
                 throw;
             }
         }
+
+        if (new_metadata.table_ttl.getTTLToTable())
+            background_moves_assignee.trigger();
 
         /// Schema is committed and the mutation (if any) is queued; don't hold DDLGuard across
         /// the wait, otherwise a blocked mutation (e.g. after SYSTEM STOP MERGES) would block
@@ -5418,9 +5439,20 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     }
 }
 
+void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr local_context)
+{
+    movePartitionToTableImpl(dest_table, partition, local_context, nullptr);
+}
+
+void StorageMergeTree::movePartitionToTableByTTL(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr local_context, TTLMoveToTable & ttl_move)
+{
+    movePartitionToTableImpl(dest_table, partition, local_context, &ttl_move);
+}
+
 /// `std::lock` + `std::adopt_lock` pattern for two mutexes is correct but opaque to
 /// Clang's thread-safety analyzer, which cannot track mutex ownership across `std::lock`.
-void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr local_context) TSA_NO_THREAD_SAFETY_ANALYSIS
+void StorageMergeTree::movePartitionToTableImpl(
+    const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr local_context, TTLMoveToTable * ttl_move) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     auto dest_table_storage = std::dynamic_pointer_cast<StorageMergeTree>(resolveStorageProxyLoading(dest_table));
     if (!dest_table_storage)
@@ -5465,7 +5497,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
     const auto & settings = local_context->getSettingsRef();
     auto lock1 = lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
     auto lock2 = dest_table->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-    auto merges_blocker = stopMergesAndWait();
+    auto merges_blocker = ttl_move ? stopMergesAndWaitForPartition(getPartitionIDFromQuery(partition, local_context)) : stopMergesAndWait();
 
     /// Lock both mutexes in a deadlock-free order to prevent potential deadlock
     /// when two concurrent MOVE PARTITION operations work with the same pair of tables
@@ -5477,6 +5509,11 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
 
     auto dest_metadata_snapshot = dest_table->getInMemoryMetadataPtr(local_context, false);
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+
+    /// The rule may have changed since the move was scheduled.
+    if (ttl_move && !isTTLToTableDestination(*metadata_snapshot, dest_table->getStorageID()))
+        return;
+
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
 
@@ -5499,6 +5536,10 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
         src_parts = src_data.getVisibleDataPartsVectorInPartition(local_context, partition_id, src_parts_lock);
         src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, src_parts_lock);
     }
+
+    /// Rows may have been inserted into the partition since the move was scheduled.
+    if (ttl_move && !areAllRowsExpiredForTTLToTable(src_parts, *metadata_snapshot, time(nullptr)))
+        return;
 
     src_data.assertNoPatchesForParts(src_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
     src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
@@ -5583,6 +5624,16 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
 
     FailPointInjection::pauseFailPoint(FailPoints::mt_move_partition_pause_before_commit);
 
+    /// A mutation may have started, or the rule changed, while the parts were cloned.
+    if (ttl_move)
+    {
+        auto current_metadata = getInMemoryMetadataPtr(local_context, false);
+        if (!isTTLToTableDestination(*current_metadata, dest_table->getStorageID())
+            || !areAllRowsExpiredForTTLToTable(src_parts, *current_metadata, time(nullptr))
+            || hasUnappliedDataMutationsForParts(src_parts, metadata_snapshot))
+            return;
+    }
+
     /// Move new parts to the destination table. NOTE It doesn't look atomic.
     try
     {
@@ -5613,6 +5664,10 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
             if (!txn)
                 checkPartsCanBeRemovedNonTransactionally(src_parts, NonTransactionalRemovalKind::Republish);
 
+            /// Moves may have been stopped since the move was scheduled.
+            if (ttl_move && parts_mover.moves_blocker.isCancelled())
+                return;
+
             for (auto & part : dst_parts)
             {
                 block_holders.push_back(dest_table_storage->fillNewPartName(part, dest_data_parts_lock));
@@ -5623,6 +5678,9 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
             {
                 renameTempPartAndReplaceUnlocked(part, src_data_parts_lock, src_transaction, /*rename_in_transaction=*/true);
             }
+
+            if (ttl_move)
+                ttl_move->destination_touched = true;
 
             dest_transaction.renameParts();
             dest_transaction.commit(dest_data_parts_lock);
@@ -5636,6 +5694,12 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
             });
 
             moved_out_parts = src_transaction.commit(src_data_parts_lock);
+
+            if (ttl_move)
+            {
+                ttl_move->destination_touched = false;
+                ttl_move->moved = true;
+            }
         }
         catch (...)
         {
