@@ -1736,6 +1736,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
         # The hive partitioning of a glob is discovered on first use.
         "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
+        # A table function lists its glob at load, and on first use when that listing fails.
+        "s3_restart_hive_function": f"AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
         "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
     }
     if node1.with_remote_database_disk:
@@ -1779,7 +1781,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         node1.query("RENAME TABLE s3_restart_function TO s3_restart_renamed")
         tables["s3_restart_renamed"] = tables.pop("s3_restart_function")
         error = node1.query_and_get_error("SELECT * FROM s3_restart_renamed")
-        assert "Run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert "run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert node1.query("SELECT x, date FROM s3_restart_hive_function ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
 
         # After the ban is lifted, the formats are detected at the next attach, and the first read lists the hive glob.
         for name in tables:
@@ -1790,6 +1793,67 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
     finally:
         for name in tables:
             node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+SYNC_LOAD_CONFIG_PATH = "/etc/clickhouse-server/config.d/sync_load_databases.xml"
+NO_RETRIES_CONFIG_PATH = "/etc/clickhouse-server/users.d/no_retries.xml"
+
+
+@pytest.mark.parametrize(
+    "engine, collection_arguments, path, expected, is_writable",
+    [
+        pytest.param("S3", "no_sign_request = 1", "data/no_extension/part1", "3\n", True, id="s3"),
+        pytest.param("URL", "compression_method = 'none'", "data/2025/part*", "12\n", False, id="url_wildcard"),
+    ],
+)
+def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
+    engine, collection_arguments, path, expected, is_writable
+):
+    # A stored table whose format cannot be detected because its endpoint is down loads, also when the server waits for it.
+    def write_config(path, config):
+        node1.exec_in_container(["bash", "-c", f"echo '<clickhouse>{config}</clickhouse>' > {path}"])
+
+    collection = f"endpoint_down_{engine}"
+    table = f"endpoint_down_without_format_{engine}"
+    data_url = f"http://resolver:8087/{path}"
+    node1.query(f"DROP TABLE IF EXISTS {table}")
+    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+    node1.query(f"CREATE NAMED COLLECTION {collection} AS url = '{data_url}', {collection_arguments}, format = 'TSV'")
+    try:
+        node1.query(
+            f"CREATE TABLE {table} (x UInt64) ENGINE = {engine}({collection})",
+            settings={"allow_url_wildcard_from_index_pages": 1},
+        )
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+        # Like the definition of a table created before 24.12, which has no format.
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET format = 'auto', url = 'http://127.0.0.1:1/{path}'")
+        # Else the client retries the refused connection for minutes.
+        write_config(
+            NO_RETRIES_CONFIG_PATH,
+            "<profiles><default><s3_retry_attempts>0</s3_retry_attempts><http_max_tries>1</http_max_tries></default></profiles>",
+        )
+        write_config(SYNC_LOAD_CONFIG_PATH, "<async_load_databases>false</async_load_databases>")
+        node1.restart_clickhouse()
+
+        assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table}'") == f"{table}\n"
+        queries = [f"SELECT * FROM {table}"]
+        if is_writable:
+            queries.append(f"INSERT INTO {table} VALUES (3)")
+        for query in queries:
+            error = node1.query_and_get_error(query)
+            assert "Connection refused" in error, error
+
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET url = '{data_url}'")
+        node1.query(f"DETACH TABLE {table}")
+        node1.query(f"ATTACH TABLE {table}")
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+    finally:
+        node1.exec_in_container(["rm", "-f", SYNC_LOAD_CONFIG_PATH])
+        node1.restart_clickhouse()
+        node1.query(f"DROP TABLE IF EXISTS {table}")
+        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+        node1.exec_in_container(["rm", "-f", NO_RETRIES_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")
 
 
 S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
@@ -1976,7 +2040,7 @@ def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
 
         for name in without_format:
             error = node1.query_and_get_error(f"SELECT sum(x) FROM {name}")
-            assert f"Run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
+            assert f"run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
 
         for name in tables:
             node1.query(f"DETACH TABLE {name}")

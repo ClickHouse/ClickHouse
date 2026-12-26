@@ -658,7 +658,9 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// (e.g. the RHS of `IN`/`notIn`, where casts are suppressed): a bare decimal in the set would be parsed
     /// as `Float64` on the shard and round, so an `OR`-to-`IN` rewrite over high-scale `Decimal` values could
     /// filter on rounded constants.
-    if (typeNeedsExactLiteralSerialization(*constant_value_type))
+    /// The type is checked first: `getColumn` builds the column of a deferred value.
+    if (typeMayNeedExactLiteralSerialization(*constant_value_type)
+        && constantNeedsExactLiteralSerialization(*getColumn(), *constant_value_type))
     {
         /// One function call per element is slow to build, copy and destroy for a large `Array`, `Tuple` or `Map`,
         /// and it is built again for every use of the AST. When `Decimal` is the only type in it that needs the
