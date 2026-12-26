@@ -396,7 +396,7 @@ VectorWithMemoryTracking<PuffinBlob> parseFooterJSON(const String & footer_json,
         }
         else if (blob.type == PUFFIN_DATASKETCHES_THETA_BLOB_TYPE)
         {
-            if (blob_obj->has("compression-codec"))
+            if (blob_obj->has("compression-codec") && !blob_obj->isNull("compression-codec"))
                 blob.compression_codec = requireBlobMetadataString(blob_obj, "compression-codec", i);
 
             parseBlobProperties(blob_obj, blob, i, /*required=*/false);
@@ -404,7 +404,8 @@ VectorWithMemoryTracking<PuffinBlob> parseFooterJSON(const String & footer_json,
         }
         else
         {
-            if (blob_obj->has("compression-codec"))
+            /// Like Iceberg's `FileMetadataParser`, a null `compression-codec` means no compression.
+            if (blob_obj->has("compression-codec") && !blob_obj->isNull("compression-codec"))
                 blob.compression_codec = requireBlobMetadataString(blob_obj, "compression-codec", i);
 
             parseBlobProperties(blob_obj, blob, i, /*required=*/false);
