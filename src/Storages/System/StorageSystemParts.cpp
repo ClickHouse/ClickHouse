@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -127,26 +128,26 @@ Name of the data part. The part naming structure can be used to determine many a
         {"hash_of_uncompressed_files",                  make_intrusive<DataTypeString>(),    "sipHash128 of uncompressed files (files with marks, index file etc.)."},
         {"uncompressed_hash_of_compressed_files",       make_intrusive<DataTypeString>(),    "sipHash128 of data in the compressed files as if they were uncompressed."},
 
-        {"delete_ttl_info_min",                         make_intrusive<DataTypeDateTime>(),  "The minimum value of the date and time key for TTL DELETE rule."},
-        {"delete_ttl_info_max",                         make_intrusive<DataTypeDateTime>(),  "The maximum value of the date and time key for TTL DELETE rule."},
+        {"delete_ttl_info_min",                         make_intrusive<DataTypeDateTime64>(0),  "The minimum value of the date and time key for TTL DELETE rule."},
+        {"delete_ttl_info_max",                         make_intrusive<DataTypeDateTime64>(0),  "The maximum value of the date and time key for TTL DELETE rule."},
 
         {"move_ttl_info.expression",                    make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),   "Array of expressions. Each expression defines a TTL MOVE rule."},
-        {"move_ttl_info.min",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Array of date and time values. Each element describes the minimum key value for a TTL MOVE rule."},
-        {"move_ttl_info.max",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Array of date and time values. Each element describes the maximum key value for a TTL MOVE rule."},
+        {"move_ttl_info.min",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "Array of date and time values. Each element describes the minimum key value for a TTL MOVE rule."},
+        {"move_ttl_info.max",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "Array of date and time values. Each element describes the maximum key value for a TTL MOVE rule."},
 
         {"default_compression_codec",                   make_intrusive<DataTypeString>(), "The name of the codec used to compress this data part when a column has no explicit codec or uses `CODEC(Default)`. `UNKNOWN` means this codec could not be recovered exactly from the part metadata. With `enable_adaptive_codec_selection`, individual blocks of such columns may use other codecs; see [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts)."},
 
         {"recompression_ttl_info.expression",           make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),   "The TTL expression."},
-        {"recompression_ttl_info.min",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
-        {"recompression_ttl_info.max",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
+        {"recompression_ttl_info.min",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
+        {"recompression_ttl_info.max",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
 
         {"group_by_ttl_info.expression",                make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),   "The TTL expression."},
-        {"group_by_ttl_info.min",                       make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
-        {"group_by_ttl_info.max",                       make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
+        {"group_by_ttl_info.min",                       make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
+        {"group_by_ttl_info.max",                       make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
 
         {"rows_where_ttl_info.expression",              make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),   "The TTL expression."},
-        {"rows_where_ttl_info.min",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
-        {"rows_where_ttl_info.max",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
+        {"rows_where_ttl_info.min",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
+        {"rows_where_ttl_info.max",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
 
         {"projections",                                 make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of projection names calculated for this part."},
 
@@ -338,11 +339,19 @@ void StorageSystemParts::processPart(
         }
     }
 
+    auto ttl_bound = [&](time_t value)
+    {
+        /// Preserve the previous display value for the never-expiring sentinel, which is outside the DateTime64 range.
+        if (value == MergeTreeDataPartTTLInfo::NEVER)
+            value = std::numeric_limits<UInt32>::max();
+        return DecimalField<DateTime64>(state.can_read_ttl_values ? value : 0, 0);
+    };
+
     /// delete_ttl_info
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(state.can_read_ttl_values ? static_cast<UInt32>(part->ttl_infos.table_ttl.min) : UInt32{0});
+        columns[res_index++]->insert(ttl_bound(part->ttl_infos.table_ttl.min));
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(state.can_read_ttl_values ? static_cast<UInt32>(part->ttl_infos.table_ttl.max) : UInt32{0});
+        columns[res_index++]->insert(ttl_bound(part->ttl_infos.table_ttl.max));
 
     auto add_ttl_info_map = [&](const TTLInfoMap & ttl_info_map)
     {
@@ -360,9 +369,9 @@ void StorageSystemParts::processPart(
             if (columns_mask[src_index])
                 expression_array.emplace_back(state.can_show_ttl_expressions ? expression : String{});
             if (columns_mask[src_index + 1])
-                min_array.push_back(state.can_read_ttl_values ? static_cast<UInt32>(ttl_info.min) : UInt32{0});
+                min_array.push_back(ttl_bound(ttl_info.min));
             if (columns_mask[src_index + 2])
-                max_array.push_back(state.can_read_ttl_values ? static_cast<UInt32>(ttl_info.max) : UInt32{0});
+                max_array.push_back(ttl_bound(ttl_info.max));
         }
         if (columns_mask[src_index++])
             columns[res_index++]->insert(expression_array);
