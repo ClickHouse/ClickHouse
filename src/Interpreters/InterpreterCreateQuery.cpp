@@ -2214,6 +2214,31 @@ namespace
         storage.set(storage.engine, engine_ast);
     }
 
+    /// Older versions accepted a repeated setting in a `MergeTree` table definition, and the last occurrence is the
+    /// effective one. A copy of such a table (`CREATE TABLE x AS y`, `CLONE AS`) inherits only the effective
+    /// occurrences, so that its definition passes the check of duplicate settings for new tables.
+    ASTPtr removeOverriddenSourceStorageSettings(const ASTPtr & storage_ast)
+    {
+        const auto & storage = storage_ast->as<const ASTStorage &>();
+        if (!storage.settings || !storage.engine || !storage.engine->name.ends_with("MergeTree"))
+            return storage_ast;
+
+        const auto & changes = storage.settings->changes;
+        UnorderedSetWithMemoryTracking<String> names;
+        SettingsChanges effective;
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+            if (names.emplace(MergeTreeSettings::resolveName(it->name)).second)
+                effective.push_back(*it);
+
+        if (effective.size() == changes.size())
+            return storage_ast;
+
+        std::reverse(effective.begin(), effective.end());
+        auto result = storage_ast->clone();
+        result->as<ASTStorage &>().settings->changes = std::move(effective);
+        return result;
+    }
+
     /// Merge the storage settings of the source table (in `CREATE TABLE x AS y`) into the settings
     /// explicitly specified for the new table. The explicitly specified settings take precedence;
     /// the rest are inherited from the source table.
@@ -2603,6 +2628,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
         if (storage_def)
         {
+            storage_def = boost::static_pointer_cast<ASTStorage>(removeOverriddenSourceStorageSettings(storage_def));
+
             /// check what the server stores: settings in this query replace the source settings, and
             /// Null can replace an external engine
             auto inherited = boost::static_pointer_cast<ASTStorage>(storage_def->clone());

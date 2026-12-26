@@ -17,8 +17,11 @@ grep -qF "min_bytes_for_wide_part = 1, min_bytes_for_wide_part = 2" "$metadata" 
 # The new table inherits only the effective value.
 $CLICKHOUSE_LOCAL --path "$dir" <<'SQL'
 CREATE TABLE dst AS src SETTINGS index_granularity = 128;
+CREATE TABLE plain AS src;
+CREATE TABLE cloned CLONE AS src;
+CREATE TABLE keyed AS src ORDER BY x;
 
-SELECT extractAll(create_table_query, '(?:min_bytes_for_wide_part|index_granularity) = \\d+') FROM system.tables WHERE database = currentDatabase() AND name = 'dst';
+SELECT name, extractAll(create_table_query, '(?:min_bytes_for_wide_part|index_granularity) = \\d+') FROM system.tables WHERE database = currentDatabase() AND name != 'src' ORDER BY name;
 SQL
 
 rm -rf "$dir"
