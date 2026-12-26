@@ -8,8 +8,6 @@
 #include <Common/assert_cast.h>
 #include <Common/intExp10.h>
 
-#include <base/arithmeticOverflow.h>
-
 #include <limits>
 #include <utility>
 
@@ -58,18 +56,6 @@ std::chrono::nanoseconds getTimeUnit(const IDataType & time_attribute_type)
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected time attribute type {}", time_attribute_type.getName());
     }
-}
-
-Int64 addTimeUnits(Int64 value, Int64 delta)
-{
-    Int64 sum = 0;
-    if (unlikely(common::addOverflow(value, delta, sum)))
-        throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-            "A time of a stream is out of range: {} + {} does not fit Int64",
-            value,
-            delta);
-
-    return sum;
 }
 
 Int64 toTimeUnits(const Field & value, const IDataType & time_attribute_type)
