@@ -222,7 +222,8 @@ private:
         return count * 2 > sample_size;
     }
 
-    /// Sorts `[begin, end)` if it is sorted or strictly reverse sorted, which are common inputs. Checking for them takes
+    /// Sorts `[begin, end)` if it is sorted or strictly reverse sorted, which are common inputs, also for a partial sort
+    /// (`ORDER BY ... LIMIT` over data stored in the order of the key or in the opposite one). Checking for them takes
     /// fewer comparisons than filling the buffer, and on other inputs the checks usually stop at the first few elements.
     template <typename RandomIt, typename Compare>
     static bool trySortSortedOrReversed(RandomIt begin, RandomIt end, Compare compare)
@@ -251,7 +252,7 @@ private:
             return;
         }
 
-        if (!is_partial && trySortSortedOrReversed(begin, end, compare))
+        if (trySortSortedOrReversed(begin, end, compare))
             return;
 
         const CommonPrefix common_prefix = commonPrefixOfRows(begin, end, get_string);
