@@ -916,7 +916,7 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK. In scope {}",
+            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK or PROCTIME. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
@@ -941,7 +941,7 @@ void validateLambdaArgumentNames(const LambdaNode & lambda, const IdentifierReso
 
     if (std::ranges::any_of(query_scope->table_expression_node_to_data, reads_stream))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Lambda {} is in a query that reads a table as a stream with WATERMARK, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
+            "Lambda {} is in a query that reads a table as a stream with WATERMARK or PROCTIME, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
             lambda.formatASTForErrorMessage(),
             *it,
             scope.scope_node->formatASTForErrorMessage());
