@@ -1,0 +1,35 @@
+sort description TOO_LARGE_STRING_SIZE
+aggregates TOO_LARGE_STRING_SIZE
+aggregate argument names TOO_LARGE_STRING_SIZE
+aggregate parameters TOO_LARGE_STRING_SIZE
+aggregation keys TOO_LARGE_STRING_SIZE
+grouping set keys TOO_LARGE_STRING_SIZE
+aggregates without arguments TOO_LARGE_STRING_SIZE
+aggregate argument types INCORRECT_DATA
+aggregate parameters without arguments TOO_LARGE_STRING_SIZE
+Cube keys TOO_LARGE_STRING_SIZE
+Rollup keys TOO_LARGE_STRING_SIZE
+merged keys TOO_LARGE_STRING_SIZE
+merged grouping set keys TOO_LARGE_STRING_SIZE
+window functions TOO_LARGE_STRING_SIZE
+window function arguments TOO_LARGE_STRING_SIZE
+window function parameters TOO_LARGE_STRING_SIZE
+shuffle keys TOO_LARGE_STRING_SIZE
+shuffle hash cast types TOO_LARGE_STRING_SIZE
+join expression INCORRECT_DATA
+actions after join INCORRECT_DATA
+array join columns TOO_LARGE_STRING_SIZE
+distinct columns TOO_LARGE_STRING_SIZE
+limit by columns TOO_LARGE_STRING_SIZE
+negative limit by columns TOO_LARGE_STRING_SIZE
+runtime filter outputs TOO_LARGE_STRING_SIZE
+runtime filter source buckets TOO_LARGE_STRING_SIZE
+runtime filter destination buckets TOO_LARGE_STRING_SIZE
+runtime filter tree source buckets TOO_LARGE_STRING_SIZE
+broadcast shard ids TOO_LARGE_STRING_SIZE
+shuffle shard ids TOO_LARGE_STRING_SIZE
+read columns TOO_LARGE_STRING_SIZE
+destination_buckets	1
+source_buckets	1
+tree_source_buckets	1
+5

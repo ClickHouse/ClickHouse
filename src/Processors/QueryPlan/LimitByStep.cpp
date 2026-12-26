@@ -395,9 +395,9 @@ QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
-    Names columns(num_columns);
-    for (auto & column : columns)
-        readStringBinary(column, ctx.in);
+    Names columns;
+    for (size_t column_num = 0; column_num < num_columns; ++column_num)
+        readStringBinary(columns.emplace_back(), ctx.in);
 
     auto step = std::make_unique<LimitByStep>(
         ctx.input_headers.front(), Settings(ctx.settings), group_length, group_offset, std::move(columns), always_read_till_end);
