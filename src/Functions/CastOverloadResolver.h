@@ -13,6 +13,7 @@ namespace DB
 {
 
 class DataTypeTuple;
+struct FormatSettings;
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 
@@ -35,6 +36,17 @@ enum class TupleElementsMatching : uint8_t
     ByNameCaseInsensitive,
 };
 
+/// Internal, for the input format readers: a cast without a context takes these from the format settings.
+struct InternalCastSettings
+{
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
+    /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
+    bool check_conversion_from_numbers_to_enum = false;
+    /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
+    /// values as text with the default format settings. Read when the cast is created.
+    const FormatSettings * format_settings = nullptr;
+};
+
 struct CastDiagnostic
 {
     std::string column_from;
@@ -48,7 +60,7 @@ FunctionBasePtr createInternalCast(
     CastType cast_type,
     std::optional<CastDiagnostic> diagnostic,
     ContextPtr context,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default,
+    const InternalCastSettings & internal_settings = {},
     bool nulls_from_source_only = false);
 
 /// Whether CastType::accurateOrNull accepts this target. Failure is reported by wrapping the target in

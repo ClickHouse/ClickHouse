@@ -22,6 +22,7 @@ PartitionPruner::PartitionPruner(
           true /* single_point */,
           skip_analysis,
           require_ready_sets,
+          /*require_ready_sets_for_not_in_=*/ false,
           partition_key.getExpressionsWithChangedResultSettings(context->getSettingsRef()))
     , useless((strict && partition_condition.isRelaxed()) || partition_condition.alwaysUnknownOrTrue())
 {

@@ -392,9 +392,13 @@ static MatchedTrees::Matches matchTreesImpl(
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
                             /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// The same structure gives the same value for a function that reads the names of its arguments only
+                            /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
                                 && parent->result_type->equals(*frame.node->result_type)
-                                && sameResultSettings(*parent->function_base, *frame.node->function_base))
+                                && sameResultSettings(*parent->function_base, *frame.node->function_base)
+                                && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
+                                    || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)
@@ -1177,6 +1181,48 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name)
 {
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
+}
+
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
+            && node.children.size() >= 2)
+            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
+                calls.emplace_back(&node, label->getDataAt(0));
+    return calls;
+}
+
+static bool containsCompiledFunction(const ActionsDAG::Node * node, const NameSet * compiled_inputs)
+{
+    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
+        return true;
+
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return compiled_inputs && compiled_inputs->contains(node->result_name);
+
+    const auto & children = node->children;
+    if (children.empty())
+        return false;
+
+    bool result = false;
+    for (const auto & child : children)
+        result |= containsCompiledFunction(child, compiled_inputs);
+    return result;
+}
+
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs)
+{
+    NameSet result;
+    for (const auto * node : actions_dag.getOutputs())
+    {
+        if (containsCompiledFunction(node, compiled_inputs))
+        {
+            result.insert(node->result_name);
+        }
+    }
+    return result;
 }
 
 }

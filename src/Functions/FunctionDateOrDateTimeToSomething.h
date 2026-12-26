@@ -42,13 +42,14 @@ public:
 
     [[nodiscard]] String getSignatureString() const override
     {
+        const String arg{firstArgumentTypeClass<Transform>()};
         if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
         {
             /// Timezone is optional. When the 2nd argument is present it is attached to the
             /// return type; otherwise the source argument's own time zone is propagated
             /// (e.g. `toStartOfHour(x::DateTime('UTC'))` stays `DateTime('UTC')`).
-            return "(T : DateOrDateTime) -> DateTime(timezoneOf(T))"
-                   " OR (T : DateOrDateTime, const tz String) -> DateTime(tz)";
+            return "(T : " + arg + ") -> DateTime(timezoneOf(T))"
+                   " OR (T : " + arg + ", const tz String) -> DateTime(tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
         {
@@ -66,8 +67,8 @@ public:
                 ? "scaleOf(T)"
                 : "max(scaleOf(T), " + min_scale + ")";
 
-            return "(T : DateOrDateTime) -> DateTime64(" + scale_expr + ", timezoneOf(T))"
-                   " OR (T : DateOrDateTime, const tz String) -> DateTime64(" + scale_expr + ", tz)";
+            return "(T : " + arg + ") -> DateTime64(" + scale_expr + ", timezoneOf(T))"
+                   " OR (T : " + arg + ", const tz String) -> DateTime64(" + scale_expr + ", tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeTime64>)
         {
@@ -85,11 +86,11 @@ public:
 
             /// DataTypeTime64 doesn't carry a timezone of its own, but the 2nd arg is still
             /// accepted. Since both branches return the same shape, an optional group works.
-            return "(T : DateOrDateTime, [const tz String]) -> Time64(" + scale_expr + ")";
+            return "(T : " + arg + ", [const tz String]) -> Time64(" + scale_expr + ")";
         }
         else
         {
-            return "(DateOrDateTime, [String]) -> " + ToDataType{}.getName();
+            return "(" + arg + ", [String]) -> " + ToDataType{}.getName();
         }
     }
 

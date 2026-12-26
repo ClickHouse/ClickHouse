@@ -807,6 +807,13 @@ private:
         return DateTimeUnit::NotDateTime;
     }
 
+    [[nodiscard]] static bool countsDifferentDateTimeUnits(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+    {
+        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
+        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
+        return element_unit != DateTimeUnit::NotDateTime && needle_unit != DateTimeUnit::NotDateTime && element_unit != needle_unit;
+    }
+
     /// A `Date` counts days, a `DateTime` counts seconds since the epoch and a `Time` counts seconds
     /// within a day, and every comparison below reads both sides as the raw numbers they are stored
     /// as, where 19723 days is not 1704067200 seconds. So `has` did not find
@@ -825,11 +832,7 @@ private:
         const auto & element_type = array_type->getNestedType();
         const auto & needle_type = arguments[1].type;
 
-        const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
-        const auto needle_unit = dateTimeUnitOf(removeNullable(needle_type));
-
-        if (element_unit == DateTimeUnit::NotDateTime || needle_unit == DateTimeUnit::NotDateTime
-            || element_unit == needle_unit)
+        if (!countsDifferentDateTimeUnits(element_type, needle_type))
             return nullptr;
 
         /// A pair of date or time types always has a common type, which `allowArguments` has already
@@ -869,6 +872,27 @@ private:
         return executeInCommonType(arguments, result_type);
     }
 
+    static bool isContainerType(const DataTypePtr & type) { return isTuple(type) || isArray(type) || isMap(type); }
+
+    /// Two container `Field`s are equal only when their members have the same `Field` type: a `Date` member counts days
+    /// and a `DateTime` one seconds. So compare a constant array of containers in the common type, as the non-constant path does.
+    [[nodiscard]] ColumnPtr executeContainersInConstant(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        if (!isColumnConst(*arguments[0].column))
+            return nullptr;
+
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!array_type)
+            return nullptr;
+
+        const auto element_type = removeNullable(array_type->getNestedType());
+        const auto needle_type = removeNullable(arguments[1].type);
+        if (!isContainerType(element_type) || !isContainerType(needle_type) || element_type->equals(*needle_type))
+            return nullptr;
+
+        return executeInCommonType(arguments, result_type);
+    }
+
     /** If one or both arguments passed to this function are nullable,
       * we create a new column that contains non-nullable arguments:
       *
@@ -884,10 +908,23 @@ private:
       */
     [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
+        /// A `Nullable(Interval)` takes the generic path, the only one that converts different units before comparing.
+        if (const auto * needle_nullable = checkAndGetColumnConstData<ColumnNullable>(arguments[1].column.get());
+            needle_nullable && !needle_nullable->isNullAt(0) && !isInterval(removeNullable(arguments[1].type)))
+        {
+            ColumnsWithTypeAndName new_arguments = arguments;
+            new_arguments[1].column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), arguments[1].column->size());
+            new_arguments[1].type = removeNullable(arguments[1].type);
+            return executeArrayImpl(new_arguments, result_type);
+        }
+
         if (auto res = executeDifferentDateTimeUnits(arguments, result_type))
             return res;
 
         if (auto res = executeEnumNeedleInConstantStrings(arguments, result_type))
+            return res;
+
+        if (auto res = executeContainersInConstant(arguments, result_type))
             return res;
 
         const ColumnPtr & ptr = arguments[0].column;
@@ -1181,6 +1218,10 @@ private:
         const auto needle_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
         if (isFloat(removeNullable(target_type)) && (isNumber(needle_type) || isEnum(needle_type))
             && !right_const->isNullAt(0) && right_const->getDataColumnPtr()->getFloat64(0) == 0.0)
+            return nullptr;
+
+        /// The dictionary is searched for the needle cast to the element type, not in the type such a pair meets in.
+        if (countsDifferentDateTimeUnits(target_type, needle_type))
             return nullptr;
 
         UInt64 index = 0;
@@ -1550,7 +1591,9 @@ private:
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
                 /// The array is sorted by the numeric values of the enum, which is not the order of the names.
+                /// The cast of a container to the common type may not keep the order either.
                 if (enum_type
+                    || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
                     || isColumnNullableOrLowCardinalityNullable(
                         assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData()))
                     current = Impl::Main<ConcreteAction, true>::linearSearchConst(arr, value);
@@ -1636,22 +1679,9 @@ private:
             return nullptr;
 
         const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const DataTypePtr needle_type = removeNullable(removeLowCardinality(arguments[1].type));
+        const DataTypePtr & needle_type = arguments[1].type;
         if (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type))
             return nullptr;
-
-        /// `executeArrayImpl` unwraps a non-constant `Nullable` needle, but not a constant one.
-        ColumnPtr needle_column = arguments[1].column->convertToFullColumnIfLowCardinality();
-        ColumnPtr const_needle_null_map;
-        if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle_column.get()))
-        {
-            if (const auto * needle_nullable = checkAndGetColumn<ColumnNullable>(&needle_const->getDataColumn()))
-            {
-                if (needle_nullable->isNullAt(0))
-                    const_needle_null_map = ColumnUInt8::create(col_array->size(), UInt8(1));
-                needle_column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), needle_column->size());
-            }
-        }
 
         /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
         const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
@@ -1666,7 +1696,7 @@ private:
         };
 
         ColumnWithTypeAndName elements = widen(col_array->getDataPtr(), element_type);
-        ColumnWithTypeAndName needle = widen(needle_column, needle_type);
+        ColumnWithTypeAndName needle = widen(arguments[1].column, needle_type);
         if (const auto * needle_const = checkAndGetColumn<ColumnConst>(needle.column.get()))
             needle.column = ColumnConst::create(needle_const->getDataColumnPtr(), elements.column->size());
         else
@@ -1676,8 +1706,6 @@ private:
                               ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
-        if (const_needle_null_map)
-            null_map_item = assert_cast<const ColumnUInt8 &>(*const_needle_null_map).getData();
         auto col_res = ResultColumnType::create();
         auto one = ColumnUInt8::create(1, UInt8(1));
         const IColumn & found_value = *one;

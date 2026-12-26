@@ -55,17 +55,20 @@ String prefixedBlobPath(const AzureBlobStorage::Endpoint & endpoint, const Strin
 
 }
 
+String getAdlsGen2WriteHost(const String & host)
+{
+    /// OneLake serves reads from the Blob host but writes only from the DFS host.
+    const String blob_suffix = ".blob.fabric.microsoft.com";
+    const String dfs_suffix = ".dfs.fabric.microsoft.com";
+    if (host.ends_with(blob_suffix))
+        return host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix;
+    return host;
+}
+
 String buildAdlsGen2FileUrl(const AzureBlobStorage::Endpoint & endpoint, const String & blob_path_)
 {
     Poco::URI uri(endpoint.getContainerEndpoint());
-
-    /// OneLake serves reads from the Blob host but writes only from the DFS host,
-    /// so retarget the Fabric Blob host to DFS for the write client.
-    const String blob_suffix = ".blob.fabric.microsoft.com";
-    const String dfs_suffix = ".dfs.fabric.microsoft.com";
-    String host = uri.getHost();
-    if (host.ends_with(blob_suffix))
-        uri.setHost(host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix);
+    uri.setHost(getAdlsGen2WriteHost(uri.getHost()));
 
     String path = uri.getPath();
     if (!path.empty() && path.back() != '/')

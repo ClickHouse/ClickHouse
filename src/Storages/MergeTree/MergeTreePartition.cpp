@@ -548,7 +548,16 @@ NamesAndTypesList MergeTreePartition::executePartitionByExpression(const Storage
 
 KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr & metadata_snapshot, ContextPtr context)
 {
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
+    return adjustPartitionKey(
+        metadata_snapshot->getPartitionKey(), metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+}
+
+KeyDescription MergeTreePartition::adjustPartitionKey(
+    const KeyDescription & partition_key,
+    const ColumnsDescription & columns,
+    const VirtualColumnsDescription & virtuals,
+    const ContextPtr & context)
+{
     if (!partition_key.definition_ast)
         return partition_key;
 
@@ -559,8 +568,7 @@ KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr &
     if (KeyDescription::moduloToModuloLegacyRecursive(ast_copy))
     {
         /// Built like the table's key, in the global context: the session may set the result settings of its functions differently.
-        auto adjusted_partition_key = KeyDescription::getKeyFromAST(
-            ast_copy, metadata_snapshot->columns, metadata_snapshot->virtuals, context->getGlobalContext());
+        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, columns, virtuals, context->getGlobalContext());
         return adjusted_partition_key;
     }
 

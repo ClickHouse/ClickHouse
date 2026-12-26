@@ -174,7 +174,7 @@ public:
     /// Call when dropping the table, after shutdown(). Removes coordination znodes if needed.
     void drop(ContextPtr context, bool is_shared_db);
     /// Call when renaming the materialized view.
-    void rename(StorageID new_id, StorageID new_inner_table_id);
+    void rename(const StorageID & new_id, StorageID new_inner_table_id);
     /// Call when changing refresh params (ALTER MODIFY REFRESH).
     void checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strategy);
     void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy);
@@ -188,6 +188,8 @@ public:
     bool isAppend() const { return refresh_mode != RefreshMode::Replace; }
 
     bool canCreateOrDropOtherTables() const;
+    /// Whether the refresh in progress has created its temporary table, which it drops itself, also when interrupted.
+    bool hasRefreshTemporaryTable() const { return execution.temp_table_created.load(); }
 
     /// Methods to pause/unpause refreshing on this replica or all replicas.
     /// The per-replica pause and global pause are two separate flags; if either of them is set,
@@ -344,6 +346,7 @@ private:
         /// Should be writtent to zookeeper only if the refresh succeeds.
         AllDependenciesInfo dependencies;
         bool out_of_schedule = false;
+        std::atomic_bool temp_table_created {false};
     };
 
     struct SchedulingState
@@ -468,7 +471,7 @@ private:
 
     /// Perform an actual refresh: create new table, run INSERT SELECT, exchange tables, drop old table.
     /// Mutex must be unlocked.
-    std::optional<UUID> executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor);
+    std::optional<UUID> executeRefreshUnlocked(int32_t root_znode_version, const std::vector<StorageID> & deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor);
 
     DependencyRefreshInfo getInfoForDependentViewsLocked(const std::unique_lock<std::mutex> &) const;
 

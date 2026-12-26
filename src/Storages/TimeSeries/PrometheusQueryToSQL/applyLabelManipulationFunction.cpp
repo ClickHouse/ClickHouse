@@ -3,7 +3,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
@@ -11,7 +11,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/makeNoDuplicateSeriesPerStepCheck.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-#include <base/insertAtEnd.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -28,6 +27,56 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
+    struct ImplInfo
+    {
+        std::string_view ch_function_name;
+
+        /// The allowed number of PromQL arguments, both included.
+        /// If `max_arguments` isn't set then any number of arguments starting from `min_arguments` is allowed.
+        size_t min_arguments;
+        size_t max_arguments = static_cast<size_t>(-1);
+
+        /// The index of the PromQL argument which is the destination label. It must be a valid label name.
+        size_t dest_label_index;
+
+        /// If set, PromQL arguments from this index onward are source labels, which must be valid label names.
+        size_t src_labels_index = static_cast<size_t>(-1);
+
+        /// If set, the PromQL argument at this index is a source label.
+        size_t src_label_index = static_cast<size_t>(-1);
+    };
+
+    const ImplInfo * getImplInfo(std::string_view function_name)
+    {
+        static const std::unordered_map<std::string_view, ImplInfo> impl_map = {
+            {
+                "label_replace",
+                {
+                    .ch_function_name = "timeSeriesReplaceTag",
+                    .min_arguments = 5,
+                    .max_arguments = 5,
+                    .dest_label_index = 1,
+                    .src_label_index = 3,
+                },
+            },
+            {
+                "label_join",
+                {
+                    .ch_function_name = "timeSeriesJoinTags",
+                    .min_arguments = 3,
+                    .dest_label_index = 1,
+                    .src_labels_index = 3,
+                },
+            },
+        };
+
+        auto it = impl_map.find(function_name);
+        if (it == impl_map.end())
+            return nullptr;
+
+        return &it->second;
+    }
+
     /// Checks that a label name argument is a valid label name.
     /// Reads the text from the string literal node, because `SQLQueryPiece::string_value` isn't set
     /// if the evaluation range of the literal is empty (see `fromLiteral`).
@@ -55,82 +104,142 @@ namespace
         }
     }
 
-    /// Checks if the types of the specified arguments are valid for a label manipulation function.
+    /// Checks if the types of the specified arguments are valid for a chain of nested label manipulation functions.
+    /// See `applyLabelManipulationFunction` for `function_nodes` and `arguments`.
     void checkArgumentTypes(
-        const PrometheusQueryTree::Function * function_node, const std::vector<SQLQueryPiece> & arguments, const ConverterContext & context)
+        const std::vector<const PrometheusQueryTree::Function *> & function_nodes,
+        const std::vector<SQLQueryPiece> & arguments,
+        const ConverterContext & context)
     {
-        const auto & function_name = function_node->function_name;
+        size_t argument_pos = 0;
 
-        if (function_name == "label_replace")
+        for (size_t i = 0; i != function_nodes.size(); ++i)
         {
-            checkNumberOfArguments(function_node, arguments, 5);
-        }
-        else
-        {
-            chassert(function_name == "label_join");
-            checkNumberOfArgumentsAtLeast(function_node, arguments, 3);
+            const auto * function_node = function_nodes[i];
+            const auto * impl_info = getImplInfo(function_node->function_name);
+            chassert(impl_info);
+
+            size_t num_arguments = function_node->getArguments().size();
+
+            if (impl_info->min_arguments == impl_info->max_arguments)
+            {
+                checkNumberOfArguments(function_node, num_arguments, impl_info->min_arguments);
+            }
+            else
+            {
+                chassert(impl_info->max_arguments == static_cast<size_t>(-1));
+                checkNumberOfArgumentsAtLeast(function_node, num_arguments, impl_info->min_arguments);
+            }
+
+            /// The first argument of each function except the innermost one is the previous function.
+            /// It always returns an instant vector, and it isn't in `arguments`.
+            for (size_t j = (i ? 1 : 0); j < num_arguments; ++j)
+            {
+                checkArgumentType(
+                    function_node, arguments.at(argument_pos++), j, j ? ResultType::STRING : ResultType::INSTANT_VECTOR, context);
+            }
+
+            checkLabelName(function_node, impl_info->dest_label_index);
+
+            for (size_t j = impl_info->src_labels_index; j < num_arguments; ++j)
+                checkLabelName(function_node, j);
         }
 
-        checkArgumentType(function_node, arguments, 0, ResultType::INSTANT_VECTOR, context);
-
-        for (size_t i = 1; i < arguments.size(); ++i)
-            checkArgumentType(function_node, arguments, i, ResultType::STRING, context);
-
-        if (function_name == "label_replace")
-        {
-            checkLabelName(function_node, 1);
-        }
-        else
-        {
-            for (size_t i = 3; i < arguments.size(); ++i)
-                checkLabelName(function_node, i);
-
-            checkLabelName(function_node, 1);
-        }
+        chassert(argument_pos == arguments.size());
     }
 
-    struct ImplInfo
+    /// Collects the string arguments of a chain of nested label manipulation functions:
+    /// all the arguments except the first argument of the innermost function.
+    /// See `applyLabelManipulationFunction` for `function_nodes` and `arguments`.
+    Strings collectStringArguments(
+        const std::vector<const PrometheusQueryTree::Function *> & function_nodes, const std::vector<SQLQueryPiece> & arguments)
     {
-        std::string_view ch_function_name;
-        /// If set, PromQL arguments from this index onward are passed as a single Array(String) literal
-        /// to the underlying ClickHouse function (used for `label_join`'s variadic src_tags).
-        size_t array_argument_index = static_cast<size_t>(-1);
-    };
+        Strings string_arguments;
+        string_arguments.reserve(arguments.size() - 1);
 
-    const ImplInfo * getImplInfo(std::string_view function_name)
-    {
-        static const std::unordered_map<std::string_view, ImplInfo> impl_map = {
-            {"label_replace", {"timeSeriesReplaceTag"}},
-            {"label_join",    {"timeSeriesJoinTags", 3}},
-        };
+        /// The first argument of the innermost function is skipped.
+        size_t argument_pos = 1;
 
-        auto it = impl_map.find(function_name);
-        if (it == impl_map.end())
-            return nullptr;
+        for (const auto * function_node : function_nodes)
+        {
+            const auto * impl_info = getImplInfo(function_node->function_name);
+            chassert(impl_info);
 
-        return &it->second;
+            for (size_t i = 1; i < function_node->getArguments().size(); ++i)
+            {
+                String string_argument = arguments.at(argument_pos++).string_value;
+
+                /// Prometheus doesn't validate the source label of `label_replace`, and a label with an empty or invalid UTF-8 name
+                /// can't exist there, so such a source label always behaves like a missing label. The tags stored in a `TimeSeries`
+                /// table can have invalid UTF-8 names, so we replace such a source label with the empty name, which can't be stored.
+                /// TODO: This check should belong to `checkArgumentTypes`, consider moving it there.
+                if ((i == impl_info->src_label_index)
+                    && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(string_argument.data()), string_argument.size()))
+                    string_argument.clear();
+
+                string_arguments.push_back(std::move(string_argument));
+            }
+        }
+
+        return string_arguments;
     }
 
-    /// Collects PromQL string arguments [start_index..end_index) into a list of String literals.
-    ASTs collectStringArguments(const std::vector<SQLQueryPiece> & arguments, size_t start_index, size_t end_index = static_cast<size_t>(-1))
+    /// Returns whether one of the functions can change the metric name, i.e. its destination label is `__name__`.
+    bool canChangeMetricName(const std::vector<const PrometheusQueryTree::Function *> & function_nodes, const Strings & string_arguments)
     {
-        end_index = std::min(end_index, arguments.size());
-        ASTs result;
-        result.reserve(end_index - start_index);
-        for (size_t i = start_index; i < end_index; ++i)
-            result.push_back(make_intrusive<ASTLiteral>(arguments[i].string_value));
-        return result;
+        /// The position of the first string argument of the current function.
+        size_t string_argument_pos = 0;
+
+        for (const auto * function_node : function_nodes)
+        {
+            const auto * impl_info = getImplInfo(function_node->function_name);
+            chassert(impl_info);
+
+            /// `dest_label_index` counts the first argument of the function too, which isn't in `string_arguments`.
+            if (string_arguments.at(string_argument_pos + impl_info->dest_label_index - 1) == kMetricName)
+                return true;
+
+            string_argument_pos += function_node->getArguments().size() - 1;
+        }
+
+        return false;
     }
 
-    /// Collects PromQL string arguments [start_index..end_index) into a single Array(String) literal.
-    ASTPtr collectStringArgumentsAsArray(const std::vector<SQLQueryPiece> & arguments, size_t start_index, size_t end_index = static_cast<size_t>(-1))
+    /// Applies the functions to `group` one by one: returns fN(...f2(f1(group, 'arg2', 'arg3', ...), ...)...)
+    ASTPtr transformGroupASTForLabelManipulationFunction(
+        ASTPtr group, const std::vector<const PrometheusQueryTree::Function *> & function_nodes, const Strings & string_arguments)
     {
-        end_index = std::min(end_index, arguments.size());
-        Array values;
-        values.reserve(end_index - start_index);
-        for (size_t i = start_index; i < end_index; ++i)
-            values.emplace_back(arguments[i].string_value);
-        return make_intrusive<ASTLiteral>(std::move(values));
+        size_t string_argument_pos = 0;
+
+        for (const auto * function_node : function_nodes)
+        {
+            const auto * impl_info = getImplInfo(function_node->function_name);
+            chassert(impl_info);
+
+            auto function = makeASTFunction(impl_info->ch_function_name);
+            auto & function_arguments = function->arguments->children;
+            function_arguments.push_back(std::move(group));
+
+            /// The source labels passed as an array.
+            Array src_labels;
+
+            for (size_t i = 1; i < function_node->getArguments().size(); ++i)
+            {
+                const String & string_argument = string_arguments.at(string_argument_pos++);
+
+                if (i < impl_info->src_labels_index)
+                    function_arguments.push_back(make_intrusive<ASTLiteral>(string_argument));
+                else
+                    src_labels.emplace_back(string_argument);
+            }
+
+            if (impl_info->src_labels_index != static_cast<size_t>(-1))
+                function_arguments.push_back(make_intrusive<ASTLiteral>(std::move(src_labels)));
+
+            group = std::move(function);
+        }
+
+        return group;
     }
 }
 
@@ -141,32 +250,59 @@ bool isLabelManipulationFunction(std::string_view function_name)
 }
 
 
-SQLQueryPiece applyLabelManipulationFunction(
-    const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
+LabelManipulationFunctionChain getLabelManipulationFunctionChain(const PrometheusQueryTree::Function * function_node)
 {
-    checkArgumentTypes(function_node, arguments, context);
+    chassert(isLabelManipulationFunction(function_node->function_name));
 
-    const auto & function_name = function_node->function_name;
-    const auto * impl_info = getImplInfo(function_name);
-    chassert(impl_info);
+    LabelManipulationFunctionChain chain;
+    auto & function_nodes = chain.function_nodes;
 
-    /// Prometheus doesn't validate the source label of `label_replace`, and a label with an empty or invalid UTF-8 name
-    /// can't exist there, so such a source label always behaves like a missing label. The tags stored in a `TimeSeries` table
-    /// can have invalid UTF-8 names, so we replace such a source label with the empty name, which can't be stored.
-    if (function_name == "label_replace")
+    function_nodes.push_back(function_node);
+    while (true)
     {
-        auto & src_label = arguments[3].string_value;
-        if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(src_label.data()), src_label.size()))
-            src_label.clear();
+        const auto & argument_nodes = function_nodes.back()->getArguments();
+        if (argument_nodes.empty() || (argument_nodes[0]->node_type != NodeType::Function))
+            break;
+
+        const auto * nested_function = static_cast<const PrometheusQueryTree::Function *>(argument_nodes[0]);
+        if (!isLabelManipulationFunction(nested_function->function_name))
+            break;
+
+        function_nodes.push_back(nested_function);
     }
 
-    chassert(arguments.size() >= 2);
+    std::reverse(function_nodes.begin(), function_nodes.end());
+
+    for (size_t i = 0; i != function_nodes.size(); ++i)
+    {
+        const auto & argument_nodes = function_nodes[i]->getArguments();
+        for (size_t j = (i ? 1 : 0); j < argument_nodes.size(); ++j)
+            chain.argument_nodes.push_back(argument_nodes[j]);
+    }
+
+    return chain;
+}
+
+
+SQLQueryPiece applyLabelManipulationFunction(
+    const std::vector<const PrometheusQueryTree::Function *> & function_nodes,
+    std::vector<SQLQueryPiece> && arguments,
+    ConverterContext & context)
+{
+    chassert(!function_nodes.empty());
+
+    checkArgumentTypes(function_nodes, arguments, context);
+
+    Strings string_arguments = collectStringArguments(function_nodes, arguments);
+    bool can_change_metric_name = canChangeMetricName(function_nodes, string_arguments);
+
     auto & first_argument = arguments[0];
-    const String & dest_label = arguments[1].string_value;
 
     auto res = first_argument;
-    res.node = function_node;
+    res.node = function_nodes.back();
 
+    /// In the comments below `f(group)` means all the functions applied to `group` one by one:
+    /// fN(...f2(f1(group, 'arg2', 'arg3', ...), ...)...)
     switch (first_argument.store_method)
     {
         case StoreMethod::EMPTY:
@@ -179,28 +315,18 @@ SQLQueryPiece applyLabelManipulationFunction(
         case StoreMethod::SCALAR_GRID:
         {
             /// For const scalar:
-            /// SELECT f(0, 'arg2', 'arg3', ...) AS group, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
+            /// SELECT f(0) AS group, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
             ///
             /// For single scalar:
-            /// SELECT f(0, 'arg2', 'arg3', ...) AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
+            /// SELECT f(0) AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
             ///
             /// For scalar grid:
-            /// SELECT f(0, 'arg2', 'arg3', ...) AS group, values
+            /// SELECT f(0) AS group, values
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
-            ASTs group_function_args;
-            group_function_args.push_back(timeSeriesNoTagsGroupToAST());
-
-            size_t array_argument_index = impl_info->array_argument_index;
-            insertAtEnd(group_function_args, collectStringArguments(arguments, 1, array_argument_index));
-            if (array_argument_index != static_cast<size_t>(-1))
-                group_function_args.push_back(collectStringArgumentsAsArray(arguments, array_argument_index));
-
-            auto group_function = makeASTFunction(impl_info->ch_function_name);
-            group_function->arguments->children = std::move(group_function_args);
-
-            builder.select_list.push_back(std::move(group_function));
+            builder.select_list.push_back(
+                transformGroupASTForLabelManipulationFunction(timeSeriesNoTagsGroupToAST(), function_nodes, string_arguments));
             builder.select_list.back()->setAlias(ColumnNames::Group);
 
             ASTPtr values;
@@ -236,7 +362,7 @@ SQLQueryPiece applyLabelManipulationFunction(
             res.select_query = builder.getSelectQuery();
             res.store_method = StoreMethod::VECTOR_GRID;
             res.scalar_value = {};
-            res.metric_name_count = (dest_label != kMetricName) ? MetricNameCount::ZERO : MetricNameCount::UNKNOWN;
+            res.metric_name_count = can_change_metric_name ? MetricNameCount::UNKNOWN : MetricNameCount::ZERO;
 
             return res;
         }
@@ -244,29 +370,21 @@ SQLQueryPiece applyLabelManipulationFunction(
         case StoreMethod::VECTOR_GRID:
         {
             /// Step 1:
-            /// SELECT f(group, 'arg2', 'arg3', ...) AS new_group, anyForEach(values) AS values
+            /// SELECT f(group) AS new_group, anyForEach(values) AS values
             /// FROM <vector_grid>
             /// GROUP BY new_group
             /// HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(<vector_grid>.values)), new_group) = 0
             ///
             /// Series which get the same `new_group` are merged step by step; an exception is thrown only if two of them
             /// have values at the same step, that's how Prometheus evaluates it.
+            /// Prometheus checks that after each function, and here one check after the last function is enough:
+            /// series which get the same group after some function keep the same group after the next functions.
             ASTPtr label_replacing_query;
             {
                 SelectQueryBuilder builder;
 
-                ASTs group_function_args;
-                group_function_args.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-                size_t array_argument_index = impl_info->array_argument_index;
-                insertAtEnd(group_function_args, collectStringArguments(arguments, 1, array_argument_index));
-                if (array_argument_index != static_cast<size_t>(-1))
-                    group_function_args.push_back(collectStringArgumentsAsArray(arguments, array_argument_index));
-
-                auto group_function = makeASTFunction(impl_info->ch_function_name);
-                group_function->arguments->children = std::move(group_function_args);
-
-                builder.select_list.push_back(std::move(group_function));
+                builder.select_list.push_back(transformGroupASTForLabelManipulationFunction(
+                    make_intrusive<ASTIdentifier>(ColumnNames::Group), function_nodes, string_arguments));
                 builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
                 builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -306,7 +424,7 @@ SQLQueryPiece applyLabelManipulationFunction(
 
             res.select_query = std::move(column_renaming_query);
 
-            if (dest_label == kMetricName)
+            if (can_change_metric_name)
                 res.metric_name_count = MetricNameCount::UNKNOWN;
 
             return res;

@@ -40,6 +40,8 @@ public:
 
     static constexpr auto strings_argument_position = 0uz;
 
+    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) { return false; }
+
     void init(const ColumnsWithTypeAndName & arguments, bool max_substrings_includes_remaining_string_)
     {
         max_substrings_includes_remaining_string = max_substrings_includes_remaining_string_;

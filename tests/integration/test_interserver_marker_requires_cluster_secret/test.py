@@ -15,7 +15,7 @@ the named cluster exists), and is recorded in `system.session_log` as
 a `LoginFailure` so the rejected probes stay visible to operators.
 
 It also covers the per-query secret hash over a cluster with a `<secret>`:
-from protocol revision 54502 each field of the hash is prefixed with its
+from protocol revision 54503 each field of the hash is prefixed with its
 size, so moving bytes from `initial_user` into `query_id` no longer keeps
 the hash, and a Hello that lowers the revision of such an initiator is
 refused.
@@ -359,7 +359,10 @@ def test_mixed_secret_and_insecure_cluster_rejected(started_cluster):
 
 # From this revision on, each field of the per-query secret hash is length-prefixed, and the salt of
 # the initiator starts with `SALT_MARKER_V3` (DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3).
-REVISION_V3 = 54502
+REVISION_V3 = 54503
+# From this revision on, the client addendum ends with the query plan serialization range and formats
+# (DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE).
+REVISION_QUERY_PLAN_SERIALIZATION_RANGE = 54502
 SALT_MARKER_V3 = b"hash_v3:"
 CLUSTER_SECRET = b"interserver_secret_for_test"
 
@@ -410,12 +413,16 @@ def open_interserver_connection(revision, salt):
         read_string(connection)
     nonce = int.from_bytes(recv_exact(connection, 8), "little")
     # The rest of the server Hello is not needed. Addendum: quota key, chunked caps, parallel replicas.
-    connection.sendall(
+    addendum = (
         encode_string(b"")
         + encode_string(b"notchunked")
         + encode_string(b"notchunked")
         + encode_varuint(parallel_replicas_protocol_version)
     )
+    if revision >= REVISION_QUERY_PLAN_SERIALIZATION_RANGE:
+        # The min and max query plan serialization versions and the plan formats. This client sends no plan.
+        addendum += encode_varuint(0) + encode_varuint(0) + encode_varuint(0)
+    connection.sendall(addendum)
     return connection, nonce
 
 

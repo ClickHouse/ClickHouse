@@ -10,15 +10,19 @@
 #include <Server/HTTP/HTTPServerResponse.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/Net/HTTPHeaderStream.h>
-#include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/String.h>
 
 #include <Common/NetException.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
+
+/// Not available on Windows, where `POLLRDHUP` is not defined either.
+#if __has_include(<poll.h>)
+#include <poll.h>
+#endif
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
@@ -77,10 +81,17 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             /// Writing the error response would start the timed-out TLS handshake over, on the body timeouts.
             if (e.code() != ErrorCodes::SOCKET_TIMEOUT || secureHandshakePending(socket))
                 throw;
+
+            /// A browser may open a spare TLS connection and mistake an unsolicited 400 for the response to its next request.
+            if (socket_in->count() == 0)
+                throw Poco::Net::NoMessageException();
+
             /// `HTTPServerConnection` answers 400 to this; a `DB` exception escapes its handlers.
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
     }
+
+    checkBodyFraming(*this);
 
     auto in = std::move(socket_in);
 
@@ -121,6 +132,25 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
 
 bool HTTPServerRequest::checkPeerConnected() const
 {
+    /// For TLS connections, `connectionOpen` (a raw `recv` with `MSG_PEEK`) does not work: a graceful
+    /// TLS shutdown sends a `close_notify` alert followed by a TCP FIN, and since nobody consumes the
+    /// `close_notify` record at the TLS layer, the peek keeps returning > 0 although the peer is gone.
+    /// Instead, detect the TCP half-close that follows `close_notify` with `poll` and `POLLRDHUP`.
+    ///
+    /// The TLS-aware `isSocketPeerClosed` (`SSL_peek`) is not used on purpose: this check runs from the
+    /// progress callback on query pipeline threads, concurrently with the thread that writes the response
+    /// into the same TLS socket. `SSL_peek` on the raw `SSL` object bypasses the socket's mutex (an `SSL`
+    /// object must not be used from two threads at once), and its temporary switch to non-blocking mode
+    /// would break a concurrent blocking `sendBytes`. Looking only at the file descriptor is safe.
+    /// See https://github.com/ClickHouse/ClickHouse/issues/96737
+#ifdef POLLRDHUP
+    if (secure)
+    {
+        pollfd pfd{.fd = socket->sockfd(), .events = POLLRDHUP, .revents = 0};
+        int rc = poll(&pfd, 1, 0);
+        return !(rc > 0 && (pfd.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)));
+    }
+#endif
     return socket->connectionOpen();
 }
 
@@ -156,6 +186,16 @@ std::string HTTPServerRequest::getTLSServerNameIndication() const
     if (secure)
         if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
             return secure_socket->getServerNameIndication();
+#endif
+    return {};
+}
+
+TLSConnectionParameters HTTPServerRequest::getTLSConnectionParameters() const
+{
+#if USE_SSL
+    if (secure)
+        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
+            return DB::getTLSConnectionParameters(secure_socket->ssl());
 #endif
     return {};
 }
