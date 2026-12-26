@@ -18,6 +18,10 @@
 #include <IO/S3/Credentials.h>
 #include <IO/S3/getObjectInfo.h>
 #include <Disks/IDisk.h>
+#include <Disks/DiskEncrypted.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSCommon.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
+#include <IO/copyData.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -78,6 +82,7 @@ namespace S3AuthSetting
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsBool allow_native_copy;
+    extern const S3RequestSettingsBool check_objects_after_upload;
     extern const S3RequestSettingsString storage_class_name;
     extern const S3RequestSettingsUInt64 http_max_fields;
     extern const S3RequestSettingsUInt64 http_max_field_name_size;
@@ -354,6 +359,98 @@ private:
             shared_cache);
     }
 
+    /// A file of a disk on an object storage that is a single object: `IDisk::getBlobPath` returns `[key, bucket]` for
+    /// it, and more elements for a file of several objects. The blob writing function gets the same.
+    struct ObjectInBucket
+    {
+        String key;
+        String bucket;
+    };
+
+    std::optional<ObjectInBucket> tryGetSingleObject(const Strings & blob_path)
+    {
+        if (blob_path.size() != 2)
+            return std::nullopt;
+        return ObjectInBucket{.key = blob_path[0], .bucket = blob_path[1]};
+    }
+
+    /// The object that a blob writing function of `IDisk::writeFileUsingBlobWritingFunction` must write.
+    ObjectInBucket getObjectToWrite(const Strings & blob_path, WriteMode mode)
+    {
+        /// Object storage always uses mode `Rewrite` because it simulates append using metadata and different files.
+        auto object = tryGetSingleObject(blob_path);
+        if (!object || mode != WriteMode::Rewrite)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Blob writing function called with unexpected blob_path.size={} or mode={}",
+                            blob_path.size(), mode);
+        return std::move(*object);
+    }
+
+#if USE_GOOGLE_CLOUD
+    /// The number of `DiskEncrypted` layers of `disk`, each of which encrypts the data once more on its way to the objects.
+    size_t countEncryptionLayers(const DiskPtr & disk)
+    {
+        size_t layers = 0;
+#if USE_SSL
+        for (DiskPtr current = disk; current; current = current->getDelegateDiskIfExists())
+            layers += (dynamic_cast<const DiskEncrypted *>(current.get()) != nullptr);
+#else
+        UNUSED(disk);
+#endif
+        return layers;
+    }
+
+    /// The object storage of a disk on the native Google Cloud Storage client, if a backup at `s3_uri`, which is accessed
+    /// through the S3-compatible API of the same service, can be copied from or to it on the server side; else null.
+    std::shared_ptr<GCSObjectStorage> tryGetGCSObjectStorageForNativeCopy(
+        const DiskPtr & disk, bool encrypted_in_backup, const S3::URI & s3_uri, const S3Settings & s3_settings)
+    {
+        /// The disk client cannot apply backup headers (including GCS encryption headers), SSE-C or SSE-KMS.
+        const auto & auth = s3_settings.auth_settings;
+        if (!s3_settings.request_settings[S3RequestSetting::allow_native_copy] || !auth.headers.empty()
+            || !auth[S3AuthSetting::server_side_encryption_customer_key_base64].value.empty()
+            || auth.server_side_encryption_kms_config.key_id)
+            return nullptr;
+
+        const auto description = disk->getDataSourceDescription();
+        if (description.type != DataSourceType::ObjectStorage || description.object_storage_type != ObjectStorageType::GCS)
+            return nullptr;
+
+        /// A file of an encrypted disk is in the backup as `readEncryptedFile` gives it: with the encryption of the
+        /// outermost `DiskEncrypted` only. The objects equal that only if it is the only one, e.g. not with two nested ones.
+        if (countEncryptionLayers(disk) != (encrypted_in_backup ? 1 : 0))
+            return nullptr;
+
+        auto gcs_object_storage = std::dynamic_pointer_cast<GCSObjectStorage>(getInnermostObjectStorage(disk->getObjectStorage()));
+        if (!gcs_object_storage || !gcs_object_storage->isSameEndpoint(s3_uri.endpoint))
+            return nullptr;
+        return gcs_object_storage;
+    }
+
+    google::cloud::Options makeBackupGCSRetryOptions(const GCSNativeCopyState & state)
+    {
+        return makeGCSRetryOptions(state.retry_attempts, state.retry_initial_backoff_ms, state.retry_max_backoff_ms);
+    }
+
+    /// The storage class of a regular upload to `bucket`, looked up with the credentials of `disk` once per backup.
+    std::optional<String> getGCSDefaultStorageClass(
+        GCSNativeCopyState & state, const DiskPtr & disk, const GCSObjectStorage & object_storage, const String & bucket)
+    {
+        const auto key = std::make_pair(disk->getName(), bucket);
+        {
+            std::lock_guard lock(state.mutex);
+            if (auto it = state.default_storage_classes.find(key); it != state.default_storage_classes.end())
+                return it->second;
+        }
+
+        /// Concurrent copies may look it up more than once, which is harmless.
+        auto storage_class = object_storage.tryGetDefaultStorageClass(bucket, makeBackupGCSRetryOptions(state));
+        std::lock_guard lock(state.mutex);
+        state.default_storage_classes.emplace(key, storage_class);
+        return storage_class;
+    }
+#endif
+
     String getS3BackupObjectKey(const S3::URI & s3_uri, const String & file_name)
     {
         return fs::path{s3_uri.key} / file_name;
@@ -426,6 +523,14 @@ std::shared_ptr<S3::Client> S3BackupDiskClientFactory::getOrCreate(DiskPtr disk)
     return entry.backup_client;
 }
 
+GCSNativeCopyState::GCSNativeCopyState(const ContextPtr & context)
+{
+    const Settings & local_settings = context->getSettingsRef();
+    retry_attempts = local_settings[Setting::backup_restore_s3_retry_attempts];
+    retry_initial_backoff_ms = local_settings[Setting::backup_restore_s3_retry_initial_backoff_ms];
+    retry_max_backoff_ms = local_settings[Setting::backup_restore_s3_retry_max_backoff_ms];
+}
+
 BackupReaderS3::BackupReaderS3(
     const S3::URI & s3_uri_,
     const String & access_key_id_,
@@ -443,6 +548,7 @@ BackupReaderS3::BackupReaderS3(
     , s3_uri(s3_uri_)
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
     , disk_client_factory(S3BackupClientCreator(context_))
+    , gcs_native_copy_state(context_)
 {
     s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);
     client = makeS3Client(s3_uri, access_key_id_, secret_access_key_, role_arn, role_session_name, external_id, named_collection_auth, s3_settings, context_);
@@ -499,12 +605,7 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
         LOG_TRACE(log, "Copying {} from S3 to disk {}", path_in_backup, destination_disk->getName());
         auto write_blob_function = [&](const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> & object_attributes) -> size_t
         {
-            /// Object storage always uses mode `Rewrite` because it simulates append using metadata and different files.
-            if (blob_path.size() != 2 || mode != WriteMode::Rewrite)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                "Blob writing function called with unexpected blob_path.size={} or mode={}",
-                                blob_path.size(), mode);
-
+            const auto dest = getObjectToWrite(blob_path, mode);
             const auto src_key = fs::path(s3_uri.key) / path_in_backup;
             /// The native copy below issues its requests with the backup client, so `backup_restore_s3_retry_*`
             /// already covers it. `dest_client` uploads to the destination in the fallback and checks the copied
@@ -523,12 +624,12 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
             if (is_range)
                 copyS3FileRange(
                     client, s3_uri.bucket, src_key, offset, size, /* src_object_size= */ file_size,
-                    dest_client, /* dest_bucket= */ blob_path[1], /* dest_key= */ blob_path[0],
+                    dest_client, dest.bucket, dest.key,
                     s3_settings.request_settings, read_settings, copy_blob_storage_log, runner, create_read_buffer, object_attributes);
             else
                 copyS3File(
                     client, s3_uri.bucket, src_key, size,
-                    dest_client, /* dest_bucket= */ blob_path[1], /* dest_key= */ blob_path[0],
+                    dest_client, dest.bucket, dest.key,
                     s3_settings.request_settings, read_settings, copy_blob_storage_log, runner, create_read_buffer, object_attributes);
 
             return size;
@@ -538,11 +639,71 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
         return; /// copied!
     }
 
+    /// Google Cloud Storage copies only whole objects.
+    if (!is_range
+        && tryCopyFileToGCSDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode))
+        return; /// copied!
+
     /// Fallback to copy through buffers.
     if (is_range)
         BackupReaderDefault::copyFileRangeToDisk(path_in_backup, offset, size, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
     else
         BackupReaderDefault::copyFileToDisk(path_in_backup, size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+}
+
+bool BackupReaderS3::tryCopyFileToGCSDisk(
+    const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
+    DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+{
+#if USE_GOOGLE_CLOUD
+    /// The copy reads the live object, not the version the backup is pinned to.
+    if (!s3_uri.version_id.empty())
+        return false;
+
+    auto object_storage = tryGetGCSObjectStorageForNativeCopy(destination_disk, encrypted_in_backup, s3_uri, s3_settings);
+    if (!object_storage)
+        return false;
+
+    /// The copy below reads the backup with the credentials of the disk. This request makes sure that the credentials of
+    /// the backup allow to read the object too, otherwise `RESTORE` would give access to everything the disk can read.
+    const String src_key = getS3BackupObjectKey(s3_uri, path_in_backup);
+    if (S3::getObjectSize(*client, s3_uri.bucket, src_key) != file_size)
+        return false;
+
+    LOG_TRACE(log, "Copying {} from Google Cloud Storage to disk {}", path_in_backup, destination_disk->getName());
+
+    auto write_blob_function = [&](const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> & object_attributes) -> size_t
+    {
+        const auto dest = getObjectToWrite(blob_path, mode);
+
+        auto copy_blob_storage_log = BlobStorageLogWriter::create(destination_disk->getName());
+        if (copy_blob_storage_log)
+            copy_blob_storage_log->local_path = destination_path;
+
+        if (auto storage_class = getGCSDefaultStorageClass(gcs_native_copy_state, destination_disk, *object_storage, dest.bucket);
+            storage_class
+            && object_storage->tryCopyObjectBetweenBuckets(
+                s3_uri.endpoint, s3_uri.bucket, src_key, dest.bucket, dest.key, file_size, *storage_class, object_attributes,
+                copy_blob_storage_log, makeBackupGCSRetryOptions(gcs_native_copy_state)))
+            return file_size;
+
+        /// The objects of the disk are the bytes of the backup, as checked by `tryGetGCSObjectStorageForNativeCopy`.
+        LOG_TRACE(log, "Falling back to copy file {} to disk {} through buffers", path_in_backup, destination_disk->getName());
+        auto read_buffer = readFile(path_in_backup);
+        auto write_buffer = object_storage->writeObject(
+            StoredObject(dest.key, destination_path, file_size), WriteMode::Rewrite, object_attributes,
+            std::min(file_size, write_buffer_size), write_settings);
+        copyData(*read_buffer, *write_buffer, file_size);
+        write_buffer->finalize();
+        return file_size;
+    };
+
+    destination_disk->writeFileUsingBlobWritingFunction(destination_path, write_mode, write_blob_function);
+    return true;
+#else
+    UNUSED(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+    return false;
+#endif
 }
 
 BackupWriterS3::BackupWriterS3(
@@ -564,6 +725,7 @@ BackupWriterS3::BackupWriterS3(
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
     , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRefSlow(), "s3"))
     , disk_client_factory(S3BackupClientCreator(context_))
+    , gcs_native_copy_state(context_)
 {
     s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);
     s3_settings.request_settings[S3RequestSetting::storage_class_name] = storage_class_name;
@@ -587,7 +749,7 @@ bool BackupWriterS3::copyFileFromDiskNatively(
     {
         /// getBlobPath() can return more than 2 elements if the file is stored as multiple objects in S3 bucket.
         /// In this case we can't use the native copy.
-        if (auto blob_path = src_disk->getBlobPath(src_path); blob_path.size() == 2)
+        if (auto src = tryGetSingleObject(src_disk->getBlobPath(src_path)))
         {
             LOG_TRACE(log, "Copying file {} from disk {} to S3", src_path, src_disk->getName());
 
@@ -602,21 +764,62 @@ bool BackupWriterS3::copyFileFromDiskNatively(
 
             if (whole_object)
                 return copyS3File(
-                    src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], length,
+                    src_client, src->bucket, src->key, length,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
                     /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
             else
                 return copyS3FileRange(
-                    src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], start_pos, length,
+                    src_client, src->bucket, src->key, start_pos, length,
                     /* src_object_size= */ source_size,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
                     /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
         }
     }
+    else if (source_data_source_description.object_storage_type == ObjectStorageType::GCS && start_pos == 0)
+    {
+        /// Google Cloud Storage copies only whole objects.
+        const size_t source_size = copy_encrypted ? src_disk->getEncryptedFileSize(src_path) : src_disk->getFileSize(src_path);
+        if (length == source_size)
+        {
+            if (auto src = tryGetSingleObject(src_disk->getBlobPath(src_path)))
+                return tryCopyObjectFromGCSDisk(path_in_backup, src_disk, src->bucket, src->key, copy_encrypted, length);
+        }
+    }
 
     return false;
+}
+
+bool BackupWriterS3::tryCopyObjectFromGCSDisk(
+    const String & path_in_backup, DiskPtr src_disk, const String & src_bucket, const String & src_key, bool copy_encrypted, UInt64 size)
+{
+#if USE_GOOGLE_CLOUD
+    auto object_storage = tryGetGCSObjectStorageForNativeCopy(src_disk, copy_encrypted, s3_uri, s3_settings);
+    if (!object_storage)
+        return false;
+
+    std::optional<String> storage_class = s3_settings.request_settings[S3RequestSetting::storage_class_name].value;
+    if (storage_class->empty())
+        storage_class = getGCSDefaultStorageClass(gcs_native_copy_state, src_disk, *object_storage, s3_uri.bucket);
+    if (!storage_class)
+        return false;
+
+    LOG_TRACE(log, "Copying object {} from disk {} to Google Cloud Storage", src_key, src_disk->getName());
+
+    const String dest_key = getS3BackupObjectKey(s3_uri, path_in_backup);
+    if (!object_storage->tryCopyObjectBetweenBuckets(
+            s3_uri.endpoint, src_bucket, src_key, s3_uri.bucket, dest_key, size, *storage_class, /* attributes= */ std::nullopt,
+            blob_storage_log, makeBackupGCSRetryOptions(gcs_native_copy_state)))
+        return false;
+
+    if (s3_settings.request_settings[S3RequestSetting::check_objects_after_upload])
+        S3::checkObjectExists(*client, s3_uri.bucket, dest_key, {}, "Immediately after upload");
+    return true;
+#else
+    UNUSED(path_in_backup, src_disk, src_bucket, src_key, copy_encrypted, size);
+    return false;
+#endif
 }
 
 void BackupWriterS3::copyFileFromDiskWithFallback(
@@ -637,8 +840,14 @@ bool BackupWriterS3::copyFileFromBlobPath(
     UInt64 src_object_size,
     const CreateReadBufferFunction & create_fallback_read_buffer)
 {
-    /// Check if we can use native S3 copy
     auto source_data_source_description = src_disk->getDataSourceDescription();
+
+    /// Google Cloud Storage copies only whole objects.
+    if (source_data_source_description.object_storage_type == ObjectStorageType::GCS)
+        return start_pos == 0 && length == src_object_size
+            && tryCopyObjectFromGCSDisk(path_in_backup, src_disk, src_blob_namespace, src_blob_key, copy_encrypted, length);
+
+    /// Check if we can use native S3 copy
     if (!source_data_source_description.sameKind(data_source_description)
         || (source_data_source_description.is_encrypted != copy_encrypted))
         return false;

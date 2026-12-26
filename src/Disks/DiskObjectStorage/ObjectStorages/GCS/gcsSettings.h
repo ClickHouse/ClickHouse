@@ -202,6 +202,9 @@ bool isGCSRequestURLAllowed(const RemoteHostFilter & filter, const Poco::URI & u
 /// callers can intentionally use `http` or a custom port for a proxy or an emulator.
 bool isDefaultGCSEndpoint(const String & endpoint);
 
+/// The REST endpoint a client with this endpoint override (empty for none) sends the storage requests to.
+String resolveGCSEndpoint(const String & endpoint_override);
+
 /// Split a GCS endpoint into bucket, key prefix and an optional REST endpoint override.
 /// Accepts `gs://bucket/prefix`, `https://storage.googleapis.com/bucket/prefix`, and
 /// `http(s)://host[:port]/bucket/prefix` (the last is treated as an emulator endpoint override).

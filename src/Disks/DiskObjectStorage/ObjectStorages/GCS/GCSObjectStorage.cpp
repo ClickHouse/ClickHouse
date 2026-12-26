@@ -11,6 +11,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
+#include <Poco/String.h>
+#include <Poco/URI.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -572,6 +574,111 @@ void GCSObjectStorage::copyObjectToAnotherObjectStorage( /// NOLINT
 
     IObjectStorage::copyObjectToAnotherObjectStorage(
         object_from, object_to, read_settings, write_settings, object_storage_to, object_to_attributes);
+}
+
+namespace
+{
+
+/// Whether a client with this endpoint override sends its requests to `endpoint` (scheme, host and port, without a bucket).
+bool isSameGCSEndpoint(const String & endpoint_override, const String & endpoint)
+{
+    const Poco::URI ours(resolveGCSEndpoint(endpoint_override));
+    const Poco::URI other(endpoint);
+    auto has_path = [](const Poco::URI & uri) { return !uri.getPath().empty() && uri.getPath() != "/"; };
+
+    /// The hosts must be equal: `<bucket>.storage.googleapis.com` is not the same endpoint, because the first component
+    /// of the path is not a bucket there.
+    return Poco::toLower(ours.getScheme()) == Poco::toLower(other.getScheme())
+        && Poco::toLower(ours.getHost()) == Poco::toLower(other.getHost())
+        && ours.getPort() == other.getPort()
+        && !has_path(ours) && !has_path(other);
+}
+
+}
+
+bool GCSObjectStorage::isSameEndpoint(const String & endpoint) const
+{
+    return isSameGCSEndpoint(getClientWithSettings()->settings.endpoint_override, endpoint);
+}
+
+std::optional<String> GCSObjectStorage::tryGetDefaultStorageClass(
+    const String & dest_bucket, const google::cloud::Options & request_options) const
+{
+    auto snapshot = getClientWithSettings();
+    auto bucket_metadata = snapshot->client->GetBucketMetadata(dest_bucket, gcs::Fields("storageClass,autoclass"), request_options);
+    if (!bucket_metadata)
+    {
+        if (isGCSRefusal(bucket_metadata.status()))
+        {
+            LOG_INFO(log, "Cannot get the storage class of bucket '{}': {}", dest_bucket, bucket_metadata.status().message());
+            return std::nullopt;
+        }
+        throwFromGCSStatus(bucket_metadata.status(), fmt::format("while getting the storage class of bucket '{}'", dest_bucket));
+    }
+
+    /// With Autoclass the service chooses the class of every object, and a rewrite must not pin one.
+    if (bucket_metadata->storage_class().empty() || (bucket_metadata->has_autoclass() && bucket_metadata->autoclass().enabled))
+        return std::nullopt;
+    return bucket_metadata->storage_class();
+}
+
+bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
+    const String & endpoint,
+    const String & src_bucket,
+    const String & src_key,
+    const String & dest_bucket,
+    const String & dest_key,
+    size_t size,
+    const String & storage_class,
+    const std::optional<ObjectAttributes> & attributes,
+    const BlobStorageLogWriterPtr & blob_storage_log,
+    const google::cloud::Options & request_options) const
+{
+    /// A copy to another location or storage class really moves the data, and one request must not take longer than
+    /// the request timeout. The limit does not apply to the other copies, which are a single request of any size.
+    static constexpr std::int64_t max_bytes_per_request = 256 * 1024 * 1024;
+
+    /// The endpoint is checked on the same client that copies, so a reload of the disk in between cannot send the copy
+    /// to a same-named bucket of another service.
+    auto snapshot = getClientWithSettings();
+    if (!isSameGCSEndpoint(snapshot->settings.endpoint_override, endpoint))
+        return false;
+
+    /// A rewrite inherits the storage class of the source unless it is given.
+    chassert(!storage_class.empty());
+    gcs::ObjectMetadata new_metadata;
+    new_metadata.set_storage_class(storage_class);
+    if (attributes)
+    {
+        for (const auto & [name, value] : *attributes)
+            new_metadata.upsert_metadata(name, value);
+    }
+
+    countRequest(ProfileEvents::GCSCopyObject, ProfileEvents::DiskGCSCopyObject, snapshot->settings.for_disk);
+
+    Stopwatch watch;
+    auto result = snapshot->client->RewriteObjectBlocking(
+        src_bucket, src_key, dest_bucket, dest_key, gcs::MaxBytesRewrittenPerCall(max_bytes_per_request),
+        gcs::WithObjectMetadata(std::move(new_metadata)), request_options);
+
+    if (blob_storage_log)
+        blob_storage_log->addCopyEvent(
+            src_bucket, src_key, dest_bucket, dest_key, size, watch.elapsedMicroseconds(),
+            result ? 0 : static_cast<Int32>(result.status().code()),
+            result ? "" : result.status().message());
+
+    if (result)
+        return true;
+
+    if (isGCSRefusal(result.status()))
+    {
+        LOG_INFO(log, "Server-side copy of '{}' in bucket '{}' to '{}' in bucket '{}' was refused: {}",
+            src_key, src_bucket, dest_key, dest_bucket, result.status().message());
+        return false;
+    }
+
+    throwFromGCSStatus(result.status(),
+        fmt::format("while copying '{}' in bucket '{}' to '{}' in bucket '{}'", src_key, src_bucket, dest_key, dest_bucket));
 }
 
 ObjectStoragePtr GCSObjectStorage::cloneImpl() const
