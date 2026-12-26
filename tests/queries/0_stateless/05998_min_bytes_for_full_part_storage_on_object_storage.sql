@@ -22,7 +22,7 @@ DROP TABLE IF EXISTS t_local_own_threshold;
 DROP TABLE IF EXISTS t_local_general;
 DROP TABLE IF EXISTS t_tiered;
 
--- The default value depends on the build, so the expectation is derived from it:
+-- The default can be changed in the server configuration, so the expectation is derived from it:
 -- unless it is zero, the parts of a table on object storage are packed.
 CREATE TABLE t_os_default (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = 's3_disk';
 INSERT INTO t_os_default SELECT number FROM numbers(1000);
