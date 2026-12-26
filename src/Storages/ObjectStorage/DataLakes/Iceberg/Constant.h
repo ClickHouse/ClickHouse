@@ -240,4 +240,9 @@ constexpr Int32 last_updated_sequence_number_field_id = 2147483539;
 constexpr Int32 default_min_snapshots_to_keep = 1;
 constexpr Int64 default_max_snapshot_age_ms = 432000000; // 5 days
 constexpr Int64 default_max_ref_age_ms = std::numeric_limits<Int64>::max(); // forever, main branch never expires
+
+/// The attempts of a writer to commit a metadata file over conflicting commits.
+/// TODO: take the table's `commit.retry.num-retries` (default 4) with the backoff of `commit.retry.min-wait-ms` /
+/// `commit.retry.max-wait-ms`, as Iceberg does; only `INSERT` backs off now, with its own settings.
+constexpr auto MAX_TRANSACTION_RETRIES = 100;
 }

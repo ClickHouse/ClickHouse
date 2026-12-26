@@ -1,0 +1,67 @@
+full on a table filled with the setting off
+no statistics
+read files	3
+id:900/900@0 n:50/50@0 s:300/300@0
+incremental after appends reads only the new files
+read files	2
+id:1500/1500@0 n:50/50@0 s:500/500@0
+OPTIMIZE MANIFEST keeps it incremental
+read files	1
+id:1800/1800@0 n:50/50@0 s:600/600@0
+already exact: no-op
+no new metadata file
+full after DELETE
+read files	6
+id:1440/1440@0 n:40/40@0 s:504/504@0
+full after DROP PARTITION
+read files	2
+id:200/200@0 n:2/2@0 s:200/200@0
+after MODIFY COLUMN, an INSERT extends the sketches a full run wrote for the new type
+id:600/600@- n:50/50@- s:200/200@-
+MODIFY COLUMN with a later commit: full
+read files	2
+id:600/600@1 n:50/50@1 s:200/200@1
+format version 1: always full
+read files	2
+id:600/600@0 n:50/50@0 s:200/200@0
+a column subset keeps the other columns' sketches
+id:300/240@- n:50/40@- s:100/84@-
+read files	1
+id:300/240@- n:50/40@- s:84/84@0
+and a second subset run on the same snapshot keeps the first one's
+read files	1
+id:240/240@0 n:40/40@0 s:84/84@0
+a base must be exact for every chosen column: incremental for s (a repeated column is one), full for ALL
+read files	1
+read files	3
+id:900/900@0 n:50/50@0 s:300/300@0
+commits leave the sketches not exact
+id:600/600@- n:50/50@- s:200/200@-
+and the next run reads only the files added since the last one
+read files	1
+id:600/600@0 n:50/50@0 s:200/200@0
+and drops the base's entry: statistics entries
+1
+an ORC table
+read files	1
+id:300/300@0 n:50/50@0 s:100/100@0
+a stale version hint: the run materializes the latest snapshot
+read files	2
+id:600/600@0 n:50/50@0 s:200/200@0
+a sketch that is not exact does not replace the default sketch of a column added after its snapshot
+c:1/1@- id:11/11@-
+a snapshot that is its own parent: full
+read files	1
+rejects an unknown column
+NO_SUCH_COLUMN_IN_TABLE
+rejects an unsupported type
+ILLEGAL_STATISTICS
+rejects a time-travel setting
+BAD_ARGUMENTS
+rejects v1 metadata without schemas
+NOT_IMPLEMENTED
+ALL without supported columns or without rows: no-op
+read files	0
+no statistics
+read files	0
+no statistics
