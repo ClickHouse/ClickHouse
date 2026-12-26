@@ -173,7 +173,7 @@ public:
         }
     }
 
-    /// A table that is not loaded yet reads its external metadata when it is loaded.
+    /// Does not load the table: one that is not loaded yet is refreshed when its first snapshot is taken.
     void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override
     {
         if (auto loaded = tryGetNested())
@@ -320,11 +320,12 @@ private:
         return std::make_shared<StorageSnapshot>(storage, storage_snapshot->metadata, storage_snapshot->data);
     }
 
-    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes.
-    StorageMetadataPtr resolveMetadata(const IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
+    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes, no current state of a data lake.
+    StorageMetadataPtr resolveMetadata(IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
     {
         if (base_metadata != metadata_before_load)
             return base_metadata;
+        storage.updateExternalDynamicMetadataIfExists(query_context);
         const auto loaded_metadata = storage.getInMemoryMetadataPtr(query_context, false);
         return StorageMetadataPtr(loaded_metadata);
     }
