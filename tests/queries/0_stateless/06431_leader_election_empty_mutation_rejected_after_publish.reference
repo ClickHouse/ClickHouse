@@ -1,11 +1,10 @@
 -- the commit of the mutation that deletes all the rows is rejected after its empty result was published
 -- the node gives up its leadership epoch and becomes the leader again
 1
--- the deleted rows do not come back, and the source part is still there
+-- the deleted rows do not come back
 0
 0
-1
--- the same after the table is loaded from the storage again
+-- the same after the table is loaded from the storage again, and the source part is still there
 0
 0
 1
