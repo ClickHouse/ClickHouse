@@ -416,6 +416,15 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
     String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + buf.str();
 
+    /// The subcolumn reads the key parsed back from its name, which can be another key: `Bool` writes 2 as `true`, and
+    /// the two `DateTime` values of a DST switch share one text.
+    if (isInt64OrUInt64FieldType(key_value.getType()) && key_type->isValueRepresentedByNumber())
+    {
+        auto parsed_key_column = data_type_map.tryParseSubcolumnKey(subcolumn_name);
+        if (!parsed_key_column || parsed_key_column->compareAt(0, 0, *tmp_key_column, /*nan_direction_hint=*/1) != 0)
+            return;
+    }
+
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
     NameAndTypePair column{ctx.column.name + "." + subcolumn_name, data_type_map.getValueType()};
     if (sourceHasColumn(ctx.column_source, column.name)
