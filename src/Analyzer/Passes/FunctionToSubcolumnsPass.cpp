@@ -234,11 +234,11 @@ private:
     std::vector<ColumnInSourceSet> stack;
 };
 
-using NodeToSubcolumnTransformer = std::function<void(QueryTreeNodePtr &, FunctionNode &, ColumnContext &)>;
+using NodeToSubcolumnTransformer = void(*)(QueryTreeNodePtr &, FunctionNode &, ColumnContext &);
 
-using ChainedNodeToSubcolumnTransformer = std::function<void(
+using ChainedNodeToSubcolumnTransformer = void(*)(
     QueryTreeNodePtr &, FunctionNode &, ColumnContext &,
-    std::vector<FunctionNode *> & intermediate_functions)>;
+    std::vector<FunctionNode *> & intermediate_functions);
 
 /// Before columns to substream optimization, we need to make sure, that column with such name as substream does not exists, otherwise the optimize will use it instead of substream.
 bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
@@ -267,8 +267,6 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
     return false;
 }
 
-using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
-
 /// A rewrite means one specific subcolumn of the column - its array sizes, its null map, its Map
 /// keys, one Tuple element. Three independent things can make `<column>.<name>` not be it:
 ///
@@ -288,7 +286,7 @@ using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPat
 bool canOptimizeToExpectedSubcolumn(
     const ColumnContext & ctx,
     const String & subcolumn_name,
-    const SubcolumnPredicate & is_expected_subcolumn,
+    const auto & is_expected_subcolumn,
     const DataTypePtr & expected_type)
 {
     auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
@@ -579,14 +577,14 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
             return;
 
     /// ``Tuple(`t.a` UInt64, t Tuple(a UInt64))`` resolves `c.t.a` to the sibling, not to `t`.`a`.
-    SubcolumnPredicate is_expected_subcolumn;
-    if constexpr (std::is_same_v<DataType, DataTypeVariant>)
-        is_expected_subcolumn = [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
-    else
-        is_expected_subcolumn = [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
 
     if (sourceHasColumn(ctx.column_source, column.name)
-        || !canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, [&]{
+            if constexpr (std::is_same_v<DataType, DataTypeVariant>)
+                return [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
+            else
+                return [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
+        }(), column.type))
         return;
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }

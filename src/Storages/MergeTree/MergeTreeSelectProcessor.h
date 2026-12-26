@@ -209,6 +209,10 @@ public:
         bool force_short_circuit_execution,
         bool read_ahead_prewhere_columns);
 
+    /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
+    static StringValueFiltersPtr getStringValueFilters(
+        const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings);
+
     /// The levels up to `max_part_level_of_previous_engines_` do not prove that a part is merged by the engine
     /// of the table (see `MergeTreeData::getLevelMergedByCurrentEngine`), so they are passed as zero.
     void addPartLevelToChunk(bool add_part_level_, UInt32 max_part_level_of_previous_engines_)

@@ -941,6 +941,18 @@ Number of bytes evicted from the columns cache.
 
 Number of entries evicted from the columns cache.
 
+### ColumnsCacheFillWaitMicroseconds {#columnscachefillwaitmicroseconds}
+
+Time spent waiting for another read to write stripes to the columns cache.
+
+### ColumnsCacheFillWaits {#columnscachefillwaits}
+
+Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.
+
+### ColumnsCacheFillWaitTimeouts {#columnscachefillwaittimeouts}
+
+Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.
+
 ### ColumnsCacheHits {#columnscachehits}
 
 Number of times a deserialized column was found in the columns cache.
@@ -948,6 +960,10 @@ Number of times a deserialized column was found in the columns cache.
 ### ColumnsCacheMisses {#columnscachemisses}
 
 Number of times a deserialized column was not found in the columns cache.
+
+### ColumnsCacheRedundantWrites {#columnscacheredundantwrites}
+
+Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.
 
 ### CommonBackgroundExecutorTaskCancelMicroseconds {#commonbackgroundexecutortaskcancelmicroseconds}
 
@@ -3819,6 +3835,10 @@ Number of get requests
 
 Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
 
+### KeeperIncrementRequest {#keeperincrementrequest}
+
+Number of increment requests
+
 ### KeeperLatency {#keeperlatency}
 
 Keeper latency
@@ -5758,6 +5778,10 @@ The number of (uncompressed) bytes read from the query cache.
 ### QueryCacheReadRows {#querycachereadrows}
 
 The number of rows read from the query cache.
+
+### QueryCacheWaits {#querycachewaits}
+
+Number of waits for a concurrent query to populate the query result cache, including retries after failures.
 
 ### QueryCacheWrittenBytes {#querycachewrittenbytes}
 
