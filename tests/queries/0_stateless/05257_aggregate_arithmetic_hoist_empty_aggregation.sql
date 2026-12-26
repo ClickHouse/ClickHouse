@@ -8,6 +8,8 @@ SET allow_suspicious_low_cardinality_types = 1;
 
 DROP TABLE IF EXISTS t_empty;
 CREATE TABLE t_empty (k UInt8, k2 UInt8, i32 Int32, lc LowCardinality(UInt32), f64 Float64, n Nullable(Float64)) ENGINE = Memory;
+DROP DICTIONARY IF EXISTS d_empty;
+CREATE DICTIONARY d_empty (id UInt64, name String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
 
 SELECT 'integer plus and minus', min(i32 + 1), max(i32 - 1), min(1 - i32), max(1 + lc) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'integer plus and minus', min(i32 + 1), max(i32 - 1), min(1 - i32), max(1 + lc) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
@@ -39,9 +41,11 @@ SELECT 'totals next to groups', min(i32 + 1) FROM t_empty GROUP BY k WITH TOTALS
 SELECT 'totals next to groups', min(i32 + 1) FROM t_empty GROUP BY k WITH TOTALS SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_empty_set = 1;
 SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
--- The optimizer replaces the key with 0, and the planner removes it.
+-- The optimizer replaces the first key with 0, and the planner removes it.
 SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY k = 1 AND k = 2 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY k = 1 AND k = 2 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((dictGet('d_empty', 'name', k) = 'a'), (k)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, optimize_inverse_dictionary_lookup = 1;
+SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((dictGet('d_empty', 'name', k) = 'a'), (k)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, optimize_inverse_dictionary_lookup = 1;
 SELECT 'empty grouping set', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS (()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'empty grouping set', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS (()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'empty grouping set next to groups', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), ()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
@@ -83,4 +87,5 @@ SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1
 SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), ())) WHERE explain LIKE '%Aggregates: %';
 SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY k SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0) WHERE explain LIKE '%Aggregates: %';
 
+DROP DICTIONARY d_empty;
 DROP TABLE t_empty;

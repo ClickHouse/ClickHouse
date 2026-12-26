@@ -6821,7 +6821,7 @@ Out of `sum` and `avg`, an operation is not moved either if an operation in its 
 
 For example, `min(date + 1)` is not moved, so it is not answered from the statistics.
 
-The result over no rows does not change: without `GROUP BY`, `min(x + 1)` for an `Int32` `x` becomes `if(count() = 0, 0, min(x) + 1)`. With `WITH TOTALS`, an empty set in `GROUPING SETS`, or `empty_result_for_aggregation_by_constant_keys_on_empty_set = 0`, such an operation is not moved if there are keys.
+The result over no rows does not change: without `GROUP BY`, `min(x + 1)` for an `Int32` `x` becomes `if(count() = 0, 0, min(x) + 1)`. With `WITH TOTALS`, a set without a column in `GROUPING SETS`, or `empty_result_for_aggregation_by_constant_keys_on_empty_set = 0`, such an operation is not moved if there are keys.
 
 After the rewrite, `sum` and `avg` sum `x` instead of the expression. `avg(x * 2)` returns the mean of `x * 2` also where `x * 2` overflows its integer type, while without the rewrite it returns the mean of the wrapped values.
 )", 0) \
