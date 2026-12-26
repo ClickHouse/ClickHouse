@@ -404,6 +404,13 @@ template <> struct BinaryOperationImpl<Int32, UInt8, PositiveModuloImpl<Int32, U
 template <> struct BinaryOperationImpl<Int32, UInt16, PositiveModuloImpl<Int32, UInt16>> : PositiveModuloByConstantImpl<Int32, UInt16> {};
 template <> struct BinaryOperationImpl<Int32, UInt32, PositiveModuloImpl<Int32, UInt32>> : PositiveModuloByConstantImpl<Int32, UInt32> {};
 template <> struct BinaryOperationImpl<Int32, UInt64, PositiveModuloImpl<Int32, UInt64>> : PositiveModuloByConstantImpl<Int32, UInt64> {};
+
+/// The old signed vector/constant kernels return zero for a divisor of -1,
+/// even when the dividend is the signed minimum.
+template <typename A, typename B>
+requires ((std::is_same_v<A, Int32> || std::is_same_v<A, Int64>)
+    && std::is_integral_v<B> && std::is_signed_v<B> && sizeof(B) <= sizeof(Int64))
+struct BinaryOperationImpl<A, B, ModuloPre2609Impl<A, B>> : ModuloByConstantImpl<A, B> {};
 }
 
 struct NameModulo { static constexpr auto name = "modulo"; };
@@ -435,6 +442,14 @@ negative number by minus one.
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
     factory.registerFunction<FunctionModulo>(documentation);
     factory.registerAlias("mod", "modulo", FunctionFactory::Case::Insensitive);
+}
+
+struct NameModuloPre2609 { static constexpr auto name = "moduloPre2609"; };
+using FunctionModuloPre2609 = BinaryArithmeticOverloadResolver<ModuloPre2609Impl, NameModuloPre2609, false>;
+
+REGISTER_FUNCTION(ModuloPre2609)
+{
+    factory.registerFunction<FunctionModuloPre2609>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 }
 
 struct NameModuloLegacy { static constexpr auto name = "moduloLegacy"; };

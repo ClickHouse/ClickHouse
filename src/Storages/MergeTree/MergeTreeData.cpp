@@ -7260,7 +7260,7 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
     for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
     {
         if (key->definition_ast)
-            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
+            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context, {}, {}, key->use_pre_26_9_modulo);
     }
     if (metadata.primary_key.definition_ast)
         KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
@@ -7400,7 +7400,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
     auto storage_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     StorageInMemoryMetadata new_metadata = *storage_metadata_snapshot;
-    const StorageInMemoryMetadata & old_metadata = *storage_metadata_snapshot;
+    StorageInMemoryMetadata old_metadata = *storage_metadata_snapshot;
 
     const auto & settings = local_context->getSettingsRef();
     const auto & settings_from_storage = getSettings();
@@ -7663,6 +7663,22 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (auto txn = local_context->getZooKeeperMetadataTransaction(); !txn || txn->isInitialQuery())
         apply_context->setAnalyzingBackgroundExpressions(true);
     commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get());
+
+    /// An initial pin or a repeated assignment can spell the active mode as a number
+    /// while the stored `Field` is a boolean. Compare like for like only for that mode.
+    /// An actual change or reset must still fail the read-only check.
+    if (old_metadata.hasSettingsChanges() && new_metadata.hasSettingsChanges())
+    {
+        constexpr auto modulo_setting = "use_pre_26_9_modulo_for_sorting_key";
+        const auto new_changes = new_metadata.getSettingsChanges();
+        if (const auto * value = new_changes->as<const ASTSetQuery &>().changes.tryGet(modulo_setting);
+            value && SettingFieldBool{*value}.value == old_metadata.sorting_key.use_pre_26_9_modulo)
+        {
+            auto old_changes = old_metadata.getSettingsChanges();
+            old_changes->as<ASTSetQuery &>().changes.setSetting(modulo_setting, *value);
+            old_metadata.setSettingsChanges(old_changes);
+        }
+    }
 
     /// Under a Replicated database every replica re-runs this interpreter over an entry the initiator already
     /// committed. A replica catching up on an ALTER accepted by an older version must not be failed by a check
@@ -16188,7 +16204,11 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         return ast ? ast->formatIgnoringRedundantParentheses() : "";
     };
 
-    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
+    const auto & my_sorting_key = my_snapshot->getSortingKey();
+    const auto & src_sorting_key = src_snapshot->getSortingKey();
+    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST())
+        || (my_sorting_key.use_pre_26_9_modulo != src_sorting_key.use_pre_26_9_modulo
+            && my_sorting_key.column_names != src_sorting_key.column_names))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
     if (format_version != src_data->format_version)

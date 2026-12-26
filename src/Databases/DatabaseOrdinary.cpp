@@ -360,6 +360,13 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
 
     LOG_INFO(log, "Found {} flag for table {}. Will try to change it's engine in metadata to replicated.", CONVERT_TO_REPLICATED_FLAG_NAME, backQuote(qualified_name.getFullName()));
 
+    if (MergeTreeSettings::usePre2609ModuloForSortingKey(*create_query.storage, getContext()))
+    {
+        LOG_WARNING(log, "Not converting table {} to replicated while `use_pre_26_9_modulo_for_sorting_key` is enabled",
+            backQuote(qualified_name.getFullName()));
+        return;
+    }
+
     /** `table_readonly` is not supported for `ReplicatedMergeTree`, and a converted table keeps the
       * settings of the table it was converted from, so converting would produce a replicated table
       * in the state the checks around it exist to make unrepresentable. Leave the table alone and

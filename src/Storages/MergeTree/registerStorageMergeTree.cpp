@@ -73,6 +73,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_tuple_element_aggregation;
+    extern const MergeTreeSettingsBool use_pre_26_9_modulo_for_sorting_key;
     extern const MergeTreeSettingsBool allow_floating_point_partition_key;
     extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
@@ -481,7 +482,13 @@ std::optional<StoredExpressions> collectStoredExpressions(
     return result;
 }
 
-void checkStoredExpressions(const StorageFactory::Arguments & args, const ColumnsDescription & columns, bool is_extended_storage_def, size_t arg_num, size_t arg_cnt)
+void checkStoredExpressions(
+    const StorageFactory::Arguments & args,
+    const ColumnsDescription & columns,
+    bool is_extended_storage_def,
+    size_t arg_num,
+    size_t arg_cnt,
+    bool use_pre_26_9_modulo)
 {
     const auto expressions = collectStoredExpressions(args, columns, is_extended_storage_def, arg_num, arg_cnt);
     if (!expressions)
@@ -498,9 +505,10 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
 
     const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
     const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
-    const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
+    const auto sorting_key = KeyDescription::getKeyFromAST(
+        expressions->order_by, columns, virtuals, context, {}, {}, use_pre_26_9_modulo);
     const auto primary_key = expressions->primary_key ? KeyDescription::getPrimaryKeyFromAST(expressions->primary_key, sorting_key, columns, virtuals, context) : sorting_key;
-    KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
+    KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context, {}, {}, use_pre_26_9_modulo);
     KeyDescription::getKeyFromAST(expressions->unique_key, columns, virtuals, context);
 
     for (const auto & index : expressions->indices)
@@ -864,8 +872,17 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
+    /// Resolve only the sorting-key compatibility setting before key analysis.
+    /// Other settings, including dynamic disks, are loaded and checked in the usual order.
+    const auto explicit_modulo_mode = MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(*args.storage_def);
+    if (replicated && explicit_modulo_mode.value_or(false))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting 'use_pre_26_9_modulo_for_sorting_key' is only supported for non-replicated MergeTree tables");
+    const bool use_pre_26_9_modulo = !replicated && explicit_modulo_mode.value_or(
+        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key].value);
+
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
-        checkStoredExpressions(args, metadata.columns, is_extended_storage_def, arg_num, arg_cnt);
+        checkStoredExpressions(args, metadata.columns, is_extended_storage_def, arg_num, arg_cnt, use_pre_26_9_modulo);
 
     if (is_extended_storage_def)
     {
@@ -908,7 +925,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (merging_param_key_arg)
             additional_columns.emplace_back(*merging_param_key_arg, metadata.columns.getPhysical(*merging_param_key_arg).type);
 
-        metadata.sorting_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(
+            args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns, {}, use_pre_26_9_modulo);
 
         if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
@@ -921,7 +939,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
         else /// Otherwise we don't have explicit primary key and copy it from order by.
         {
-            metadata.primary_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context);
+            metadata.primary_key = KeyDescription::getPrimaryKeyFromAST(
+                args.storage_def->order_by->ptr(), metadata.sorting_key, metadata.columns, metadata.virtuals, context);
             /// and set it's definition_ast to nullptr (so isPrimaryKeyDefined()
             /// will return false but hasPrimaryKey() will return true.
             metadata.primary_key.definition_ast = nullptr;
@@ -934,7 +953,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         if (args.storage_def->sample_by)
-            metadata.sampling_key = KeyDescription::getKeyFromAST(args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context);
+            metadata.sampling_key = KeyDescription::getKeyFromAST(
+                args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context, {}, {}, use_pre_26_9_modulo);
 
         if (args.storage_def->unique_key)
         {
@@ -1110,6 +1130,22 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (is_fresh_definition)
             args.getLocalContext()->checkMergeTreeSettingsConstraints(
                 initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
+
+        /// Pin newly defined modulo keys and leave only the effective value when the
+        /// definition supplies the setting more than once.
+        if (explicit_modulo_mode.has_value()
+            || (!replicated && is_fresh_definition
+                && (use_pre_26_9_modulo || KeyDescription::rewritePre2609Modulo(metadata.sorting_key.definition_ast)
+                    != metadata.sorting_key.definition_ast)))
+        {
+            auto & changes = args.storage_def->settings->changes;
+            constexpr auto setting_name = "use_pre_26_9_modulo_for_sorting_key";
+            changes.erase(std::remove_if(changes.begin(), changes.end(), [setting_name](const auto & change)
+            {
+                return change.name == setting_name;
+            }), changes.end());
+            changes.setSetting(setting_name, use_pre_26_9_modulo);
+        }
 
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
@@ -1324,7 +1360,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         {
             if (check_aliases)
                 KeyDescription::checkNoAlias(engine_args[arg_num].get(), "SAMPLE BY");
-            metadata.sampling_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context);
+            metadata.sampling_key = KeyDescription::getKeyFromAST(
+                engine_args[arg_num], metadata.columns, metadata.virtuals, context, {}, {}, use_pre_26_9_modulo);
             ++arg_num;
         }
 
@@ -1339,13 +1376,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (check_aliases)
             KeyDescription::checkNoAlias(engine_args[arg_num].get(), "PRIMARY KEY");
-        metadata.sorting_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(
+            engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns, {}, use_pre_26_9_modulo);
 
         if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// In old syntax primary_key always equals to sorting key.
-        metadata.primary_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context);
+        metadata.primary_key = KeyDescription::getPrimaryKeyFromAST(
+            engine_args[arg_num], metadata.sorting_key, metadata.columns, metadata.virtuals, context);
         /// But it's not explicitly defined, so we evaluate definition to
         /// nullptr
         metadata.primary_key.definition_ast = nullptr;
@@ -1377,6 +1416,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
+
+    if (replicated)
+        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key] = false;
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())

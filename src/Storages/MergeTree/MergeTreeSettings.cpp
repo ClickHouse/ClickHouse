@@ -25,6 +25,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 
 #include "config.h"
@@ -2450,6 +2451,18 @@ The maximum postpone time for failed replicated task. The value is used if the t
 )", 0, \
         {"25.4", 0, 5ULL * 60 * 1000, "Added new setting to enable postponing tasks in the replication queue."}) \
     /** Compatibility settings */ \
+    DECLARE(Bool, use_pre_26_9_modulo_for_sorting_key, false, R"(
+Use the pre-26.9 behavior of `modulo` in the sorting, primary and sampling keys of non-replicated MergeTree tables.
+Set this under `merge_tree` before the first startup on the new version if all affected tables with no explicit setting
+were written before 26.9. Per-table settings take precedence. To persist the active legacy mode in a migrated table's
+metadata, run `ALTER TABLE ... MODIFY SETTING use_pre_26_9_modulo_for_sorting_key = 1` while the server setting is
+enabled. Persist it for every affected table before removing the server setting or restoring the tables elsewhere.
+Tables with deprecated positional engine syntax need the server setting until they are rebuilt in modern syntax.
+A table that already contains parts written with both behaviors needs to be rebuilt from the original rows.
+This setting applies to sorting, primary and sampling keys. Ordinary query expressions, partition keys, skip indexes,
+and projections use their usual behavior.
+    )", 0, \
+        {"27.1", false, false, "Add compatibility for pre-26.9 modulo sorting, primary, and sampling keys."}) \
     DECLARE(Bool, allow_suspicious_indices, false, R"(
 Reject primary/secondary indexes and sorting keys with identical expressions, and sorting, primary or sampling key, secondary index or projection sorting key expressions with the name of a stored column
     )", 0) \
@@ -4159,6 +4172,36 @@ std::string_view MergeTreeSettings::resolveName(std::string_view name)
     return MergeTreeSettingsImpl::Traits::resolveName(name);
 }
 
+std::optional<bool> MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(const ASTStorage & storage_def)
+{
+    /// Loading settings applies changes in order, so the last override wins.
+    if (storage_def.settings)
+    {
+        const auto & changes = storage_def.settings->changes;
+        for (auto change = changes.rbegin(); change != changes.rend(); ++change)
+            if (change->name == "use_pre_26_9_modulo_for_sorting_key")
+                return SettingFieldBool{change->value}.value;
+    }
+    return std::nullopt;
+}
+
+bool MergeTreeSettings::usePre2609ModuloForSortingKey(const ASTStorage & storage_def, const ContextPtr & context)
+{
+    return getExplicitPre2609ModuloForSortingKey(storage_def).value_or(
+        context->getMergeTreeSettings()[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key].value);
+}
+
+bool MergeTreeSettings::usePre2609ModuloForStoredKey(const ASTStorage & storage_def, const ContextPtr & context)
+{
+    /// Only non-replicated `MergeTree` tables inherit the server's sorting-key compatibility mode.
+    if (!storage_def.engine)
+        return false;
+
+    const auto & name = storage_def.engine->name;
+    return name.ends_with("MergeTree") && !name.starts_with("Replicated") && !name.starts_with("Shared")
+        && usePre2609ModuloForSortingKey(storage_def, context);
+}
+
 bool MergeTreeSettings::isReadonlySetting(const String & name)
 {
     return name == "index_granularity"
@@ -4175,6 +4218,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "leader_election_session_timeout"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "use_pre_26_9_modulo_for_sorting_key"
         || name == "escape_index_filenames"
     ;
 }

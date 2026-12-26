@@ -25,6 +25,7 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/TTLDescription.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
@@ -167,17 +168,21 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (!new_query.storage)
         return;
     const auto & storage = *new_query.storage;
+    const bool use_pre_26_9_modulo = MergeTreeSettings::usePre2609ModuloForStoredKey(storage, stored_context);
 
     std::optional<KeyDescription> primary_key;
     /// First get the key description from order by, so if there is no primary key we will use that
     if (storage.order_by)
-        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(
+            storage.order_by->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.primary_key)
-        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(
+            storage.primary_key->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.partition_by)
         KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.sample_by)
-        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(
+            storage.sample_by->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.ttl_table && primary_key.has_value())
         TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
 }
