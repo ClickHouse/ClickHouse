@@ -3032,8 +3032,6 @@ def test_recreated_clickhouse_table_with_compaction_enabled(started_cluster):
     """
     A table created and written by ClickHouse, dropped and recreated in Glue under the same name and location with
     another schema, is read as the new table, also through a database with `allow_experimental_iceberg_compaction`.
-    ClickHouse derives the metadata file names of such a table from its versions, so the new table reuses the old one's
-    file names.
     """
     node = started_cluster.instances["node1"]
     test_ref = f"test_recreated_ch_table_{uuid.uuid4().hex}"
@@ -3057,8 +3055,7 @@ def test_recreated_clickhouse_table_with_compaction_enabled(started_cluster):
     check("1.5\n2.5\n")
 
     # The compaction database keeps the table it opened, so an unchanged read through it opens no storage, while each
-    # read through the plain database opens one. Request counts cannot show this: a metadata file named by ClickHouse is
-    # read again on every lookup.
+    # read through the plain database opens one.
     assert opened_storages(node, f"{compaction_db}.`{identifier}`") == "0\n"
     assert opened_storages(node, f"{CATALOG_NAME}.`{identifier}`") == "1\n"
 
@@ -3140,7 +3137,7 @@ def test_table_without_uuid_with_compaction_enabled(started_cluster):
     check("x\ny\n")
 
     # Also when the new table's metadata file has the same name as the old one's and the name has no random uuid: a
-    # version-only name, one registered by hand, or one with a name-based uuid as ClickHouse writes, also with a
+    # version-only name, one registered by hand, or one with a name-based uuid as ClickHouse 26.11 writes, also with a
     # `table-uuid` in the metadata.
     name_based_uuid_file_name = f"00001-{uuid.uuid3(uuid.NAMESPACE_OID, test_ref)}.metadata.json"
     for metadata_file_name, keep_uuid in [
