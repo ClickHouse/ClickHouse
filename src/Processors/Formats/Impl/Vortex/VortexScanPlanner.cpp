@@ -2,9 +2,7 @@
 
 #if USE_VORTEX
 
-#include <Core/Settings.h>
 #include <DataTypes/NestedUtils.h>
-#include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
@@ -43,10 +41,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-}
-namespace Setting
-{
-extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 }
 
@@ -112,7 +106,7 @@ public:
         : context(lockContext(filter_info))
         , inputs(FormatFilterInfo::buildKeyConditionInputs(header, filter_info.prewhere_info, filter_info.row_level_filter))
         , file_column_names(fileColumnNames(filter_info))
-        , comparison_format_settings(comparisonFormatSettings(context))
+        , comparison_format_settings(comparisonFormatSettings(filter_info))
         , converter(inputs, file_schema, format_settings, comparison_format_settings, file_column_names ? &*file_column_names : nullptr)
     {
     }
@@ -149,17 +143,22 @@ private:
         return file_column_names;
     }
 
-    /// The same as `ComparisonParams` of the comparisons in the filter.
-    static FormatSettings comparisonFormatSettings(const ContextPtr & context)
+    /// The settings the comparisons of the row policy, PREWHERE and WHERE parse a string constant with, if they agree.
+    static const FormatSettings * comparisonFormatSettings(const FormatFilterInfo & filter_info)
     {
-        FormatSettings settings = getFormatSettings(context);
-        settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
-        return settings;
+        VectorWithMemoryTracking<const ActionsDAG *> filters;
+        if (filter_info.row_level_filter)
+            filters.push_back(&filter_info.row_level_filter->actions);
+        if (filter_info.prewhere_info)
+            filters.push_back(&filter_info.prewhere_info->prewhere_actions);
+        if (filter_info.filter_actions_dag)
+            filters.push_back(filter_info.filter_actions_dag.get());
+        return getComparisonFormatSettings(filters);
     }
 
     const Block inputs;
     const std::optional<ColumnNameMap> file_column_names;
-    const FormatSettings comparison_format_settings;
+    const FormatSettings * const comparison_format_settings;
     const VortexExpressionConverter converter;
 };
 
@@ -277,7 +276,8 @@ void planTopK(
     const FormatSettings & format_settings,
     VortexScanPlan & plan)
 {
-    VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
+    /// The threshold is a value of the sort column's type, no string is parsed.
+    VortexExpressionConverter converter(header, file_schema, format_settings, /* comparison_format_settings */ nullptr);
     auto threshold = converter.tryConvertTopKThreshold(top_k_filter);
     if (!threshold)
         return;

@@ -1,0 +1,9 @@
+view	1
+view, constant first	1
+view, not	1
+view best_effort, query basic	2
+subquery	1
+view with its own filter	1
+view with its own string filter	1
+view, pushed	1
+view with its own string filter, pushed and dropped	1	1
