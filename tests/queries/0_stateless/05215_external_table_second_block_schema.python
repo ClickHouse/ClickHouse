@@ -253,9 +253,27 @@ def sendMatchingBlocks():
         print(readResponse(s))
 
 
+def sendWithSessionTable():
+    with connect() as s:
+        sendQuery(s, "CREATE TEMPORARY TABLE ext AS SELECT toUInt64(99) AS x")
+        sendEmptyBlock(s)
+        assert readResponse(s) == "values []"
+
+        sendQuery(s, "SELECT sum(x) FROM ext")
+        for x in (1, 2):
+            sendBlock(s, "ext", [("x", "UInt64")], 1, x.to_bytes(8, "little"))
+        sendEmptyBlock(s)
+        print(readResponse(s))
+
+        sendQuery(s, "SELECT sum(x) FROM ext")
+        sendEmptyBlock(s)
+        print(readResponse(s))
+
+
 def main():
     sendMismatchingBlocks()
     sendMatchingBlocks()
+    sendWithSessionTable()
 
 
 if __name__ == "__main__":

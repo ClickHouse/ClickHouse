@@ -1,2 +1,4 @@
 exception INCORRECT_DATA
 values [3]
+values [3]
+values [99]
