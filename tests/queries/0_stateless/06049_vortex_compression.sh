@@ -15,7 +15,7 @@ mkdir -p "${WORKING_DIR}"
 
 QUERY="SELECT
     number AS n,
-    sin(number * 0.37) * 1e6 AS f,
+    (intHash32(number) % 2000000 - 1000000) / 3.7 AS f,
     concat('user-', toString(intHash32(number) % 50000), '@example.com') AS s,
     if(number % 7 = 0, NULL, intHash32(number) % 1000) AS nullable,
     arrayMap(x -> intHash32(number + x) % 100, range(number % 4)) AS arr,
@@ -34,7 +34,7 @@ compact_size=$(stat -c %s "$WORKING_DIR/compact.vortex")
 echo "compact is smaller: $(( compact_size < default_size ))"
 
 # A filter pushed into the scan of the columns compressed with Pco and Zstd.
-CONDITION="f > 999000 AND s LIKE 'user-1%'"
+CONDITION="f > 250000 AND s LIKE 'user-1%'"
 echo "expected: $($CLICKHOUSE_LOCAL -q "SELECT count() FROM ($QUERY) WHERE $CONDITION")"
 echo "compact: $($CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$WORKING_DIR/compact.vortex', Vortex) WHERE $CONDITION")"
 
