@@ -483,10 +483,9 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
 
     /// Limits on the result apply only to the final result, which is produced on the initiator.
     /// A shard may run the query up to `Complete` (e.g. for `INSERT SELECT`), and would apply them to its partial result.
+    /// The zeros are sent to the shard, so they also override the limits from the profile of the user on the shard.
     new_settings[Setting::max_result_rows] = 0;
     new_settings[Setting::max_result_bytes] = 0;
-    new_settings[Setting::max_result_rows].changed = false;
-    new_settings[Setting::max_result_bytes].changed = false;
 
     new_settings[Setting::run_query_in_background] = false;
 
