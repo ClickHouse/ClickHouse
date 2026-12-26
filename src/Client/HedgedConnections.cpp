@@ -240,6 +240,7 @@ void HedgedConnections::sendQuery(
         {
             modified_settings[Setting::parallel_replicas_count] = offset_states.size();
             modified_settings[Setting::parallel_replica_offset] = fd_to_replica_location[replica.packet_receiver->getFileDescriptor()].offset;
+            markParallelReplicasSliceSettingsChanged(modified_settings);
         }
 
         /// The analyzer is the only query analysis this server has, but a replica in a rolling upgrade

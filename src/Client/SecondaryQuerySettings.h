@@ -4,6 +4,7 @@
 namespace DB
 {
 
+class Context;
 struct Settings;
 
 /// Adjusts the copy of the initiator's settings that an interserver sender is about to serialize into a
@@ -55,5 +56,13 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// or the profile of the remote user enables `optimize_trivial_group_by_limit_query`. A value that the
 /// constraints changed is not restored.
 bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
+
+/// For the senders of offset parallel replicas. Marks the settings with which a replica applies its slice as changed,
+/// with their effective values.
+void markParallelReplicasSliceSettingsChanged(Settings & settings);
+
+/// For a server that the initiator gave a slice (`parallel_replicas_count` > 1 in `initiator_settings`), after the settings
+/// constraints of the user were applied to `context`: restores the slice, or throws if they lost a setting that applies it.
+void keepParallelReplicasSlice(const Settings & initiator_settings, Context & context);
 
 }
