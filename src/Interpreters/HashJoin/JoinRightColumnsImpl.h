@@ -216,21 +216,33 @@ public:
 
     ALWAYS_INLINE void addMiss(size_t i [[maybe_unused]])
     {
+        const size_t pos = matched_count;
+        bool advance = false;
         if (Handling::keeps_rows_without_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[pos] = i;
+            advance = true;
         }
         if constexpr (Handling::add_missing)
         {
             if (record_row_refs)
             {
-                kept_words[kept++] = 0;
-                ++row_count;
+                if constexpr (Handling::keeps_rows_without_match)
+                {
+                    kept_words[pos] = 0;
+                    advance = true;
+                }
+                else
+                {
+                    kept_words[i] = 0;
+                }
             }
             if constexpr (Handling::need_replication)
                 ++offset;
         }
+        if (advance)
+            matched_count = pos + 1;
         if constexpr (Handling::need_replication)
             offsets[i] = offset;
     }
@@ -272,14 +284,17 @@ public:
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
         {
+            const size_t kept_count = (Handling::add_missing && !Handling::keeps_rows_without_match)
+                ? data.batch_rows
+                : ((Handling::adds_row_ref || Handling::add_missing) ? matched_count : 0);
 #ifndef NDEBUG
             /// The pass writes the row refs itself, not through `AddedColumns::appendFromBlock`, which checks each one.
-            for (size_t j = 0; j < kept; ++j)
+            for (size_t j = 0; j < kept_count; ++j)
                 if (kept_words[j])
                     added_columns.checkColumnsOfRef(kept_words[j]);
 #endif
-            lazy_output.row_refs.resize_assume_reserved(kept);
-            const size_t output_rows = Handling::need_replication ? row_count : kept;
+            lazy_output.row_refs.resize_assume_reserved(kept_count);
+            const size_t output_rows = Handling::need_replication ? offset : kept_count;
             lazy_output.row_count += output_rows;
             lazy_output.hash_table_matches += Handling::add_missing ? matches : output_rows;
         }
@@ -321,10 +336,13 @@ private:
 
     ALWAYS_INLINE void addMatch(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
     {
+        const size_t pos = matched_count;
+        bool advance = false;
         if (Handling::sets_filter_on_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[pos] = i;
+            advance = true;
         }
         size_t hit_rows = 0;
         if constexpr (Handling::adds_row_ref)
@@ -334,11 +352,20 @@ private:
             {
                 if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
                     word = RowRefList::fromWord(word).firstWord();
-                kept_words[kept++] = word;
-                row_count += hit_rows;
-                matches += hit_rows;
+                if constexpr (Handling::add_missing)
+                {
+                    kept_words[i] = word;
+                    matches += hit_rows;
+                }
+                else
+                {
+                    kept_words[pos] = word;
+                    advance = true;
+                }
             }
         }
+        if (advance)
+            matched_count = pos + 1;
         if constexpr (Handling::need_replication)
         {
             offset += hit_rows;
@@ -357,8 +384,6 @@ private:
     IColumn::Offset * offsets = nullptr;
     const IColumn * asof_key = nullptr;
     size_t matched_count = 0;
-    size_t kept = 0;
-    size_t row_count = 0;
     size_t matches = 0;
     size_t found_keys_in_batch = 0;
     size_t reported_matched_count = 0;
