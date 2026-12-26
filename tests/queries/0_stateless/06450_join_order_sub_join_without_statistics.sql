@@ -2,7 +2,7 @@
 -- column statistics, its row count is a guess (an equi-join is estimated at its larger input), and the parent used to
 -- take it as known next to inputs without any row count, which cost one row each. The parent then ordered its joins
 -- and chose its build sides by that mix. Such a join now has no row count for its parent, as before 26.10, so the
--- parent keeps the written sides. The same holds for the guess of 100 rows per array of `arrayJoin`.
+-- parent keeps the written sides, and the written order of three or more inputs. The same holds for the guess of 100 rows per array of `arrayJoin`.
 -- Each case prints the reads of the plan from top to bottom, or the kind of the top join (`left` keeps the written
 -- sides, `right` swaps them).
 
@@ -75,7 +75,7 @@ FROM
 )
 WHERE explain LIKE '%ReadFrom%';
 
-SELECT '-- an aggregation over a join of tables without column statistics among inputs without a row count, `grace_hash`: it is joined last';
+SELECT '-- an aggregation over a join of tables without column statistics among inputs without a row count, `grace_hash`: written order';
 SELECT arrayStringConcat(groupArray(if(explain LIKE '%ReadFromSystemOne%', 'one', extract(explain, 'ReadFromMergeTree \\([^.]+\\.(\\w+)\\)'))), ' ')
 FROM
 (

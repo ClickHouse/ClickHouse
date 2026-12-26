@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Common/CurrentThread.h>
 
@@ -449,6 +450,172 @@ std::shared_ptr<DPJoinEntry> JoinOrderOptimizer::solve()
     return best_plan;
 }
 
+/// Whether the conditions of all the joins connect `left` and `right`, directly or through other relations.
+static bool areConnectedByPredicates(const QueryGraph & query_graph, const BitSet & left, const BitSet & right)
+{
+    BitSet reached = left;
+    for (bool grown = true; grown;)
+    {
+        grown = false;
+        for (const auto & edge : query_graph.edges)
+        {
+            if (!edge)
+                continue;
+            const auto & relations = edge.getSourceRelations();
+            if (areIntersecting(relations, reached) && !isSubsetOf(relations, reached))
+            {
+                reached = reached | relations;
+                grown = true;
+            }
+        }
+    }
+    return areIntersecting(reached, right);
+}
+
+static bool hasMergeJoin(const DPJoinEntry & entry)
+{
+    return !entry.isLeaf() && (entry.join_method == JoinMethod::Merge || hasMergeJoin(*entry.left) || hasMergeJoin(*entry.right));
+}
+
+/// Replaces subtrees of the written join tree `root` by the plans DPsub has for the same joins, where they use a sort-merge
+/// join. Only subtrees of inner joins over relations with a row count: DPsub plans a merge join for nothing else.
+static void chooseWrittenJoinMethods(QueryGraph & query_graph, DPJoinEntryPtr & root, const BitSet & relations_without_statistics)
+{
+    VectorWithMemoryTracking<BitSet> subtrees;
+    std::function<bool(const DPJoinEntry &)> collect_subtrees = [&](const DPJoinEntry & entry)
+    {
+        if (entry.isLeaf())
+            return entry.estimated_rows.has_value();
+        const bool left = collect_subtrees(*entry.left);
+        const bool right = collect_subtrees(*entry.right);
+        const auto & join = entry.join_operator;
+        if (!left || !right || !(isInner(join.kind) || isCrossOrComma(join.kind)) || join.strictness != JoinStrictness::All)
+            return false;
+        subtrees.push_back(entry.relations);
+        return true;
+    };
+    collect_subtrees(*root);
+    if (subtrees.empty())
+        return;
+
+    PlanMemo merge_plans;
+    const auto plans = solveDPSubWrittenJoinOrder(query_graph, subtrees);
+    for (size_t i = 0; i < plans.size(); ++i)
+    {
+        if (plans[i] && hasMergeJoin(*plans[i]))
+            merge_plans.emplace(subtrees[i], plans[i]);
+    }
+    if (merge_plans.empty())
+        return;
+
+    /// As in `buildWrittenJoinOrder`: no row count for a join over tables without column statistics.
+    std::function<void(DPJoinEntry &)> drop_guessed_rows = [&](DPJoinEntry & entry)
+    {
+        if (entry.isLeaf())
+            return;
+        if (areIntersecting(entry.relations, relations_without_statistics))
+            entry.estimated_rows.reset();
+        drop_guessed_rows(*entry.left);
+        drop_guessed_rows(*entry.right);
+    };
+
+    /// From the root, so that the largest subtree is replaced as a whole.
+    std::function<void(DPJoinEntryPtr &)> replace = [&](DPJoinEntryPtr & entry)
+    {
+        if (entry->isLeaf())
+            return;
+        if (auto it = merge_plans.find(entry->relations); it != merge_plans.end())
+        {
+            entry = it->second;
+            drop_guessed_rows(*entry);
+            return;
+        }
+        replace(entry->left);
+        replace(entry->right);
+    };
+    replace(root);
+}
+
+/// The join tree as the query wrote it: `conflict_ops` lists its joins in post-order, and each join takes the predicates of
+/// its own ON clause (`edge_conflict_ops`). With `choose_join_methods` DPsub chooses the methods of the joins, otherwise all
+/// are hash joins. Returns nullptr if the written order has a cross product that another order avoids.
+static DPJoinEntryPtr buildWrittenJoinOrder(QueryGraph & query_graph, bool choose_join_methods)
+{
+    if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Join graph has {} predicates, but the joins of {} predicates are known",
+            query_graph.edges.size(), query_graph.edge_conflict_ops.size());
+
+    PlanMemo entries;
+    BitSet relations_without_statistics;
+    for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
+    {
+        const auto & relation = query_graph.relation_stats[i];
+        auto leaf = std::make_shared<DPJoinEntry>(i, relation.estimated_rows, relation.column_stats);
+        entries.emplace(leaf->relations, leaf);
+        if (isMissingStatisticsSource(relation.source))
+            relations_without_statistics.set(i);
+    }
+
+    SelectivityCache expression_selectivity;
+    DPJoinEntryPtr root;
+    for (size_t op_index = 0; op_index < query_graph.conflict_ops.size(); ++op_index)
+    {
+        const auto & op = query_graph.conflict_ops[op_index];
+        const auto left_it = entries.find(op.left);
+        const auto right_it = entries.find(op.right);
+        if (left_it == entries.end() || right_it == entries.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "An input of join {} of the written join tree is not built yet. Join graph: {}",
+                op_index, dumpJoinGraph(query_graph));
+        auto left = left_it->second;
+        auto right = right_it->second;
+
+        VectorWithMemoryTracking<JoinActionRef *> edges;
+        for (size_t i = 0; i < query_graph.edges.size(); ++i)
+            if (query_graph.edge_conflict_ops[i] == op_index && query_graph.edges[i])
+                edges.push_back(&query_graph.edges[i]);
+        const auto selectivity = computeSelectivity(query_graph, entries, expression_selectivity, edges, op.left, op.right);
+
+        JoinKind kind = op.kind;
+        if (isInner(kind) || isCrossOrComma(kind))
+        {
+            /// `cleanupJoinPredicates` gives an inner join between transitively connected sides its condition, so
+            /// `a CROSS JOIN b JOIN c ON c.x = a.x AND c.x = b.x` joins `a` and `b` on `a.x = b.x`.
+            const bool connected = query_graph.areTransitivelyConnected(op.left, op.right)
+                || std::ranges::any_of(edges, [&](const auto * edge)
+                {
+                    const auto & relations = edge->getSourceRelations();
+                    return areIntersecting(relations, op.left) && areIntersecting(relations, op.right);
+                });
+            /// A cross product is the most expensive join there is, whatever the row counts are.
+            if (!connected && areConnectedByPredicates(query_graph, op.left, op.right))
+                return nullptr;
+            kind = connected || !edges.empty() ? JoinKind::Inner : JoinKind::Cross;
+        }
+
+        const double cost = computeJoinCost(left, right, selectivity);
+        /// The count of a join over tables without column statistics is a guess, so the join above must not choose its
+        /// build side by it. The same holds for a join that is optimized on its own, see `isEstimatedWithoutStatistics`.
+        std::optional<UInt64> rows;
+        if (!areIntersecting(op.left | op.right, relations_without_statistics))
+            rows = estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, kind, op.strictness);
+
+        JoinOperator join_operator(kind, op.strictness, JoinLocality::Unspecified);
+        for (const auto * edge : edges)
+            join_operator.expression.push_back(*edge);
+
+        root = std::make_shared<DPJoinEntry>(left, right, cost, selectivity.reported_value, rows, std::move(join_operator));
+        entries[root->relations] = root;
+    }
+
+    if (!root || root->relations.count() != query_graph.relation_stats.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The written join tree does not join all the relations. Join graph: {}",
+            dumpJoinGraph(query_graph));
+
+    if (choose_join_methods)
+        chooseWrittenJoinMethods(query_graph, root, relations_without_statistics);
+    return root;
+}
+
 DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (query_graph.relation_stats.size() <= 1)
@@ -465,6 +632,7 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     /// Carry the conflict-detector setting on the graph so DPsub (which only receives the
     /// `QueryGraph`) can decide whether to build its reordering constraints from CD-A/CD-C.
     query_graph.conflict_detector = optimization_settings.query_plan_optimize_join_order_conflict_detector;
+    query_graph.join_swap_table = optimization_settings.join_swap_table;
     query_graph.use_interesting_orders = query_graph.use_interesting_orders && optimization_settings.enable_join_transitive_predicates;
     query_graph.reuse_join_output_order = optimization_settings.optimize_sorting_by_input_stream_properties;
     /// The runtime filter skips granules at read time only with `use_skip_indexes_on_data_read`, taken as the query runs it.
@@ -473,11 +641,26 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
         && optimization_settings.use_skip_indexes_on_data_read_at_execution;
     query_graph.shard_merge_by_pk_ranges = optimization_settings.query_plan_join_shard_by_pk_ranges;
 
-    JoinOrderOptimizer reorderer(
-        std::move(query_graph),
-        optimization_settings.query_plan_optimize_join_order_algorithm,
-        optimization_settings.query_plan_optimize_join_order_max_searched_plans);
-    auto best_plan = reorderer.solve();
+    DPJoinEntryPtr best_plan;
+    if (query_graph.keep_written_order)
+    {
+        /// As in a search for the order, only DPsub plans sort-merge joins, and only when it is the algorithm that plans the graph.
+        const auto & algorithms = optimization_settings.query_plan_optimize_join_order_algorithm;
+        const bool choose_join_methods = query_graph.use_interesting_orders && query_graph.join_strictness == JoinStrictness::All
+            && !algorithms.empty() && algorithms.front() == JoinOrderAlgorithm::DPSUB;
+        best_plan = buildWrittenJoinOrder(query_graph, choose_join_methods);
+        LOG_DEBUG(getJoinOrderOptimizerLogger(),
+            "The row count of some of the {} joined relations is unknown without column statistics: {}", query_graph.relation_stats.size(),
+            best_plan ? "keeping the written join order" : "but the written join order has an avoidable cross product, reordering");
+    }
+    if (!best_plan)
+    {
+        JoinOrderOptimizer reorderer(
+            std::move(query_graph),
+            optimization_settings.query_plan_optimize_join_order_algorithm,
+            optimization_settings.query_plan_optimize_join_order_max_searched_plans);
+        best_plan = reorderer.solve();
+    }
     if (!best_plan)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Failed to find a valid join order");
 

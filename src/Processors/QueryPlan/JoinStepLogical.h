@@ -163,10 +163,12 @@ public:
     [[nodiscard]] std::optional<double> getEstimatedCost() const { return estimated_cost; }
     [[nodiscard]] std::optional<double> getEstimatedSelectivity() const { return estimated_selectivity; }
     [[nodiscard]] bool hasImpreciseEstimate() const { return imprecise_estimate; }
-    [[nodiscard]] bool estimateAssumesUniqueKey() const { return estimate_assumes_unique_key; }
     /// Whether an input table of this join, or of a join flattened into it, has no column statistics.
     [[nodiscard]] bool isEstimatedWithoutStatistics() const { return estimated_without_statistics; }
     void setEstimatedWithoutStatistics(bool value) { estimated_without_statistics = value; }
+    /// Whether creating column statistics would improve the estimate of an input, see `RelationStats::lacks_column_statistics`.
+    [[nodiscard]] bool lacksColumnStatistics() const { return lacks_column_statistics; }
+    void setLacksColumnStatistics(bool value) { lacks_column_statistics = value; }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     [[nodiscard]] std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
 
@@ -176,8 +178,7 @@ public:
         bool imprecise_estimate_ = false,
         std::optional<double> estimated_cost_ = {},
         std::optional<double> estimated_selectivity_ = {},
-        UInt64 cluster_id_ = 0,
-        bool estimate_assumes_unique_key_ = false)
+        UInt64 cluster_id_ = 0)
     {
         optimized = true;
         result_rows_estimation = estimated_rows_;
@@ -186,7 +187,6 @@ public:
         estimated_cost = estimated_cost_;
         estimated_selectivity = estimated_selectivity_;
         cluster_id = cluster_id_;
-        estimate_assumes_unique_key = estimate_assumes_unique_key_;
     }
 
     [[nodiscard]] UInt64 getClusterId() const { return cluster_id; }
@@ -351,8 +351,8 @@ protected:
     /// True when the row count estimation used by join reordering was derived from the primary index
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
-    bool estimate_assumes_unique_key = false;
     bool estimated_without_statistics = false;
+    bool lacks_column_statistics = false;
     UInt64 right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 
