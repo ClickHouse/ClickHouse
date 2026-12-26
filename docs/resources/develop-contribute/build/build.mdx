@@ -98,8 +98,15 @@ rustup target add --toolchain nightly-2026-11-02 "$(uname -m)-unknown-linux-musl
 A build with `-DUSE_MUSL=OFF` (glibc) uses the `*-unknown-linux-gnu` target, which `rustup` installs by default.
 
 <Tip>
-ccache does not cache Rust, so a new build directory compiles all Rust crates again.
-With `-DRUST_BUILD_CACHE_DIR=<path>`, Cargo keeps the compiled crates in that directory and new build directories of the same checkout and configuration reuse them. It takes about 7 GB per checkout and configuration, is not size-limited, and can be deleted at any time.
+ccache does not cache Rust.
+Without sccache, Debug builds keep the compiled Rust crates in `contrib/target`, and a new build directory of the same checkout and configuration reuses them.
+Builds with sccache (which caches Rust itself) or `ENABLE_BUILD_PATH_MAPPING` (on except in Debug builds) keep them in the build directory.
+
+`-DRUST_BUILD_CACHE_DIR=<path>` moves the cache, `-DRUST_BUILD_CACHE_DIR=` turns it off.
+An existing build directory keeps its setting.
+
+The cache takes about 8 GB per configuration.
+A configure that uses the cache removes configurations that no build directory has used for a week, and you can delete the whole directory at any time.
 </Tip>
 
 ## Build ClickHouse {#build-clickhouse}
