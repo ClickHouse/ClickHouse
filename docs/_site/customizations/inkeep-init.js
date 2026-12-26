@@ -1,20 +1,9 @@
 (function () {
   'use strict';
 
-  // Inkeep search integration (official @inkeep/cxkit-mintlify package).
-  //
-  // Replaces Mintlify's native search with Inkeep's search-only modal. The
-  // cxkit-mintlify bundle automatically wires itself to Mintlify's search
-  // entry points — it opens the modal on:
-  //   • clicks on #search-bar-entry / #search-bar-entry-mobile (navbar), and
-  //     #home-search-entry (the home page hero button, see index.mdx)
-  //   • the ⌘K / Ctrl+K hotkey
-  //
-  // We use Inkeep.ModalSearchAndChat — it is the ONLY component that installs
-  // the native-search auto-hook (ModalSearch/SearchBar do not) — and force it
-  // search-only with `defaultView: 'search'` + `canToggleView: false`. That
-  // hides the chat toggle and the "Ask AI" card, so Inkeep does search only;
-  // "Ask AI" is handled by Kapa (see kapa-init.js).
+  // Load the original search only on request. `ModalSearchAndChat` would also
+  // intercept the navbar buttons and keyboard shortcut on subsequent searches.
+  let widget;
 
   // Inkeep integration API keys. These are client-side/public keys (they ship
   // in the browser bundle), so committing them is expected. Staging covers any
@@ -128,19 +117,16 @@
     ].join('');
   }
 
-  function loadScript(url, callback) {
-    if (document.getElementById('inkeep-cxkit-script')) {
-      callback();
-      return;
-    }
-    var script = document.createElement('script');
-    script.id = 'inkeep-cxkit-script';
-    script.src = url;
-    script.integrity = INKEEP_SCRIPT_INTEGRITY;
-    script.crossOrigin = 'anonymous';
-    script.type = 'text/javascript';
-    script.onload = callback;
-    document.head.appendChild(script);
+  function loadScript() {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = INKEEP_SCRIPT_URL;
+      script.integrity = INKEEP_SCRIPT_INTEGRITY;
+      script.crossOrigin = 'anonymous';
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
   }
 
   // When the Inkeep modal opens, its scroll lock (react-remove-scroll) marks
@@ -159,22 +145,18 @@
     document.head.appendChild(style);
   }
 
-  function initInkeep() {
-    if (typeof Inkeep === 'undefined' || !Inkeep || typeof Inkeep.ModalSearchAndChat !== 'function') {
-      console.log('Inkeep: cxkit-mintlify did not expose ModalSearchAndChat.');
+  function openInkeep(initialQuery) {
+    if (widget) {
+      // During the closing animation the previous input can still be mounted.
+      widget.updateQuery?.(initialQuery);
+      widget.update({ searchSettings: { defaultQuery: initialQuery }, modalSettings: { isOpen: true } });
       return;
     }
-
-    var initialQuery = new URLSearchParams(window.location.search).get('q') || '';
-    var settings = {
-      // Open straight to the search view. (canToggleView is honored by
-      // SearchBar/ChatButton but NOT by ModalSearchAndChat, so we hide the
-      // chat affordances via CSS below instead.)
-      defaultView: 'search',
-      // A URL such as /docs/?q=MergeTree opens the modal and runs the search
-      // immediately, matching the old Docusaurus search-page behavior.
+    injectNoShiftStyle();
+    widget = Inkeep.ModalSearch({
       modalSettings: {
-        isOpen: Boolean(initialQuery),
+        isOpen: true,
+        onOpenChange: isOpen => widget.update({ modalSettings: { isOpen } }),
       },
       baseSettings: {
         apiKey: INKEEP_API_KEY,
@@ -275,27 +257,29 @@
         // (or one of them) is active. All tabs are populated by transformSource.
         tabs: SEARCH_TABS,
       },
-    };
-
-    // cxkit-mintlify auto-binds this to the Mintlify search bar entries
-    // (#search-bar-entry / -mobile / #home-search-entry) and the ⌘K hotkey,
-    // intercepting them (capture-phase preventDefault) so the native search
-    // never opens.
-    Inkeep.ModalSearchAndChat(settings);
+    });
   }
 
-  function boot() {
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('#ch-search .ch-search-legacy');
+    if (!button || button.disabled) return;
+    const dialog = button.closest('dialog');
+    // Closing and reopening the new search cancels a pending switch.
+    let cancelled = false;
+    const cancel = () => { cancelled = true; };
+    dialog.addEventListener('close', cancel);
+    button.disabled = true;
     try {
-      injectNoShiftStyle();
-      loadScript(INKEEP_SCRIPT_URL, initInkeep);
-    } catch (e) {
-      console.log('Inkeep: failed to load widget:', e);
+      if (!window.Inkeep?.ModalSearch) await loadScript();
+      if (cancelled || !dialog.open) return;
+      openInkeep(dialog.querySelector('input').value);
+      dialog.close();
+    } catch (error) {
+      console.warn('Could not open Inkeep search:', error);
+      if (!cancelled) dialog.querySelector('[role=status]').textContent = 'Old search unavailable';
+    } finally {
+      dialog.removeEventListener('close', cancel);
+      button.disabled = false;
     }
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
-  } else {
-    boot();
-  }
+  });
 })();
