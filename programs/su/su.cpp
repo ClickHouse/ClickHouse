@@ -4,6 +4,7 @@
 #include <IO/ReadHelpers.h>
 #include <fmt/format.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
@@ -179,6 +180,7 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
     bool has_uid = false;
     uid_t uid = 0;
     std::string user_name;
+    std::string home_dir;
     gid_t user_primary_gid = 0;
     if (!arg_uid.empty())
     {
@@ -206,6 +208,7 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
             uid = entry.pw_uid;
             user_name = entry.pw_name;
             user_primary_gid = entry.pw_gid;
+            home_dir = entry.pw_dir;
         }
         else
         {
@@ -222,6 +225,7 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
             {
                 user_name = entry.pw_name;
                 user_primary_gid = entry.pw_gid;
+                home_dir = entry.pw_dir;
             }
         }
 
@@ -266,6 +270,28 @@ static void setUserAndGroup(std::string arg_uid, std::string arg_gid)
     {
         if (0 != setUserOfThread(uid))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot do 'setuid' to user ({})", arg_uid);
+    }
+
+    /// Point the environment at the target user, as `su`/`login` do, so a process that resolves its home
+    /// directory from `$HOME` does not keep the caller's (e.g. root's unreadable `/root`). libpq, for one,
+    /// probes `$HOME/.postgresql/postgresql.crt` on every SSL connection and treats the resulting
+    /// `Permission denied` as fatal. Only when the passwd lookup above resolved an entry.
+    if (has_uid && !user_name.empty())
+    {
+        if (!home_dir.empty())
+        {
+            if (0 != setenv("HOME", home_dir.c_str(), /*overwrite=*/ 1)) // NOLINT(concurrency-mt-unsafe)
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set the 'HOME' environment variable to ({})", home_dir);
+        }
+        /// No home recorded: drop `HOME` so libraries fall back to their own passwd lookup.
+        else if (0 != unsetenv("HOME")) // NOLINT(concurrency-mt-unsafe)
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot unset the 'HOME' environment variable");
+
+        if (0 != setenv("USER", user_name.c_str(), /*overwrite=*/ 1)) // NOLINT(concurrency-mt-unsafe)
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set the 'USER' environment variable to ({})", user_name);
+
+        if (0 != setenv("LOGNAME", user_name.c_str(), /*overwrite=*/ 1)) // NOLINT(concurrency-mt-unsafe)
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set the 'LOGNAME' environment variable to ({})", user_name);
     }
 }
 
