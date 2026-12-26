@@ -34,5 +34,15 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT count(), max(ProfileEvents['HashJoinBuiltWithParallelLayout']), min(ProfileEvents['HashJoinBuiltWithSerialLayout'] > 1) FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'serial_bucket_load_one_stream';
 
+-- With hash_join_layout = 'auto', parallel_hash_join_threshold decides for each bucket, from the number of rows written to it.
+SELECT 'auto_parallel', count(), sum(cityHash64(l.k, r.s)) FROM l INNER JOIN r ON l.k = r.k
+SETTINGS hash_join_layout = 'auto', parallel_hash_join_threshold = 1000, log_comment = 'auto_bucket_load_parallel';
+SELECT 'auto_serial', count(), sum(cityHash64(l.k, r.s)) FROM l INNER JOIN r ON l.k = r.k
+SETTINGS hash_join_layout = 'auto', parallel_hash_join_threshold = 1000000000, log_comment = 'auto_bucket_load_serial';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['HashJoinBuiltWithParallelLayout'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'auto_bucket_load_%' ORDER BY log_comment;
+
 DROP VIEW l;
 DROP VIEW r;
