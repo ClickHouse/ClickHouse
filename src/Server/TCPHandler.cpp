@@ -66,6 +66,7 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/AsyncCallback.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
@@ -1576,6 +1577,46 @@ void readEmptyBlock(ReadBuffer & in, UInt64 client_revision)
     check(columns == 0 && rows == 0);
 }
 
+/// Decompresses data of a small size with a bounded amount of memory: checks both sizes of every compressed block before it
+/// is read, and accepts only the codecs of `network_compression_method`. Others can allocate memory for the sizes that are
+/// written inside of the compressed data.
+class SmallCompressedReadBuffer : public ReadBuffer
+{
+public:
+    SmallCompressedReadBuffer(ReadBuffer & in_, bool external_data_) : ReadBuffer(nullptr, 0), in(in_), external_data(external_data_) {}
+
+private:
+    static constexpr size_t max_block_size = 1024;
+    static constexpr size_t checksum_size = sizeof(CityHash_v1_0_2::uint128);
+
+    bool nextImpl() override
+    {
+        constexpr size_t header_size = checksum_size + COMPRESSED_BLOCK_HEADER_SIZE;
+        in.readStrict(compressed.data(), header_size);
+
+        const auto method = static_cast<CompressionMethodByte>(compressed[checksum_size]);
+        /// Includes the header, but not the checksum.
+        const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1);
+        const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1 + sizeof(UInt32));
+        if ((method != CompressionMethodByte::NONE && method != CompressionMethodByte::LZ4 && method != CompressionMethodByte::ZSTD)
+            || compressed_size < COMPRESSED_BLOCK_HEADER_SIZE || compressed_size > max_block_size
+            || decompressed_size == 0 || decompressed_size > max_block_size)
+            throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
+
+        in.readStrict(compressed.data() + header_size, compressed_size - COMPRESSED_BLOCK_HEADER_SIZE);
+
+        ReadBufferFromMemory block(compressed.data(), checksum_size + compressed_size);
+        CompressedReadBuffer(block, /* allow_different_codecs */ true, external_data).readStrict(decompressed.data(), decompressed_size);
+        BufferBase::set(decompressed.data(), decompressed_size, 0);
+        return true;
+    }
+
+    ReadBuffer & in;
+    const bool external_data;
+    std::array<char, checksum_size + max_block_size> compressed{};
+    std::array<char, max_block_size> decompressed{};
+};
+
 /// Whether the client has closed the connection, even if it has sent data that is not read yet.
 bool isClosedByPeer([[maybe_unused]] const Poco::Net::Socket & socket)
 {
@@ -1592,28 +1633,13 @@ bool isClosedByPeer([[maybe_unused]] const Poco::Net::Socket & socket)
 
 void TCPHandler::readEndOfExternalTables(QueryState & state)
 {
-    if (state.compression != Protocol::Compression::Enable)
+    if (state.compression == Protocol::Compression::Enable)
     {
-        readEmptyBlock(*in, client_tcp_protocol_version);
-        return;
+        SmallCompressedReadBuffer decompressed_in(*in, /* external_data */ !is_interserver_authenticated);
+        readEmptyBlock(decompressed_in, client_tcp_protocol_version);
     }
-
-    /// The block is not decompressed: a codec can allocate memory for the sizes that are written inside of the compressed data.
-    /// The header is enough, because a block with a column is larger than an empty one. `BlockInfo` takes up to 10 bytes,
-    /// the numbers of columns and rows take 2.
-    constexpr size_t max_empty_block_size = 12;
-    constexpr size_t max_compressed_size = 1024;
-    constexpr size_t checksum_size = sizeof(CityHash_v1_0_2::uint128);
-
-    std::array<char, checksum_size + COMPRESSED_BLOCK_HEADER_SIZE> header{};
-    in->readStrict(header.data(), header.size());
-    /// The codec takes one byte. The compressed size includes the header without the checksum.
-    const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(header.data() + checksum_size + 1);
-    const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(header.data() + checksum_size + 1 + sizeof(UInt32));
-    if (compressed_size < COMPRESSED_BLOCK_HEADER_SIZE || compressed_size > max_compressed_size || decompressed_size > max_empty_block_size)
-        throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
-
-    in->ignore(compressed_size - COMPRESSED_BLOCK_HEADER_SIZE);
+    else
+        readEmptyBlock(*in, client_tcp_protocol_version);
 }
 
 

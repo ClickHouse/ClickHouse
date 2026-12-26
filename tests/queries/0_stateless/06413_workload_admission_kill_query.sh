@@ -182,11 +182,18 @@ kill "$curl_pid"
 wait_for_exit "${prefix}_http_cancel"
 wait "$curl_pid"
 
-$CLICKHOUSE_CLIENT -m -q "
-    SYSTEM FLUSH LOGS query_log;
+# A cancelled query is logged after it has left `system.processes`
+cancelled_queries="current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart'
+    AND query_id IN ('${prefix}_tcp_cancel', '${prefix}_tcp_cancel_no_delay', '${prefix}_http_cancel')"
+for _ in {1..300}
+do
+    http_query "SYSTEM FLUSH LOGS query_log"
+    [[ $(http_query "SELECT count() FROM system.query_log WHERE ${cancelled_queries}") == 3 ]] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "
     SELECT replaceOne(query_id, '${prefix}_', ''), errorCodeToName(exception_code) FROM system.query_log
-    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart'
-        AND query_id IN ('${prefix}_tcp_cancel', '${prefix}_tcp_cancel_no_delay', '${prefix}_http_cancel')
+    WHERE ${cancelled_queries}
     ORDER BY query_id"
 
 echo "--- external tables stay unread until the query is admitted"
