@@ -124,7 +124,8 @@ static void loadDatabase(
     {
         /// It's first server run and we need create default and system databases.
         /// .sql file with database engine will be written for CREATE query.
-        database_attach_query = "CREATE DATABASE " + backQuoteIfNeed(database);
+        /// The engine is explicit, so that `default_database_engine` in the server profile does not apply here.
+        database_attach_query = "CREATE DATABASE " + backQuoteIfNeed(database) + " ENGINE = Atomic";
     }
 
     try
@@ -395,7 +396,7 @@ static void convertOrdinaryDatabaseToAtomic(LoggerPtr log, ContextMutablePtr con
         if (!CurrentThread::getGroup())
             query_scope = QueryScope::create(create_database_query_context);
 
-        String create_database_query = fmt::format("CREATE DATABASE IF NOT EXISTS {}", tmp_name_quoted);
+        String create_database_query = fmt::format("CREATE DATABASE IF NOT EXISTS {} ENGINE = Atomic", tmp_name_quoted);
 
         auto res = executeQuery(create_database_query, std::move(create_database_query_context), QueryFlags{ .internal = true }).second;
         executeTrivialBlockIO(res, context);

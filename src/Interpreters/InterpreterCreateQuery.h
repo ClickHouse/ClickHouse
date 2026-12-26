@@ -131,6 +131,10 @@ public:
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
+    /// The engine that `CREATE DATABASE` without an `ENGINE` clause gets: `Replicated` if `default_database_engine` says so,
+    /// otherwise `Atomic`. The predefined databases and `default` are always `Atomic`, and so is an obsolete `Ordinary`.
+    static String getDefaultDatabaseEngineName(const String & database_name, const ContextPtr & local_context);
+
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
     /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the

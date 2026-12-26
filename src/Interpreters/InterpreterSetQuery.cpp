@@ -223,14 +223,13 @@ bool isDatabaseCreateQuery(const ASTCreateQuery & create)
 }
 
 /// Resolve the engine a `CREATE DATABASE`/`ATTACH DATABASE` will get, so its SETTINGS clause can be
-/// split into engine settings and query settings. `Atomic` is the only default there is
-/// (`default_database_engine` is obsolete), matching what `InterpreterCreateQuery::createDatabase`
-/// fills in for a query without an `ENGINE` clause - keep the two in sync.
-String getDatabaseEngineName(const ASTCreateQuery & create)
+/// split into engine settings and query settings. Uses the same default as `InterpreterCreateQuery::createDatabase`
+/// for a query without an `ENGINE` clause (`default_database_engine`).
+String getDatabaseEngineName(const ASTCreateQuery & create, const ContextPtr & context)
 {
     if (create.storage && create.storage->engine)
         return create.storage->engine->name;
-    return "Atomic";
+    return InterpreterCreateQuery::getDefaultDatabaseEngineName(create.getDatabase(), context);
 }
 
 /// Whether the engine the created object will have accepts settings, and which ones.
@@ -256,7 +255,7 @@ std::optional<EngineSettingsSupport> getEngineSettingsSupport(const ASTCreateQue
 {
     if (isDatabaseCreateQuery(create))
     {
-        const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(getDatabaseEngineName(create));
+        const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(getDatabaseEngineName(create, context));
         if (!features)
             return {};
         return EngineSettingsSupport{features->supports_settings, features->has_builtin_setting_fn};
