@@ -310,14 +310,12 @@ void KeeperHTTPReadinessHandler::handleRequest(
         json.set("status", status ? "ok" : "fail");
         finish_four_letter_command.reset();
 
-        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        oss.exceptions(std::ios::failbit);
-        Poco::JSON::Stringifier::stringify(json, oss);
+        const String response_body = Poco::JSON::Stringifier::stringify(json);
 
         if (!status)
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
 
-        *response.send() << oss.str();
+        *response.send() << response_body;
     }
     catch (...)
     {
@@ -439,7 +437,7 @@ try
     }
     else
     {
-        std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        WriteBufferFromOwnString stream;
         KeeperClientBase client(stream, stream);
         client.zookeeper = keeper_client->get();
         client.cwd = client.getAbsolutePath(cwd);
@@ -449,11 +447,9 @@ try
         response_json.set("result", stream.str());
     }
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(response_json, oss);
+    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
 
-    *response.send() << oss.str();
+    *response.send() << response_body;
 }
 catch (...)
 {

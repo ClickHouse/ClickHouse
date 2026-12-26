@@ -34,9 +34,11 @@ OUT="${CLICKHOUSE_TMP}/paimon_lock_release_${CLICKHOUSE_DATABASE}.out"
 cleanup() {
     ${CLICKHOUSE_CLIENT} -q "SYSTEM DISABLE FAILPOINT ${FP}" 2>/dev/null || true
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS paimon_lock_release" 2>/dev/null || true
-    ${CLICKHOUSE_KEEPER_CLIENT} -q "rm '${LOCK}'" > /dev/null 2>&1 || true
+    ${CLICKHOUSE_KEEPER_CLIENT} -q "rmr '${K}'" > /dev/null 2>&1 || true
     rm -rf "${DIR}" "${OUT}"
 }
+# The cursor under K outlives the table: a run that reused it would never reach the failpoint.
+cleanup
 trap cleanup EXIT
 
 # A Paimon table with one APPEND snapshot holding one row, written by hand: the first

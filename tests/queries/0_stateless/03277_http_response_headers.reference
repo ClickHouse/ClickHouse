@@ -48,3 +48,9 @@ A SET profile keeps valid headers and fails on an invalid URL value without taki
 1
 BAD_ARGUMENTS
 1000
+An explicit URL value equal to the session's invalid value fails without taking effect:
+BAD_ARGUMENTS
+1000
+BAD_ARGUMENTS
+1000
+2000

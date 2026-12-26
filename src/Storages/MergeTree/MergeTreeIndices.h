@@ -105,7 +105,7 @@ struct IMergeTreeIndexGranule
 
     /// Serialize with multiple streams.
     /// By analogy with ISerialization::serializeBinaryBulkWithMultipleStreams.
-    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const;
+    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const;
 
     /// Version of the index to deserialize:
     ///
@@ -368,6 +368,10 @@ struct IMergeTreeIndex
     /// never schedule it for recalculation, otherwise those operations get wedged.
     [[nodiscard]] virtual bool isInert() const { return false; }
 
+    /// Whether the condition of this index can be useful for a filter whose leaf nodes (inputs, constants,
+    /// placeholders) have these result names, decided without building it. Conservative: true if unsure.
+    [[nodiscard]] virtual bool mayBeUsefulForFilter(const NameSet & /*filter_leaf_names*/) const { return true; }
+
     /// False when the index data usually does not compress (e.g. bloom filter bits), so a generic codec only
     /// slows down reading it. The blocks of such an index that the part's codec does not compress well
     /// are written with codec `NONE`.
@@ -475,6 +479,10 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+/// Checks the properties of a text index that depend on the table settings.
+/// Properties inherited from `old_index` are accepted, so that existing tables can still be altered.
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);

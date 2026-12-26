@@ -5,7 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
@@ -102,7 +102,7 @@ private:
     const String write_format;
     const String write_compression_method;
 
-    absl::flat_hash_map<std::string_view, PartitionInfoPtr> partitions_data;
+    AbslFlatHashMap<std::string_view, PartitionInfoPtr> partitions_data;
     size_t total_data_files_count = 0;
     IColumn::Selector chunk_row_index_to_partition_index;
     Arena partition_keys_arena;
