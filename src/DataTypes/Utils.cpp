@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -59,14 +60,25 @@ std::pair<Int512, Int512> decimalNativeRange(TypeIndex type)
 
 }
 
-bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
+/// `UInt8` equals these types, but a cast into them turns every nonzero value into 1.
+static bool isBoolOrSimpleAggregateFunctionOfBool(const IDataType & type)
+{
+    return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type);
+}
+
+static bool canBeSafelyCastImpl(const DataTypePtr & from_type, const DataTypePtr & to_type)
 {
     auto from_which_type = WhichDataType(from_type->getTypeId());
     bool to_type_was_nullable = isNullableOrLowCardinalityNullable(to_type);
     auto to_type_unwrapped = removeNullable(removeLowCardinality(to_type));
 
-    if (from_type->equals(*to_type_unwrapped))
+    if (from_type->equals(*to_type_unwrapped)
+        && (from_type->getName() == to_type_unwrapped->getName()
+            || !anyInTypeTree(*to_type_unwrapped, isBoolOrSimpleAggregateFunctionOfBool)))
         return true;
+
+    if (from_which_type.isUInt8() && !isBool(from_type) && isBoolOrSimpleAggregateFunctionOfBool(*to_type_unwrapped))
+        return false;
 
     auto to_which_type = WhichDataType(to_type_unwrapped->getTypeId());
 
@@ -185,7 +197,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
             if (to_type_was_nullable)
             {
                 const auto & from_type_nullable = assert_cast<const DataTypeNullable &>(*from_type);
-                return canBeSafelyCast(from_type_nullable.getNestedType(), to_type_unwrapped);
+                return canBeSafelyCastImpl(from_type_nullable.getNestedType(), to_type_unwrapped);
             }
 
             /// A NULL value has no representation in a non-nullable type, `String` included:
@@ -197,7 +209,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
             /// The target keeps its nullability here, because a Nullable dictionary type needs a target
             /// that can hold a NULL. Stripping only LowCardinality leaves the unwrapped target the same.
             const auto & from_type_low_cardinality = assert_cast<const DataTypeLowCardinality &>(*from_type);
-            return canBeSafelyCast(from_type_low_cardinality.getDictionaryType(), removeLowCardinality(to_type));
+            return canBeSafelyCastImpl(from_type_low_cardinality.getDictionaryType(), removeLowCardinality(to_type));
         }
         case TypeIndex::Array:
         {
@@ -205,7 +217,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
             {
                 const auto & from_type_array = assert_cast<const DataTypeArray &>(*from_type);
                 const auto & to_type_array = assert_cast<const DataTypeArray &>(*to_type_unwrapped);
-                return canBeSafelyCast(from_type_array.getNestedType(), to_type_array.getNestedType());
+                return canBeSafelyCastImpl(from_type_array.getNestedType(), to_type_array.getNestedType());
             }
 
             if (to_which_type.isString())
@@ -219,10 +231,10 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
             {
                 const auto & from_type_map = assert_cast<const DataTypeMap &>(*from_type);
                 const auto & to_type_map = assert_cast<const DataTypeMap &>(*to_type_unwrapped);
-                if (!canBeSafelyCast(from_type_map.getKeyType(), to_type_map.getKeyType()))
+                if (!canBeSafelyCastImpl(from_type_map.getKeyType(), to_type_map.getKeyType()))
                     return false;
 
-                if (!canBeSafelyCast(from_type_map.getValueType(), to_type_map.getValueType()))
+                if (!canBeSafelyCastImpl(from_type_map.getValueType(), to_type_map.getValueType()))
                     return false;
 
                 return true;
@@ -241,10 +253,10 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
                 if (to_type_tuple_elements.size() != 2)
                     return false;
 
-                if (!canBeSafelyCast(from_type_map.getKeyType(), to_type_tuple_elements[0]))
+                if (!canBeSafelyCastImpl(from_type_map.getKeyType(), to_type_tuple_elements[0]))
                     return false;
 
-                if (!canBeSafelyCast(from_type_map.getValueType(), to_type_tuple_elements[1]))
+                if (!canBeSafelyCastImpl(from_type_map.getValueType(), to_type_tuple_elements[1]))
                     return false;
 
                 return true;
@@ -270,7 +282,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
                     return false;
 
                 for (size_t i = 0; i < lhs_type_elements_size; ++i)
-                    if (!canBeSafelyCast(from_tuple_type_elements[i], to_tuple_type_elements[i]))
+                    if (!canBeSafelyCastImpl(from_tuple_type_elements[i], to_tuple_type_elements[i]))
                         return false;
 
                 return true;
@@ -305,6 +317,14 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
     }
 
     return true;
+}
+
+bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    /// `castColumn` returns the column unchanged for an `equals` type, so even `UInt8` to `Bool` keeps every value.
+    if (from_type->equals(*to_type))
+        return true;
+    return canBeSafelyCastImpl(from_type, to_type);
 }
 
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to)

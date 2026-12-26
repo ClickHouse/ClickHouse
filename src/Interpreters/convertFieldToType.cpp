@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
@@ -894,7 +895,8 @@ const IDataType * elementHint(const DataTypePtr & hint_type, const DataTypePtr &
 /// for it: the value is normalized to 0 or 1 like `CAST`. This covers a `UInt8` (also as an element of a composite,
 /// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool`, so that
 /// `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`, and a `Bool` holding another byte, such as
-/// `reinterpret(toUInt8(2), 'Bool')`. An exact caller keeps comparing the raw value, as before.
+/// `reinterpret(toUInt8(2), 'Bool')`. A `strict` caller converts a source of another name into a `Bool` part, which
+/// keeps only 0 and 1. Any other exact caller keeps comparing the raw value, as before.
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
 {
     if (!from_type_hint || !from_type_hint->equals(type))
@@ -902,7 +904,10 @@ bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & ty
     /// A composite hint with an `Enum` inside may equal the target while its elements still need normalizing (`UInt8` to `Bool`).
     if (!WhichDataType(*from_type_hint).isEnum() && hasEnum(from_type_hint))
         return false;
-    if (strict || !convert_inexact_floats)
+    if (strict)
+        return from_type_hint->getName() == type.getName()
+            || !anyInTypeTree(type, [](const IDataType & node) { return node.getName() == "Bool"; });
+    if (!convert_inexact_floats)
         return true;
     return !containsBool(type);
 }
@@ -1377,23 +1382,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
         /// See the comment for `strict` in convertFieldToType.h for details.
-        if (isInt64OrUInt64orBoolFieldType(src.getType()) && (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type)))
+        if (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type))
         {
             if (strict)
             {
-                if (src.getType() == Field::Types::Int64)
-                {
-                    Int64 val = src.safeGet<Int64>();
-                    if (val == 0 || val == 1)
-                        return bool(val);
+                const Field value = convertNumericType<UInt8>(src, type, strict, convert_inexact_floats);
+                if (value.isNull() || value.safeGet<UInt64>() > 1)
                     return {};
-                }
-                UInt64 val = src.safeGet<UInt64>();
-                if (val <= 1)
-                    return bool(val);
-                return {};
+                return bool(value.safeGet<UInt64>());
             }
-            return bool(src.safeGet<bool>());
+            if (isInt64OrUInt64orBoolFieldType(src.getType()))
+                return bool(src.safeGet<bool>());
         }
 
         if (which_type.isUInt8())

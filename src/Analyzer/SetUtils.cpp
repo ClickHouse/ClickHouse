@@ -737,7 +737,8 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
 
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.
-    if (lhs_tuple_type && lhs_nullable_type && lhs_tuple_type->getElements().size() > 1)
+    if (lhs_tuple_type && lhs_nullable_type && lhs_tuple_type->getElements().size() > 1
+        && std::ranges::any_of(lhs_tuple_type->getElements(), [](const auto & type) { return type->lowCardinality(); }))
     {
         DataTypes nested_tuple_element_types = lhs_tuple_type->getElements();
         for (auto & element_type : nested_tuple_element_types)
