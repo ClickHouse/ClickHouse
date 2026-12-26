@@ -16,6 +16,8 @@ db="${CLICKHOUSE_DATABASE}_atomic"
 # The first user has grants on single columns, the second one on the table without one column.
 user="user06427_${CLICKHOUSE_DATABASE}_$RANDOM"
 user_revoked="${user}_revoked"
+# `ALTER` without `RENAME COLUMN`: `GRANT` refuses to combine that one with `SELECT` on a part of the columns.
+alter="ALTER UPDATE, ALTER DELETE, ALTER ADD COLUMN, ALTER INDEX, ALTER PROJECTION, ALTER CONSTRAINT"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP DATABASE IF EXISTS $db SYNC;
@@ -34,16 +36,16 @@ CREATE TABLE $db.nested (id UInt64, nt Nested(public String, secret String)) ENG
 INSERT INTO $db.nested VALUES (1, ['public_1'], ['hidden_1']);
 CREATE TABLE $db.dotted (id UInt64, public Array(String)) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
 GRANT CLUSTER ON *.* TO $user, $user_revoked;
-GRANT SELECT(id, public), ALTER ON $db.t TO $user;
-GRANT SELECT(id, public), ALTER ON $db.plain TO $user;
-GRANT SELECT, ALTER ON $db.t TO $user_revoked;
+GRANT SELECT(id, public), $alter ON $db.t TO $user;
+GRANT SELECT(id, public), $alter ON $db.plain TO $user;
+GRANT SELECT, $alter ON $db.t TO $user_revoked;
 REVOKE SELECT(secret) ON $db.t FROM $user_revoked;
-GRANT SELECT, ALTER ON $db.field TO $user_revoked;
+GRANT SELECT, $alter ON $db.field TO $user_revoked;
 REVOKE SELECT(secret) ON $db.field FROM $user_revoked;
-GRANT SELECT(id, nt, \`nt.public\`, \`nt.secret\`), ALTER ON $db.nested TO $user;
-GRANT SELECT, ALTER ON $db.nested TO $user_revoked;
+GRANT SELECT(id, nt, \`nt.public\`, \`nt.secret\`), $alter ON $db.nested TO $user;
+GRANT SELECT, $alter ON $db.nested TO $user_revoked;
 REVOKE SELECT(nt) ON $db.nested FROM $user_revoked;
-GRANT SELECT, ALTER ON $db.dotted TO $user_revoked;
+GRANT SELECT, $alter, ALTER RENAME COLUMN(public) ON $db.dotted TO $user_revoked;
 REVOKE SELECT(id) ON $db.dotted FROM $user_revoked;
 EOF
 
@@ -155,12 +157,12 @@ for value in 1 0; do
     run_local $value "" <<EOF
 CREATE TABLE t (id UInt64, public String, secret String, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
 EOF
-    run_local $value "<grants><query>GRANT SELECT(id, public, \`nt.public\`), ALTER ON default.t</query></grants>" <<EOF
+    run_local $value "<grants><query>GRANT SELECT(id, public, \`nt.public\`), ALTER ADD PROJECTION ON default.t</query></grants>" <<EOF
 ALTER TABLE t ADD PROJECTION l1 (WITH public AS later SELECT id, upper(later) ORDER BY id); $hint
 ALTER TABLE t ADD PROJECTION l2 INDEX (public AS later) = upper(later) TYPE basic; $hint
 ALTER TABLE t ADD PROJECTION l3 (SELECT id, length(nt.public) ORDER BY id);
 EOF
-    run_local $value "<grants><query>GRANT SELECT, ALTER ON default.t</query><query>REVOKE SELECT(secret) ON default.t</query></grants>" <<EOF
+    run_local $value "<grants><query>GRANT SELECT, ALTER ADD PROJECTION ON default.t</query><query>REVOKE SELECT(secret) ON default.t</query></grants>" <<EOF
 ALTER TABLE t ADD PROJECTION l4 (WITH public AS later SELECT id, upper(later) ORDER BY id); $hint
 EOF
     run_local $value "" <<EOF
