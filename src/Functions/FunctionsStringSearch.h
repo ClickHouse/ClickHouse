@@ -25,6 +25,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
+    extern const SettingsBool allow_implicit_string_conversion_in_like;
     extern const SettingsBool compile_regular_expressions;
     extern const SettingsUInt64 min_count_to_compile_regular_expression;
     extern const SettingsBool compile_regular_expressions_to_bitstreams;
@@ -197,6 +198,9 @@ private:
     };
 
     ArgumentOrder argument_order = ArgumentOrder::HaystackNeedle;
+    /// Whether a non-string haystack of a LIKE-family function (`like`, `notLike`, `ilike`, `notILike`)
+    /// is cast to `String`, see the setting `allow_implicit_string_conversion_in_like`.
+    bool convert_haystack_to_string = false;
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
@@ -215,6 +219,8 @@ public:
             if (context->getSettingsRef()[Setting::function_locate_has_mysql_compatible_argument_order])
                 argument_order = ArgumentOrder::NeedleHaystack;
         }
+        if constexpr (ImplIsLike<Impl>::value)
+            convert_haystack_to_string = context && context->getSettingsRef()[Setting::allow_implicit_string_conversion_in_like];
 
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
@@ -265,9 +271,14 @@ public:
         const String ret = (execution_error_policy == ExecutionErrorPolicy::Null)
             ? ("Nullable(" + elem + ")")
             : elem;
+        /// With `allow_implicit_string_conversion_in_like`, the LIKE-family functions also accept a haystack
+        /// of other types that have a textual representation; it is cast to `String` in `executeImpl`.
+        const String haystack_types = convert_haystack_to_string
+            ? "StringOrFixedString | Enum | Number | Date | Date32 | DateTime | DateTime64 | Time | Time64 | UUID | IPv4 | IPv6"
+            : "StringOrFixedString | Enum";
         const String haystack = (argument_order == ArgumentOrder::HaystackNeedle)
-            ? "StringOrFixedString | Enum, String"
-            : "String, StringOrFixedString | Enum";
+            ? haystack_types + ", String"
+            : "String, " + haystack_types;
         if constexpr (ImplSupportsEscape<Impl>::value)
             /// The optional 3rd argument for LIKE / SIMILAR TO is the ESCAPE character. `executeImpl`
             /// requires it to be a `ColumnConst`, so it is a constant option.
@@ -418,6 +429,11 @@ public:
             }
 
             if (!enum_needs_transform)
+                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
+        }
+        else if constexpr (ImplIsLike<Impl>::value)
+        {
+            if (convert_haystack_to_string && !isStringOrFixedString(*haystack_argument.type))
                 column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
 

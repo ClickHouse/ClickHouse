@@ -6961,6 +6961,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
     {
         if (const_value.getType() == Field::Types::String)
         {
+            /// With `allow_implicit_string_conversion_in_like`, the haystack of a LIKE-family function
+            /// over a non-string key is cast to `String` at execution time. There is no monotonic mapping
+            /// from the key domain to the textual pattern, so such a condition is not analyzed.
+            if (!isStringOrFixedString(key_expr_type_not_null)
+                && (func_name == "like" || func_name == "notLike" || func_name == "ilike" || func_name == "notILike"))
+                return std::nullopt;
+
             /// These functions use the constant as a string pattern or prefix.
             /// For example, if column is `FixedString` type, then in `startsWith(column, 'ab')`
             /// and `column LIKE 'ab%'`, `'ab'` is used to build the prefix range `['ab', 'ac')`.

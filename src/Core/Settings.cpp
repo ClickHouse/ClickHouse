@@ -1854,6 +1854,19 @@ The table below shows the behavior of this setting for various date-time functio
 | `toStartOfMinute` | Returns `DateTime`<br/>*Note: Wrong results for values outside 1970-2106 range* | Returns `DateTime` for `DateTime` input<br/>Returns `DateTime64` for `DateTime64` input |
 | `timeSlot` | Returns `DateTime`<br/>*Note: Wrong results for values outside 1970-2106 range* | Returns `DateTime` for `DateTime` input<br/>Returns `DateTime64` for `DateTime64` input |
 )", 0) \
+    DECLARE(Bool, allow_implicit_string_conversion_in_like, true, R"(
+When enabled, the haystack (left operand) of `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` expressions is automatically
+cast to `String` when it is not already a string type. Supported types: numeric (`Int*`, `UInt*`, `Float*`, `Decimal*`),
+`Date`, `Date32`, `DateTime`, `DateTime64`, `Time`, `Time64`, `UUID`, `IPv4`, and `IPv6`. `Enum` is supported regardless of this setting.
+
+This allows expressions such as:
+```sql
+SELECT number FROM system.numbers WHERE number LIKE '4%' LIMIT 5;
+```
+
+Disable this setting to restore the previous behavior where non-string haystacks were rejected with an error.
+)", 0, \
+        {"27.1", false, true, "Auto-cast non-string haystack to String in LIKE/ILIKE expressions."}) \
     DECLARE(Bool, to_start_of_interval_preserves_argument_type, true, R"(
 Makes the function `toStartOfInterval` (and its aliases `time_bucket` and `date_bin`) return a value of the same type as its first argument:
 `Date` for `Date`, `Date32` for `Date32`, `DateTime` for `DateTime` and `DateTime64` with the same scale for `DateTime64`, regardless of the interval unit.
