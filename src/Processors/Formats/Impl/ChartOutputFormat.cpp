@@ -65,6 +65,23 @@ bool ChartOutputFormat::isUnicodeOutput(const FormatSettings & settings)
     }
 }
 
+size_t ChartOutputFormat::getAutoTextWidth(size_t terminal_width)
+{
+    /// One character less than the terminal, so that no terminal wraps the lines.
+    if (terminal_width > MIN_WIDTH_UNICODE)
+        return std::min(terminal_width - 1, MAX_AUTO_WIDTH_UNICODE);
+    return DEFAULT_WIDTH_UNICODE;
+}
+
+size_t ChartOutputFormat::getAutoTextHeight(size_t width, size_t terminal_height)
+{
+    size_t height = std::clamp(width * 3 / 10, MIN_AUTO_HEIGHT_UNICODE, MAX_AUTO_HEIGHT_UNICODE);
+    /// Leave place for the prompt, so that the whole chart is visible.
+    if (terminal_height > MIN_HEIGHT_UNICODE + 2)
+        height = std::min(height, terminal_height - 2);
+    return height;
+}
+
 ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : IOutputFormat(header_, out_)
     , format_settings(settings_)
@@ -77,6 +94,8 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
     /// and not when the output is switched from a terminal to a file.
     checkSize("chart_text_width", chart.text_width, MIN_WIDTH_UNICODE, MAX_SIZE_UNICODE, "characters");
     checkSize("chart_text_height", chart.text_height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
+    /// Comes from `chart_text_height` of the client (see `FormatSettings::Chart::auto_text_height`).
+    checkSize("chart_text_height", chart.auto_text_height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
     checkSize("chart_image_width", chart.image_width, MIN_WIDTH_SVG, MAX_SIZE_SVG, "pixels");
     checkSize("chart_image_height", chart.image_height, MIN_HEIGHT_SVG, MAX_SIZE_SVG, "pixels");
 
@@ -97,20 +116,10 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
             std::tie(terminal_width, terminal_height) = getTerminalSize();
 
         if (!width)
-        {
-            width = DEFAULT_WIDTH_UNICODE;
-            /// One character less than the terminal, so that no terminal wraps the lines.
-            if (terminal_width > MIN_WIDTH_UNICODE)
-                width = std::min(terminal_width - 1, MAX_AUTO_WIDTH_UNICODE);
-        }
+            width = getAutoTextWidth(terminal_width);
 
         if (!height)
-        {
-            height = std::clamp(width * 3 / 10, MIN_AUTO_HEIGHT_UNICODE, MAX_AUTO_HEIGHT_UNICODE);
-            /// Leave place for the prompt, so that the whole chart is visible.
-            if (terminal_height > MIN_HEIGHT_UNICODE + 2)
-                height = std::min(height, terminal_height - 2);
-        }
+            height = chart.auto_text_height ? chart.auto_text_height : getAutoTextHeight(width, terminal_height);
     }
     else
     {

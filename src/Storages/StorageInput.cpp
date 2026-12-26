@@ -66,6 +66,14 @@ Pipe StorageInput::createInputFromClient(ContextPtr query_context, SharedHeader 
 void StorageInput::setPipe(Pipe pipe_)
 {
     pipe = std::move(pipe_);
+    pipe_factory = {};
+    was_pipe_initialized = true;
+}
+
+void StorageInput::setPipeFactory(std::function<Pipe()> factory)
+{
+    pipe = {};
+    pipe_factory = std::move(factory);
     was_pipe_initialized = true;
 }
 
@@ -144,6 +152,15 @@ void ReadFromInput::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
 
     if (!storage.was_pipe_initialized)
         throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "Input stream is not initialized, input() must be used only in INSERT SELECT query");
+
+    if (storage.pipe_factory)
+    {
+        auto factory = std::move(storage.pipe_factory);
+        storage.pipe_factory = {};
+        storage.was_pipe_used = true;
+        pipeline.init(factory());
+        return;
+    }
 
     pipeline.init(std::move(storage.pipe));
     storage.was_pipe_used = true;

@@ -1,0 +1,11 @@
+same 1502
+same 3
+same 14
+same 3
+    ┌─number─┐
+ 1. │      0 │
+ 2. │      1 │
+    ─ ─ ─ ─ ─ 
+10. │      9 │
+    └────────┘
+Showed 3 out of 10 rows.

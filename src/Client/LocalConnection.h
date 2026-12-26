@@ -174,6 +174,8 @@ public:
         const NameToNameMap & query_parameters,
         const String & query_id/* = "" */,
         UInt64 stage/* = QueryProcessingStage::Complete */,
+        Protocol::DataEncoding data_encoding,
+        const Settings * terminal_output_settings,
         const Settings * settings/* = nullptr */,
         const ClientInfo * client_info/* = nullptr */,
         bool with_pending_data/* = false */,
@@ -185,6 +187,8 @@ public:
     void sendCancel() override;
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;
+    void sendFormattedData(std::string_view data) override;
+    void sendEndOfFormattedData() override;
 
     bool isSendDataNeeded() const override;
 
