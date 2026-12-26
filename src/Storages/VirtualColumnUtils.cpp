@@ -676,7 +676,7 @@ static bool canEvaluateSubtree(const ActionsDAG::Node * node, const Block * allo
 {
     return allReachableNodes({node}, [&](const ActionsDAG::Node * cur)
     {
-        if (cur->type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (cur->isArrayJoin())
             return false;
 
         if (cur->type == ActionsDAG::ActionType::INPUT && allowed_inputs)
@@ -733,7 +733,7 @@ bool isDeterministicInScopeOfQuery(const ActionsDAG::Node * node)
     return allReachableNodes({node}, [](const ActionsDAG::Node * cur)
     {
         /// `ARRAY JOIN` is the `arrayJoin` function in another node type, and that function is not deterministic.
-        if (cur->type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (cur->isArrayJoin())
             return false;
 
         return allNodeFunctions(*cur, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });

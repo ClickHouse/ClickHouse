@@ -52,7 +52,7 @@ NodeSet collectNullPropagatingInputs(const ActionsDAG::Node * root)
         const auto * node = stack.back();
         stack.pop_back();
 
-        if (!visited.insert(node).second)
+        if (!visited.insert(node).second || node->isArrayJoin())
             continue;
 
         switch (node->type)

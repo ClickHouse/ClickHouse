@@ -700,18 +700,6 @@ public:
         return node;
     }
 
-    const ActionsDAG::Node * addArrayJoinIfNecessary(const std::string & node_name, const ActionsDAG::Node * child)
-    {
-        auto it = node_name_to_node.find(node_name);
-        if (it != node_name_to_node.end())
-            return it->second;
-
-        const auto * node = &actions_dag.addArrayJoin(*child, node_name);
-        node_name_to_node[node->result_name] = node;
-
-        return node;
-    }
-
 private:
     std::unordered_map<std::string_view, const ActionsDAG::Node *> node_name_to_node;
     ActionsDAG & actions_dag;
@@ -1374,43 +1362,36 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     if (!canDisplaySecrets(planner_context->getQueryContext()))
         markFoldedSecretConstants(function_node, children);
 
-    if (function_node.getFunctionName() == "arrayJoin")
-    {
-        if (level != 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Expression in arrayJoin cannot depend on lambda argument: {} ",
-                function_arguments_node_names.at(0));
+    if (function_node.getFunctionName() == "arrayJoin" && level != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Expression in arrayJoin cannot depend on lambda argument: {} ",
+            function_arguments_node_names.at(0));
 
-        actions_stack[level].addArrayJoinIfNecessary(function_node_name, children.at(0));
+    /// When group_by_use_nulls wraps GROUP BY key constants in Nullable after aggregation,
+    /// the ActionsDAG may contain Nullable nodes where the query tree function expects
+    /// non-Nullable arguments (because the function was resolved with pre-aggregation types).
+    /// In this case, rebuild the function via FunctionFactory with the actual argument types
+    /// so that the result type is correct.
+    /// An `IgnoreSet` node has one child against two expected types, so the loop below cannot see the mismatch.
+    bool argument_types_match = !ignore_set;
+    if (auto function_base = function_node.getFunction(); function_base && argument_types_match)
+    {
+        const auto & expected_types = function_base->getArgumentTypes();
+        for (size_t i = 0; argument_types_match && i < children.size() && i < expected_types.size(); ++i)
+            argument_types_match = children[i]->result_type->equals(*expected_types[i]);
+    }
+
+    if (!argument_types_match)
+    {
+        if (auto resolver = FunctionFactory::instance().tryGet(
+                function_node.getFunctionName(), planner_context->getQueryContext()))
+            actions_stack[level].addFunctionIfNecessary(function_node_name, children, resolver);
+        else
+            actions_stack[level].addFunctionIfNecessary(function_node_name, children, function_node);
     }
     else
     {
-        /// When group_by_use_nulls wraps GROUP BY key constants in Nullable after aggregation,
-        /// the ActionsDAG may contain Nullable nodes where the query tree function expects
-        /// non-Nullable arguments (because the function was resolved with pre-aggregation types).
-        /// In this case, rebuild the function via FunctionFactory with the actual argument types
-        /// so that the result type is correct.
-        /// An `IgnoreSet` node has one child against two expected types, so the loop below cannot see the mismatch.
-        bool argument_types_match = !ignore_set;
-        if (auto function_base = function_node.getFunction(); function_base && argument_types_match)
-        {
-            const auto & expected_types = function_base->getArgumentTypes();
-            for (size_t i = 0; argument_types_match && i < children.size() && i < expected_types.size(); ++i)
-                argument_types_match = children[i]->result_type->equals(*expected_types[i]);
-        }
-
-        if (!argument_types_match)
-        {
-            if (auto resolver = FunctionFactory::instance().tryGet(
-                    function_node.getFunctionName(), planner_context->getQueryContext()))
-                actions_stack[level].addFunctionIfNecessary(function_node_name, children, resolver);
-            else
-                actions_stack[level].addFunctionIfNecessary(function_node_name, children, function_node);
-        }
-        else
-        {
-            actions_stack[level].addFunctionIfNecessary(function_node_name, children, function_node);
-        }
+        actions_stack[level].addFunctionIfNecessary(function_node_name, children, function_node);
     }
 
     size_t actions_stack_size = actions_stack.size();

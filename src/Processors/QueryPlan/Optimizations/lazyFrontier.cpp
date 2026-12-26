@@ -35,7 +35,7 @@ namespace
 /// its body, which its capture function says, or, for a lambda that captures nothing, the function of its constant.
 bool canBeRecomputed(const ActionsDAG::Node * node)
 {
-    if (node->type == ActionsDAG::ActionType::ARRAY_JOIN)
+    if (node->isArrayJoin())
         return false;
 
     if (node->type == ActionsDAG::ActionType::COLUMN)
@@ -202,7 +202,7 @@ private:
 
         /// Without a second read of its source there is no way to get a column above the `LIMIT`, and an `arrayJoin`
         /// changes the number of rows the `LIMIT` already counted.
-        const bool can_be_had_above = source ? lazy_sources[*source] : node->type != ActionsDAG::ActionType::ARRAY_JOIN;
+        const bool can_be_had_above = source ? lazy_sources[*source] : !node->isArrayJoin();
 
         if (!can_be_had_above)
             return Decision::Carry;

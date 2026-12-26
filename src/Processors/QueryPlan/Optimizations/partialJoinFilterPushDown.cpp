@@ -94,7 +94,7 @@ SubgraphProperties getSubgraphProperties(const ActionsDAG::Node & node, const Na
             return result;
         }
 
-        result.only_depends_on_available_columns = current->type != ActionsDAG::ActionType::ARRAY_JOIN
+        result.only_depends_on_available_columns = !current->isArrayJoin()
             && allNodeFunctions(*current, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 
         for (const auto * child : current->children)

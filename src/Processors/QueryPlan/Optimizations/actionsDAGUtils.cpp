@@ -1021,7 +1021,8 @@ bool allOutputsDependsOnlyOnAllowedNodes(
             res = irreducible_nodes.contains(match.node);
     }
 
-    if (!res)
+    /// an exploded array element is not determined by the allowed nodes
+    if (!res && !node->isArrayJoin())
     {
         switch (node->type)
         {
@@ -1030,9 +1031,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
                 res = allOutputsDependsOnlyOnAllowedNodes(irreducible_nodes, matches, node->children.at(0), visited);
                 break;
             case ActionsDAG::ActionType::ARRAY_JOIN:
-                /// An exploded array element is not a per-row function of its source row, so the key
-                /// value it feeds is not determined by the allowed nodes.
-                break;
+                UNREACHABLE();
             case ActionsDAG::ActionType::COLUMN:
                 /// Constants doesn't matter, so let's always consider them matched.
                 res = true;

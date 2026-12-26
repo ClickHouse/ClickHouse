@@ -125,6 +125,8 @@ public:
 
         /// If result of this not is deterministic. Checks only this node, not a subtree.
         [[nodiscard]] bool isDeterministic() const;
+        /// an arrayJoin call, or the action that a plan of an older server has for it
+        [[nodiscard]] bool isArrayJoin() const;
         /// Follows alias nodes to the expression they name.
         [[nodiscard]] const Node * getWithoutAlias() const;
         void toTree(JSONBuilder::JSONMap & map) const;
