@@ -332,6 +332,8 @@ class Issue:
             f"  Marking '{result.name}' as infrastructure issue (issue: #{self.number})"
         )
         result.set_label(Result.Label.ISSUE, link=self.url)
+        if self.ci_action.lower() == "block":
+            result.set_label(Result.Label.BLOCKER)
         return True
 
     @classmethod
