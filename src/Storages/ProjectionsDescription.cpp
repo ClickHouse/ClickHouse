@@ -497,6 +497,15 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
     key_context = projection_key_context;
 
+    /// The projection writer derives the sorting key in the storage's global context.
+    ContextPtr global_key_context = query_context->getGlobalContext();
+    if (query_context->isAnalyzingBackgroundExpressions())
+    {
+        auto background_key_context = Context::createCopy(global_key_context);
+        background_key_context->setAnalyzingBackgroundExpressions(true);
+        global_key_context = background_key_context;
+    }
+
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();
     if (projection_order_by)
@@ -513,6 +522,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     }
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
+    /// without the values of scalar subqueries, which `planProjectionQuery` stores with the types of this context
+    ASTPtr key_query_ast = projection_order_by ? result.query_ast->clone() : nullptr;
 
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
@@ -528,14 +539,20 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         /// the sorting key is the last `ORDER BY` expression, as before
         if (projection_order_by)
         {
+            /// Analyzed with the server settings, so the constants folded into the key get the types the writer derives.
+            auto key_source = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+            storeValuesOfScalarSubqueries(key_query_ast, key_source, global_key_context);
+            auto key_query_tree = buildProjectionQueryTree(key_query_ast, key_source, global_key_context);
+            const auto & key_query_node = key_query_tree->as<QueryNode &>();
+
             /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
-            auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
+            auto sort_expression = key_query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
             if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
                 sort_expression = constant_node->getSourceExpression();
 
             /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
             const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
-            const auto & key_node = order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
+            const auto & key_node = order_by_nodes.empty() ? key_query_node.getProjection().getNodes().back() : order_by_nodes.back();
             projection_order_by = key_node->toAST(ast_options);
             projection_order_by->setAlias({});
         }
@@ -614,8 +631,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         result.type = ProjectionDescription::Type::Normal;
 
         const auto virtuals = MergeTreeData::createVirtuals(partition_key);
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, global_key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, global_key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 
