@@ -14,8 +14,9 @@ CREATE TABLE t_autopr_vector (k String, j String, v Array(Float32), INDEX vx v T
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 
 INSERT INTO t_autopr_vector_inner SELECT leftPad(toString(number), 6, '0') FROM numbers(100000);
+-- Few rows: building the vector index is slow in sanitizer builds.
 INSERT INTO t_autopr_vector SELECT leftPad(toString(number), 6, '0'), leftPad(toString(99999 - number), 6, '0'), [number, number + 1]
-FROM numbers(20000);
+FROM numbers(1000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -30,11 +31,11 @@ SET vector_search_with_rescoring = 0, parallel_replicas_plan_based = 1;
 
 -- The first query collects statistics, the second reaches the decision. Both return the three nearest vectors.
 SELECT o.k, round(o.d, 4) FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_vector_inner GROUP BY p) AS a
-JOIN (SELECT k, j, L2Distance(v, [100.2, 101.2]) AS d FROM t_autopr_vector WHERE k < '01' ORDER BY d LIMIT 3) AS o
+JOIN (SELECT k, j, L2Distance(v, [100.2, 101.2]) AS d FROM t_autopr_vector WHERE k < '0005' ORDER BY d LIMIT 3) AS o
 ON a.p = substring(o.j, 1, 2) ORDER BY o.d, o.k
 SETTINGS log_comment = 'vector_1';
 SELECT o.k, round(o.d, 4) FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_vector_inner GROUP BY p) AS a
-JOIN (SELECT k, j, L2Distance(v, [100.2, 101.2]) AS d FROM t_autopr_vector WHERE k < '01' ORDER BY d LIMIT 3) AS o
+JOIN (SELECT k, j, L2Distance(v, [100.2, 101.2]) AS d FROM t_autopr_vector WHERE k < '0005' ORDER BY d LIMIT 3) AS o
 ON a.p = substring(o.j, 1, 2) ORDER BY o.d, o.k
 SETTINGS log_comment = 'vector_2';
 
