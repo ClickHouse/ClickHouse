@@ -3783,7 +3783,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             {
                 column = function_base->getConstantResultForNonConstArguments(argument_columns, result_type);
 
-                /// A shard gets the `if` that `MultiIfToIfPass` makes from this `multiIf`, and folds it: fold it here in the same way.
+                /// A shard gets this `multiIf` as the `if` that `MultiIfToIfPass` makes from it, and folds that `if`.
                 if (!column && argument_columns.size() == 3 && argument_columns[0].column && function_base->getName() == "multiIf")
                 {
                     if (auto if_function = tryGetIfForMultiIf(argument_columns, result_type, scope.context->getSettingsRef()))

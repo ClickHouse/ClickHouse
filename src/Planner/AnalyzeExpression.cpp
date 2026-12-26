@@ -305,8 +305,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
-    /// `MultiIfToIfPass` does not run on standalone expressions, so a `multiIf` in a stored key must not be folded as its `if`:
-    /// a key that is a constant is rejected.
+    /// Do not fold a `multiIf`: a stored key that is a constant is rejected.
     execution_context->setSetting("optimize_multiif_to_if", false);
 
     /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
