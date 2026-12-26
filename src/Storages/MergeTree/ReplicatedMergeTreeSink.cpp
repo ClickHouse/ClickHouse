@@ -30,6 +30,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/thread_local_rng.h>
+#include <Common/scope_guard_safe.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <fmt/core.h>
@@ -1091,6 +1092,15 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW); /// If you can not add a part to ZK, we'll remove it back from the working set.
+        /// On failure `writeExistingPart` moves an attached part back to its original directory, so it must leave the working set at once.
+        auto rollback_transaction = [&]
+        {
+            if (is_attach)
+                transaction.rollbackPartsToTemporaryState();
+            else
+                transaction.rollback();
+        };
+        SCOPE_EXIT_MEMORY_SAFE(if (is_attach) transaction.rollbackPartsToTemporaryState(););
         try
         {
             auto lock = storage.lockParts();
@@ -1248,7 +1258,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         if (!Coordination::isUserError(multi_code))
         {
-            transaction.rollback();
+            rollback_transaction();
             throw Exception(
                     ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
                     "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
@@ -1300,7 +1310,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             return CommitRetryContext::LOCK_AND_COMMIT;
         }
 
-        transaction.rollback();
+        rollback_transaction();
 
         /// Must stay before the errors below: the last one would report a failed check as an unexpected logical error.
         if (commit_check_ops_id_begin <= failed_op_idx && failed_op_idx < commit_check_ops_id_end)
