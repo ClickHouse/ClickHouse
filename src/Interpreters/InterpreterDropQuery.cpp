@@ -901,6 +901,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
 
     getContext()->onQueryExecutionStarted();
+    /// Before `stopReplication` below, so that a refused `DETACH DATABASE` leaves the replication running.
+    if (!drop && !truncate)
+        database->assertCanBeDetached(true);
+
     if (!truncate && database->hasReplicationThread())
         stop_replication = true;
 
@@ -1003,7 +1007,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     table_context->checkAccess(getDropAccessType(*table), table_id);
                     checkStorageSupportsTransactionsIfNeeded(table, table_context);
                     if (query_for_table.kind != ASTDropQuery::Kind::Drop)
+                    {
+                        /// Also refuse a `DETACH DATABASE` before the replication is stopped and the tables are prepared.
+                        if (query_for_table.kind == ASTDropQuery::Kind::Detach && !table->isDictionary())
+                            table->checkTableCanBeDetached();
                         continue;
+                    }
                     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/ true);
                     if (!table->isDictionary() && !tables_with_checked_size.contains(resolveStorageProxy(table))
                         && !skip_size_check.contains(table_id.table_name))
