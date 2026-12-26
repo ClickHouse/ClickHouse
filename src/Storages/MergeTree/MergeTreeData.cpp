@@ -32,9 +32,9 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Backups/BackupEntriesCollector.h>
-#include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -10597,6 +10597,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    size_t num_entries = 0;
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -10631,6 +10633,19 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 part->checkConsistency(/*require_part_metadata=*/true);
         }
 
+        /// Smart pointers to the data part and to the storage itself, held by the entries of the part for as long as
+        /// we'll be using them.
+        std::shared_ptr<const void> files_holder;
+        if (hold_storage_and_part_ptrs)
+        {
+            auto storage_and_part = std::make_pair(shared_from_this(), part);
+            if (hold_table_lock)
+                files_holder
+                    = std::make_shared<const std::pair<decltype(storage_and_part), TableLockHolder>>(storage_and_part, table_lock);
+            else
+                files_holder = std::make_shared<const decltype(storage_and_part)>(storage_and_part);
+        }
+
         BackupEntries backup_entries_from_part;
         part->getDataPartStorage().backup(
             part->checksums,
@@ -10638,6 +10653,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             data_path_in_backup,
             backup_settings,
             make_temporary_hard_links,
+            files_holder,
             backup_entries_from_part,
             &temp_dirs,
             false, false);
@@ -10650,6 +10666,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 fs::path{data_path_in_backup} / part->name,
                 backup_settings,
                 make_temporary_hard_links,
+                files_holder,
                 backup_entries_from_part,
                 &temp_dirs,
                 projection_part.is_broken,
@@ -10690,17 +10707,12 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             }
         }
 
-        if (hold_storage_and_part_ptrs)
-        {
-            /// Wrap backup entries with smart pointers to data parts and to the storage itself
-            /// (we'll be holding those smart pointers for as long as we'll be using the backup entries).
-            auto storage_and_part = std::make_pair(shared_from_this(), part);
-            if (hold_table_lock)
-                wrapBackupEntriesWith(backup_entries_from_part, std::make_pair(storage_and_part, table_lock));
-            else
-                wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
-        }
+        /// Each implementation of `backup` passes the holder to the entries it creates, so that the part is kept by them, not
+        /// by this function. This catches an implementation that drops it for a whole part.
+        chassert(!files_holder || backup_entries_from_part.empty() || !isSharedPtrUnique(files_holder));
 
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();
@@ -13868,7 +13880,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    bool shared_typed_paths_separately)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -13885,6 +13898,7 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
+    enumerate_settings.enumerate_shared_typed_paths_separately = shared_typed_paths_separately;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
@@ -13948,13 +13962,21 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     MergeTreeMapSerializationVersion zero_level_map_version = settings[MergeTreeSetting::map_serialization_version_for_zero_level_parts];
     MergeTreeObjectSharedDataSerializationVersion zero_level_shared_data_version = settings[MergeTreeSetting::object_shared_data_serialization_version_for_zero_level_parts];
 
-    auto collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+    /// The SHARED typed paths of JSON are also checked stored in streams of their own, as Compact parts of later versions
+    /// store them, so that the type stays valid after an upgrade.
+    std::optional<StreamFileNameCollision> collision;
+    for (bool shared_typed_paths_separately : {false, true})
+    {
+        if (!collision)
+            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, shared_typed_paths_separately);
 
-    /// Zero-level parts (written by `INSERT`) may use different serialization versions than merged parts, and a
-    /// collision under either corrupts the parts written with it. Checked separately, as parts of different
-    /// configurations never share a file.
-    if (!collision && (zero_level_map_version != map_version || zero_level_shared_data_version != shared_data_version))
-        collision = findStreamFileNameCollision(columns_list, settings, zero_level_map_version, zero_level_shared_data_version);
+        /// Zero-level parts (written by `INSERT`) may use different serialization versions than merged parts, and a
+        /// collision under either corrupts the parts written with it. Checked separately, as parts of different
+        /// configurations never share a file.
+        if (!collision && (zero_level_map_version != map_version || zero_level_shared_data_version != shared_data_version))
+            collision = findStreamFileNameCollision(
+                columns_list, settings, zero_level_map_version, zero_level_shared_data_version, shared_typed_paths_separately);
+    }
 
     if (!collision)
         return;
@@ -15799,13 +15821,17 @@ StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_con
     if (bypass_metadata_cache)
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    if (!query_context || !query_context->hasQueryContext() || !query_context->getQueryMetadataCache())
+    if (!query_context || !query_context->hasQueryContext())
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
     if (!query_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto [cache, lock] = query_context->getQueryMetadataCache()->getStorageMetadataCache();
+    auto query_metadata_cache = query_context->getQueryMetadataCache();
+    if (!query_metadata_cache)
+        return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+
+    auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
     auto it = cache->find(this);
     if (it != cache->end())
         return it->second;

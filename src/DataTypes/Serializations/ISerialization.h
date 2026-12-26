@@ -262,6 +262,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// Enumerate each SHARED typed path of Object in streams of its own, to check that their file names do not collide.
+        bool enumerate_shared_typed_paths_separately = false;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 

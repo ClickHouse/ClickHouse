@@ -2,10 +2,10 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
-#include <Backups/getBackupDataFileName.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
@@ -13,8 +13,10 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Core/UUID.h>
 #include <IO/Archives/IArchiveReader.h>
 #include <IO/Archives/IArchiveWriter.h>
@@ -36,6 +38,7 @@
 #include <Poco/SAX/InputSource.h>
 #include <Poco/SAX/SAXParser.h>
 #include <Poco/SAX/XMLReader.h>
+#include <city.h>
 
 #include <charconv>
 #include <filesystem>
@@ -82,6 +85,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
+    extern const int OPENSSL_ERROR;
 }
 
 namespace fs = std::filesystem;
@@ -113,6 +117,65 @@ namespace
     {
         return hexChecksum(size_and_checksum.second) + std::to_string(size_and_checksum.first);
     }
+
+    UInt128 hashFileName(const String & file_name)
+    {
+        return CityHash_v1_0_2::CityHash128(file_name.data(), file_name.size());
+    }
+
+    /// Passes the metadata to the parser and computes its SHA-256 from the same bytes, so the digest describes exactly
+    /// what was parsed. Reads `in` in place and hashes what was read from it, as `HashingReadBuffer` does.
+    class ReadBufferWithSHA256 final : public ReadBuffer
+    {
+    public:
+        explicit ReadBufferWithSHA256(ReadBuffer & in_)
+            : ReadBuffer(in_.buffer().begin(), in_.buffer().size(), in_.offset())
+            , in(in_)
+            , hashing_begin(pos)
+            , ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free)
+        {
+            if (!ctx)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_new failed: {}", getOpenSSLErrors());
+            if (EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestInit_ex failed: {}", getOpenSSLErrors());
+        }
+
+        /// Lowercase hex. A successful parse reads the input to its end (see `Poco::XML::ParserEngine::parseByteInputStream`),
+        /// so then it covers the whole metadata.
+        String finalize()
+        {
+            hashReadBytes();
+            unsigned char digest[EVP_MAX_MD_SIZE];
+            unsigned int size = 0;
+            if (EVP_DigestFinal_ex(ctx.get(), digest, &size) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+            return hexString(digest, size);
+        }
+
+    private:
+        bool nextImpl() override
+        {
+            hashReadBytes();
+            in.position() = pos;
+            if (!in.next())
+                return false;
+            working_buffer = in.buffer();
+            nextimpl_working_buffer_offset = in.offset();
+            hashing_begin = in.position();
+            return true;
+        }
+
+        void hashReadBytes()
+        {
+            if (EVP_DigestUpdate(ctx.get(), hashing_begin, pos - hashing_begin) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestUpdate failed: {}", getOpenSSLErrors());
+            hashing_begin = pos;
+        }
+
+        ReadBuffer & in;
+        Position hashing_begin;
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx;
+    };
 
     /// We store entries' file names in the backup without leading slashes.
     String removeLeadingSlash(const String & path)
@@ -222,8 +285,6 @@ BackupImpl::BackupImpl(
     , archive_params(archive_params_)
     , open_mode(OpenMode::WRITE)
     , writer(std::move(writer_))
-    , data_file_name_generator(params.data_file_name_generator)
-    , data_file_name_prefix_length(params.data_file_name_prefix_length)
     , coordination(params.backup_coordination)
     , uuid(params.backup_uuid)
     , backup_id(params.backup_id)
@@ -572,8 +633,8 @@ void BackupImpl::writeBackupMetadata()
     *out << "<uuid>" << toString(*uuid) << "</uuid>";
     if (!backup_id.empty())
         *out << "<backup_id>" << xml << xml_string("backup_id", backup_id) << "</backup_id>";
-    if (data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
-        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(data_file_name_generator)
+    if (params.data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
+        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(params.data_file_name_generator)
              << "</data_file_name_generator>";
 
     /// Iterate in place instead of copying all file infos (a backup can contain millions).
@@ -628,8 +689,8 @@ void BackupImpl::writeBackupMetadata()
 
     num_files = num_all_file_infos;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     *out << "<contents>";
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
@@ -665,15 +726,6 @@ void BackupImpl::writeBackupMetadata()
         }
 
         total_size += info.size;
-        bool has_entry = !params.deduplicate_files
-            || (info.size && (info.size != info.base_size)
-                && (info.data_file_name.empty()
-                    || info.data_file_name == getBackupDataFileName(info, data_file_name_generator, data_file_name_prefix_length)));
-        if (has_entry)
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
 
         *out << "</file>";
     });
@@ -697,22 +749,13 @@ void BackupImpl::recalculateMetadataCounters()
 {
     num_files = 0;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
         ++num_files;
         total_size += info.size;
-        const bool has_entry = !params.deduplicate_files
-            || (info.size && info.size != info.base_size
-                && (info.data_file_name.empty()
-                    || info.data_file_name == getBackupDataFileName(info, data_file_name_generator, data_file_name_prefix_length)));
-        if (has_entry)
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
     });
 
     uncompressed_size = size_of_entries + writer->getFileSize(METADATA_FILE_NAME);
@@ -834,6 +877,14 @@ void BackupImpl::readBackupMetadata()
         num_sizes_and_checksums_after_deduplication = sizes_and_checksums.size();
     };
 
+    auto add_file_name = [&](const String & file_name, const SizeAndChecksum & size_and_checksum) TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        if (params.for_file_lookups_only)
+            sizes_and_checksums_by_name_hash.emplace_back(hashFileName(file_name), size_and_checksum);
+        else
+            file_names.emplace(file_name, size_and_checksum);
+    };
+
     /// `readBackupMetadata` runs under `mutex` (TSA_REQUIRES), and `on_file` is invoked synchronously from
     /// `parse` below while that lock is held, so the guarded members are safe to touch here. TSA cannot
     /// see through the lambda boundary, hence the explicit suppression.
@@ -911,6 +962,10 @@ void BackupImpl::readBackupMetadata()
             size_of_entries += info.size - info.base_size;
         }
 
+        /// UNLOCK keeps no state per data part (see below) and releases the locks of a snapshot, so it is not refused at the memory limit.
+        if (open_mode != OpenMode::UNLOCK)
+            BackupUtils::checkMemoryLimitPeriodically(num_files);
+
         if (!info.object_key.empty())
         {
             if (original_endpoint.empty() || original_namespace.empty())
@@ -924,7 +979,7 @@ void BackupImpl::readBackupMetadata()
                 if (open_mode == OpenMode::READ)
                     lightweight_snapshot_reader = lightweight_snapshot_reader_creator(original_endpoint, original_namespace);
 
-                file_names.emplace(info.file_name, size_and_checksum);
+                add_file_name(info.file_name, size_and_checksum);
                 file_object_keys.emplace(info.file_name, info.object_key);
                 /// The key is copied from `info.object_key` before `info` is moved into the value.
                 lightweight_snapshot_file_infos.try_emplace(info.object_key, std::move(info));
@@ -932,7 +987,7 @@ void BackupImpl::readBackupMetadata()
         }
         else
         {
-            file_names.emplace(info.file_name, size_and_checksum);
+            add_file_name(info.file_name, size_and_checksum);
             if (info.size)
             {
                 if (params.for_file_lookups_only)
@@ -958,8 +1013,12 @@ void BackupImpl::readBackupMetadata()
     /// The metadata is parsed while it is read, in chunks, instead of being read into one string first: it has
     /// a record per file and can take gigabytes for a backup of many files.
     ReadBuffer & metadata_in = *in;
+    /// The stream owns the hashing buffer: the constructor taking a reference adds a `ReadBufferWrapper`, which drops
+    /// the position of a buffer that is refilled with a non-zero offset.
+    auto hashing_metadata_in = std::make_unique<ReadBufferWithSHA256>(metadata_in);
+    ReadBufferWithSHA256 & hashed_metadata_in = *hashing_metadata_in;
     /// The parser reads the stream from start to end and never seeks, so the stream doesn't need the size.
-    StdIStreamFromReadBuffer metadata_stream(std::move(in), /*size=*/ 0);
+    StdIStreamFromReadBuffer metadata_stream(std::move(hashing_metadata_in), /*size=*/ 0);
     /// `std::istream` swallows an exception thrown by the buffer and only sets `badbit`, which the parser takes
     /// for the end of the data. Rethrow it instead, so a read error isn't reported as a malformed manifest.
     metadata_stream.exceptions(std::ios::badbit);
@@ -981,6 +1040,8 @@ void BackupImpl::readBackupMetadata()
     if (handler.saved_exception)
         std::rethrow_exception(handler.saved_exception);
 
+    metadata_sha256 = hashed_metadata_in.finalize();
+
     /// A well-formed but incomplete manifest (no <contents>) leaves the header unapplied - version/uuid
     /// unset - and must be rejected instead of being treated as an empty backup.
     if (!contents_seen)
@@ -988,6 +1049,8 @@ void BackupImpl::readBackupMetadata()
 
     deduplicate_sizes_and_checksums();
     sizes_and_checksums.shrink_to_fit();
+    std::ranges::sort(sizes_and_checksums_by_name_hash);
+    sizes_and_checksums_by_name_hash.shrink_to_fit();
 
     uncompressed_size = size_of_entries + metadata_in.count();
 
@@ -1295,6 +1358,9 @@ Strings BackupImpl::listFiles(const String & directory, bool recursive) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't list them", backup_name_for_logging);
+
     String prefix = removeLeadingSlash(directory);
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
@@ -1325,6 +1391,9 @@ bool BackupImpl::hasFiles(const String & directory) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't list them", backup_name_for_logging);
+
     String prefix = removeLeadingSlash(directory);
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
@@ -1345,7 +1414,7 @@ bool BackupImpl::fileExists(const String & file_name) const
 
     auto adjusted_path = removeLeadingSlash(file_name);
     std::lock_guard lock{mutex};
-    return file_names.contains(adjusted_path);
+    return findFileUnlocked(adjusted_path) != nullptr;
 }
 
 bool BackupImpl::fileExists(const SizeAndChecksum & size_and_checksum) const
@@ -1377,8 +1446,8 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
     auto adjusted_path = removeLeadingSlash(file_name);
 
     std::lock_guard lock{mutex};
-    auto it = file_names.find(adjusted_path);
-    if (it == file_names.end())
+    const auto * size_and_checksum = findFileUnlocked(adjusted_path);
+    if (!size_and_checksum)
     {
         throw Exception(
             ErrorCodes::BACKUP_ENTRY_NOT_FOUND,
@@ -1387,7 +1456,24 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
             quoteString(file_name));
     }
 
-    return it->second;
+    return *size_and_checksum;
+}
+
+const SizeAndChecksum * BackupImpl::findFileUnlocked(const String & file_name) const
+{
+    if (params.for_file_lookups_only)
+    {
+        const UInt128 name_hash = hashFileName(file_name);
+        auto it = std::ranges::lower_bound(sizes_and_checksums_by_name_hash, name_hash, {}, &std::pair<UInt128, SizeAndChecksum>::first);
+        if (it == sizes_and_checksums_by_name_hash.end() || it->first != name_hash)
+            return nullptr;
+        return &it->second;
+    }
+
+    auto it = file_names.find(file_name);
+    if (it == file_names.end())
+        return nullptr;
+    return &it->second;
 }
 
 std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readFile(const String & file_name) const
@@ -1945,6 +2031,10 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
 {
     try
     {
+        /// The cleanup must not be interrupted by the memory limit: it runs after a failure, often on that limit,
+        /// and an interrupted cleanup leaves the files of the backup behind, its lock file included.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         std::lock_guard lock{mutex};
         if (!corrupted)
         {

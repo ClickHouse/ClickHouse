@@ -123,12 +123,12 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
 
     for (size_t i = 0; i < num_blocks; i++)
     {
-        decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE));
+        decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE), /*is_first_block=*/ i == 0);
         postings.addMany(BLOCK_SIZE, block_values.data());
     }
     if (tail_size)
     {
-        decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size));
+        decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size), /*is_first_block=*/ num_blocks == 0);
         postings.addMany(tail_size, block_values.data());
     }
 }
@@ -145,11 +145,11 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
 
     for (size_t i = 0; i < num_blocks; i++)
     {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
+        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE), /*is_first_block=*/ i == 0);
         out_pos += BLOCK_SIZE;
     }
     if (tail_size)
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
+        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size), /*is_first_block=*/ num_blocks == 0);
 }
 
 void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo & info) const
@@ -209,14 +209,14 @@ void SegmentedPostingListCodec::encodeBlock(std::span<const UInt32> block_row_id
     segment_descriptor.compressed_data_size = compressed_data.size() - segment_descriptor.compressed_data_offset;
 }
 
-void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out)
+void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block)
 {
     chassert(!out.empty() && out.size() <= BLOCK_SIZE);
     chassert(block_codec);
 
     /// `in` is the remaining segment payload: a full block self-delimits, and the final tail block sees exactly
     /// its own bytes remaining (the Index Section is not part of this buffer). We only need `in` advanced past it.
-    block_codec->decodeBlock(in, out.size(), out, prev_row_id);
+    block_codec->decodeBlock(in, out.size(), out, prev_row_id, is_first_block);
     prev_row_id = out.back();
 }
 
@@ -319,6 +319,16 @@ static UInt64 getMaxPortableBitmapBytes(UInt64 max_cardinality)
     return 8 + 11 * max_cardinality;
 }
 
+/// `readSafe` bounds the bytes it reads but takes the containers as they are stored. The readers rely on strictly
+/// increasing row ids (see `checkSegmentRowRange`), and `toUint32Array` writes one row id per set bit of a bitset
+/// into a buffer sized by its stored cardinality.
+static void checkBitmapContainers(const PostingList & postings)
+{
+    const char * reason = nullptr;
+    if (!roaring::api::roaring_bitmap_internal_validate(&postings.roaring, &reason))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: {}", reason);
+}
+
 void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer) const
 {
     size_t num_bytes = 0;
@@ -334,6 +344,7 @@ void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, Posti
     }
 
     postings = PostingList::readSafe(readContiguousBytes(in, num_bytes, buffer), num_bytes);
+    checkBitmapContainers(postings);
 
     /// The bitmap is bounded by its size prefix; its row ids are bounded by the token metadata.
     if (postings.cardinality() > max_cardinality)

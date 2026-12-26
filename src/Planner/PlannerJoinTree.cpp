@@ -953,7 +953,10 @@ void updatePrewhereOutputsIfNeeded(SelectQueryInfo & table_expression_query_info
     prewhere_outputs.insert(prewhere_outputs.end(), required_output_nodes.begin(), required_output_nodes.end());
 }
 
+/// `storage_id` is the name the analyzer resolved the table by: a concurrent `EXCHANGE TABLES` can rename the storage
+/// while the query reads it, and the row policies of the new name do not apply.
 std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & storage,
+    const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
     std::set<std::string> & used_row_policies,
@@ -961,7 +964,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
 {
     const auto & query_context = planner_context->getQueryContext();
 
-    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, query_context);
+    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
     if (!row_policy_filter)
         return {};
 
@@ -1104,14 +1107,23 @@ bool lateralSubqueryHasVolatileHiddenFilter(const QueryTreeNodePtr & node, const
     /// Mirror the read-planning path, which attaches both kinds of hidden filters to table functions too,
     /// and matches `additional_table_filters` by the original alias of the table expression.
     StoragePtr storage;
+    StorageID storage_id = StorageID::createEmpty();
     if (const auto * table_node = node->as<TableNode>())
+    {
         storage = table_node->getStorage();
+        storage_id = table_node->getStorageID();
+    }
     else if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
         storage = table_function_node->getStorage();
+
+        if (storage)
+            storage_id = table_function_node->getStorageID();
+    }
 
     if (storage)
     {
-        if (auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, query_context);
+        if (auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
             row_policy_filter && astContainsFunctionVolatileInScopeOfQuery(row_policy_filter->expression, query_context))
             return true;
 
@@ -1317,6 +1329,7 @@ bool containsWindowFunction(const IAST & node)
 /// - ORDER BY items must be plain column references resolved to this view
 void pushOrderByIntoView(
     const StoragePtr & storage,
+    const StorageID & storage_id,
     const StorageSnapshotPtr & storage_snapshot,
     const SelectQueryInfo & select_query_info,
     const QueryTreeNodePtr & table_expression,
@@ -1332,13 +1345,6 @@ void pushOrderByIntoView(
 
     /// Skip inline view() table functions - they're handled by remote()/Distributed
     if (storage->getStorageID().database_name == "_table_function")
-        return;
-
-    /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
-    /// below that boundary, so the amount of data read would depend on the rows the view hides.
-    if (const auto * view = typeid_cast<const StorageView *>(storage.get());
-        view && view->isSealed(*storage_snapshot->metadata, query_context)
-        && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
         return;
 
     /// `SAMPLE` / `FINAL` applied to the view in the outer query (e.g.
@@ -1416,7 +1422,7 @@ void pushOrderByIntoView(
     /// `StorageView` does not support prewhere), so pushing `LIMIT` would
     /// truncate before the row-policy filter runs and could return fewer rows
     /// than expected.
-    if (getEffectiveRowPolicyFilter(*storage, query_context))
+    if (getEffectiveRowPolicyFilter(*storage, storage_id, query_context))
         return;
 
     /// Skip when `additional_table_filters` matches this view: the additional
@@ -1585,6 +1591,14 @@ void pushOrderByIntoView(
     try
     {
         auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+
+        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
+        /// below that boundary, so the amount of data read would depend on the rows the view hides.
+        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
+        if (const auto * view = typeid_cast<const StorageView *>(storage.get());
+            view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
+            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
+            return;
 
         /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
         /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
@@ -1813,13 +1827,14 @@ bool canAnswerWholeTableAggregateFromMetadata(
         return false;
 
     const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+    const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
     const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
     /// `totalRows` and the column stats describe the live table, not the snapshot pinned for this query.
     if (context->getPinnedStorageSnapshot(storage->getStorageID().uuid))
         return false;
 
-    if (getEffectiveRowPolicyFilter(*storage, context))
+    if (getEffectiveRowPolicyFilter(*storage, storage_id, context))
         return false;
 
     SelectQueryInfo additional_filter_query_info;
@@ -1988,6 +2003,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     if (table_node || table_function_node)
     {
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
         auto table_expression_query_info = select_query_info;
@@ -2009,7 +2025,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// above, so it must run inside the same `!only_analyze` branch — otherwise
             /// the check at the top of the function would see a null `additional_filter_ast`
             /// and fail to block the pushdown when `additional_table_filters` are configured.
-            pushOrderByIntoView(storage, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
+            pushOrderByIntoView(storage, storage_id, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
         }
 
         const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
@@ -2050,7 +2066,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// planning further down: the trivial-LIMIT optimization must be disabled
             /// whenever those filters actually apply, so the flags must agree.
             bool has_additional_filters = !!table_expression_query_info.additional_filter_ast
-                || !!getEffectiveRowPolicyFilter(*storage, query_context);
+                || !!getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
             if (!has_additional_filters)
                 max_block_size_limited = mainQueryNodeBlockSizeByLimit(select_query_info);
             if (max_block_size_limited)
@@ -2285,7 +2301,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
@@ -2363,6 +2379,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// legacy unset case it is just a copy of query_context. Stays equal to
                 /// query_context whenever the pushdown does not apply.
                 ContextPtr effective_context = query_context;
+                /// The context of a `SQL SECURITY NONE` view that the pushdown reads with. It is the query context of
+                /// `effective_context`, which is a copy of it and refers to it only weakly, so the plan has to own it.
+                ContextPtr none_view_context;
                 /// Only push down when the view is the sole table expression of the outer query.
                 /// The pushdown ships the whole outer query to shards (replacing the view with the
                 /// inlined body over the shard-local table), which is only meaningful when "the outer
@@ -2409,8 +2428,17 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     auto underlying_dist = view->tryGetUnderlyingDistributed(storage_snapshot, query_context);
                     if (underlying_dist)
                     {
-                        /// Only an `INVOKER` view gets here: a `DEFINER` or `NONE` view is sealed and
-                        /// `tryGetUnderlyingDistributed` rejects it, so the pushdown runs as the invoker.
+                        /// A `DEFINER` view never gets here, and a `NONE` view only when it is not sealed, that is
+                        /// with `sql_security_view_isolation = 'transparent'` (see `tryGetUnderlyingDistributed`).
+                        /// The query of a `NONE` view runs with a context without a user, built by
+                        /// `getSQLSecurityOverriddenContext`, so the invoker's row policies do not apply to the
+                        /// underlying `Distributed` table. Use the same context here to match `StorageView::readImpl`,
+                        /// which uses it for both the inner interpreter and the inner storage read.
+                        if (view_sql_security && *view_sql_security == SQLSecurityType::NONE)
+                        {
+                            none_view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+                            inner_context = none_view_context;
+                        }
 
                         /// Suppress the pushdown when it would move an expression from the coordinator
                         /// onto the shards that is unsafe to evaluate per-shard:
@@ -2434,7 +2462,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// enforces the view policy in the right namespace and handles the Distributed
                         /// policy (not propagated to shards — see issue #28334) and used_row_policies
                         /// bookkeeping correctly, so we fall back to it whenever any policy is present.
-                        const bool has_row_policy = getEffectiveRowPolicyFilter(*storage, query_context)
+                        const bool has_row_policy = getEffectiveRowPolicyFilter(*storage, storage_id, query_context)
                             || getEffectiveRowPolicyFilter(*underlying_dist, query_context);
 
                         /// Also suppress when shard pruning is forced. The pushdown ships the outer
@@ -2912,6 +2940,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             max_block_size,
                             max_streams);
                     }
+
+                    if (none_view_context)
+                        query_plan.addInterpreterContext(none_view_context);
                 }
 
                 /// query_plan can be empty if there is nothing to read

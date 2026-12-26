@@ -31,6 +31,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
 namespace ErrorCodes
@@ -199,6 +200,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -222,6 +224,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("additional_result_filter");
     changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
     /// Only the definer decides how much a view shows about the rows it hides.
     changed_settings.removeSetting("sql_security_view_isolation");
@@ -241,6 +244,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     if (sql_security_type == SQLSecurityType::NONE)
     {
+        /// The profile of a `NONE` view decides how it is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
@@ -286,6 +291,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             }
         }
 
+        /// The definer decides how the view is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
         new_context->setSetting("allow_ddl", 1);

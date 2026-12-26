@@ -274,7 +274,7 @@ ColumnWithTypeAndName prepareArrowColumnForCast(
             {
                 if (settings.null_as_default)
                     insertNullAsDefaultIfNeeded(nested, {to_nested->createColumn(), to_nested, from.name}, 0, nullptr);
-                auto converted = IColumn::mutate(castColumn(nested, to_nested)->convertToFullColumnIfConst());
+                auto converted = IColumn::mutate(castColumn(nested, to_nested, settings)->convertToFullColumnIfConst());
                 const size_t default_index = converted->size();
                 to_nested->insertDefaultInto(*converted);
                 auto indexes = ColumnUInt64::create(null_map.size());
@@ -1050,7 +1050,7 @@ Chunk ArrowIPCBlockInputFormat::buildChunk(ArrowIPC::RecordBatchDecoder::Decoded
                 column = prepareArrowColumnForCast(column, geo_type, format_settings, i, block_missing_values_ptr);
                 if (format_settings.null_as_default)
                     insertNullAsDefaultIfNeeded(column, {geo_type->createColumn(), geo_type, header_column.name}, i, block_missing_values_ptr);
-                column.column = castColumn(column, geo_type);
+                column.column = castColumn(column, geo_type, format_settings);
                 column.type = geo_type;
             }
             catch (Exception & e)
@@ -1085,7 +1085,7 @@ Chunk ArrowIPCBlockInputFormat::buildChunk(ArrowIPC::RecordBatchDecoder::Decoded
             column = prepareArrowColumnForCast(column, header_column.type, format_settings, i, block_missing_values_ptr);
             if (format_settings.null_as_default)
                 insertNullAsDefaultIfNeeded(column, header_column, i, block_missing_values_ptr);
-            column.column = castColumn(column, header_column.type);
+            column.column = castColumn(column, header_column.type, format_settings);
         }
         catch (Exception & e)
         {

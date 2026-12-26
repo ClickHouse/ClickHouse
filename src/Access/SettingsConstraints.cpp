@@ -482,6 +482,7 @@ void SettingsConstraints::clampResetToDefault(
     const Settings & current_settings,
     std::vector<String> & names,
     SettingsChanges & clamped_changes,
+    std::vector<String> & unchanged_names,
     SettingSource source) const
 {
     std::vector<String> allowed_resets;
@@ -513,6 +514,9 @@ void SettingsConstraints::clampResetToDefault(
                         && change.value == default_value)
                         allowed_resets.push_back(name);
                 }
+                else if (SettingChange unchanged{name, default_value};
+                         checkImpl(current_settings, unchanged, CLAMP_ON_VIOLATION, source, /*ignore_unchanged_settings=*/ true))
+                    unchanged_names.push_back(name);
                 continue;
             }
 
