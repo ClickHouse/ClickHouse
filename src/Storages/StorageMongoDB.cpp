@@ -729,6 +729,12 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
             return make_condition(BSON::DocumentBuilder().addNull("$eq").build());
         if (func->getFunctionName() == "isNotNull")
             return make_condition(BSON::DocumentBuilder().addNull("$ne").build());
+        if ((func->getFunctionName() == "empty" || func->getFunctionName() == "notEmpty") && isArray(column->getResultType()))
+        {
+            /// Missing and null fields read as empty arrays. A first element exists even when it is null or an empty string.
+            auto condition = BSON::DocumentBuilder().addBool("$exists", func->getFunctionName() == "notEmpty").build();
+            return BSON::DocumentBuilder().addDocument(column->getColumnName() + ".0", condition).build();
+        }
         if (func->getFunctionName() == "empty")
             return make_condition(BSON::DocumentBuilder().addArray("$in", null_or_empty_string()).build());
         if (func->getFunctionName() == "notEmpty")
