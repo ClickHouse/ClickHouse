@@ -145,6 +145,8 @@ Allow extracting common expressions from disjunctions in WHERE, PREWHERE, ON, HA
 - indices in simple filtering expressions
 - cross to inner join optimization
 
+In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them if what is left of the conjuncts cannot be true together: `(A OR C) AND (B OR C)` is rewritten to `C` if `A AND B` is always false, for example `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` is rewritten to `id = 7`.
+
 ## optimize_functions_to_subcolumns {#optimize_functions_to_subcolumns}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -171,6 +173,19 @@ Possible values:
 
 - 0 — Optimization disabled.
 - 1 — Optimization enabled.
+
+## optimize_functions_to_subcolumns_on_shards {#optimize_functions_to_subcolumns_on_shards}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to apply `optimize_functions_to_subcolumns` in `WHERE` and `PREWHERE` on shards of distributed queries."}]}]}/>
+
+Enables or disables [optimize_functions_to_subcolumns](/reference/settings/session-settings/optimize#optimize_functions_to_subcolumns) inside `WHERE` and `PREWHERE` on shards of distributed queries. Requires `optimize_functions_to_subcolumns` to be enabled.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
 
 ## optimize_insert_select_in_order {#optimize_insert_select_in_order}
 
