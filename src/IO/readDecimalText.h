@@ -45,13 +45,13 @@ inline bool mulPow10AddChecked(N & x, uint32_t power, N addend)
 /// caller with 'digits_only = false' tell a real number (including a bare zero) apart from a token with no
 /// digits at all, such as ".", "-" or "e9", which is otherwise consumed as zero.
 template <bool _throw_on_error, typename T>
-inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exponent, bool digits_only = false, bool * has_digits = nullptr)
+inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & result_exponent, bool digits_only = false, bool * has_digits = nullptr)
 {
     x = T(0);
-    exponent = 0;
+    int64_t exponent = 0;
     uint32_t max_digits = digits;
     digits = 0;
-    uint32_t places = 0;
+    int64_t places = 0;
     typename T::NativeType sign = 1;
     /// When more digits are allowed than the native integer always holds (`Field` dumps allow any number), the
     /// mantissa is accumulated with its sign and checked, so it does not wrap and keeps the full native range.
@@ -115,32 +115,33 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
             {
                 leading_zeroes = false;
 
-                ++places; // num zeroes before + current digit
-                if (digits + places > max_digits)
+                /// Leading fractional zeroes shift the decimal point without using significant digits.
+                if (after_point && digits == 0)
                 {
-                    if (after_point)
-                    {
-                        /// Simply cut excessive digits.
-                        break;
-                    }
-
-                    if constexpr (_throw_on_error)
-                        throw Exception(
-                            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                            "Too many digits ({} > {}) in decimal value",
-                            std::to_string(digits + places),
-                            std::to_string(max_digits));
-
-                    return false;
+                    exponent -= places;
+                    places = 0;
                 }
 
-                digits += places;
+                ++places;
+                if (digits + places > max_digits)
+                {
+                    /// Keep the most significant digits. An explicit negative exponent can still
+                    /// make a long integer fit, so account for each omitted integer digit here.
+                    if (!after_point)
+                    {
+                        ++exponent;
+                        places = 0;
+                    }
+                    break;
+                }
+
+                digits += static_cast<uint32_t>(places);
                 if (after_point)
-                    exponent -= static_cast<int32_t>(places);
+                    exponent -= places;
 
                 if (check_overflow)
                 {
-                    if (!mulPow10AddChecked(x.value, places, sign * static_cast<typename T::NativeType>(byte - '0')))
+                    if (!mulPow10AddChecked(x.value, static_cast<uint32_t>(places), sign * static_cast<typename T::NativeType>(byte - '0')))
                     {
                         if constexpr (_throw_on_error)
                             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Decimal value does not fit its native integer type");
@@ -149,7 +150,7 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
                 }
                 else
                 {
-                    x *= intExp10OfSize<typename T::NativeType>(places);
+                    x *= intExp10OfSize<typename T::NativeType>(static_cast<int>(places));
                     x += (byte - '0');
                 }
                 places = 0;
@@ -167,14 +168,7 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
                     else
                         return false;
                 }
-                /// The exponent comes from the text, so the sum can be anything, e.g. `0.1e-2147483648`.
-                if (common::addOverflow(exponent, addition_exp, exponent))
-                {
-                    if constexpr (_throw_on_error)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Exponent is out of range while reading decimal");
-                    else
-                        return false;
-                }
+                exponent += addition_exp;
                 stop = true;
                 continue;
             }
@@ -192,6 +186,14 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
         ++buf.position();
     }
 
+    /// Check the combined exponent before narrowing, e.g. for `0.1e-2147483648`.
+    if (exponent < std::numeric_limits<int32_t>::min() || exponent > std::numeric_limits<int32_t>::max())
+    {
+        if constexpr (_throw_on_error)
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Exponent is out of range while reading decimal");
+        return false;
+    }
+    result_exponent = static_cast<int32_t>(exponent);
     if (!check_overflow)
         x *= sign;
     return true;
