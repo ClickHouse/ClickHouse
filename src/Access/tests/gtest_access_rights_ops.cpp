@@ -98,13 +98,13 @@ TEST(AccessRights, GrantWildcard)
     root.grantWildcard(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t");
 
     root.revoke(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), false);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "test"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*, REVOKE INSERT ON default.t");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t, REVOKE INSERT ON default.t");
 
     root = {};
     root.grant(AccessType::SELECT, "default", "t");
@@ -235,6 +235,51 @@ TEST(AccessRights, GrantWildcard)
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "table"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "other_table"), false);
     ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.* WITH GRANT OPTION, GRANT INSERT ON db.`table`");
+}
+
+TEST(AccessRights, WildcardBeforeExactNameInElements)
+{
+    /// The elements are applied in the order of `getElements`, so `REVOKE ... ON dbx*.*` must precede `GRANT ... ON dbx.*`.
+    AccessRights root;
+    root.grantWildcard(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "dbx");
+    root.grant(AccessType::SELECT, "dbx");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.*, REVOKE SELECT ON dbx*.*, GRANT SELECT ON dbx.*");
+    AccessRights restored{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "dbx"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grant(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "db", "t");
+    root.grant(AccessType::SELECT, "db", "t");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db.*, REVOKE SELECT ON db.t*, GRANT SELECT ON db.t");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "db", "t"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "db", "t1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeWildcardGrantOption(AccessType::SELECT, "db");
+    root.grantWithGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(),
+        "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db*.*, GRANT SELECT ON db.* WITH GRANT OPTION");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.hasGrantOption(AccessType::SELECT, "db"));
+    ASSERT_FALSE(restored.hasGrantOption(AccessType::SELECT, "db1"));
+    ASSERT_EQ(restored, root);
+
+    /// The same after a union, like the rights of two roles.
+    AccessRights lhs;
+    AccessRights rhs;
+    lhs.grant(AccessType::SELECT);
+    lhs.revokeWildcard(AccessType::SELECT, "db");
+    rhs.grant(AccessType::SELECT, "db");
+    lhs.makeUnion(rhs);
+    ASSERT_EQ(lhs.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON db*.*, GRANT SELECT ON db.*");
+    ASSERT_TRUE(AccessRights{lhs.getElements()}.isGranted(AccessType::SELECT, "db"));
 }
 
 TEST(AccessRights, Union)
@@ -959,6 +1004,46 @@ TEST(AccessRights, PartialRevokeWithWildcard)
     ASSERT_EQ(root.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON internal*.*, GRANT SELECT ON internal_public.*");
 }
 
+TEST(AccessRights, GrantableRightsWithoutRevokedGrantOption)
+{
+    /// `getGrantableRights` is what GRANT CURRENT GRANTS and RESTORE may hand out.
+    AccessRights root;
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeGrantOption(AccessType::SELECT, "db", "secret");
+    ASSERT_TRUE(root.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(root.hasGrantOption(AccessType::SELECT, "db", "secret"));
+
+    AccessRights grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(grantable.hasGrantOption(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db", "other"));
+    ASSERT_EQ(grantable.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON db.secret");
+
+    /// GRANT CURRENT GRANTS(SELECT ON *.*)
+    AccessRights rights;
+    rights.grant(AccessType::SELECT);
+    rights.makeIntersection(grantable);
+    ASSERT_FALSE(rights.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(rights.isGranted(AccessType::SELECT, "db", "other"));
+
+    root = {};
+    root.grantWildcardWithGrantOption(AccessType::SELECT, "db");
+    root.revokeWildcardGrantOption(AccessType::SELECT, "dbx");
+    grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db1"));
+
+    /// A right granted again without the grant option is not grantable either.
+    root = {};
+    root.grantWithGrantOption(AccessType::INSERT);
+    root.revoke(AccessType::INSERT, "db", "t");
+    root.grant(AccessType::INSERT, "db");
+    grantable = root.getGrantableRights();
+    ASSERT_TRUE(root.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_FALSE(grantable.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::INSERT, "db", "other"));
+}
+
 TEST(AccessRights, WildcardGrantOptionInteractions)
 {
     AccessRights root;
@@ -1477,4 +1562,77 @@ TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
     AccessRightsElements deny_all;
     ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
     ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
+}
+
+TEST(AccessRights, OperationsOnDeepTrees)
+{
+    /// Each column name is a prefix of the next one, so the tree is as deep as the longest name.
+    Strings all_columns;
+    Strings even_columns;
+    for (size_t i = 1; i <= 32; ++i)
+    {
+        all_columns.push_back(String(i, 'a'));
+        if (i % 2 == 0)
+            even_columns.push_back(all_columns.back());
+    }
+
+    AccessRights lhs;
+    lhs.grant(AccessType::SELECT, "db", "tb", all_columns);
+    AccessRights rhs;
+    rhs.grant(AccessType::SELECT, "db", "tb", even_columns);
+    rhs.grant(AccessType::INSERT, "db", "tb", all_columns);
+
+    AccessRights union_rights = lhs;
+    union_rights.makeUnion(rhs);
+    AccessRights intersection = lhs;
+    intersection.makeIntersection(rhs);
+    AccessRights difference = lhs;
+    difference.makeDifference(rhs);
+
+    for (size_t i = 1; i <= 32; ++i)
+    {
+        String column(i, 'a');
+        ASSERT_TRUE(union_rights.isGranted(AccessType::SELECT, "db", "tb", column));
+        ASSERT_TRUE(union_rights.isGranted(AccessType::INSERT, "db", "tb", column));
+        ASSERT_EQ(intersection.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 0);
+        ASSERT_FALSE(intersection.isGranted(AccessType::INSERT, "db", "tb", column));
+        ASSERT_EQ(difference.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 1);
+        ASSERT_FALSE(difference.isGranted(AccessType::INSERT, "db", "tb", column));
+    }
+}
+
+/// Verify that AccessFlags::operator< correctly orders flags whose set bits lie in
+/// the second or later 8-byte chunk of the internal bitset (bits >= 64). This checks
+/// correctness on big-endian hosts.
+/// DROP_DATABASE is the first AccessType with a bit position >= 64 (bit 64).
+/// DROP_TABLE has bit 65.  Two AccessFlags that share zero in their low 64 bits but
+/// differ in bit 64 or 65 exercise the second chunk of the loop.
+TEST(AccessFlags, LessOperatorHighBits)
+{
+    const AccessFlags drop_db  = AccessType::DROP_DATABASE;
+    const AccessFlags drop_tbl = AccessType::DROP_TABLE;
+    const AccessFlags none;
+
+    /// Basic sanity: none < drop_db < drop_tbl (lexicographic in LE word order)
+    ASSERT_TRUE(none     < drop_db);
+    ASSERT_TRUE(none     < drop_tbl);
+    ASSERT_TRUE(drop_db  < drop_tbl);
+
+    ASSERT_FALSE(drop_db  < none);
+    ASSERT_FALSE(drop_tbl < none);
+    ASSERT_FALSE(drop_tbl < drop_db);
+
+    /// Strict weak ordering: neither a < a
+    ASSERT_FALSE(drop_db  < drop_db);
+    ASSERT_FALSE(drop_tbl < drop_tbl);
+
+    /// Mix of low-bit and high-bit flags: low bit in chunk 0, high bit in chunk 1
+    const AccessFlags select_flag = AccessType::SELECT;
+    const AccessFlags select_and_drop_db = select_flag | drop_db;
+    const AccessFlags select_and_drop_tbl = select_flag | drop_tbl;
+
+    /// select_and_drop_db and select_and_drop_tbl share chunk 0 (SELECT bit),
+    /// so the tie is broken in chunk 1 by the DROP_DATABASE vs DROP_TABLE bit.
+    ASSERT_TRUE(select_and_drop_db < select_and_drop_tbl);
+    ASSERT_FALSE(select_and_drop_tbl < select_and_drop_db);
 }

@@ -25,3 +25,11 @@ arrays readable: 10
 1
 reload keeps the same data: 1
 rows of the failed insert after reload: 0
+--- restore StripeLog
+failed restore was rejected: 1
+1
+rows of the failed restore: 0
+rows: 60	500970
+1
+reload keeps the same data: 1
+rows of the failed restore after reload: 0

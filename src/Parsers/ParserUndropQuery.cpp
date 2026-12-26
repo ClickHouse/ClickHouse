@@ -3,8 +3,10 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserUndropQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 #include <Core/UUID.h>
 #include <IO/ReadHelpers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,8 +18,6 @@ namespace
 bool parseUndropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_table(Keyword::TABLE);
-    ParserToken s_dot(TokenType::Dot);
-    ParserIdentifier name_p(true);
 
     ASTPtr database;
     ASTPtr table;
@@ -29,14 +29,8 @@ bool parseUndropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected)
 
     if (!s_table.ignore(pos, expected))
         return false;
-    if (!name_p.parse(pos, table, expected))
+    if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
         return false;
-    if (s_dot.ignore(pos, expected))
-    {
-        database = table;
-        if (!name_p.parse(pos, table, expected))
-            return false;
-    }
     if (ParserKeyword(Keyword::UUID).ignore(pos, expected))
     {
         ParserStringLiteral uuid_p;
@@ -79,9 +73,9 @@ bool ParserUndropQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return false;
 }
 
-std::map<String, Documentation> ParserUndropQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserUndropQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["UNDROP"] =
     {

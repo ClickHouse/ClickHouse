@@ -558,6 +558,21 @@ def test_backup_explicit_keys_do_not_inherit_server_sse():
     node_with_server_sse.query("DROP TABLE t_backup_n1 SYNC")
 
 
+def test_dynamic_disk_include_shadows_the_keys_of_the_definition():
+    # The elements of an `include` are added in its place, and of two elements with the same name the first one is
+    # used. So an `include` written before the keys of the definition replaces them: here the disk would be an S3 one
+    # with the key pair of the operator, although the definition names a local disk and has a key pair of its own.
+    # Neither the type nor the key pair of the definition may vouch for such a disk.
+    node_with_includes.query("DROP TABLE IF EXISTS t_shadow SYNC")
+    error = node_with_includes.query_and_get_error(
+        "CREATE TABLE t_shadow (x UInt8) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk(include = 'operator_s3_disk', type = local, path = '/var/lib/clickhouse/disks/shadow/', "
+        "access_key_id = 'dummy', secret_access_key = 'dummy')",
+        settings={"dynamic_disk_allow_include": 1},
+    )
+    assert "ACCESS_DENIED" in error and "resolves to an S3 backend" in error, error
+
+
 def test_dynamic_disk_include_locations_child_nosign_gcp_oauth_restricted():
     # A `locations.<name>` child that resolves NOSIGN is anonymous for AWS signing, but if it also resolves
     # http_client = gcp_oauth the GCP OAuth client still mints and sends the server metadata token. Such a child
@@ -569,7 +584,20 @@ def test_dynamic_disk_include_locations_child_nosign_gcp_oauth_restricted():
         "include = 'evil_locations_nosign_gcp')",
         settings={"dynamic_disk_allow_include": 1},
     )
-    assert "ACCESS_DENIED" in error or "must provide its credentials explicitly" in error, error
+    assert "ACCESS_DENIED" in error and "resolves to an S3 backend" in error, error
+
+
+def test_dynamic_disk_include_locations_child_nosign_with_header_restricted():
+    # A `locations.<name>` child that resolves NOSIGN sends no credentials, but a header of the included section is
+    # still sent with every request, and it can carry an `Authorization` of the operator. Such a child is not anonymous.
+    node_with_includes.query("DROP TABLE IF EXISTS t_loc_header SYNC")
+    error = node_with_includes.query_and_get_error(
+        "CREATE TABLE t_loc_header (x UInt8) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk(type = object_storage, object_storage_type = local_blob_storage, "
+        "include = 'evil_locations_nosign_header')",
+        settings={"dynamic_disk_allow_include": 1},
+    )
+    assert "ACCESS_DENIED" in error and "resolves to an S3 backend" in error, error
 
 
 def test_dynamic_disk_include_locations_child_keys_not_vouched_by_root():
@@ -583,7 +611,7 @@ def test_dynamic_disk_include_locations_child_keys_not_vouched_by_root():
         "access_key_id = 'dummy_root', secret_access_key = 'dummy_root', include = 'evil_locations_with_keys')",
         settings={"dynamic_disk_allow_include": 1},
     )
-    assert "ACCESS_DENIED" in error or "must provide its credentials explicitly" in error, error
+    assert "ACCESS_DENIED" in error and "resolves to an S3 backend" in error, error
 
 
 def test_dynamic_disk_include_locations_child_is_restricted():
@@ -598,7 +626,7 @@ def test_dynamic_disk_include_locations_child_is_restricted():
         "include = 'evil_locations')",
         settings={"dynamic_disk_allow_include": 1},
     )
-    assert "ACCESS_DENIED" in error or "must provide its credentials explicitly" in error, error
+    assert "ACCESS_DENIED" in error and "resolves to an S3 backend" in error, error
 
 
 def test_dynamic_disk_include_locations_child_local_path_is_fenced():

@@ -32,7 +32,9 @@ struct StatelessWorkerState
     bool secure = false;
     uint64_t worker_version = 0;
     uint64_t memory_bytes = 0;
-    uint64_t cpu_cores = 0;
+    double cpu_cores = 0;
+    std::string node_name;
+    std::string availability_zone;
     std::string status;
     std::string tenant_id;
     int64_t lease_expiration_time = 0;

@@ -150,6 +150,51 @@ namespace Util
         /// waitForTerminationRequest(), this method will return
         /// and the application can shut down.
 
+#if defined(POCO_OS_FAMILY_UNIX) || defined(POCO_OS_FAMILY_WINDOWS)
+        static void detachFromDaemonLauncher(bool initialized);
+        /// With --daemon, the process that was started (the launcher) waits until the daemon
+        /// has initialized, while the daemon writes to the original stdout and stderr, so that
+        /// an error at startup (a broken configuration, a log file that is not writable) is
+        /// shown to the user, and the launcher exits with the status of the daemon.
+        ///
+        /// The application must call it with initialized = true when it has initialized: then the
+        /// launcher exits with 0. Otherwise the launcher exits when the daemon does, with its status.
+        ///
+        /// With initialized = false, this process only stops being one the launcher waits for.
+        /// In both cases, also replaces the original stdout and stderr,
+        /// if they are still in place and are not regular files, by /dev/null, so that a process that
+        /// stays in the background does not hold a terminal or a pipe of the caller.
+        /// Does nothing without --daemon, or when called again.
+        /// Must be called in every process that inherited this state and stays alive in the
+        /// background, but is not the one that initializes, such as a supervisor (see also releaseDaemonLauncherStreams()).
+        ///
+        /// On Windows the daemon is not a fork of the launcher but the same program started again
+        /// by it, in the console of the launcher. There it also detaches from that console, which
+        /// is what setsid() does on Unix, and the streams are attached to NUL.
+
+        static void preserveStderrForDaemonLauncher();
+        /// Keeps a copy of the original stderr, before the application redirects stderr (for example, to a log file),
+        /// so that reportErrorToDaemonLauncher() can still show an error to the user.
+        /// Does nothing without --daemon, after detaching, or when called again.
+
+        static void reportErrorToDaemonLauncher(const std::string & message);
+        /// Writes the message to the original stderr kept by preserveStderrForDaemonLauncher(), if any.
+        /// The application calls it when the initialization fails after it has redirected stderr.
+#endif
+
+#if defined(POCO_OS_FAMILY_UNIX)
+        static void releaseDaemonLauncherStreams();
+        /// Like detachFromDaemonLauncher(false), but keeps the descriptor that the launcher waits on, so that
+        /// a process that this one forks later can still tell the launcher that it has initialized.
+        /// Must be called instead of detachFromDaemonLauncher() in a process that stays in the background
+        /// and may fork the one that initializes again, such as a watchdog that restarts the server:
+        /// the launcher waits until a child has initialized or this process has exited.
+
+        static int getDaemonLauncherDescriptor();
+        /// The descriptor that detachFromDaemonLauncher() writes to, or -1. A process that
+        /// closes all its descriptors must keep this one.
+#endif
+
     protected:
         int run();
         virtual void waitForTerminationRequest();
@@ -165,6 +210,12 @@ namespace Util
 #    if POCO_OS == POCO_OS_ANDROID
         static Poco::Event _terminate;
 #    endif
+#elif defined(POCO_OS_FAMILY_WINDOWS)
+        void handleDaemon(const std::string & name, const std::string & value);
+        bool isDaemon(int argc, char ** argv);
+        bool beDaemon(int & launcherExitCode);
+        /// In the launcher: starts the daemon, waits until it has initialized or exited, sets the
+        /// exit code of the launcher, and returns false. In the daemon: returns true.
 #endif
     };
 

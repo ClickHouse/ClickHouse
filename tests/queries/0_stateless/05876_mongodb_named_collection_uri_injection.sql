@@ -31,7 +31,7 @@ CREATE NAMED COLLECTION nc_dictionary_no_user_05876 AS
 
 CREATE DICTIONARY d_05876 (id UInt64, value String) PRIMARY KEY id LAYOUT(FLAT()) LIFETIME(0)
 SOURCE(MONGODB(NAME nc_dictionary_no_user_05876 USER 'x@localhost:2/'));
-SELECT * FROM d_05876; -- { serverError DICTIONARIES_WAS_NOT_LOADED }
+SELECT * FROM d_05876; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 SELECT position(last_exception, 'stored_password_05876') FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_05876';
 DROP DICTIONARY d_05876;
 

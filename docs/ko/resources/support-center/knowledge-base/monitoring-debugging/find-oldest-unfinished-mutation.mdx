@@ -1,0 +1,178 @@
+---
+title: '가장 오래된 미완료 뮤테이션(Unfinished Mutation)을 찾고 멈춘 뮤테이션을 강제 종료하는 방법'
+sidebarTitle: '멈춘 뮤테이션 찾기 및 강제 종료'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation
+description: 'system.mutations로 가장 오래된 미완료 뮤테이션(Unfinished Mutation)의 경과 시간을 확인하고, latest_fail_reason으로 완료되지 못하는 이유를 파악한 뒤, KILL MUTATION으로 제거합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Troubleshooting', 'Managing Data']
+keywords: ['mutations', 'system.mutations', 'KILL MUTATION', 'stuck mutation', 'latest_fail_reason', 'ALTER TABLE UPDATE']
+---
+
+`ALTER TABLE ... UPDATE`나 `ALTER TABLE ... DELETE` 같은 모든 뮤테이션은 [`system.mutations`](/ko/reference/system-tables/mutations)에 행으로 기록되며, 모든 파트가 재작성될 때까지 `is_done = 0` 상태로 남습니다. 이러한 행 중 가장 오래된 행의 경과 시간을 보면 뮤테이션 처리가 밀리지 않고 진행되는지 알 수 있고, `latest_fail_reason`에서는 뮤테이션이 완료되지 못하는 이유를 확인할 수 있습니다. 해당 뮤테이션은 [`KILL MUTATION`](/ko/reference/statements/kill#kill-mutation)으로 제거할 수 있습니다.
+
+## 가장 오래된 미완료 뮤테이션의 경과 시간 {#age-of-the-oldest-unfinished-mutation}
+
+```sql
+SELECT
+    database,
+    table,
+    count() AS unfinished_mutations,
+    min(create_time) AS oldest_create_time,
+    formatReadableTimeDelta(dateDiff('second', min(create_time), now())) AS oldest_age
+FROM system.mutations
+WHERE NOT is_done
+GROUP BY
+    database,
+    table
+ORDER BY oldest_create_time;
+```
+
+뮤테이션에 걸리는 시간은 재작성해야 하는 데이터의 양에 따라 달라지므로, 경과 시간에 대한 공통 임계값은 없습니다. `parts_to_do`가 줄어들지 않거나 `latest_fail_reason`이 비어 있지 않은 뮤테이션은 자세히 살펴봐야 합니다. 미완료 뮤테이션의 개수만 확인하는 방법은 [활성 상태이거나 큐에 대기 중인 뮤테이션의 개수는 어떻게 확인합니까?](/ko/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations)에서 다룹니다.
+
+## 예시: 끝까지 완료될 수 없는 뮤테이션 {#example-a-mutation-that-can-never-finish}
+
+뮤테이션이 처리할 수 없는 값을 하나 포함하는 테이블을 생성하십시오:
+
+```sql
+CREATE TABLE orders
+(
+    id UInt64,
+    status String,
+    amount String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders VALUES (1, 'new', '10'), (2, 'new', '20'), (3, 'paid', 'n/a');
+
+ALTER TABLE orders
+    UPDATE status = 'large' WHERE toUInt32(amount) > 15
+SETTINGS mutations_sync = 1;
+```
+
+`mutations_sync = 1`로 설정하면 SQL 문이 뮤테이션 완료를 기다리므로 실패가 보고됩니다(여기서는 메시지를 줄여서 표시했으며, 전체 메시지에는 스택 추적도 포함되어 있습니다):
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutation 'mutation_2.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT) ...'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query ... (UNFINISHED)
+```
+
+예외가 발생해도 뮤테이션은 취소되지 않습니다. 뮤테이션은 큐에 그대로 남고 서버는 이를 계속 재시도합니다. 기본값인 `mutations_sync = 0`에서는 `ALTER`가 즉시 반환되므로 오류가 전혀 표시되지 않으며, 끝내 완료되지 않는 뮤테이션만 남게 됩니다.
+
+미완료 뮤테이션을 마지막 실패 사유와 함께 조회합니다:
+
+```sql
+SELECT
+    database,
+    table,
+    mutation_id,
+    command,
+    parts_to_do,
+    latest_failed_part,
+    latest_fail_reason
+FROM system.mutations
+WHERE NOT is_done
+ORDER BY create_time
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+database:           default
+table:              orders
+mutation_id:        mutation_2.txt
+command:            (UPDATE status = 'large' WHERE toUInt32(amount) > 15)
+parts_to_do:        1
+latest_failed_part: all_1_1_0
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. Note: there are toUInt32OrZero and toUInt32OrNull functions, which returns zero/NULL instead of throwing exception: while executing 'FUNCTION toUInt32(amount :: 0) -> toUInt32(__table1.amount) UInt32 : 2'. (CANNOT_PARSE_TEXT) (version 26.12.1.1315 (official build))
+```
+
+`latest_fail_reason`가 비어 있으면 해당 뮤테이션은 실패하지 않은 것으로, 대기 중이거나 아직 실행 중이라는 의미입니다. 오래된 뮤테이션만 조회하려면 `AND create_time < now() - INTERVAL 1 DAY`와 같은 조건을 추가하십시오.
+
+## 멈춘 뮤테이션은 뒤에 대기 중인 뮤테이션을 차단합니다 {#a-stuck-mutation-blocks-the-ones-behind-it}
+
+테이블의 뮤테이션은 생성된 순서대로 각 파트에 적용됩니다. 따라서 나중에 제출된 뮤테이션은 유효하더라도 완료되지 못합니다.
+
+```sql
+ALTER TABLE orders
+    UPDATE status = 'archived' WHERE id = 1;
+
+SELECT
+    mutation_id,
+    command,
+    is_done
+FROM system.mutations
+WHERE database = 'default' AND table = 'orders'
+ORDER BY mutation_id;
+```
+
+```text
+   ┌─mutation_id────┬─command───────────────────────────────────────────────┬─is_done─┐
+1. │ mutation_2.txt │ (UPDATE status = 'large' WHERE toUInt32(amount) > 15) │       0 │
+2. │ mutation_3.txt │ (UPDATE status = 'archived' WHERE id = 1)             │       0 │
+   └────────────────┴───────────────────────────────────────────────────────┴─────────┘
+```
+
+## 멈춘 뮤테이션 강제 종료하기 {#kill-the-stuck-mutation}
+
+`KILL MUTATION`은 `system.mutations`의 컬럼을 조건으로 하는 `WHERE` 절을 받습니다. 제거하려는 뮤테이션만 정확히 지정하십시오:
+
+```sql
+KILL MUTATION
+WHERE database = 'default' AND table = 'orders' AND mutation_id = 'mutation_2.txt';
+```
+
+```text
+   ┌─kill_status─┬─database─┬─table──┬─mutation_id────┬─command───────────────────────────────────────────────┐
+1. │ waiting     │ default  │ orders │ mutation_2.txt │ (UPDATE status = 'large' WHERE toUInt32(amount) > 15) │
+   └─────────────┴──────────┴────────┴────────────────┴───────────────────────────────────────────────────────┘
+```
+
+몇 초 후 `system.mutations`에 동일한 쿼리를 다시 실행하면, 중지된 뮤테이션은 사라지고 그 뒤에서 대기하던 뮤테이션은 완료된 것을 확인할 수 있습니다:
+
+```text
+   ┌─mutation_id────┬─command───────────────────────────────────┬─is_done─┐
+1. │ mutation_3.txt │ (UPDATE status = 'archived' WHERE id = 1) │       1 │
+   └────────────────┴───────────────────────────────────────────┴─────────┘
+```
+
+```sql
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status───┬─amount─┐
+1. │  1 │ archived │ 10     │
+2. │  2 │ new      │ 20     │
+3. │  3 │ paid     │ n/a    │
+   └────┴──────────┴────────┘
+```
+
+다음 사항에 유의하십시오.
+
+* `KILL MUTATION`은 뮤테이션이 이미 재작성한 파트를 롤백하지 않습니다. 뮤테이션이 일부 파트에 이미 적용되었다면 해당 파트에는 새 데이터가 그대로 남습니다.
+* `WHERE` 절 뒤에 `TEST`를 추가하면 실제로 강제 종료하지 않고 해당 SQL 문이 강제 종료할 뮤테이션 목록만 확인할 수 있습니다.
+* 뮤테이션을 다시 제출하기 전에 먼저 원인을 해결하십시오. 이 예제에서는 `toUInt32(amount)` 대신 `toUInt32OrZero(amount)`를 사용하면 동일한 UPDATE가 성공합니다.
+
+## 클러스터(Clusters)와 ClickHouse Cloud {#clusters-and-clickhouse-cloud}
+
+자가 관리형 클러스터에서 `system.mutations`는 쿼리를 실행하는 서버가 인식하고 있는 뮤테이션만 표시합니다. 모든 레플리카의 뮤테이션을 확인하려면 `default`를 사용 중인 클러스터 이름으로 바꾼 뒤 `clusterAllReplicas`를 통해 테이블을 조회하십시오.
+
+```sql
+SELECT
+    hostName() AS host,
+    database,
+    table,
+    count() AS unfinished_mutations,
+    min(create_time) AS oldest_create_time
+FROM clusterAllReplicas('default', system.mutations)
+WHERE NOT is_done
+GROUP BY
+    host,
+    database,
+    table
+ORDER BY oldest_create_time;
+```
+
+`ReplicatedMergeTree` 테이블의 뮤테이션은 ClickHouse Keeper에 저장되고 해당 테이블의 모든 레플리카가 공유하므로, 한 레플리카에서 강제 종료하면 모든 레플리카에서 제거됩니다. ClickHouse Cloud에서는 [`system.mutations` 참고 문서](/ko/reference/system-tables/mutations#monitoring-mutations)에 설명된 대로 각 노드의 `system.mutations`에 서비스의 모든 뮤테이션이 이미 포함되어 있습니다.

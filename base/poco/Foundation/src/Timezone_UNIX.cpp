@@ -80,9 +80,10 @@ int Timezone::dst()
 bool Timezone::isDst(const Timestamp& timestamp)
 {
 	std::time_t time = timestamp.epochTime();
-	struct std::tm* tms = std::localtime(&time);
-	if (!tms) throw Poco::SystemException("cannot get local time DST flag");
-	return tms->tm_isdst > 0;
+	struct std::tm t;
+	if (!localtime_r(&time, &t))
+		throw Poco::SystemException("cannot get local time DST flag");
+	return t.tm_isdst > 0;
 }
 
 	

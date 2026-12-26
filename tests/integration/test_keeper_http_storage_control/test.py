@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 import requests
+from kazoo.security import READ_ACL_UNSAFE
 
 from helpers.cluster import ClickHouseCluster
 import helpers.keeper_utils as keeper_utils
@@ -112,6 +113,56 @@ def test_keeper_http_storage_create_get_exists(started_cluster):
         f"/{prefix}test_storage_get/not_found",
         expected_response_code=404,
     )
+
+
+def test_keeper_http_storage_create_under_ephemeral(started_cluster):
+    follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    parent = f"/{uuid.uuid4()}"
+    zk = keeper_utils.get_fake_zk(cluster, follower.name)
+    try:
+        zk.create(parent, ephemeral=True)
+        send_storage_request(
+            follower, "POST", f"{parent}/child", b"child", expected_response_code=409
+        )
+        assert zk.get_children(parent) == []
+    finally:
+        zk.stop()
+        zk.close()
+
+
+def test_keeper_http_storage_write_to_system_node(started_cluster):
+    # Keeper rejects writes under /keeper with `ZBADARGUMENTS`, which the `try*` methods throw.
+    follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    send_storage_request(
+        follower, "POST", "/keeper/child", b"child", expected_response_code=400
+    )
+    send_storage_request(
+        follower,
+        "PUT",
+        "/keeper/api_version",
+        b"1",
+        params={"version": -1},
+        expected_response_code=400,
+    )
+    send_storage_request(
+        follower, "DELETE", "/keeper", params={"version": -1}, expected_response_code=400
+    )
+
+
+def test_keeper_http_storage_write_without_permission(started_cluster):
+    follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    parent = f"/{uuid.uuid4()}"
+    zk = keeper_utils.get_fake_zk(cluster, follower.name)
+    try:
+        zk.create(parent, b"", acl=READ_ACL_UNSAFE)
+        send_storage_request(
+            follower, "POST", f"{parent}/child", b"child", expected_response_code=403
+        )
+        assert zk.get_children(parent) == []
+        zk.delete(parent)
+    finally:
+        zk.stop()
+        zk.close()
 
 
 def test_keeper_http_storage_set(started_cluster):

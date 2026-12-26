@@ -6,13 +6,7 @@ if (SANITIZE STREQUAL "memory")
     set (ENABLE_VORTEX OFF)
 endif()
 
-# The same limit is hit by the fuzzers: `clickhouse_fuzzer` links the whole server instrumented for
-# ASan and libFuzzer, and with this library it no longer fits the small code model either.
-if (ENABLE_FUZZING)
-    set (ENABLE_VORTEX OFF)
-endif()
-
-# Data is exchanged with the Rust library through the Arrow C data interface, which the native Arrow IPC code implements.
+# Schema exchange and writing use the Arrow C data interface from the native Arrow IPC code.
 if (NOT ENABLE_VORTEX OR NOT TARGET ch_contrib::arrow_ipc_metadata)
     message(STATUS "Not using vortex")
     return()

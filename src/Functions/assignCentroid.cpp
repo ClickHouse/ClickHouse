@@ -20,13 +20,13 @@
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -49,6 +49,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
@@ -324,7 +325,7 @@ struct CentroidMatrix
     /// Validate a block in ClickHouse's array layout. For three rows [[1,2], [3,4,5], [6]]:
     ///     vec_data = [1, 2, 3, 4, 5, 6]   every row's floats, concatenated
     ///     offsets  = [2, 5, 6]            where each row ends, exclusive
-    static void checkInput(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, size_t dim)
+    static void checkInput(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, size_t dim)
     {
         for (size_t row = 0; row < num_rows; ++row) /// checked up front: the scoring loop assumes dense rows
         {
@@ -369,7 +370,7 @@ struct CentroidMatrix
     }
 
     /// Assign every vector in a block to its nearest centroid id, writing into `result_ids` (already sized).
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         /// Both builders reject an empty or zero-dimension centroid set, so reaching here with either at
         /// zero is a bug, not bad input.
@@ -397,7 +398,7 @@ struct HierarchicalCentroids
     CentroidMatrix coarse;                               /// scored by position (= index into clusters); ids are the coarse cids, used only in errors
     VectorWithMemoryTracking<CentroidMatrix> clusters;   /// the leaves of each coarse centroid, ids are leaf cids
 
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         CentroidMatrix::checkInput(vec_data, offsets, num_rows, dim);
 
@@ -431,7 +432,7 @@ struct HierarchicalCentroids
                 for (size_t row = 0; row < rows; ++row)
                 {
                     const Float32 * row_scores = scores.data() + row * stride;
-                    std::iota(order.begin(), order.end(), 0);
+                    iota(order.data(), order.size(), UInt32{0});
                     std::nth_element(order.begin(), order.begin() + COARSE_PROBES, order.end(),
                         [row_scores](UInt32 a, UInt32 b) { return row_scores[a] < row_scores[b] || (row_scores[a] == row_scores[b] && a < b); });
                     std::copy_n(order.begin(), COARSE_PROBES, probes.begin() + (chunk_start + row) * COARSE_PROBES);
@@ -502,6 +503,19 @@ public:
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
+    /// The second argument holds the centroids when it is an array, otherwise it names a dictionary.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2 || isArray(arguments[1].type))
+            return;
+
+        /// The framework requires a constant name only at execution, where the default of another column can stand for it.
+        if (!arguments[1].column || !isColumnConst(*arguments[1].column))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary in function {} must be a constant string", getName());
+
+        dict_helper.checkDictionaryAccess(arguments, 1);
+    }
+
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() != 2)
@@ -526,7 +540,7 @@ public:
             [[maybe_unused]] const auto qualified_table_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dict_name_col->getValue<String>(), context);
         }
 
-        return std::make_shared<DataTypeUInt32>();
+        return make_intrusive<DataTypeUInt32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -565,7 +579,7 @@ private:
     /// `assignCentroid([1.0, 2.0], ...)` works with plain array literals, which are Array(Float64).
     static ColumnPtr toFloat32Array(const ColumnWithTypeAndName & arg)
     {
-        static const DataTypePtr target = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+        static const DataTypePtr target = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
         ColumnWithTypeAndName full{arg.column->convertToFullColumnIfConst(), arg.type, arg.name};
         if (target->equals(*arg.type))
             return full.column;
@@ -601,7 +615,7 @@ private:
         /// Convert to Array(Array(Float32)) first, so a Float64 or BFloat16 literal is accepted. The data
         /// column behind the constant carries `arg.type` itself, not its nested type.
         static const DataTypePtr target
-            = std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()));
+            = make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>()));
         ColumnPtr casted = col_const.getDataColumnPtr();
         if (!target->equals(*arg.type))
             casted = castColumn({casted, arg.type, arg.name}, target);

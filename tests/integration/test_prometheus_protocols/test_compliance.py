@@ -663,6 +663,7 @@ _HTTP_PARAMS = {
     "http_wait_end_of_query": "1",
     # Without a memory budget that buffer is a temporary file, one per statement.
     "http_response_buffer_size": "1048576",
+    "max_query_size": "16777216",
 }
 
 
@@ -676,77 +677,109 @@ def _run_promql_sql(sql: str):
             timeout=DEFAULT_QUERY_TIMEOUT,
         )
     except Exception as e:
-        return "", str(e)
+        return "", promqltest.EvalError(str(e), is_query_error=False)
     if error:
-        return "", error
+        return "", promqltest.EvalError(
+            error, is_query_error=not promqltest.is_infrastructure_error(error)
+        )
     if _HTTP_EXCEPTION_RE.search(answer or ""):
-        return "", answer
+        return "", promqltest.EvalError(
+            answer, is_query_error=not promqltest.is_infrastructure_error(answer)
+        )
     return answer or "", None
 
 
 def _run_promql_ddl(sql: str):
     _, error = _run_promql_sql(sql)
     if error:
-        raise RuntimeError(f"{sql}: {error}")
+        raise RuntimeError(f"{sql}: {error.message}")
 
 
-def test_promql_extended_support():
-    """Score ClickHouse against pinned upstream promqltest expected results."""
-    meta = promqltest.load_snapshot_meta()
-    scenarios = promqltest.parse_all_files()
-    promqltest.assert_manifest_complete(scenarios)
-    seen = []
-    record = promqltest.empty_suite_record(
-        meta["commit"], list(meta.get("excluded_files") or [])
-    )
-
-    table = promqltest.TABLE_NAME
-    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+def _run_promql_http_api(path_prefix: str, case: promqltest.EvalCase, session=None):
+    prefix = path_prefix.strip("/")
+    if case.kind == "range":
+        url = f"http://{node.ip_address}:9093/{prefix}/api/v1/query_range"
+        params = {
+            "query": case.expr,
+            "start": str(case.start_s),
+            "end": str(case.end_s),
+            "step": str(case.step_s),
+        }
+    else:
+        url = f"http://{node.ip_address}:9093/{prefix}/api/v1/query"
+        params = {
+            "query": case.expr,
+            "time": str(case.time_s),
+        }
+    client = session if session is not None else requests
     try:
-        for scenario in scenarios:
-            _run_promql_ddl(f"TRUNCATE TABLE {table}")
-            for command in scenario.commands:
-                if isinstance(command, promqltest.LoadBlock):
-                    insert_values = []
-                    for series in command.series:
-                        values = promqltest.series_insert_values(command.interval_ns, series)
-                        if values is not None:
-                            insert_values.append(values)
-                    if insert_values:
-                        sql = (
-                            f"INSERT INTO {table} (metric_name, tags, samples) VALUES "
-                            + ", ".join(insert_values)
-                        )
-                        _, err = _run_promql_sql(sql)
-                        if err:
-                            raise AssertionError(
-                                f"INSERT failed {scenario.file_name}:{command.line}: {err}"
-                            )
-                    continue
-                seen.append(command.eval_id)
-                excluded = promqltest.classify_eval(command)
-                if excluded:
-                    promqltest.update_suite_record(
-                        record, excluded, command.exclusion_reason() or ""
-                    )
-                    continue
-                sql = promqltest.eval_sql(table, command)
-                tsv, err = _run_promql_sql(sql)
-                status, reason = promqltest.compare_eval(command, tsv, err)
-                promqltest.update_suite_record(record, status, reason)
-    finally:
-        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        response = client.get(url, params=params, timeout=DEFAULT_QUERY_TIMEOUT)
+    except Exception as e:
+        return None, promqltest.EvalError(str(e), is_query_error=False)
 
-    expected_ids = promqltest.manifest_eval_ids(scenarios)
-    missing = [eid for eid in expected_ids if eid not in seen]
-    if missing:
-        raise AssertionError(f"in-scope evals missing from run: {missing[:20]}")
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    return promqltest.parse_http_api_response(response.status_code, body, response.text)
 
-    _SUITE_RESULTS["extended_support"] = record
-    _write_combined_results()
 
+def _probe_native_histogram_support(table: str, session) -> frozenset[str]:
+    probes = (
+        ("exp", "__nh_probe_exp", promqltest.HistogramSample(schema=0, count=1.0, sum=1.0, positive=[(0, 1.0)])),
+        (
+            "cbh",
+            "__nh_probe_cbh",
+            promqltest.HistogramSample(schema=-53, count=1.0, sum=1.0, positive=[(0, 1.0)], custom_values=[1.0]),
+        ),
+    )
+    values = [
+        promqltest.series_insert_values(
+            0,
+            promqltest.SeriesSpec(
+                metric=metric,
+                labels={},
+                samples=[promqltest.Sample(offset_index=0, value=None, native_histogram=True, histogram=hist)],
+                native_histogram=True,
+            ),
+        )
+        for _, metric, hist in probes
+    ]
+    _, err = _run_promql_sql(
+        f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES " + ", ".join(values)
+    )
+    if err:
+        raise AssertionError(f"native histogram probe INSERT failed: {err.message}")
+
+    supported: set[str] = set()
+    for kind, metric, _ in probes:
+        ok = True
+        for expr in (metric, f"last_over_time({metric}[5m])"):
+            probe_case = promqltest.EvalCase(
+                eval_id=f"probe:{kind}", file_name="probe", line=0, kind="instant", expr=expr, time_s=0.0
+            )
+            data, err = _run_promql_http_api("promqltest", probe_case, session)
+            if err is not None and not err.is_query_error:
+                raise AssertionError(f"native histogram probe failed for {expr}: {err.message}")
+            has_hist = (
+                err is None
+                and isinstance(data, dict)
+                and data.get("resultType") == "vector"
+                and any(
+                    isinstance(item, dict) and item.get("histogram") is not None
+                    for item in (data.get("result") or [])
+                )
+            )
+            if not has_hist:
+                ok = False
+        if ok:
+            supported.add(kind)
+    return frozenset(supported)
+
+
+def _print_promqltest_report(title: str, record: dict) -> None:
     print("\n" + "=" * 80)
-    print("PromQL EXTENDED SUPPORT REPORT")
+    print(title)
     print("=" * 80)
     print(f"Upstream:    {record['upstream_sha']}")
     print(f"Total:       {record['total']}")
@@ -762,3 +795,127 @@ def test_promql_extended_support():
         for key, count in sorted(record["breakdown"].items(), key=lambda kv: -kv[1])[:20]:
             print(f"  [{count:3d}] {key}")
     print()
+
+
+def test_promql_extended_support():
+    """Score ClickHouse against pinned upstream promqltest expected results."""
+    meta = promqltest.load_snapshot_meta()
+    scenarios = promqltest.parse_all_files()
+    promqltest.assert_manifest_complete(scenarios)
+    seen = []
+    extended_scored_ids = []
+    native_histograms_scored_ids = []
+    excluded_files = list(meta.get("excluded_files") or [])
+    extended_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
+    native_histograms_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
+
+    http_session = requests.Session()
+    table = promqltest.TABLE_NAME
+    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+    try:
+        supported_nh_kinds = _probe_native_histogram_support(table, http_session)
+        for scenario in scenarios:
+            _run_promql_ddl(f"TRUNCATE TABLE {table}")
+            for command in scenario.commands:
+                if isinstance(command, promqltest.LoadBlock):
+                    insert_values = promqltest.load_insert_values(command)
+                    batch_size = 25
+                    for start in range(0, len(insert_values), batch_size):
+                        batch = insert_values[start : start + batch_size]
+                        sql = (
+                            f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES "
+                            + ", ".join(batch)
+                        )
+                        _, err = _run_promql_sql(sql)
+                        if err:
+                            raise AssertionError(
+                                f"INSERT failed {scenario.file_name}:{command.line}: {err.message}"
+                            )
+                    continue
+                seen.append(command.eval_id)
+                is_native_histogram = promqltest.is_native_histogram_eval(command)
+                target_record = (
+                    native_histograms_record
+                    if is_native_histogram
+                    else extended_record
+                )
+                excluded = promqltest.classify_eval(command)
+                if excluded:
+                    promqltest.update_suite_record(
+                        target_record, excluded, command.exclusion_reason() or ""
+                    )
+                    continue
+                if is_native_histogram:
+                    native_histograms_scored_ids.append(command.eval_id)
+                    data, err = _run_promql_http_api("promqltest", command, http_session)
+                    status, reason = promqltest.compare_http_eval(
+                        command, data, err, supported_nh_kinds=supported_nh_kinds
+                    )
+                else:
+                    extended_scored_ids.append(command.eval_id)
+                    sql = promqltest.eval_sql(table, command)
+                    tsv, err = _run_promql_sql(sql)
+                    status, reason = promqltest.compare_eval(command, tsv, err)
+                promqltest.update_suite_record(target_record, status, reason)
+    finally:
+        http_session.close()
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    expected_ids = promqltest.manifest_eval_ids(scenarios)
+    missing = [eid for eid in expected_ids if eid not in seen]
+    if missing:
+        raise AssertionError(f"in-scope evals missing from run: {missing[:20]}")
+
+    extended_record["case_set_sha256"] = promqltest.case_set_sha256(extended_scored_ids)
+    native_histograms_record["case_set_sha256"] = promqltest.case_set_sha256(
+        native_histograms_scored_ids
+    )
+    _SUITE_RESULTS["extended_support"] = extended_record
+    _SUITE_RESULTS["native_histograms"] = native_histograms_record
+    _write_combined_results()
+
+    _print_promqltest_report("PromQL EXTENDED SUPPORT REPORT", extended_record)
+    _print_promqltest_report("PromQL NATIVE HISTOGRAMS REPORT", native_histograms_record)
+
+
+def test_promqltest_label_escapes_round_trip(tmp_path):
+    path = tmp_path / "label_escapes.test"
+    labels = r"""{src="a\\b", end="c\\", q="x'y", nl="l1\nl2", bn="a\\nb", tab="a\tb", dq="a\"b", plain="ab"}"""
+    path.write_text(f"load 1m\n  m{labels} 1\n\neval instant at 0m m{labels}\n  m{labels} 1\n")
+    [scenario] = promqltest.parse_test_file(path)
+    load, case = scenario.commands
+    assert load.series[0].labels == {
+        "src": "a\\b", "end": "c\\", "q": "x'y", "nl": "l1\nl2",
+        "bn": "a\\nb", "tab": "a\tb", "dq": 'a"b', "plain": "ab",
+    }
+    for escaped in (r"\xc3\xa9", r"\303\251"):
+        assert promqltest.parse_series_line(f'm{{src="{escaped}"}} 1').labels == {"src": "\u00e9"}
+    for bad in (r"\q", r"\'", r"\xff"):
+        with pytest.raises(promqltest.PromqltestParseError):
+            promqltest.parse_series_line(f'm{{src="{bad}"}} 1')
+    negative = promqltest.EvalCase(
+        eval_id="negative.test:1", file_name="negative.test", line=1, kind="instant",
+        time_s=0, expr=r'm{src="\q"}', expect_fail=True,
+    )
+    assert promqltest.classify_eval(negative) is None
+    for separator in ("\v", "\u2028"):
+        tsv = "{'src':'a" + separator + "b'}\t1970-01-01 00:00:00.000\t1\n"
+        assert promqltest.parse_sql_result(tsv)[0]["metric"] == {"src": "a" + separator + "b"}
+    table = "promqltest_label_escapes"
+    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+    try:
+        values = promqltest.series_insert_values(load.interval_ns, load.series[0])
+        _run_promql_ddl(f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES {values}")
+        tsv, err = _run_promql_sql(promqltest.eval_sql(table, case))
+        assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_promqltest_expanding_series_values():
+    # The expected values are what Prometheus 3.16.0 loads for these lines.
+    def last_value(line):
+        return promqltest.parse_series_line(line).samples[-1].value
+
+    assert last_value("m 0+99.01x100") == 9901.000000000016
+    assert last_value("m 1-0.1x10") == 1.3877787807814457e-16

@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Access/AccessBackup.h>
 #include <Access/AccessControl.h>
 #include <Access/AccessEntityIO.h>
@@ -9,6 +10,7 @@
 #include <Access/RowPolicy.h>
 #include <Access/Quota.h>
 #include <Access/MaskingPolicy.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
@@ -19,11 +21,9 @@
 #include <Poco/UUIDGenerator.h>
 #include <base/insertAtEnd.h>
 
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
+#include <algorithm>
 #include <Core/UUID.h>
-
-namespace fs = std::filesystem;
 
 
 namespace DB
@@ -249,7 +249,7 @@ std::pair<String, BackupEntryPtr> makeBackupEntryForAccessEntities(
     }
 
     String filename = fmt::format("access-{}.txt", UUIDHelpers::generateV4());
-    String file_path_in_backup = fs::path{data_path_in_backup} / filename;
+    String file_path_in_backup = joinBackupPath(data_path_in_backup, filename);
     return {file_path_in_backup, ab.toBackupEntry()};
 }
 
@@ -304,8 +304,7 @@ void AccessRestorerFromBackup::loadFromBackup()
     {
         const String & data_path_in_backup = data_paths_in_backup[data_path_index];
 
-        fs::path data_path_in_backup_fs = data_path_in_backup;
-        Strings filenames = backup->listFiles(data_path_in_backup_fs, /*recursive*/ false);
+        Strings filenames = backup->listFiles(data_path_in_backup, /*recursive*/ false);
         if (filenames.empty())
             continue;
 
@@ -313,12 +312,12 @@ void AccessRestorerFromBackup::loadFromBackup()
         {
             if (!filename.starts_with("access") || !filename.ends_with(".txt"))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File name {} doesn't match the wildcard \"access*.txt\"",
-                                String{data_path_in_backup_fs / filename});
+                                String{joinBackupPath(data_path_in_backup, filename)});
         }
 
         for (const String & filename : filenames)
         {
-            String filepath_in_backup = data_path_in_backup_fs / filename;
+            String filepath_in_backup = joinBackupPath(data_path_in_backup, filename);
             AccessEntitiesInBackup ab;
 
             try
@@ -433,7 +432,7 @@ AccessRights AccessRestorerFromBackup::getRequiredAccess() const
                 AccessFlags flags = AccessType::CREATE_ROW_POLICY;
                 if (replace)
                     flags |= AccessType::DROP_ROW_POLICY;
-                res.grant(flags, policy.getDatabase(), policy.getTableName());
+                res.grant(AccessRightsElement{flags, policy.getDatabase(), policy.getTableName()});
                 break;
             }
 
@@ -663,10 +662,10 @@ void restoreAccessEntitiesFromBackup(
     {
         std::vector<UUID> ids_to_update;
         ids_to_update.reserve(restored_ids.size());
-        boost::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
+        std::ranges::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
 
         std::unordered_set<UUID> new_ids;
-        boost::copy(new_to_existing_ids | boost::adaptors::map_keys, std::inserter(new_ids, new_ids.end()));
+        std::ranges::copy(new_to_existing_ids | std::views::keys, std::inserter(new_ids, new_ids.end()));
 
         /// If new entities restored from backup have dependencies on other entities from backup which were not restored because they existed,
         /// then we should correct those dependencies.

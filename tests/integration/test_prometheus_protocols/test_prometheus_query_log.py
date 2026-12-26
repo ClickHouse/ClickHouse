@@ -5,6 +5,7 @@ read_rows/read_bytes and remote-write requests (/write) with written_rows/writte
 Also checks that a traced Query API request is reflected in system.opentelemetry_span_log.
 """
 
+import json
 import urllib.parse
 import uuid
 
@@ -24,11 +25,12 @@ from .prometheus_test_utils import (
 from .prometheus_test_utils import remote_pb2, types_pb2
 
 
-def query_log_has_finish_for_query_id_sql(query_id):
+def query_log_has_finish_for_query_id_sql(query_id, expect_read_rows=True):
+    read_rows_condition = "read_rows > 0 AND read_bytes > 0" if expect_read_rows else "read_rows = 0 AND read_bytes = 0"
     return (
         f"SELECT count() > 0 FROM system.query_log "
         f"WHERE type = 'QueryFinish' AND query_id = '{query_id}' "
-        f"AND read_rows > 0 AND read_bytes > 0"
+        f"AND {read_rows_condition}"
     )
 
 
@@ -93,12 +95,13 @@ def span_log_handler_span_uri_sql(trace_id, secret):
     )
 
 
-def assert_query_log_has_finish_for_query_id(query_id, retry_count=30, sleep_time=1):
-    """Assert the Prometheus request produced at least one correlated QueryFinish row."""
+def assert_query_log_has_finish_for_query_id(query_id, retry_count=30, sleep_time=1, expect_read_rows=True):
+    """Assert the Prometheus request produced at least one correlated QueryFinish row.
+    The row must show that the query has read some rows, or no rows at all if `expect_read_rows` is false."""
     node.query("SYSTEM FLUSH LOGS query_log")
     assert_eq_with_retry(
         node,
-        query_log_has_finish_for_query_id_sql(query_id),
+        query_log_has_finish_for_query_id_sql(query_id, expect_read_rows),
         "1\n",
         retry_count=retry_count,
         sleep_time=sleep_time,
@@ -686,6 +689,29 @@ def test_query_log_has_prometheus_interface_and_http_method():
     assert_query_log_has_client_info(query_id, "POST")
 
 
+@pytest.mark.parametrize("path_prefix", ["", "/combined"])
+@pytest.mark.parametrize(
+    "endpoint, time_params",
+    [
+        ("/api/v1/query", "time=1753176757.89"),
+        ("/api/v1/query_range", "start=1753176650&end=1753176760&step=15"),
+    ],
+)
+def test_query_api_summary_header_has_read_rows(path_prefix, endpoint, time_params):
+    """X-ClickHouse-Summary of a Query API request carries the read_rows and read_bytes recorded in system.query_log."""
+    query_id = f"prometheus-summary-test-{uuid.uuid4()}"
+    url = f"http://{node.ip_address}:9093{path_prefix}{endpoint}?query=up&{time_params}"
+    response = get_response_to_http_api(url, headers={"X-ClickHouse-Query-Id": query_id})
+    extract_data_from_http_api_response(response)
+    summary = json.loads(response.headers["X-ClickHouse-Summary"])
+
+    assert_query_log_has_finish_for_query_id(query_id)
+    assert node.query(
+        f"SELECT read_rows, read_bytes FROM system.query_log "
+        f"WHERE type = 'QueryFinish' AND query_id = '{query_id}'"
+    ) == f"{summary['read_rows']}\t{summary['read_bytes']}\n"
+
+
 def query_log_comment(query_id):
     return node.query(
         f"SELECT log_comment FROM system.query_log "
@@ -693,7 +719,7 @@ def query_log_comment(query_id):
     )
 
 
-def run_instant_query(promql, query_id, extra_params=""):
+def run_instant_query(promql, query_id, extra_params="", expect_read_rows=True):
     escaped_query = urllib.parse.quote_plus(promql, safe="")
     url = (
         f"http://{node.ip_address}:9093/api/v1/query"
@@ -703,7 +729,7 @@ def run_instant_query(promql, query_id, extra_params=""):
         url, headers={"X-ClickHouse-Query-Id": query_id}
     )
     extract_data_from_http_api_response(response)
-    assert_query_log_has_finish_for_query_id(query_id)
+    assert_query_log_has_finish_for_query_id(query_id, expect_read_rows=expect_read_rows)
 
 
 def test_query_api_records_promql_as_log_comment():
@@ -731,7 +757,8 @@ def test_query_api_keeps_empty_user_log_comment():
 def test_query_api_masks_promql_in_log_comment():
     """The PromQL text in log_comment is masked by query_masking_rules, like the query text."""
     query_id = f"prometheus-query-log-test-{uuid.uuid4()}"
-    run_instant_query('up{job="prometheus_masking_secret"}', query_id)
+    # The query selects no series, so it reads no rows at all.
+    run_instant_query('up{job="prometheus_masking_secret"}', query_id, expect_read_rows=False)
     assert (
         node.query(
             f"SELECT log_comment, Settings['log_comment'] FROM system.query_log "

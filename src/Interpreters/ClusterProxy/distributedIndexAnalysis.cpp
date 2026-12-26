@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <unordered_map>
 #include <Columns/ColumnArray.h>
@@ -136,7 +137,7 @@ Scalars buildPartsScalars(const PartNameViews & parts)
     auto column_array = ColumnArray::create(std::move(column_string), std::move(column_offsets));
 
     Block block{
-        {std::move(column_array), std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "parts"},
+        {std::move(column_array), make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "parts"},
     };
     return Scalars{{"parts", std::move(block)}};
 }
@@ -224,8 +225,8 @@ public:
         , logger(getLogger("DistributedIndexAnalysis"))
         , settings(context->getSettingsRef())
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        , use_hedged_requests(settings[Setting::use_hedged_requests])
-        , use_async_reading(settings[Setting::async_socket_for_remote])
+        , use_hedged_requests(can_resume_async_tasks_on_another_thread && settings[Setting::use_hedged_requests])
+        , use_async_reading(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
 #endif
     {
         auto cluster = context->getClusterForParallelReplicas();
@@ -840,14 +841,14 @@ SharedHeader indexAnalysisSampleBlock()
 {
     return std::make_shared<const Block>(Block
     {
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "part_name" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "part_name" },
         { ColumnArray::create(ColumnTuple::create(Columns{
               ColumnUInt64::create(), // begin
               ColumnUInt64::create(), // end
           })),
-          std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{
-              std::make_shared<DataTypeUInt64>(), // begin
-              std::make_shared<DataTypeUInt64>(), // end
+          make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{
+              make_intrusive<DataTypeUInt64>(), // begin
+              make_intrusive<DataTypeUInt64>(), // end
           })),
           "ranges" },
     });

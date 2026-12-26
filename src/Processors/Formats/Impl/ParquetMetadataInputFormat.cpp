@@ -34,28 +34,28 @@ namespace ErrorCodes
 static NamesAndTypesList getHeaderForParquetMetadata()
 {
     NamesAndTypesList names_and_types{
-        {"num_columns", std::make_shared<DataTypeUInt64>()},
-        {"num_rows", std::make_shared<DataTypeUInt64>()},
-        {"num_row_groups", std::make_shared<DataTypeUInt64>()},
-        {"format_version", std::make_shared<DataTypeString>()},
-        {"metadata_size", std::make_shared<DataTypeUInt64>()},
-        {"total_uncompressed_size", std::make_shared<DataTypeUInt64>()},
-        {"total_compressed_size", std::make_shared<DataTypeUInt64>()},
+        {"num_columns", make_intrusive<DataTypeUInt64>()},
+        {"num_rows", make_intrusive<DataTypeUInt64>()},
+        {"num_row_groups", make_intrusive<DataTypeUInt64>()},
+        {"format_version", make_intrusive<DataTypeString>()},
+        {"metadata_size", make_intrusive<DataTypeUInt64>()},
+        {"total_uncompressed_size", make_intrusive<DataTypeUInt64>()},
+        {"total_compressed_size", make_intrusive<DataTypeUInt64>()},
         {"columns",
-         std::make_shared<DataTypeArray>(
-             std::make_shared<DataTypeTuple>(
+         make_intrusive<DataTypeArray>(
+             make_intrusive<DataTypeTuple>(
                  DataTypes{
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeUInt64>(),
-                     std::make_shared<DataTypeUInt64>(),
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeUInt64>(),
-                     std::make_shared<DataTypeUInt64>(),
-                     std::make_shared<DataTypeString>(),
-                     std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())},
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeUInt64>(),
+                     make_intrusive<DataTypeUInt64>(),
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeUInt64>(),
+                     make_intrusive<DataTypeUInt64>(),
+                     make_intrusive<DataTypeString>(),
+                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())},
                  Names{
                      "name",
                      "path",
@@ -69,49 +69,49 @@ static NamesAndTypesList getHeaderForParquetMetadata()
                      "space_saved",
                      "encodings"}))},
         {"row_groups",
-         std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+         make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
              DataTypes{
-                 std::make_shared<DataTypeUInt64>(),
-                 std::make_shared<DataTypeUInt64>(),
-                 std::make_shared<DataTypeUInt64>(),
-                 std::make_shared<DataTypeUInt64>(),
-                 std::make_shared<DataTypeUInt64>(),
-                 std::make_shared<DataTypeArray>(
-                     std::make_shared<DataTypeTuple>(
+                 make_intrusive<DataTypeUInt64>(),
+                 make_intrusive<DataTypeUInt64>(),
+                 make_intrusive<DataTypeUInt64>(),
+                 make_intrusive<DataTypeUInt64>(),
+                 make_intrusive<DataTypeUInt64>(),
+                 make_intrusive<DataTypeArray>(
+                     make_intrusive<DataTypeTuple>(
                          DataTypes{
-                             std::make_shared<DataTypeString>(),
-                             std::make_shared<DataTypeString>(),
-                             std::make_shared<DataTypeUInt64>(),
-                             std::make_shared<DataTypeUInt64>(),
+                             make_intrusive<DataTypeString>(),
+                             make_intrusive<DataTypeString>(),
+                             make_intrusive<DataTypeUInt64>(),
+                             make_intrusive<DataTypeUInt64>(),
                              DataTypeFactory::instance().get("Bool"),
-                             std::make_shared<DataTypeTuple>(
+                             make_intrusive<DataTypeTuple>(
                                  DataTypes{
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>())},
                                  Names{"num_values", "null_count", "distinct_count", "min", "max"}),
-                             std::make_shared<DataTypeInt64>(),
+                             make_intrusive<DataTypeInt64>(),
                              DataTypeFactory::instance().get("Bool"),
-                             std::make_shared<DataTypeTuple>(
+                             make_intrusive<DataTypeTuple>(
                                  DataTypes{
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
-                                     std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()),
-                                     std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())},
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+                                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()),
+                                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())},
                                  Names{"unencoded_byte_array_data_bytes", "repetition_level_histogram", "definition_level_histogram"}),
                              DataTypeFactory::instance().get("Bool"),
-                             std::make_shared<DataTypeTuple>(
+                             make_intrusive<DataTypeTuple>(
                                  DataTypes{
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
-                                     std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>())},
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
+                                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>())},
                                  Names{"xmin", "xmax", "ymin", "ymax", "zmin", "zmax", "mmin", "mmax", "geospatial_types"}),
                          },
                          Names{"name", "path", "total_compressed_size", "total_uncompressed_size", "have_statistics", "statistics", "bloom_filter_bytes", "have_size_statistics", "size_statistics", "have_geospatial_statistics", "geospatial_statistics"}))},
