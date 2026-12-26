@@ -172,7 +172,8 @@ class RuntimeFilterEvaluationState
 public:
     explicit RuntimeFilterEvaluationState(RuntimeFilterConfig config_);
 
-    void updateStats(UInt64 rows_checked, UInt64 rows_passed) const;
+    /// `values_looked_up` can be less than `rows_checked`, e.g. for a `LowCardinality` key.
+    void updateStats(UInt64 rows_checked, UInt64 rows_passed, UInt64 values_looked_up) const;
     void recordLookupBeforeReady(UInt64 rows) const { stats->rows_before_ready += rows; }
     const RuntimeFilterStats & getStats() const { return *stats; }
     /// Drops the statistics of this state and shares those of `other`, so both count into the same counters.
