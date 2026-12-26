@@ -12,12 +12,12 @@ using std::size_t;
 #endif
 
 
-static inline uint32_t PopCountImpl(uint8_t n) {
+inline uint32_t PopCountImpl(uint8_t n) {
     extern uint8_t const* PopCountLUT8;
     return PopCountLUT8[n];
 }
 
-static inline uint32_t PopCountImpl(uint16_t n) {
+inline uint32_t PopCountImpl(uint16_t n) {
 #if defined(_MSC_VER)
     return __popcnt16(n);
 #else
@@ -26,7 +26,7 @@ static inline uint32_t PopCountImpl(uint16_t n) {
 #endif
 }
 
-static inline uint32_t PopCountImpl(uint32_t n) {
+inline uint32_t PopCountImpl(uint32_t n) {
 #if defined(_MSC_VER)
     return __popcnt(n);
 #elif defined(__GNUC__) // it is true for Clang also
@@ -36,7 +36,7 @@ static inline uint32_t PopCountImpl(uint32_t n) {
 #endif
 }
 
-static inline uint32_t PopCountImpl(uint64_t n) {
+inline uint32_t PopCountImpl(uint64_t n) {
 #if defined(_MSC_VER) && !defined(_i386_)
     return __popcnt64(n);
 #elif defined(__GNUC__) // it is true for Clang also
@@ -47,7 +47,7 @@ static inline uint32_t PopCountImpl(uint64_t n) {
 }
 
 template <class T>
-static inline uint32_t PopCount(T n) {
+inline uint32_t PopCount(T n) {
     using TCvt = std::make_unsigned_t<std::decay_t<T>>;
 
     return PopCountImpl(static_cast<TCvt>(n));
