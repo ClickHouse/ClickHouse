@@ -4209,12 +4209,25 @@ namespace
                 {
                     auto expected_name = oneof_descriptor->name();
 
+                    /// A column with the name of the oneof in the same case wins over the ones with it in another case.
+                    std::optional<size_t> found_idx;
                     for (size_t idx : collections::range(num_columns_))
                     {
-                        auto name = column_names_[idx];
+                        if (!ColumnNameWithProtobufFieldNameComparator::equals(column_names_[idx], expected_name))
+                            continue;
+                        bool same_case = column_names_[idx].size() == expected_name.size()
+                            && startsWithSameCase(column_names_[idx], std::string_view{expected_name});
+                        if (!found_idx || same_case)
+                            found_idx = idx;
+                        if (same_case)
+                            break;
+                    }
+
+                    for (size_t idx : collections::range(num_columns_))
+                    {
                         auto data_type_id = data_types_[idx]->getTypeId();
 
-                        if (ColumnNameWithProtobufFieldNameComparator::equals(name, expected_name))
+                        if (idx == found_idx)
                         {
                             bool strict_oneof_presence_check = (serializer_ptr_ref != nullptr);
                             int oneof_presence_value = field_tag;
