@@ -1,0 +1,23 @@
+MergingAggregated
+   Union
+      Aggregating
+         ArrayJoin
+arrayJoin
+bug0	3000
+bug1	3000
+bug2	3000
+feature0	4000
+feature1	5000
+ARRAY JOIN with a filter on the element
+bug0	3000	15000003
+bug1	3000	14999997
+bug2	3000	15000000
+LEFT ARRAY JOIN
+	1000
+bug0	3000
+bug1	3000
+bug2	3000
+feature0	4000
+feature1	5000
+filter on the element with IN (subquery)
+feature1	5000
