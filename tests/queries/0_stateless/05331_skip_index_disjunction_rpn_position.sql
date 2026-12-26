@@ -13,8 +13,8 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 
 INSERT INTO t_rpn_pos VALUES (0, 0, 1, 1), (1, 200, 1, 1), (2, 0, 1, 7), (3, 200, 1, 1);
 
--- `intDiv(a, toInt8(-1))` reinterprets `a` through a signed cast, so it is not monotonic over an `a`
--- range that crosses 128, and the minmax index on (a, x) cannot decide that atom for either index
+-- `intDiv(a, toInt8(-1))` wraps out of `Int8` between `a = 128` and `a = 129`, so it is not monotonic over an `a`
+-- range that holds both, and the minmax index on (a, x) cannot decide that atom for either index
 -- granule here. Row 2 matches only through the `y = 7` arm, which the index on y does decide.
 SELECT count() FROM t_rpn_pos WHERE intDiv(a, toInt8(-1)) < 1 AND (x = 5 OR y = 7)
 SETTINGS use_skip_indexes = 0;

@@ -85,10 +85,10 @@ Test divideOrNull with INT_MIN / -1 is a valid float (only division by zero retu
 2147483648
 \N
 \N
-Test intDivOrNull with mixed signed/unsigned operands (divisor casts to -1)
-\N
-\N
-100
-100
+Test intDivOrNull with mixed signed/unsigned operands
+0
+0
+0
+0
 0
 0

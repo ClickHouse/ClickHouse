@@ -1,0 +1,69 @@
+-- `intDiv`, `intDivOrNull` and `intDivOrZero` of a signed and an unsigned integer return the true truncated
+-- quotient, reduced modulo 2^width of the result type. Issue #119738. The rest of the cases are in
+-- 06253_intdiv_mixed_signed_unsigned.
+
+-- Every mixed-sign pair with an unsigned operand of 64 to 256 bits over edge values, compared with the division
+-- of the same values as `Int512`, which holds all of them, so the oracle is exact: two columns, a constant
+-- divisor, a constant dividend. Each line prints the numbers of wrong rows of `intDiv`, `intDivOrNull`,
+-- `intDivOrZero`. The constant cases run the same kernel on each row, so they use the boundary values only.
+{%- macro aliases(cases, r) -%}
+{%- for e, n, x, y, x512, y512 in cases %}
+    CAST(intDiv({{ x512 }}, {{ y512 }}), '{{ r }}') AS {{ e }},
+    intDivOrNull({{ x }}, {{ y }}) AS {{ n }},
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro wrong(cases) -%}
+(countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}intDiv({{ x }}, {{ y }}) != {{ e }}{% endfor %}),
+        countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}isNull({{ n }}) OR {{ n }} != {{ e }}{% endfor %}),
+        countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}intDivOrZero({{ x }}, {{ y }}) != {{ e }}{% endfor %}))
+{%- endmacro -%}
+
+{%- set widths = [8, 16, 32, 64, 128, 256] -%}
+{%- set grids = {} -%}
+{%- set boundaries = {} -%}
+{%- for w in widths -%}
+{%- set _ = grids.update({'UInt' ~ w: [0, 1, 2, 3, 2 ** (w - 1) - 1, 2 ** (w - 1), 2 ** w - 2, 2 ** w - 1]}) -%}
+{%- set _ = grids.update({'Int' ~ w: [-(2 ** (w - 1)), -(2 ** (w - 1)) + 1, -3, -2, -1, 0, 1, 2, 3, 2 ** (w - 1) - 2, 2 ** (w - 1) - 1]}) -%}
+{%- set _ = boundaries.update({'UInt' ~ w: [1, 3, 2 ** (w - 1), 2 ** w - 1]}) -%}
+{%- set _ = boundaries.update({'Int' ~ w: [-(2 ** (w - 1)), -3, -1, 1, 2 ** (w - 1) - 1]}) -%}
+{%- endfor -%}
+{%- set pairs = [] -%}
+{%- for u in ['UInt64', 'UInt128', 'UInt256'] -%}
+{%- for w in widths -%}
+{%- set _ = pairs.append((u, 'Int' ~ w)) -%}
+{%- set _ = pairs.append(('Int' ~ w, u)) -%}
+{%- endfor -%}
+{%- endfor %}
+
+{% for t0, t1 in pairs -%}
+{%- set r = 'Int' ~ (t0 | replace('U', '') | replace('Int', '')) -%}
+{%- set columns = [('e', 'n', 'a', 'b', 'a512', 'b512')] -%}
+{%- set divisors = [] -%}
+{%- for v in boundaries[t1] -%}
+{%- set _ = divisors.append(('de' ~ loop.index0, 'dn' ~ loop.index0, 'a', 'd' ~ loop.index0, 'a512', 'toInt512(d' ~ loop.index0 ~ ')')) -%}
+{%- endfor -%}
+{%- set dividends = [] -%}
+{%- for v in boundaries[t0] -%}
+{%- set _ = dividends.append(('ce' ~ loop.index0, 'cn' ~ loop.index0, 'c' ~ loop.index0, 'b', 'toInt512(c' ~ loop.index0 ~ ')', 'b512')) -%}
+{%- endfor -%}
+WITH
+{%- for v in boundaries[t1] %}
+    CAST('{{ v }}' AS {{ t1 }}) AS d{{ loop.index0 }},
+{%- endfor -%}
+{%- for v in boundaries[t0] %}
+    CAST('{{ v }}' AS {{ t0 }}) AS c{{ loop.index0 }},
+{%- endfor %}
+    toInt512(a) AS a512,
+    toInt512(b) AS b512,
+{{- aliases(columns, r) }}
+{{- aliases(divisors, r) }}
+{{- aliases(dividends, r) }}
+    '{{ t0 }} / {{ t1 }}' AS pair
+SELECT pair,
+    {{ wrong(columns) }},
+    {{ wrong(divisors) }},
+    {{ wrong(dividends) }}
+FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a, CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b)
+WHERE b != 0;
+{% endfor %}

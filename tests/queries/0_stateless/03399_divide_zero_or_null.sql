@@ -90,7 +90,7 @@ SELECT divideOrNull(materialize(toInt32(-2147483648)), materialize(toInt32(-1)))
 SELECT divideOrNull(toInt32(-2147483648), toInt32(0));
 SELECT divideOrNull(materialize(toInt32(-2147483648)), materialize(toInt32(0)));
 
-SELECT 'Test intDivOrNull with mixed signed/unsigned operands (divisor casts to -1)';
+SELECT 'Test intDivOrNull with mixed signed/unsigned operands';
 SELECT intDivOrNull(toInt8(-128), toUInt8(255));
 SELECT intDivOrNull(materialize(toInt8(-128)), materialize(toUInt8(255)));
 SELECT intDivOrNull(toInt8(-100), toUInt8(255));
