@@ -13163,6 +13163,11 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
 
         if (which.isDateTime64())
         {
+            /// The timestamp parser accepts an empty string, `-`, `.` and `-.` as zero.
+            /// None of them should select the Unix epoch partition.
+            if (!is_broken_down && std::ranges::none_of(literal, isNumericASCII))
+                spells_parsed_value = false;
+
             /// `DateTime64` text parsing keeps `scale` fractional digits and ignores the rest, so on a `DateTime64(3)` key
             /// `'2024-02-19 00:00:00.5009'` would be read as `.500`.
             const UInt32 scale = assert_cast<const DataTypeDateTime64 &>(*nested_type).getScale();
