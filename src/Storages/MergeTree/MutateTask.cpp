@@ -2092,7 +2092,7 @@ static std::set<ProjectionDescriptionRawPtr> getProjectionsToRecalculate(
 }
 
 static MutationCommands getStaleProjectionsToRebuild(
-    const MergeTreeDataPartPtr & source_part,
+    const MutationsInterpreter::Source & source,
     const StorageMetadataPtr & metadata_snapshot,
     const MutationCommands & commands_for_part)
 {
@@ -2109,7 +2109,8 @@ static MutationCommands getStaleProjectionsToRebuild(
     for (const auto & projection : metadata_snapshot->getProjections())
     {
         /// A broken projection part is included: an eagerly loaded index that no longer decodes is what broke it.
-        if (!projections_in_commands.contains(projection.name) && projection.isSortingKeyStaleInPart(*source_part))
+        if (!projections_in_commands.contains(projection.name) && projection.isSortingKeyStaleInPart(*source.getMergeTreeDataPart())
+            && source.shouldRebuildStaleProjection(projection, metadata_snapshot->getColumns()))
             result.push_back({.type = MutationCommand::Type::MATERIALIZE_PROJECTION, .projection_name = projection.name});
     }
     return result;
@@ -5681,7 +5682,8 @@ bool MutateTask::prepare()
 
     MutationCommands stale_projections;
     if (mutation_applies_to_part)
-        stale_projections = MutationHelpers::getStaleProjectionsToRebuild(ctx->source_part, ctx->metadata_snapshot, ctx->commands_for_part);
+        stale_projections = MutationHelpers::getStaleProjectionsToRebuild(
+            MutationsInterpreter::Source(*ctx->data, ctx->source_part, alter_conversions), ctx->metadata_snapshot, ctx->commands_for_part);
     for (const auto & command : stale_projections)
         LOG_DEBUG(ctx->log, "Projection {} of part {} was sorted under other key types and will be rebuilt",
             command.projection_name, ctx->source_part->name);

@@ -1,5 +1,7 @@
 A part type	Wide
 A projection marks	4
+A retyped	20000
+A new default	20000
 A projection	20000
 A table	20000
 A projection type	Nullable(UInt32)

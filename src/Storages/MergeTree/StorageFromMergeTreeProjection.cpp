@@ -162,9 +162,9 @@ void StorageFromMergeTreeProjection::read(
             if (projection->isSortingKeyStaleInPart(*part.data_part))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Cannot read projection `{}` of part {} of table {}: it was sorted under other types of the columns its "
-                    "sorting key reads. The next merge or mutation of the part rebuilds it, as does ALTER TABLE ... "
-                    "MATERIALIZE PROJECTION {}", projection->name, part.data_part->name, parent_storage_id.getNameForLogs(),
-                    projection->name);
+                    "sorting key reads. The next merge of the part rebuilds it, as does ALTER TABLE ... MATERIALIZE PROJECTION {} "
+                    "if the part stores every column the projection reads", projection->name, part.data_part->name,
+                    parent_storage_id.getNameForLogs(), projection->name);
 
             projection_parts.push_back(
                 RangesInDataPart(it->second, part.data_part, part.part_index_in_query, part.part_starting_offset_in_query));
