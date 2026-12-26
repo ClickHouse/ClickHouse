@@ -599,8 +599,9 @@ std::shared_ptr<DeferredObjectSplit> ReadFromObjectStorageStep::tryDeferSplitSin
     const auto context = getContext();
     const auto & settings = context->getSettingsRef();
 
-    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object.
-    if (num_sources < 2 || need_only_count || format_filter_info->min_max_from_statistics || top_k_filter
+    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object, except that
+    /// `min` / `max` from statistics allow the split: a bucket whose statistics cannot answer is then read in parallel with the others.
+    if (num_sources < 2 || need_only_count || top_k_filter
         || lazy_row_index_registry || distributed_processing
         || !settings[Setting::parallelize_output_from_storages]
         || configuration->isDataLakeConfiguration() || configuration->isArchive()

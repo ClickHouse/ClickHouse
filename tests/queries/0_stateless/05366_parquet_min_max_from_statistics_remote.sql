@@ -32,6 +32,12 @@ SELECT number + 20000 AS i FROM numbers(100);
 INSERT INTO FUNCTION s3(s3_conn, filename = '05366/' || currentDatabase() || '_hive/p=7/data.parquet', format = Parquet)
 SELECT number AS i FROM numbers(100);
 
+-- Uncompressed and larger than 8 MiB, the smallest object that is split between the sources of a query.
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366/' || currentDatabase() || '_split.parquet', format = Parquet)
+SELECT number AS i, number / 2 AS f, toInt64(number) - 5000 AS neg, toString(number + 100000) || repeat('x', 100) AS str
+FROM numbers(100000)
+SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_compression_method = 'none';
+
 INSERT INTO FUNCTION azureBlobStorage('DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;', 'cont05366', currentDatabase() || '_1.parquet', 'Parquet')
 SELECT number AS i, toDate('2020-01-01') + number % 3000 AS d FROM numbers(10000)
 SETTINGS azure_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000;
@@ -81,6 +87,14 @@ SELECT min(i), max(i), min(d), max(d) FROM azureBlobStorage('DefaultEndpointsPro
 SELECT min(i), max(i) FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '05366/' || currentDatabase() || '_{1,2}.parquet') SETTINGS log_comment = '05366-s3_cluster';
 SELECT min(i), max(i) FROM s3Cluster('test_cluster_two_shards_localhost', s3_conn, filename = '05366/' || currentDatabase() || '_1.parquet') SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0, log_comment = '05366-s3_cluster_bucket';
 
+-- A single large object is split between the sources, also if the statistics cannot answer the query: the reading stays parallel.
+-- The values of `neg` do not fit the type it is read as.
+SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0;
+SELECT min(f), max(f) FROM s3(s3_conn, filename = '05366/' || currentDatabase() || '_split.parquet') SETTINGS log_comment = '05366_split-float';
+SELECT left(min(str), 6), left(max(str), 6) FROM s3(s3_conn, filename = '05366/' || currentDatabase() || '_split.parquet') SETTINGS log_comment = '05366_split-string';
+SELECT min(neg), max(neg) FROM s3(s3_conn, filename = '05366/' || currentDatabase() || '_split.parquet', structure = 'neg UInt64') SETTINGS log_comment = '05366_split-int64_as_uint64';
+SELECT min(i), max(i) FROM s3(s3_conn, filename = '05366/' || currentDatabase() || '_split.parquet') SETTINGS log_comment = '05366_split-statistics';
+
 -- The two rows built from the statistics of a file are not its row count: every file above was last read through
 -- statistics, so a cached count would be 2.
 SELECT countIf(number_of_rows = 2) FROM system.schema_inference_cache WHERE position(source, '05366/' || currentDatabase() || '_') > 0;
@@ -91,6 +105,15 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['ParquetReadMinMaxFromStatistics']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment LIKE '05366-%'
+ORDER BY event_time_microseconds;
+
+-- A split object is opened once per bucket. Each bucket is answered from the statistics, or its row groups are read.
+SELECT log_comment,
+    ProfileEvents['ObjectStorageReadObjects'] > 1,
+    ProfileEvents['ParquetReadMinMaxFromStatistics'] = ProfileEvents['ObjectStorageReadObjects'],
+    ProfileEvents['ParquetReadRowGroups'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment LIKE '05366\_split-%'
 ORDER BY event_time_microseconds;
 
 -- Each file (or row group bucket) read by the `s3Cluster` workers is answered from the statistics.
