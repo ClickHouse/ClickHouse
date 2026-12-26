@@ -3851,6 +3851,20 @@ static BlockIO executeQueryImpl(
                         if (flags.collect_result_column_origins)
                             result_details.result_column_origins = reader->entryResultColumnOrigins();
 
+                        /// No interpreter runs on a cache hit, so the access info (the `databases`, `tables`,
+                        /// etc. columns of `system.query_log`) is taken from the cache entry.
+                        {
+                            const auto & entry_access_info = reader->getAccessInfo();
+                            auto query_access_info = context->getQueryAccessInfoPtr();
+                            std::lock_guard lock(query_access_info->mutex);
+                            query_access_info->databases.insert(entry_access_info.databases.begin(), entry_access_info.databases.end());
+                            query_access_info->tables.insert(entry_access_info.tables.begin(), entry_access_info.tables.end());
+                            query_access_info->columns.insert(entry_access_info.columns.begin(), entry_access_info.columns.end());
+                            query_access_info->partitions.insert(entry_access_info.partitions.begin(), entry_access_info.partitions.end());
+                            query_access_info->projections.insert(entry_access_info.projections.begin(), entry_access_info.projections.end());
+                            query_access_info->views.insert(entry_access_info.views.begin(), entry_access_info.views.end());
+                        }
+
                         QueryPipeline pipeline;
                         pipeline.readFromQueryResultCache(reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
                         res.pipeline = std::move(pipeline);
@@ -4054,6 +4068,21 @@ static BlockIO executeQueryImpl(
                                      settings[Setting::query_cache_max_entries],
                                      write_to_memory_cache,
                                      write_to_on_disk_cache));
+                                /// Remember the access info in the entry, so that queries answered from the cache can report it in
+                                /// `system.query_log` (the interpreter that collects it never runs on a cache hit). It is read when the
+                                /// writer is finalized, because some query shapes (e.g. recursive CTEs) collect it during execution.
+                                query_result_cache_writer->setAccessInfoSource(
+                                    [query_access_info = context->getQueryAccessInfoPtr()]
+                                    {
+                                        std::lock_guard lock(query_access_info->mutex);
+                                        return QueryResultCache::AccessInfo{
+                                            query_access_info->databases,
+                                            query_access_info->tables,
+                                            query_access_info->columns,
+                                            query_access_info->partitions,
+                                            query_access_info->projections,
+                                            query_access_info->views};
+                                    });
                             }
 
                             /// We will expose the info in HTTP headers, but only if the cache is enabled for reading (otherwise browsers should not cache either)

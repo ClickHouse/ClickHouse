@@ -753,6 +753,16 @@ size_t QueryResultCache::EntryWeight::operator()(const Entry & entry) const
         res += chunk.allocatedBytes();
     res += entry.totals.has_value() ? entry.totals->allocatedBytes() : 0;
     res += entry.extremes.has_value() ? entry.extremes->allocatedBytes() : 0;
+    auto names_weight = [](const std::set<String> & names)
+    {
+        size_t bytes = 0;
+        for (const auto & name : names)
+            bytes += name.size();
+        return bytes;
+    };
+    res += names_weight(entry.access_info.databases) + names_weight(entry.access_info.tables)
+        + names_weight(entry.access_info.columns) + names_weight(entry.access_info.partitions)
+        + names_weight(entry.access_info.projections) + names_weight(entry.access_info.views);
     return res;
 }
 
@@ -821,6 +831,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , max_block_size(other.max_block_size)
     , write_to_memory_cache(other.write_to_memory_cache)
     , on_disk_cache(other.on_disk_cache)
+    , access_info_source(other.access_info_source)
     , skip_memory_insert(other.skip_memory_insert)
     , skip_disk_insert(other.skip_disk_insert)
     /// The copy also inherits the original's early-skip decision. `skip_insert` is set in the
@@ -884,6 +895,11 @@ void QueryResultCacheWriter::buffer(Chunk && chunk, ChunkType chunk_type)
     }
 }
 
+void QueryResultCacheWriter::setAccessInfoSource(AccessInfoSource access_info_source_)
+{
+    access_info_source = std::move(access_info_source_);
+}
+
 void QueryResultCacheWriter::markResultIncomplete()
 {
     result_is_incomplete = true;
@@ -932,6 +948,11 @@ void QueryResultCacheWriter::finalizeWrite()
 
     if (skip_memory_insert && skip_disk_insert)
         return;
+
+    /// Snapshot the access info only now, when the query has finished: some query shapes collect parts of it during execution.
+    /// It must be stored before the entry is weighed (memory) and serialized (disk).
+    if (access_info_source)
+        query_result->access_info = access_info_source();
 
     if (squash_partial_results)
     {
@@ -1107,6 +1128,7 @@ QueryResultCacheReader::QueryResultCacheReader(
     expires_at = expires_at_;
     ignore_quota = ignore_quota_;
     result_column_origins = std::move(result_column_origins_);
+    access_info = std::move(entry.access_info);
 }
 
 QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key & key, const std::lock_guard<std::mutex> &)
@@ -1134,6 +1156,7 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
         return;
     }
 
+    access_info = entry_mapped->access_info;
     if (!entry_key.is_compressed)
     {
         // Cloning chunks isn't exactly great. It could be avoided by another indirection, i.e. wrapping Entry's members chunks, totals and

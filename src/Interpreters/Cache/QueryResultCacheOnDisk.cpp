@@ -59,7 +59,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// On-disk entry layout, version 8:
+/// On-disk entry layout, version 9:
 ///
 ///     Fixed header (FIXED_HEADER_SIZE bytes):
 ///         char[8]  magic "QRCache1"
@@ -88,6 +88,8 @@ namespace
 ///         UInt8    has_totals, [Chunk]
 ///         UInt8    has_extremes, [Chunk]
 ///         varUInt  number of result column origins, [String database, String table, String org_table, String column]...
+///         Access info of the query which computed the result, reported in `system.query_log` on a hit, six string sets in the
+///         order databases, tables, columns, partitions, projections, views; each: varUInt number of names, [String name]...
 ///
 ///     Each chunk is serialized per column, so that special column representations survive the round trip: Sparse columns through
 ///     the custom serialization of the Native format, Const columns through an explicit flag plus their single-row data column:
@@ -95,7 +97,7 @@ namespace
 ///         Per column of the header: UInt8 is_const, then a single-column Native block (the data column of a Const column with
 ///         one row, the column itself with `number of rows` rows otherwise)
 constexpr char ENTRY_MAGIC[8] = {'Q', 'R', 'C', 'a', 'c', 'h', 'e', '1'};
-constexpr UInt32 ENTRY_FORMAT_VERSION = 8;
+constexpr UInt32 ENTRY_FORMAT_VERSION = 9;
 constexpr size_t FIXED_HEADER_SIZE
     = sizeof(ENTRY_MAGIC) + sizeof(UInt32) + sizeof(UInt32) + sizeof(UInt64) + sizeof(UInt64) + sizeof(UInt64) + sizeof(UInt64) + sizeof(UInt128);
 constexpr size_t TOTAL_SIZE_OFFSET_IN_FIXED_HEADER = sizeof(ENTRY_MAGIC) + sizeof(UInt32) + sizeof(UInt32);
@@ -107,6 +109,39 @@ constexpr size_t CHECKSUM_OFFSET_IN_FIXED_HEADER = FIXED_HEADER_SIZE - sizeof(UI
 /// from its lowest bits, both of which must keep varying. The remaining 96 bits of hash are plenty to keep the entries apart. A key
 /// of other data carries the marker by chance with probability 2^-32; such a key is still recognized as foreign by its content.
 constexpr UInt32 KEY_MARKER = 0x51524343;
+
+void writeNameSet(const std::set<String> & names, WriteBuffer & out)
+{
+    writeVarUInt(names.size(), out);
+    for (const auto & name : names)
+        writeStringBinary(name, out);
+}
+
+void readNameSet(std::set<String> & names, ReadBuffer & in)
+{
+    size_t num_names = 0;
+    readVarUInt(num_names, in);
+    for (size_t i = 0; i < num_names; ++i)
+    {
+        String name;
+        readStringBinary(name, in);
+        names.emplace(std::move(name));
+    }
+}
+
+void writeAccessInfo(const QueryResultCache::AccessInfo & access_info, WriteBuffer & out)
+{
+    for (const auto * names : {&access_info.databases, &access_info.tables, &access_info.columns,
+                               &access_info.partitions, &access_info.projections, &access_info.views})
+        writeNameSet(*names, out);
+}
+
+void readAccessInfo(QueryResultCache::AccessInfo & access_info, ReadBuffer & in)
+{
+    for (auto * names : {&access_info.databases, &access_info.tables, &access_info.columns,
+                         &access_info.partitions, &access_info.projections, &access_info.views})
+        readNameSet(*names, in);
+}
 
 /// The entries survive restarts and can be shared between servers, but a result is only valid for the server build which computed
 /// it: a newer or older build may compute a different result for the same query (fixes of functions or of the planner, changed
@@ -510,6 +545,7 @@ void QueryResultCacheOnDisk::write(const QueryResultCache::Key & key, const Quer
                     writeStringBinary(column_origin.org_table, compressed_out);
                     writeStringBinary(column_origin.column, compressed_out);
                 }
+                writeAccessInfo(entry.access_info, compressed_out);
             }
 
             compressed_out.finalize();
@@ -795,6 +831,7 @@ std::optional<QueryResultCacheReader> QueryResultCacheOnDisk::tryCreateReader(co
             readStringBinary(column_origin.org_table, compressed_in);
             readStringBinary(column_origin.column, compressed_in);
         }
+        readAccessInfo(entry.access_info, compressed_in);
 
         /// Treat the read as an access in the eviction policy of the filesystem cache, so that hot entries stay cached,
         /// and as a read of the whole entry in its efficiency.

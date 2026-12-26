@@ -14,7 +14,9 @@
 #include <Parsers/IAST_fwd.h>
 #include <base/UUID.h>
 
+#include <functional>
 #include <optional>
+#include <set>
 
 namespace DB
 {
@@ -150,11 +152,25 @@ public:
         bool operator==(const Key & other) const;
     };
 
+    /// Access info (databases, tables, columns, etc.) of the query that produced a cache entry.
+    /// It is stored in the entry so that a query answered from the cache reports the same
+    /// information in `system.query_log` as the query that computed the result.
+    struct AccessInfo
+    {
+        std::set<String> databases;
+        std::set<String> tables;
+        std::set<String> columns;
+        std::set<String> partitions;
+        std::set<String> projections;
+        std::set<String> views;
+    };
+
     struct Entry
     {
         Chunks chunks;
         std::optional<Chunk> totals = std::nullopt;
         std::optional<Chunk> extremes = std::nullopt;
+        AccessInfo access_info;
     };
 
 private:
@@ -292,6 +308,11 @@ public:
     };
     void buffer(Chunk && chunk, ChunkType chunk_type);
 
+    /// Returns the access info (databases, tables, columns, etc.) of the query which computes the result.
+    using AccessInfoSource = std::function<QueryResultCache::AccessInfo()>;
+    /// Must be called before the pipeline runs. The source is called in `finalizeWrite`, because some query shapes (e.g. recursive
+    /// CTEs) plan parts of the query, and so collect their access info, only while the pipeline executes.
+    void setAccessInfoSource(AccessInfoSource access_info_source_);
     /// Called when a consumer stopped reading the query result before the end, so only a prefix of it was buffered.
     /// finalizeWrite() then does not insert anything.
     void markResultIncomplete();
@@ -311,6 +332,7 @@ private:
     const size_t max_block_size;
     const bool write_to_memory_cache; /// if false, the result is written only to the on-disk cache
     const QueryResultCacheOnDiskPtr on_disk_cache; /// nullptr if the result is not written to the on-disk cache
+    AccessInfoSource access_info_source; /// (set before the pipeline runs, then accessed only in finalizeWrite)
     Cache::MappedPtr query_result TSA_GUARDED_BY(mutex) = std::make_shared<QueryResultCache::Entry>();
     bool skip_memory_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
     bool skip_disk_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
@@ -371,6 +393,9 @@ public:
     std::unique_ptr<SourceFromChunks> getSourceExtremes();
     std::unique_ptr<SourceFromChunks> getSourceTotals();
 
+    /// Must only be called if hasCacheEntryForKey is true
+    [[nodiscard]] const QueryResultCache::AccessInfo & getAccessInfo() const { return access_info; }
+
 private:
     QueryResultCacheReader(Cache & cache_, const Cache::Key & key, const std::lock_guard<std::mutex> &);
 
@@ -395,6 +420,8 @@ private:
     std::unique_ptr<SourceFromChunks> source_from_chunks;
     std::unique_ptr<SourceFromChunks> source_from_chunks_totals;
     std::unique_ptr<SourceFromChunks> source_from_chunks_extremes;
+
+    QueryResultCache::AccessInfo access_info;
 
     std::chrono::time_point<std::chrono::system_clock> created_at;
     std::chrono::time_point<std::chrono::system_clock> expires_at;
