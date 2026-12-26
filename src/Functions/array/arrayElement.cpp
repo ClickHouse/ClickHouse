@@ -3558,6 +3558,12 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
     {
         if (arguments[1].type->isNullable())
         {
+            /// For a constant `NULL` key on `JSON`, `getReturnTypeImpl` has already resolved the result
+            /// to `Nullable(Nothing)`. The default handling of all-constant arguments unwraps `ColumnConst`,
+            /// so the check below would miss the null and look up the nested string instead.
+            if (result_type->onlyNull() && isObject(removeNullable(arguments[0].type)))
+                return result_type->createColumnConstWithDefaultValue(input_rows_count);
+
             /// The same for a constant NULL of a nullable type, as long as the result can hold a NULL.
             if (result_type->isNullable() && isColumnConst(*arguments[1].column) && arguments[1].column->onlyNull())
                 return result_type->createColumnConstWithDefaultValue(input_rows_count);
