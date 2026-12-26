@@ -51,10 +51,10 @@ public:
     explicit CancellableErrorCountRetryPolicy(int maximum_failures) : impl(maximum_failures) { }
 
     bool OnFailure(const google::cloud::Status & status) override { return !isCurrentQueryCanceled() && impl.OnFailure(status); }
-    bool IsExhausted() const override { return isCurrentQueryCanceled() || impl.IsExhausted(); }
-    bool IsPermanentFailure(const google::cloud::Status & status) const override { return impl.IsPermanentFailure(status); }
+    [[nodiscard]] bool IsExhausted() const override { return isCurrentQueryCanceled() || impl.IsExhausted(); }
+    [[nodiscard]] bool IsPermanentFailure(const google::cloud::Status & status) const override { return impl.IsPermanentFailure(status); }
 
-    std::unique_ptr<google::cloud::storage::RetryPolicy> clone() const override
+    [[nodiscard]] std::unique_ptr<google::cloud::storage::RetryPolicy> clone() const override
     {
         return std::make_unique<CancellableErrorCountRetryPolicy>(impl.maximum_failures());
     }
