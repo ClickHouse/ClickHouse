@@ -712,7 +712,7 @@ parts(
 
 | Part argument            | Description                                                        |
 |--------------------------|--------------------------------------------------------------------|
-| `path`                   | Path of the part directory, relative to the root of the disk.        |
+| `path`                   | Path of the part directory, relative to the root of the disk. It must not have a `..` component, also not a percent-encoded one (`%2e%2e`). |
 | `marks_count`            | Number of marks in the part (`marks` in `system.parts`).             |
 | `ranges`                 | Mark ranges to read, as an array of half-open `(begin, end)` tuples. The ranges must be non-empty, sorted, non-overlapping, and end at or before `marks_count`. |
 | `has_lightweight_delete` | Whether the part has a materialized lightweight delete mask.         |
