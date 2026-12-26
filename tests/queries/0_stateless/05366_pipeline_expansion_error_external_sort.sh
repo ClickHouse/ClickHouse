@@ -11,7 +11,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # queries run in batches for a while.
 BATCH=30
 QUERY="SELECT number FROM numbers_mt(600000) ORDER BY number DESC FORMAT Null SETTINGS max_threads = 16, max_block_size = 65409, max_bytes_before_external_sort = 200000, max_bytes_ratio_before_external_sort = 0;"
-QUERIES="SYSTEM ENABLE FAILPOINT executing_graph_add_node_fail; $(for _ in $(seq 1 $BATCH); do echo "$QUERY"; done) SELECT 'alive';"
+QUERIES="SET pipeline_executor = 'v1'; SYSTEM ENABLE FAILPOINT executing_graph_add_node_fail; $(for _ in $(seq 1 $BATCH); do echo "$QUERY"; done) SELECT 'alive';"
 
 SECONDS=0
 while [[ $SECONDS -lt 15 ]]; do

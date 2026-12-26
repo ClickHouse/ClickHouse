@@ -37,6 +37,8 @@ void disconnect(OutputPort & output, InputPort & input)
     /// Disconnect from pipeline edges
     input.update_info = nullptr;
     output.update_info = nullptr;
+    input.updates_channel.disconnect();
+    output.updates_channel.disconnect();
 
     /// Disconnect from each other
     input.output_port = nullptr;

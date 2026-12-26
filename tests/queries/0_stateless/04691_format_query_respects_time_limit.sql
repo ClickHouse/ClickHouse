@@ -88,7 +88,7 @@ FROM numbers(100000) FORMAT Null SETTINGS max_block_size = 200000, max_threads =
 --    the poll. The marker is separate because a successful query lands in `query_log` as `QueryFinish`.
 SELECT sum(length(formatQuery('SELECT ' || toString(number) || ' WHERE x=0' || repeat(' OR (y = 1)', 40) || ' -- ' || repeat('c', 2000)))) /* 04691_break */
 FROM numbers(100000) FORMAT Null
-SETTINGS max_block_size = 200000, max_threads = 1, timeout_overflow_mode = 'break';
+SETTINGS max_block_size = 200000, max_threads = 1, timeout_overflow_mode = 'break', pipeline_executor = 'v1';
 
 -- 7. The real assertion: every case above stopped near its limit rather than running its block out.
 --    The bound is on CPU time, not on `query_duration_ms`: wall clock also absorbs scheduling delay,
