@@ -1,0 +1,5 @@
+true	true	true
+false	false	false
+allow_experimental_hash_functions	allow_hash_functions
+allow_experimental_iceberg_compaction	allow_iceberg_compaction
+allow_experimental_nlp_functions	allow_nlp_functions
