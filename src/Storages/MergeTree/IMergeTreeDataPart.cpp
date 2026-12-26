@@ -4464,7 +4464,18 @@ std::optional<String> IMergeTreeDataPart::getStreamNameOrHash(
     const String & extension,
     const IDataPartStorage & storage_)
 {
-    if (storage_.existsFile(stream_name + extension))
+    /// NAME_MAX on most local filesystems.
+    static constexpr size_t max_local_file_name_length = 255;
+
+    /// A file with a raw name longer than NAME_MAX cannot exist on a local filesystem: such a stream
+    /// is stored under the hashed name (see the `replace_long_file_name_to_hash` setting), and probing
+    /// the raw name throws `File name too long` instead of returning false, which made `CHECK TABLE`
+    /// report healthy parts as broken for `JSON` columns with long paths. Remote storages have no such
+    /// limit and a long raw name can legitimately exist there, so keep the raw-first order for them.
+    bool raw_name_cannot_exist = !storage_.isStoredOnRemoteDisk()
+        && stream_name.size() + extension.size() > max_local_file_name_length;
+
+    if (!raw_name_cannot_exist && storage_.existsFile(stream_name + extension))
         return stream_name;
 
     auto hash = sipHash128String(stream_name);
