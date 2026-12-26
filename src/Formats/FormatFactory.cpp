@@ -32,6 +32,7 @@
 #include <Core/Settings.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <concepts>
 #include <set>
 
 namespace DB
@@ -559,15 +560,34 @@ FormatSettings getNativeWireFormatSettings(const ContextPtr & context)
 namespace
 {
 
+template <typename Field>
+constexpr bool is_integer_setting_field = false;
+
+template <std::integral T>
+constexpr bool is_integer_setting_field<SettingFieldNumber<T>> = true;
+
 /// Not inlined, so that the checks of the unchanged settings in `getFormatSettingsHash` stay compact.
 template <typename Field>
 NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view name, const Field & field, const Field & default_value)
 {
-    String value = field.toString();
-    if (value != default_value.toString())
+    /// Most of the format settings are integers and flags, and `compatibility` marks many of them as changed.
+    /// The hash is calculated for every function that reads the format settings, so do not make strings of them.
+    if constexpr (is_integer_setting_field<Field>)
     {
-        hash.update(name);
-        hash.update(value);
+        if (field.value != default_value.value)
+        {
+            hash.update(name);
+            hash.update(field.value);
+        }
+    }
+    else
+    {
+        String value = field.toString();
+        if (value != default_value.toString())
+        {
+            hash.update(name);
+            hash.update(value);
+        }
     }
 }
 

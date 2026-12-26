@@ -848,6 +848,10 @@ public:
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
     bool recomputesColumnsNonDeterministically() const;
 
+    /// Whether two runs of the read over the same parts can return different values: for a column that the read computes
+    /// again as described above, or for one that it fills from a non-deterministic `DEFAULT` in some part.
+    bool computesColumnsNonDeterministically() const;
+
     /// Whether the read fills the column of storage from its default in some of its parts.
     bool fillsColumnFromDefaultInSomePart(const String & column_name) const;
 
