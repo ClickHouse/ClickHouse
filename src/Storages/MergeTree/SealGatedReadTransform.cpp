@@ -122,6 +122,12 @@ void SealGatedReadTransform::addTotalRowsApprox(size_t value)
     read_progress.total_rows_approx += value;
 }
 
+void SealGatedReadTransform::setClientTotalRowsApprox(size_t value)
+{
+    std::lock_guard lock(read_progress_mutex);
+    read_progress.client_total_rows_approx = value;
+}
+
 void SealGatedReadTransform::setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_)
 {
     storage_limits = storage_limits_;

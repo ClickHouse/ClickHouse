@@ -37,6 +37,7 @@ public:
 
     std::optional<ReadProgress> getReadProgress() override;
     void addTotalRowsApprox(size_t value);
+    void setClientTotalRowsApprox(size_t value);
     void setStorageLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits_) override;
 
     void cancel(CancelReason reason) noexcept override;

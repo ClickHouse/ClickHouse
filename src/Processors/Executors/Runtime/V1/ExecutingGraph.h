@@ -21,6 +21,7 @@ namespace DB
 
 struct MemoryReservation;
 class StepProfiler;
+class ReadProgressCallback;
 
 namespace Runtime::V1
 {
@@ -111,6 +112,10 @@ public:
         /// Non-null for an independently scheduled spill; normal `work` must not run for this task.
         ISpillable * spill_target = nullptr;
         InlinedVectorWithMemoryTracking<ISpillable *, 2> registered_spillables;
+
+        /// The read totals published before the execution: the limits count them once the processor runs.
+        size_t total_rows_approx_before_execution = 0;
+        size_t total_bytes_before_execution = 0;
 
         /// Last state for profiling.
         std::optional<IProcessor::Status> last_processor_status;
@@ -207,6 +212,9 @@ public:
 
     /// Cancel every processor with the given reason.
     void cancel(IProcessor::CancelReason reason);
+
+    /// Publish the read totals the processors know before the execution, before the first task.
+    void publishTotalsBeforeExecution(ReadProgressCallback & read_progress_callback);
 
     [[nodiscard]] const Processors & getProcessors() const;
     [[nodiscard]] bool isAllFinished() const;

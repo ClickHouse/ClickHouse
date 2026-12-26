@@ -1076,6 +1076,16 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
+size_t ReadFromMergeTree::takeTotalRowsApprox(size_t rows_in_this_read)
+{
+    if (!total_rows_approx_budget)
+        return rows_in_this_read;
+
+    const size_t reported = std::min(rows_in_this_read, *total_rows_approx_budget);
+    *total_rows_approx_budget -= reported;
+    return reported;
+}
+
 bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
 {
     const auto & settings = context->getSettingsRef();
@@ -1255,7 +1265,10 @@ Pipe ReadFromMergeTree::readFromPool(
             auto transform = std::make_shared<SealGatedReadTransform>(header, std::move(processor), seal_gate_refiner, data.getLogName());
 
             if (i == 0)
+            {
                 transform->addTotalRowsApprox(total_rows);
+                transform->setClientTotalRowsApprox(takeTotalRowsApprox(total_rows));
+            }
 
             connect(*(seal_output_it++), transform->getSealInput());
             processors->emplace_back(std::move(transform));
@@ -1289,7 +1302,10 @@ Pipe ReadFromMergeTree::readFromPool(
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
         if (i == 0)
+        {
             source->addTotalRowsApprox(total_rows);
+            source->setClientTotalRowsApprox(takeTotalRowsApprox(total_rows));
+        }
 
         pipes.emplace_back(std::move(source));
     }
@@ -1616,7 +1632,10 @@ Pipe ReadFromMergeTree::readInOrder(
             auto header = std::make_shared<const Block>(processor->getHeader());
             auto gated_source = std::make_shared<SealGatedReadTransform>(header, std::move(processor), seal_gate_refiner, data.getLogName());
             if (set_total_rows_approx)
+            {
                 gated_source->addTotalRowsApprox(total_rows);
+                gated_source->setClientTotalRowsApprox(takeTotalRowsApprox(part_with_ranges.getRowsCount()));
+            }
 
             InputPort * pending_seal_input = &gated_source->getSealInput();
             auto gated_processors = std::make_shared<Processors>();
@@ -1627,7 +1646,10 @@ Pipe ReadFromMergeTree::readInOrder(
         {
             auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
             if (set_total_rows_approx)
+            {
                 source->addTotalRowsApprox(total_rows);
+                source->setClientTotalRowsApprox(takeTotalRowsApprox(part_with_ranges.getRowsCount()));
+            }
 
             pipe = Pipe(std::move(source));
         }
@@ -6711,6 +6733,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     }
 
     auto & result = getAnalysisResult();
+
+    total_rows_approx_budget.reset();
+    if (query_info.trivial_limit)
+        total_rows_approx_budget = query_info.trivial_limit;
+    else if (query_info.input_order_info && query_info.input_order_info->limit)
+        total_rows_approx_budget = query_info.input_order_info->limit;
 
     /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from.
     if (lazy_read_rows)

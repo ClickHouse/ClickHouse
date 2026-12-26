@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <QueryPipeline/printPipeline.h>
+#include <QueryPipeline/ReadProgressCallback.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
@@ -807,6 +808,25 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(
     }
 
     return UpdateNodeStatus::Done;
+}
+
+void ExecutingGraph::publishTotalsBeforeExecution(ReadProgressCallback & read_progress_callback)
+{
+    /// getReadProgress() also drains the read counters, zero only until the first task.
+    /// Not only sources: a seal-gated read has an input.
+    for (auto & node : nodes)
+    {
+        if (auto read_progress = node.processor()->getReadProgress())
+        {
+            const auto & counters = read_progress->counters;
+            node.total_rows_approx_before_execution = counters.total_rows_approx;
+            node.total_bytes_before_execution = counters.total_bytes;
+            read_progress_callback.addTotalsBeforeExecution(
+                counters.client_total_rows_approx.value_or(counters.total_rows_approx), counters.total_bytes);
+        }
+    }
+
+    read_progress_callback.publishTotals();
 }
 
 const Processors & ExecutingGraph::getProcessors() const
