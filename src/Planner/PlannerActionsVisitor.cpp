@@ -1105,15 +1105,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
 
     if (!subquery_or_table)
     {
-        set_element_types = {in_first_argument->getResultType()};
-        const auto * left_tuple_type = typeid_cast<const DataTypeTuple *>(set_element_types.front().get());
-
-        /// Do not unpack if empty tuple or single element tuple
-        if (left_tuple_type && left_tuple_type->getElements().size() > 1)
-            set_element_types = left_tuple_type->getElements();
-
-        set_element_types
-            = Set::getElementTypes(std::move(set_element_types), planner_context->getQueryContext()->getSettingsRef()[Setting::transform_null_in]);
+        set_element_types = Set::getElementTypes(
+            getInKeyColumnTypes(in_first_argument->getResultType()), planner_context->getQueryContext()->getSettingsRef()[Setting::transform_null_in]);
         set = planner_context->getPreparedSets().findTuple(set_key, set_element_types);
     }
     else
