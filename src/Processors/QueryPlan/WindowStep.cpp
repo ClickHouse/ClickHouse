@@ -280,12 +280,17 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
     if (begin_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame begin boundary type {}", static_cast<UInt16>(begin_type));
     frame.begin_type = static_cast<WindowFrame::BoundaryType>(begin_type);
+    /// The parser forbids these two boundaries, and `WindowFrame::checkValid` only asserts it.
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded && !frame.begin_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame start cannot be UNBOUNDED FOLLOWING");
 
     UInt8 end_type = 0;
     readIntBinary(end_type, in);
     if (end_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame end boundary type {}", static_cast<UInt16>(end_type));
     frame.end_type = static_cast<WindowFrame::BoundaryType>(end_type);
+    if (frame.end_type == WindowFrame::BoundaryType::Unbounded && frame.end_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame end cannot be UNBOUNDED PRECEDING");
 
     frame.begin_offset = readFieldBinary(in);
     frame.end_offset = readFieldBinary(in);

@@ -787,8 +787,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     MergeTreeData::MutableDataPartPtr & part,
     const std::vector<DeduplicationHash> & deduplication_hashes,
     const std::vector<String> & deduplication_block_ids,
-    UInt64 deduplication_cache_min_version,
-    const PartitionBlockNumbersHolder * locked_block_numbers)
+    UInt64 deduplication_cache_min_version)
 {
     /// It is possible that we alter a part with different types of source columns.
     /// In this case, if column was not altered, the result type will be different with what we have in metadata.
@@ -1071,9 +1070,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It will simultaneously add information about the part to all the necessary places in ZooKeeper and remove block_number_lock.
         Coordination::Requests ops;
 
-        size_t block_number_lock_check_op_idx = ops.size();
-        if (locked_block_numbers)
-            locked_block_numbers->getCheckLockOp(part->info.getOriginalPartitionId(), ops);
+        size_t commit_check_ops_id_begin = ops.size();
+        addCommitChecks(*part, ops);
+        size_t commit_check_ops_id_end = ops.size();
 
         get_logs_ops(ops);
 
@@ -1303,17 +1302,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         transaction.rollback();
 
-        if (multi_code == Coordination::Error::ZNONODE && locked_block_numbers && failed_op_idx == block_number_lock_check_op_idx)
-        {
-            const auto partition_id = part->info.getOriginalPartitionId();
-            throw zkutil::KeeperException(
-                Coordination::Error::ZNONODE,
-                "Cannot commit patch part {}: the block number {} of the lightweight update in partition {} is not locked anymore, "
-                "probably because the Keeper session that held it expired. Patch parts the update has already committed are kept",
-                part->name,
-                locked_block_numbers->getBlockNumbers().at(partition_id),
-                partition_id);
-        }
+        /// Must stay before the errors below: the last one would report a failed check as an unexpected logical error.
+        if (commit_check_ops_id_begin <= failed_op_idx && failed_op_idx < commit_check_ops_id_end)
+            throwCommitCheckFailed(*part);
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
@@ -1429,6 +1420,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     }
 
     return {std::move(retry_context.conflict_deduplication_hashes), deduplication_cache_min_version};
+}
+
+void ReplicatedMergeTreeSink::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A commit check of part {} failed, but this sink adds no checks", part.name);
 }
 
 void ReplicatedMergeTreeSink::onStart()
