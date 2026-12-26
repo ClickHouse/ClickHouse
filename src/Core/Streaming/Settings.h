@@ -15,8 +15,8 @@ namespace DB
 struct TimeAttributeSettings
 {
     bool proctime = false;
-    String event_time_column;
-    ASTPtr watermark_expression;
+    String event_time_column{};
+    ASTPtr watermark_expression{};
     std::chrono::milliseconds idle_timeout{0};
 
 public:

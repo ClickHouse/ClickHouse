@@ -105,7 +105,7 @@ bool parseInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, Inte
     return true;
 }
 
-std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
+std::optional<TimeAttributeSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
 {
     ParserKeyword s_for{Keyword::FOR};
     if (!s_for.ignore(pos, expected))
@@ -125,26 +125,31 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
     if (!expression_p.parse(pos, expression_ast, expected))
         return std::nullopt;
 
-    WatermarkSettings watermark;
-    watermark.time_attribute_column = getIdentifierName(column_ast);
-    watermark.expression = std::move(expression_ast);
+    TimeAttributeSettings time_attribute;
+    time_attribute.event_time_column = getIdentifierName(column_ast);
+    time_attribute.watermark_expression = std::move(expression_ast);
 
+    return time_attribute;
+}
+
+bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeAttributeSettings & time_attribute)
+{
     ParserKeyword s_idle_timeout{Keyword::IDLE_TIMEOUT};
-    if (s_idle_timeout.ignore(pos, expected))
-    {
-        UInt64 num_intervals = 0;
-        IntervalKind interval_kind;
-        if (!parseInterval(pos, expected, num_intervals, interval_kind))
-            return std::nullopt;
+    if (!s_idle_timeout.ignore(pos, expected))
+        return true;
 
-        Int64 idle_timeout_ms = 0;
-        if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
-            || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
-        watermark.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
-    }
+    UInt64 num_intervals = 0;
+    IntervalKind interval_kind;
+    if (!parseInterval(pos, expected, num_intervals, interval_kind))
+        return false;
 
-    return watermark;
+    Int64 idle_timeout_ms = 0;
+    if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
+        || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
+    time_attribute.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+
+    return true;
 }
 
 std::optional<WindowSettings> parseTumbleClause(IParser::Pos & pos, Expected & expected)
@@ -183,17 +188,21 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     ParserKeyword s_cursor{Keyword::CURSOR};
     ParserKeyword s_tail{Keyword::TAIL};
     ParserKeyword s_watermark{Keyword::WATERMARK};
+    ParserKeyword s_proctime{Keyword::PROCTIME};
     ParserKeyword s_tumble{Keyword::TUMBLE};
     ParserKeyword s_hop{Keyword::HOP};
 
     auto stream_settings = make_intrusive<ASTStreamSettings>();
 
+    /// BOUNDED
     if (s_bounded.ignore(pos, expected))
         stream_settings->setSubscribeForUpdates(false);
 
+    /// UNORDERED
     if (s_unordered.ignore(pos, expected))
         stream_settings->setUnordered(true);
 
+    /// CURSOR | TAIL
     if (s_cursor.ignore(pos, expected))
     {
         auto cursor = parseCursorClause(pos, expected);
@@ -207,15 +216,29 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
         stream_settings->setTail(true);
     }
 
+    /// WATERMARK | PROCTIME
     if (s_watermark.ignore(pos, expected))
     {
-        auto watermark = parseWatermarkClause(pos, expected);
-        if (!watermark.has_value())
+        std::optional<TimeAttributeSettings> time_attribute = parseWatermarkClause(pos, expected);
+        if (!time_attribute.has_value())
             return false;
 
-        stream_settings->setWatermark(std::make_shared<WatermarkSettings>(std::move(watermark.value())));
+        if (!parseIdleTimeoutClause(pos, expected, time_attribute.value()))
+            return false;
+
+        stream_settings->setTimeAttribute(std::make_shared<TimeAttributeSettings>(std::move(time_attribute.value())));
+    }
+    else if (s_proctime.ignore(pos, expected))
+    {
+        TimeAttributeSettings time_attribute{ .proctime = true, };
+
+        if (!parseIdleTimeoutClause(pos, expected, time_attribute))
+            return false;
+
+        stream_settings->setTimeAttribute(std::make_shared<TimeAttributeSettings>(std::move(time_attribute)));
     }
 
+    /// TUMBLE | HOP
     if (s_tumble.ignore(pos, expected))
     {
         auto window = parseTumbleClause(pos, expected);
@@ -234,7 +257,6 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     }
 
     node = std::move(stream_settings);
-
     return true;
 }
 
