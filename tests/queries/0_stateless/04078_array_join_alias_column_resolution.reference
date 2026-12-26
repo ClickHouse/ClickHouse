@@ -1,0 +1,119 @@
+aliased array join
+x	10
+y	20
+z	30
+y	20	String	UInt64
+z	30	String	UInt64
+x	10
+y	20
+z	30
+['x!']
+['y!']
+['z!']
+columns of the table
+x	['x','y']	['x','y']
+y	['x','y']	['x','y']
+z	['z']	['z']
+['x','y']	['x','y']	[10,20]
+['x','y']	['x','y']	[10,20]
+['z']	['z']	[30]
+['x','y']	[10,20]
+['x','y']	[10,20]
+['z']	[30]
+('x',10)
+('y',20)
+('y',20)
+['x','y']	('x',10)
+['x','y']	('y',20)
+['z']	('z',30)
+not element-wise aliases
+10	x	10	('x',10)
+20	y	20	('y',20)
+2	2	[1]
+2	2	[2,3,4]
+declared type of the alias
+x	10	x	LowCardinality(String)	UInt64	String
+y	20	y	LowCardinality(String)	UInt64	String
+z	30	z	LowCardinality(String)	UInt64	String
+2024-01-01 01:00:00	DateTime(\'Europe/Berlin\')	2024-01-01 00:00:00	DateTime(\'UTC\')
+left array join of an empty map
+"",0,"","LowCardinality(String)"
+"1",10,"1","LowCardinality(String)"
+"[]","[]"
+"[1]","['1']"
+alias of the joined table
+r1
+r2
+r1
+r2
+l1
+join after array join
+x	10	String
+y	20	String
+\N	\N	Nullable(UInt64)	Nullable(String)
+0		UInt64	String
+x	10
+right
+right
+subcolumn of the alias
+10	[1,2]	2	UInt64
+20	[3]	1	UInt64
+\N	[]	\N	Nullable(UInt64)	Array(UInt64)	Nullable(UInt64)
+[1,2]	2	UInt64
+[3]	1	UInt64
+[]	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+aliases of aliases
+1
+key	key
+key	value
+tuple elements
+1	one	1	one	1	one
+2	two	2	two	2	two
+7	seven	7	seven	7	seven
+1	100
+2	200
+10	10	10	Nullable(UInt64)
+20	20	20	Nullable(UInt64)
+\N	\N	\N	Nullable(UInt64)
+above the array join
+[1,2]	[1,2]
+1	1
+2	2
+1	1	UInt64
+2	2	UInt64
+1	1	UInt64
+2	2	UInt64
+[1,2]	[1,2]	1
+[1,2]	[1,2]	2
+aa.v
+1
+2
+1
+2
+99
+99
+['x','y']
+['x','y']
+toString(aa.v)
+1
+2
+plus(aa.v, 1)
+2
+3
+p_aa.v
+[1,2]
+['one','two']	Array(LowCardinality(String))
+x	['one','two']	Array(LowCardinality(String))
+y	['one','two']	Array(LowCardinality(String))
+['one','two']	one
+['one','two']	two
+subqueries
+[200]	100
+[200]	100
+100
+100
+100	[200]
+[[111]]
+[101]	100
+consecutive array joins
+1
