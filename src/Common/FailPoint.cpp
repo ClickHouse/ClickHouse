@@ -346,6 +346,8 @@ namespace DB
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_after_reading_log_pointer) \
     PAUSEABLE_ONCE(database_replicated_pause_after_snapshot_identity_check) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_marking_replica) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_removing_replica) \
     PAUSEABLE(database_replicated_pause_after_database_name_fetch) \
     REGULAR(remove_merge_tree_part_delay) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \

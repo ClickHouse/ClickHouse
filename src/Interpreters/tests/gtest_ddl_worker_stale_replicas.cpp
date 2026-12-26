@@ -8,10 +8,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 using namespace DB;
@@ -28,6 +30,16 @@ public:
     }
 
     using DDLWorker::cleanupStaleReplicas;
+    using DDLWorker::max_id;
+
+    void setZooKeeper(zkutil::ZooKeeperPtr zookeeper)
+    {
+        std::lock_guard lock(zookeeper_mutex);
+        current_zookeeper = std::move(zookeeper);
+    }
+
+    void startCleanupThread() { cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this] { runCleanupThread(); }); }
+    void requestCleanup() { cleanup_event->set(); }
 };
 
 constexpr Int64 day = 86400;
@@ -262,4 +274,43 @@ TEST(DDLWorker, StaleReplicaRemovalDeletesOnlyTheNodeThatWasRead)
         EXPECT_TRUE(zookeeper->exists("/ddl/replicas/claimed:9000"));
         EXPECT_TRUE(zookeeper->exists("/ddl/replicas/never_claimed:9000"));
     }
+}
+
+TEST(DDLWorker, CleanupThatLostItsSessionIsRepeated)
+{
+    const String entry_path = "/ddl/queue/query-0000000000";
+    auto make_client_with_entry = [&](std::function<void(Coordination::IKeeper &)> before_remove)
+    {
+        auto [zookeeper, keeper] = makeInterleavingClient(/*check_stat=*/ false);
+        zookeeper->createAncestors(entry_path + "/finished/");
+        zookeeper->create(entry_path + "/active", "", zkutil::CreateMode::Persistent);
+        zookeeper->create(entry_path + "/finished/host:9000", "0", zkutil::CreateMode::Persistent);
+        keeper->before_remove = std::move(before_remove);
+        return zookeeper;
+    };
+
+    std::promise<void> session_lost;
+    std::promise<void> cleanup_repeated;
+    TestDDLWorker worker(getContext().context);
+    /// The entry is outdated: `max_tasks_in_queue` is 1000.
+    worker.max_id = 2000;
+
+    /// The session is lost after the cleanup removed `active` and before it removes `finished`.
+    worker.setZooKeeper(make_client_with_entry([&](Coordination::IKeeper & impl)
+    {
+        impl.finalize("the session is lost during the cleanup");
+        session_lost.set_value();
+    }));
+    worker.startCleanupThread();
+    worker.requestCleanup();
+    session_lost.get_future().wait();
+
+    /// What the main thread does after a reconnect, long before `cleanup_delay_period` (60 seconds) has passed.
+    auto zookeeper = make_client_with_entry([&](Coordination::IKeeper &) { cleanup_repeated.set_value(); });
+    worker.setZooKeeper(zookeeper);
+    worker.requestCleanup();
+    ASSERT_EQ(cleanup_repeated.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+
+    worker.shutdown();
+    EXPECT_FALSE(zookeeper->exists(entry_path));
 }
