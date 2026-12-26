@@ -109,6 +109,9 @@ NameSet getColumnsSelectableByTrivialQuery(
     const ColumnsDescription & columns,
     const ContextPtr & query_context);
 
+/// The `Alias` that `storage` stands for when it is the block pushed to the alias's materialized views, otherwise null.
+StoragePtr tryGetAliasOfViewSource(const StoragePtr & storage);
+
 /// Check if current user has privileges to SELECT columns from table
 /// Throws an exception if access to any column from `column_names` is not granted
 /// If `column_names` is empty, check access to any columns and return names of accessible columns
