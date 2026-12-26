@@ -1,6 +1,6 @@
-import logging
 import os
 import time
+from contextlib import closing
 from multiprocessing.dummy import Pool
 
 import pytest
@@ -482,22 +482,167 @@ def test_datetime_with_timezone(started_cluster):
     )
     cursor.execute("select * from test_timezone")
     result = cursor.fetchall()[0]
-    logging.debug(f"{result[0]}, {str(result[1])[:-6]}")
     node1.query(
         f"create table test.test_timezone ( ts DateTime, ts_z DateTime('America/New_York')) ENGINE PostgreSQL('postgres1:5432', 'postgres', 'test_timezone', 'postgres', '{pg_pass}');"
     )
     assert node1.query("select ts from test.test_timezone").strip() == str(result[0])
-    # [:-6] because 2014-04-04 16:00:00+00:00 -> 2014-04-04 16:00:00
     assert (
-        node1.query("select ts_z from test.test_timezone").strip()
-        == str(result[1])[:-6]
-    )
-    assert (
-        node1.query("select * from test.test_timezone")
-        == "2014-04-04 20:00:00\t2014-04-04 16:00:00\n"
+        int(node1.query("SELECT toUnixTimestamp(ts_z) FROM test.test_timezone"))
+        == int(result[1].timestamp())
     )
     cursor.execute("DROP TABLE test_timezone")
     node1.query("DROP TABLE test.test_timezone")
+
+
+@pytest.mark.parametrize(
+    ("zone", "database"),
+    [
+        ("America/New_York", "test_timestamptz_west"),
+        ("Asia/Kathmandu", "test_timestamptz_east"),
+    ],
+)
+def test_timestamptz_explicit_offset(started_cluster, zone, database):
+    with started_cluster.postgres_conn.cursor() as admin:
+        admin.execute(f"CREATE DATABASE {database}")
+        try:
+            admin.execute(f"ALTER DATABASE {database} SET TimeZone TO '{zone}'")
+            admin.execute(f"ALTER DATABASE {database} SET DateStyle TO 'ISO, YMD'")
+            with closing(
+                get_postgres_conn(
+                    started_cluster.postgres_ip,
+                    started_cluster.postgres_port,
+                    database=True,
+                    database_name=database,
+                )
+            ) as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    CREATE TABLE stamps AS
+                    SELECT id, stamp, ARRAY[stamp] AS stamps,
+                           TIMESTAMP '2000-01-01 00:00:00' AS wall,
+                           TIMESTAMPTZ '1677-09-21 00:12:43.145225+00' AS near_min
+                    FROM (VALUES
+                        (1, TIMESTAMPTZ '2000-01-01 00:00:00.123456+00'),
+                        (2, TIMESTAMPTZ '1901-01-01 00:00:00.654321+00'),
+                        (3, TIMESTAMPTZ '9999-12-31 23:59:59.123456+00'),
+                        (4, TIMESTAMPTZ '0001-07-01 00:00:00+00 BC')
+                    ) AS t(id, stamp)
+                    """
+                )
+                cursor.execute(
+                    """
+                    SELECT (extract(epoch FROM stamp) * 1000000)::bigint,
+                           extract(epoch FROM wall AT TIME ZONE 'Asia/Tokyo')::bigint
+                    FROM stamps ORDER BY id
+                    """
+                )
+                expected = cursor.fetchall()
+
+            source = f"'postgres1:5432', '{database}', 'stamps', 'postgres', '{pg_pass}'"
+            node1.query(
+                f"""
+                CREATE TABLE test.stamps
+                (
+                    id Int32,
+                    stamp DateTime('UTC'),
+                    stamps Array(DateTime('UTC')),
+                    wall DateTime('Asia/Tokyo'),
+                    near_min DateTime64(9, 'UTC')
+                )
+                ENGINE = PostgreSQL({source})
+                """
+            )
+            read_seconds = node1.query(
+                """
+                SELECT toUnixTimestamp(stamp), toUnixTimestamp(stamps[1]), toUnixTimestamp(wall)
+                FROM test.stamps ORDER BY id
+                """
+            )
+            expected_seconds = [
+                (min(max(stamp // 1_000_000, 0), 2**32 - 1), wall)
+                for stamp, wall in expected
+            ]
+            assert read_seconds == "".join(
+                f"{seconds}\t{seconds}\t{wall}\n" for seconds, wall in expected_seconds
+            )
+
+            read_microseconds = node1.query(
+                f"""
+                SELECT toUnixTimestamp64Micro(stamp), toUnixTimestamp64Micro(stamps[1])
+                FROM postgresql({source}) ORDER BY id
+                """
+            )
+            assert read_microseconds == "".join(
+                f"{stamp}\t{stamp}\n" for stamp, _ in expected
+            )
+            assert node1.query(
+                "SELECT toUnixTimestamp64Nano(near_min) FROM test.stamps WHERE id = 1"
+            ) == "-9223372036854775000\n"
+        finally:
+            admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
+
+
+def test_timestamptz_timestamp_filters(started_cluster):
+    database = "test_timestamptz_timestamp_filters"
+    with started_cluster.postgres_conn.cursor() as admin:
+        admin.execute(f"CREATE DATABASE {database}")
+        try:
+            admin.execute(f"ALTER DATABASE {database} SET TimeZone TO 'UTC'")
+            with closing(
+                get_postgres_conn(
+                    started_cluster.postgres_ip,
+                    started_cluster.postgres_port,
+                    database=True,
+                    database_name=database,
+                )
+            ) as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    CREATE TABLE stamps AS
+                    SELECT id, stamp, stamp AS in_utc, stamp AS whole_seconds
+                    FROM (VALUES
+                        (1, TIMESTAMPTZ '2000-01-01 00:00:00.123456+00'),
+                        (2, TIMESTAMPTZ '2000-01-01 00:00:01+00'),
+                        (3, NULL)
+                    ) AS t(id, stamp)
+                    """
+                )
+
+            node1.query(
+                f"""
+                CREATE TABLE test.timestamp_filters
+                (
+                    id Int32,
+                    stamp Nullable(DateTime64(6, 'America/New_York')),
+                    in_utc Nullable(DateTime64(6, 'UTC')),
+                    whole_seconds Nullable(DateTime('UTC'))
+                )
+                ENGINE = PostgreSQL('postgres1:5432', '{database}', 'stamps', 'postgres', '{pg_pass}')
+                """
+            )
+            instant = "toDateTime64('1999-12-31 19:00:00.123456', 6, 'America/New_York')"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE in_utc = {instant}"
+            ) == "1\n"
+            condition = f"stamp = {instant}"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition}"
+            ) == "1\n"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition} OR id = 2 ORDER BY id"
+            ) == "1\n2\n"
+            assert node1.query(
+                "SELECT id FROM test.timestamp_filters WHERE whole_seconds = toDateTime('2000-01-01 00:00:00', 'UTC')"
+            ) == "1\n"
+            assert node1.query(
+                "SELECT id FROM test.timestamp_filters WHERE id = 2 SETTINGS external_table_strict_query = 1"
+            ) == "2\n"
+            assert "INCORRECT_QUERY" in node1.query_and_get_error(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition} SETTINGS external_table_strict_query = 1"
+            )
+        finally:
+            node1.query("DROP TABLE IF EXISTS test.timestamp_filters")
+            admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
 
 
 def test_postgres_ndim(started_cluster):
