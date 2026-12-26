@@ -23,7 +23,7 @@
 
 #if USE_RAPIDJSON
 
-#define RAPIDJSON_PARSE_DEFAULT_FLAGS (kParseIterativeFlag)
+#define RAPIDJSON_PARSE_DEFAULT_FLAGS (kParseIterativeFlag | kParseFullPrecisionFlag)
 
 #include <rapidjson/error/en.h>
 #include <rapidjson/reader.h>
