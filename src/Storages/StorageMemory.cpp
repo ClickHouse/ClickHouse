@@ -705,6 +705,10 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
         }
     }
 
+    /// The columns that replace the dropped ones can be larger. Other `ALTER`s of a table over the limit are allowed.
+    if (is_temporary_table && new_data && new_data->bytes > data.get()->bytes)
+        checkTemporaryTableMemoryUsage(new_data->bytes, context->getSettingsRef()[Setting::max_temporary_table_memory_usage]);
+
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
 
     /// The new definition is stored, so applying it to the running table must not fail on a memory limit.

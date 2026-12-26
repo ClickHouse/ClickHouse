@@ -54,7 +54,7 @@ public:
 
     /// Returns the definition written to the backup for `storage`, or nullptr if the backup has none of its own
     /// (the inner table of a materialized view is backed up under the definition of the view).
-    ASTPtr getTableCreateQuery(const IStorage & storage) const;
+    [[nodiscard]] ASTPtr getTableCreateQuery(const IStorage & storage) const;
 
     /// Returns all access entities which can be put into a backup.
     std::unordered_map<UUID, AccessEntityPtr> getAllAccessEntities();

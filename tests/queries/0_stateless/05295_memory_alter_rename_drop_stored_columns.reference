@@ -44,6 +44,11 @@ compressed fill	100000	0
 compressed fill bytes	1
 mixed alter	100000	0
 mixed alter bytes	1
+over the limit	1000	1000
+a
+1
+within the limit	1000	1
+smaller but over the limit	1000	0
 restored column the table lacks	2	0	0
 restored into a column with a default	2	14
 empty tuple rows	3	0

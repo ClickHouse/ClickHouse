@@ -166,6 +166,20 @@ SELECT 'mixed alter', count(), sum(b) FROM tmp_mixed_alter;
 SELECT 'mixed alter bytes', total_bytes < 100000 FROM system.tables WHERE is_temporary AND name = 'tmp_mixed_alter';
 DROP TEMPORARY TABLE tmp_mixed_alter;
 
+-- The replacement of the last stored column counts towards `max_temporary_table_memory_usage`: an ALTER over the limit
+-- changes neither the data nor the definition, an ALTER that does not make the data larger is not limited.
+CREATE TEMPORARY TABLE tmp_limit (a UInt8) ENGINE = Memory;
+INSERT INTO tmp_limit SELECT 1 FROM numbers(1000);
+ALTER TABLE tmp_limit ADD COLUMN b FixedString(256), DROP COLUMN a SETTINGS max_temporary_table_memory_usage = 100000; -- { serverError TOO_MANY_BYTES }
+SELECT 'over the limit', count(), sum(a) FROM tmp_limit;
+SELECT * FROM tmp_limit LIMIT 1 FORMAT TSVWithNames;
+ALTER TABLE tmp_limit ADD COLUMN b FixedString(256), DROP COLUMN a SETTINGS max_temporary_table_memory_usage = 1000000;
+SELECT 'within the limit', count(), uniqExact(b) FROM tmp_limit;
+ALTER TABLE tmp_limit RENAME COLUMN b TO c SETTINGS max_temporary_table_memory_usage = 1;
+ALTER TABLE tmp_limit ADD COLUMN d UInt8, DROP COLUMN c SETTINGS max_temporary_table_memory_usage = 1;
+SELECT 'smaller but over the limit', count(), sum(d) FROM tmp_limit;
+DROP TEMPORARY TABLE tmp_limit;
+
 -- A restored column that the table does not have is not kept: the restored rows keep their count, and a column added
 -- later with its name gets default values.
 DROP TABLE IF EXISTS mem_backup_src;
