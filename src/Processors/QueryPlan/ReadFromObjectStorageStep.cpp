@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/CompressionMethod.h>
@@ -185,6 +186,8 @@ ReadFromObjectStorageStep::ReadFromObjectStorageStep(
 
 QueryPlanStepPtr ReadFromObjectStorageStep::clone() const
 {
+    if (top_k_filter && top_k_filter->threshold_tracker)
+        top_k_filter->threshold_tracker->setSharedByPlanCopies();
     auto copy = std::make_unique<ReadFromObjectStorageStep>(*this);
     copy->iterator_wrapper.reset();
     copy->read_in_order_files.clear();
@@ -229,6 +232,16 @@ bool ReadFromObjectStorageStep::canSkipDataByFilterOn(const ColumnWithTypeAndNam
         return false;
     return formatSkipsDataByStatistics(configuration->format, format_settings ? *format_settings : getFormatSettings(getContext()))
         && info.canSkipDataByStatisticsOf(column);
+}
+
+bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
+{
+    /// In a data lake, deletes and schema evolution decide which rows of a data file the table holds and what its
+    /// columns are, so the file's statistics do not describe them.
+    return boost::iequals(configuration->format, "Parquet") && !need_only_count
+        && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
+        && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
 }
 
 void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
@@ -449,6 +462,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     };
     auto format_filter_info = make_format_filter_info();
     format_filter_info->top_k_filter = top_k_filter;
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
 
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
     size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
@@ -585,8 +599,9 @@ std::shared_ptr<DeferredObjectSplit> ReadFromObjectStorageStep::tryDeferSplitSin
     const auto context = getContext();
     const auto & settings = context->getSettingsRef();
 
-    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object.
-    if (num_sources < 2 || need_only_count || format_filter_info->min_max_from_statistics || top_k_filter
+    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object, except that
+    /// `min` / `max` from statistics allow the split: a bucket whose statistics cannot answer is then read in parallel with the others.
+    if (num_sources < 2 || need_only_count || top_k_filter
         || lazy_row_index_registry || distributed_processing
         || !settings[Setting::parallelize_output_from_storages]
         || configuration->isDataLakeConfiguration() || configuration->isArchive()

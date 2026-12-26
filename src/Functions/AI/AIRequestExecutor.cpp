@@ -53,7 +53,7 @@ bool isRetriableProviderError(std::exception_ptr exception)
 {
     try
     {
-        std::rethrow_exception(exception);
+        std::rethrow_exception(std::move(exception));
     }
     catch (const AIProviderHTTPException & http_exception)
     {

@@ -26,7 +26,7 @@ public:
     static constexpr auto name = "timeSeriesGroupToSamplingKey";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesGroupToSamplingKey>(context); }
-    explicit FunctionTimeSeriesGroupToSamplingKey(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
+    explicit FunctionTimeSeriesGroupToSamplingKey(ContextPtr context) : tags_collector(TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context)) {}
 
     [[nodiscard]] String getName() const override { return name; }
 

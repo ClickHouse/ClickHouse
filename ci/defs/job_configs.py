@@ -484,6 +484,30 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    libcxx_external_threading_jobs = Job.Config(
+        name=JobNames.LIBCXX_EXTERNAL_THREADING,
+        runs_on=[],
+        command="python3 ./ci/jobs/libcxx_external_threading_job.py {PARAMETER}",
+        run_in_docker="clickhouse/fasttest+--security-opt seccomp=unconfined",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=[
+                "./ci/jobs/libcxx_external_threading_job.py",
+                "./ci/jobs/fast_test.py",
+                "./base/libcxx-external-threading",
+                "./contrib/llvm-project",
+                "./contrib/libcxx-cmake",
+                "./contrib/libcxxabi-cmake",
+                "./contrib/silk",
+                "./contrib/silk-cmake",
+                "./cmake/cxx.cmake",
+            ],
+        ),
+        needs_submodules=True,
+    ).parametrize(
+        Job.ParamSet(parameter="release", runs_on=RunnerLabels.ARM_MEDIUM),
+        Job.ParamSet(parameter="tsan", runs_on=RunnerLabels.AMD_MEDIUM),
+        Job.ParamSet(parameter="asan", runs_on=RunnerLabels.AMD_MEDIUM),
+    )
     # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
@@ -646,7 +670,7 @@ class JobConfigs:
                 ArtifactNames.RPM_AMD_RELEASE,
                 ArtifactNames.TGZ_AMD_RELEASE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -657,7 +681,7 @@ class JobConfigs:
                 ArtifactNames.RPM_ARM_RELEASE,
                 ArtifactNames.TGZ_ARM_RELEASE,
             ],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     cfi_build_job = common_build_job_config.parametrize(
@@ -700,13 +724,13 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
             parameter=BuildTypes.ARM_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_ARM_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     extra_validation_build_jobs = common_build_job_config.set_post_hooks(
@@ -810,7 +834,7 @@ class JobConfigs:
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
             provides=[ArtifactNames.CH_AMD_WINDOWS],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
     # tests/fuzz/build.sh runs as a POST_BUILD step of the `fuzzers` target and
@@ -1469,64 +1493,64 @@ class JobConfigs:
     unittest_jobs = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="arm_debug",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_DEBUG],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="arm_tsan",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
         ),
         # aarch64 MSan reports uninitialized values in fiber code that x86-64 MSan finds clean.
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, function_prop_fuzzer",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="arm_tsan, function_prop_fuzzer",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="amd_msan, function_prop_fuzzer",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="arm_debug, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_DEBUG],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_tsan, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_TSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="amd_msan, wyrd",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.WYRD_UNITTEST_AMD_MSAN],
             command=_wyrd_command,
         ),
@@ -1696,14 +1720,14 @@ class JobConfigs:
                 ArtifactNames.CH_AMD_LLVM_COVERAGE_BUILD,
                 ArtifactNames.UNITTEST_LLVM_COVERAGE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
 
     unittest_llvm_coverage_job = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_llvm_coverage",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_LLVM_COVERAGE],
             provides=[ArtifactNames.LLVM_COVERAGE_FILE],
         ),
@@ -1977,6 +2001,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2045,6 +2070,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",

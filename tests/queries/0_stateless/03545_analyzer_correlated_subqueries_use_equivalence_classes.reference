@@ -1,7 +1,11 @@
-Expression (((Project names + Projection) + Post Join Actions))
+Expression (((Project names + (Projection + Fill the count of the empty correlated group)) + Post Join Actions))
 Actions: INPUT : 0 -> __table1 Nullable(UInt64) : 0
-         ALIAS __table1 :: 0 -> _subquery_1 Nullable(UInt64) : 1
-Positions: 1
+         COLUMN Const(UInt64) -> __correlated_count_of_empty_group UInt64 : 1
+         COLUMN Const(String) -> \'Nullable(UInt64)\'_String String : 2
+         FUNCTION ifNull(__table1 :: 0, __correlated_count_of_empty_group :: 1) -> ifNull(__table1, __correlated_count_of_empty_group) UInt64 : 3
+         FUNCTION _CAST(ifNull(__table1, __correlated_count_of_empty_group) :: 3, \'Nullable(UInt64)\'_String :: 2) -> __table1 Nullable(UInt64) : 1
+         ALIAS __table1 :: 1 -> _subquery_1 Nullable(UInt64) : 2
+Positions: 2
   Join (JOIN FillRightFirst)
   Type: LEFT
   Strictness: ANY
