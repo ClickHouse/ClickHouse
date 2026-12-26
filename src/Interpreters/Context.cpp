@@ -3168,6 +3168,12 @@ void Context::releaseQuerySlot() const
         elem->releaseQuerySlot();
 }
 
+void Context::releaseAdmissionSlot() const
+{
+    if (auto elem = getProcessListElementSafe())
+        elem->releaseAdmissionSlot();
+}
+
 String Context::getMergeWorkload() const
 {
     SharedLockGuard lock(shared->mutex);
@@ -10104,6 +10110,8 @@ void Context::resetClientRequestCallbacks()
     merge_tree_read_task_callback.reset();
     merge_tree_all_ranges_callback.reset();
     block_marshalling_callback = {};
+    /// The admission queue liveness check captures the request / socket of the protocol handler too.
+    connection_alive_check = {};
 }
 
 void Context::clearTableFunctionResults()
