@@ -15,7 +15,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
-#include <Functions/FunctionDynamicAdaptor.h>
 #include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -285,21 +284,6 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
             conjuncts.push_back(node);
     }
     return conjuncts;
-}
-
-/// Plan optimizations see the top-level query's settings; the comparison captured the setting of its own query.
-bool comparesVariantValues(const IFunctionBase & equals)
-{
-    if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
-        return true;
-    if (const auto * adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&equals))
-    {
-        if (const auto * resolver = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&adaptor->getFunctionOverloadResolver()))
-            return resolver->useDefaultImplementationForVariant();
-    }
-    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&equals))
-        return adaptor->getFunction()->useDefaultImplementationForVariant();
-    return true;
 }
 
 std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(

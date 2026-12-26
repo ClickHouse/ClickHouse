@@ -1,0 +1,17 @@
+pairs	1	1
+pairs	2	1
+pairs	3	0
+exists	[1,2]
+not exists	[3]
+scalar	[(1,1),(2,1),(3,0)]
+lateral	[(1,1),(2,1),(3,0)]
+tuple	[1,2]
+swapped	[1,2]
+with another equality	[1,2]
+union arms	[1,2]
+above union	[1,2]
+outer 0, subquery 1	[1,2]
+outer 1, subquery 0	[1]
+setting 0	[1]
+substituted, setting 1	0
+substituted, setting 0	1
