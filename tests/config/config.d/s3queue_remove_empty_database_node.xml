@@ -1,0 +1,3 @@
+<clickhouse>
+    <s3queue_remove_empty_database_node>1</s3queue_remove_empty_database_node>
+</clickhouse>
