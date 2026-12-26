@@ -7124,13 +7124,11 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 {
                     /// An unrepresentable constant cannot supply a comparison bound.
                     Field converted = tryConvertFieldToType(const_value, *common_type, const_type.get(), {});
-                    /// `convertFieldToType` keeps an `Object` as is; typed paths hold `Bool` as `UInt64`, dynamic ones as `Bool`.
-                    if (!converted.isNull() && containsObjectType(*common_type))
-                    {
-                        if (tupleConstantLosesFixedStringPadding(const_value, const_type, common_type))
-                            return std::nullopt;
-                        converted = tryCastConstant(const_value, const_type, common_type);
-                    }
+                    /// The comparison casts an `Object`, `convertFieldToType` keeps it as is: a bound is valid only if both agree.
+                    if (containsObjectType(*common_type)
+                        && (tupleConstantLosesFixedStringPadding(const_value, const_type, common_type)
+                            || converted != tryCastConstant(const_value, const_type, common_type)))
+                        return std::nullopt;
                     if (converted.isNull())
                         return std::nullopt;
 
