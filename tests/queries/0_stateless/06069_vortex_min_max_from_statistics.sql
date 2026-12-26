@@ -46,9 +46,10 @@ SELECT min(nn), max(nn) FROM file(currentDatabase() || '_06069_1.vortex', Vortex
 SELECT min(i), max(s) FROM file(currentDatabase() || '_06069_1.vortex') SETTINGS log_comment = '06069-two_columns';
 SELECT min(i), max(i) FROM file(currentDatabase() || '_06069_{1,2}.vortex') SETTINGS log_comment = '06069-glob';
 SELECT min(s), max(s) FROM file(currentDatabase() || '_06069_{1,2}.vortex', Vortex, 's Int32') SETTINGS log_comment = '06069-missing_column';
--- `i + 1` can overflow `UInt64` and stays inside `min`; `s + 1` (`Int32`) cannot.
+-- `i + 1` can overflow `UInt64` and stays inside `min`. `min(s + 1)` (`Int32`) needs `count()` for a file without rows, `min(s * 3)` does not.
 SELECT min(i + 1) FROM file(currentDatabase() || '_06069_1.vortex') SETTINGS log_comment = '06069-expression';
 SELECT min(s + 1) FROM file(currentDatabase() || '_06069_1.vortex') SETTINGS log_comment = '06069-expression_narrow';
+SELECT min(s * 3) FROM file(currentDatabase() || '_06069_1.vortex') SETTINGS log_comment = '06069-expression_multiply';
 SELECT min(i), max(i), min(d), max(d) FROM t_06069 SETTINGS log_comment = '06069-file_engine';
 SELECT min(i), max(i) FROM file(currentDatabase() || '_06069_1.vortex', Vortex, 'i UInt16') SETTINGS log_comment = '06069-narrow_fits';
 

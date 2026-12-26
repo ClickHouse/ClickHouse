@@ -6,6 +6,8 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/FieldVisitorConvertToNumber.h>
+#include <Common/NaNUtils.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
@@ -93,6 +95,14 @@ public:
             return isFloat(type_without_nullable) == isFloat(sum_type)
                 && type_without_nullable->getSizeOfValueInMemory() == sum_type->getSizeOfValueInMemory();
         };
+
+        /// Over no rows, `c * count(a)` is `nan` for a non-finite `c`, and `-0.` for a negative one, which `c * count(a) - sum(a)` keeps.
+        if (isFloat(sum_type))
+        {
+            const auto constant = applyVisitor(FieldVisitorConvertToNumber<Float64>(), literal->getValue());
+            if (!isFinite(constant) || (std::signbit(constant) && literal_id == 0 && func_plus_minus_node->getFunctionName() == "minus"))
+                return;
+        }
 
         /// `BFloat16` arithmetic rounds every row to `Float32`.
         if (const auto row_type = removeNullable(func_plus_minus_node->getResultType()); isFloat(row_type) && !adds_like_sum(row_type))

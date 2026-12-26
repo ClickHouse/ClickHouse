@@ -9,6 +9,8 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Common/NaNUtils.h>
@@ -25,6 +27,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
+    extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
 }
 
@@ -217,8 +221,83 @@ bool mustStayInsideSumOrAvg(std::string_view lower_aggregate_function_name, cons
         && mustStayInsideSumOrAvg(lower_aggregate_function_name, *moved_function_node);
 }
 
+/// The states of an aggregation that return a row even if they have consumed none.
+enum class EmptyStates
+{
+    None,
+    /// The aggregation has no keys.
+    WithoutKeys,
+    /// For example the grand total of WITH TOTALS.
+    NextToGroups,
+};
+
+/// The planner removes constant keys.
+bool hasKeys(const QueryTreeNodes & nodes)
+{
+    return std::ranges::any_of(nodes, [](const auto & node) { return node->getNodeType() != QueryTreeNodeType::CONSTANT; });
+}
+
+EmptyStates getEmptyStates(const QueryNode & query_node, const Settings & settings)
+{
+    const auto & group_by_nodes = query_node.getGroupBy().getNodes();
+    size_t sets = 1;
+    size_t sets_without_keys = 0;
+    /// Later passes can replace a key with a constant, for example `k = 1 AND k = 2`, but not a column in GROUPING SETS.
+    bool can_return_empty_state = false;
+    if (query_node.isGroupByWithGroupingSets())
+    {
+        sets = group_by_nodes.size();
+        for (const auto & set : group_by_nodes)
+        {
+            const auto & keys = set->as<ListNode &>().getNodes();
+            sets_without_keys += !hasKeys(keys);
+            can_return_empty_state |= std::ranges::none_of(keys, [](const auto & key) { return key->getNodeType() == QueryTreeNodeType::COLUMN; });
+        }
+    }
+    /// ROLLUP and CUBE keep constant keys and derive the rows without keys from the groups.
+    else if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube())
+    {
+        sets_without_keys = !hasKeys(group_by_nodes);
+        can_return_empty_state = !query_node.hasGroupBy() || !settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set];
+    }
+
+    /// No setting removes the grand total.
+    if (!query_node.isGroupByWithTotals() && (!can_return_empty_state || settings[Setting::empty_result_for_aggregation_by_empty_set]))
+        return EmptyStates::None;
+    return sets_without_keys == sets ? EmptyStates::WithoutKeys : EmptyStates::NextToGroups;
+}
+
+/// Whether moving `x op constant` out of the aggregate function keeps its result over no rows: NULL for a `Nullable` argument,
+/// `nan` for `avg`, and zero for `min`, `max` and `sum`.
+bool keepsResultOverNoRows(
+    std::string_view lower_aggregate_function_name,
+    const DataTypePtr & aggregate_function_result_type,
+    std::string_view arithmetic_function_name,
+    const DataTypePtr & argument_type,
+    const Field & constant)
+{
+    if (isNullableOrLowCardinalityNullable(argument_type))
+        return true;
+
+    /// Only the constant is `Nullable`, so the result over `x` is not NULL.
+    if (aggregate_function_result_type->isNullable())
+        return false;
+
+    if (lower_aggregate_function_name == "avg")
+        return true;
+
+    if (arithmetic_function_name == "plus" || arithmetic_function_name == "minus")
+        return false;
+
+    /// A negative constant turns a floating-point zero into a negative zero.
+    return isInteger(aggregate_function_result_type) || zeroField(constant) < constant;
+}
+
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
   *             [min|max|avg]([multiply|divide|plus|minus]) -> [multiply|divide|plus|minus]([min|max|avg])
+  *
+  * If the aggregation can return a row over no rows, whose value the rewrite changes, for example `min(x + 1)` without GROUP BY:
+  *             min(x + 1) -> if(count() = 0, 0, min(x) + 1)
   *
   * TODO: Support `groupBitAnd`, `groupBitOr`, `groupBitXor` functions.
   * TODO: Support rewrite `f((2 * n) * n)` into '2 * f(n * n)'.
@@ -231,6 +310,9 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (const auto * query_node = node->as<QueryNode>())
+            empty_states_of_queries.push_back(getEmptyStates(*query_node, getSettings()));
+
         if (!getSettings()[Setting::optimize_arithmetic_operations_in_aggregate_functions])
             return;
 
@@ -261,6 +343,19 @@ public:
         /// so the aggregate function keeps the whole expression.
         if ((lower_aggregate_function_name == "sum" || lower_aggregate_function_name == "avg")
             && mustStayInsideSumOrAvg(lower_aggregate_function_name, *arithmetic_function_node_typed))
+            return;
+
+        const auto empty_states = empty_states_of_queries.empty() ? EmptyStates::NextToGroups : empty_states_of_queries.back();
+        const bool need_guard = empty_states != EmptyStates::None
+            && !keepsResultOverNoRows(
+                lower_aggregate_function_name,
+                aggregate_function_node->getResultType(),
+                arithmetic_function_name,
+                arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType(),
+                (right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node)->getValue());
+
+        /// The guard would add a `count()` to the state of every group.
+        if (need_guard && empty_states == EmptyStates::NextToGroups)
             return;
 
         /** Need reverse max <-> min for:
@@ -311,11 +406,55 @@ public:
             arithmetic_function_argument_index,
             node,
             lower_aggregate_function_name);
-        if (optimized_function_node->getResultType()->equals(*node->getResultType()))
-            node = std::move(optimized_function_node);
+        if (!optimized_function_node->getResultType()->equals(*node->getResultType()))
+            return;
+
+        /// The operations moved out below a guard are already covered by it.
+        const bool is_guarded = !guards.empty() && guards.back().second == getSubqueryDepth();
+        if (need_guard && !is_guarded)
+        {
+            optimized_function_node = guardAgainstNoRows(std::move(optimized_function_node));
+            guards.emplace_back(&node, getSubqueryDepth());
+        }
+
+        node = std::move(optimized_function_node);
+    }
+
+    void leaveImpl(QueryTreeNodePtr & node)
+    {
+        if (!guards.empty() && guards.back().first == &node)
+            guards.pop_back();
+
+        if (node->as<QueryNode>())
+            empty_states_of_queries.pop_back();
     }
 
 private:
+    /// For the queries that enclose the current node.
+    std::vector<EmptyStates> empty_states_of_queries;
+    /// The guards that enclose the current node, each with its subquery depth.
+    std::vector<std::pair<const QueryTreeNodePtr *, size_t>> guards;
+
+    /// if(count() = 0, <zero or NULL>, node)
+    QueryTreeNodePtr guardAgainstNoRows(QueryTreeNodePtr node)
+    {
+        const auto result_type = node->getResultType();
+
+        auto count_node = std::make_shared<FunctionNode>("count");
+        resolveAggregateFunctionNodeByName(*count_node, count_node->getFunctionName());
+
+        auto equals_node = std::make_shared<FunctionNode>("equals");
+        equals_node->markAsOperator();
+        equals_node->getArguments().getNodes() = {std::move(count_node), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
+        resolveOrdinaryFunctionNodeByName(*equals_node, equals_node->getFunctionName(), getContext());
+
+        auto if_node = std::make_shared<FunctionNode>("if");
+        if_node->getArguments().getNodes()
+            = {std::move(equals_node), std::make_shared<ConstantNode>(result_type->getDefault(), result_type), std::move(node)};
+        resolveOrdinaryFunctionNodeByName(*if_node, if_node->getFunctionName(), getContext());
+        return if_node;
+    }
+
     QueryTreeNodePtr cloneArithmeticFunctionAndWrapArgumentIntoAggregateFunction(
         const QueryTreeNodePtr & arithmetic_function,
         size_t arithmetic_function_argument_index,

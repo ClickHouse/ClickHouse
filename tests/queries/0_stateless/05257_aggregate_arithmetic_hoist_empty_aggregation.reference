@@ -1,0 +1,82 @@
+integer plus and minus	0	0	0	0
+integer plus and minus	0	0	0	0
+float plus and minus	0	0	0	nan
+float plus and minus	0	0	0	nan
+negative zero	0	0	0	0	0	nan
+negative zero	0	0	0	0	0	nan
+chain	0	0	0
+chain	0	0	0
+nullable constant	\N	\N	\N
+nullable constant	\N	\N	\N
+nullable argument	\N	\N	\N
+nullable argument	\N	\N	\N
+sum and count	0	0	0	0	0
+sum and count	0	0	0	0	0
+filter	0
+filter	0
+subqueries	0	0
+subqueries	0	0
+subquery in the argument	2
+subquery in the argument	2
+totals	0
+
+totals	0
+totals	0
+
+totals	0
+
+totals next to groups	0	0
+
+totals next to groups	0	0
+
+totals next to groups	0
+
+totals next to groups	0
+constant key	0
+constant key	0
+key replaced with a constant	0
+key replaced with a constant	0
+key replaced with a constant	0
+key replaced with a constant	0
+empty grouping set	0
+empty grouping set	0
+empty grouping set next to groups	0
+empty grouping set next to groups	0
+not empty
+values	-4	6	8	-21	75	-14	2
+values	-4	6	8	-21	75	-14	2
+nullable constant	-4	15
+nullable constant	-4	15
+totals next to groups	0	-4	15
+totals next to groups	1	4	-9
+
+totals next to groups	0	-4	15
+totals next to groups	0	-4	15
+totals next to groups	1	4	-9
+
+totals next to groups	0	-4	15
+empty grouping set next to groups	-4
+empty grouping set next to groups	-4
+empty grouping set next to groups	4
+empty grouping set next to groups	-4
+empty grouping set next to groups	-4
+empty grouping set next to groups	4
+plans
+moved	Aggregates: min(i32)
+moved	Aggregates: avg(f64)
+moved	Aggregates: min(n)
+moved	Aggregates: min(i32)
+moved	Aggregates: min(i32)
+moved	Aggregates: min(i32)
+moved	Aggregates: min(i32)
+moved	Aggregates: min(i32)
+moved	Aggregates: min(i32)
+guarded	Aggregates: count(), min(i32)
+guarded	Aggregates: count(), min(f64)
+guarded	Aggregates: count(), min(i32)
+guarded	Aggregates: count(), min(i32)
+guarded	Aggregates: count(), min(i32)
+guarded once	Output: if(count() = 0, 0., -1 + min(f64) + -3 + -5)
+not moved	Aggregates: min(i32 + 1)
+not moved	Aggregates: min(i32 + 1)
+not moved	Aggregates: min(i32 + 1)
