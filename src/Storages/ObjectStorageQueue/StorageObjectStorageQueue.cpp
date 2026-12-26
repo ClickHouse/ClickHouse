@@ -497,6 +497,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         UUIDHelpers::Nil,
         &zookeeper_name,
         &macro_info);
+    keeper_path_expands_table_name = macro_info.expanded_table;
+    keeper_path_expands_uuid = macro_info.expanded_uuid;
     if (macro_info.expanded_database)
         keeper_path_database_name = table_id_.database_name;
     LOG_INFO(log, "Using zookeeper path: {}", zk_path);
@@ -780,6 +782,12 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
     /// The gauges of the old name are not removed here on purpose: they stay until the server restarts.
     /// A running cycle still uses the old name, so a removal here would not be complete.
+}
+
+void StorageObjectStorageQueue::rename(const String & /*new_path_to_table_data*/, const StorageID & new_table_id)
+{
+    checkTableCanBeRenamed(new_table_id);
+    renameInMemory(new_table_id);
 }
 
 bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
@@ -2373,7 +2381,27 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
 
 void StorageObjectStorageQueue::checkTableCanBeRenamed(const StorageID & new_name) const
 {
-    const bool move_between_databases = getStorageID().database_name != new_name.database_name;
+    const auto old_name = getStorageID();
+    const bool move_between_databases = old_name.database_name != new_name.database_name;
+
+    if ((keeper_path_expands_table_name && old_name.table_name != new_name.table_name)
+        || (keeper_path_database_name && move_between_databases))
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot rename Storage{}Queue table, because its `keeper_path` setting expands the "
+            "{{database}} or {{table}} macro (possibly nested in another macro). The Keeper path "
+            "would change and the table would process every file again",
+            configuration->getEngineName());
+    }
+
+    if (keeper_path_expands_uuid && !new_name.hasUUID() && old_name.hasUUID())
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot move Storage{}Queue table to a database without UUIDs, because its `keeper_path` "
+            "setting expands the {{uuid}} macro. The table would not be loadable again",
+            configuration->getEngineName());
+    }
+
     if (move_between_databases && !can_be_moved_between_databases)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,

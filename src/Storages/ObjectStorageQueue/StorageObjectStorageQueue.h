@@ -140,6 +140,7 @@ public:
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
+    void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
 private:
     friend class ReadFromObjectStorageQueue;
@@ -278,6 +279,10 @@ private:
         int error_code = 0) const;
 
     const bool can_be_moved_between_databases;
+    /// The persisted `keeper_path` re-expands its macros on every load, so the Keeper path is a
+    /// function of the current name: renaming would silently bind the table to a different node.
+    bool keeper_path_expands_table_name = false;
+    bool keeper_path_expands_uuid = false;
     /// Set when `zk_path` was expanded from a `{database}` macro, to the database name it was expanded
     /// with. Empty when the path does not depend on the database name.
     std::optional<String> keeper_path_database_name;
