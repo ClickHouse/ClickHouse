@@ -74,6 +74,109 @@ static void exposeNodesAsDAGOutputs(ActionsDAG & dag, const NameSet & names)
     }
 }
 
+/// Clone the non-deferred row-level filter and PREWHERE of `reading_step`, which decide the rows that take part
+/// in deduplication, for the winner-selection read. Returns nullopt when one cannot be pushed there safely.
+static std::optional<LazyFinalPreFinalFilters> collectPreFinalFilters(
+    const ReadFromMergeTree * reading_step,
+    const StorageSnapshotPtr & storage_snapshot,
+    const StorageMetadataPtr & metadata_snapshot,
+    const MergeTreeData & data)
+{
+    const auto & query_info = reading_step->getQueryInfo();
+
+    /// A deferred filter stays in `query_info` until pipeline build; only the deferred accessors tell it apart.
+    const bool has_non_deferred_row_level_filter
+        = query_info.row_level_filter && !reading_step->getDeferredRowLevelFilter();
+    const bool has_non_deferred_prewhere
+        = query_info.prewhere_info && !reading_step->getDeferredPrewhereInfo();
+
+    LazyFinalPreFinalFilters result;
+    if (!has_non_deferred_row_level_filter && !has_non_deferred_prewhere)
+        return result;
+
+    /// The aggregation reads these, so a filter must not remove them.
+    NameSet required_columns;
+    for (const auto & column : metadata_snapshot->getSortingKey().expression->getRequiredColumnsWithTypes())
+        required_columns.insert(column.name);
+    if (!data.merging_params.version_column.empty())
+        required_columns.insert(data.merging_params.version_column);
+    if (!data.merging_params.is_deleted_column.empty())
+        required_columns.insert(data.merging_params.is_deleted_column);
+
+    /// A predicate that can change when it is evaluated again in the same query must not run on the winner-selection read.
+    auto is_safe_to_push = [](const ActionsDAG & dag) { return !dag.hasNonDeterministicOrStatefulFunctions(); };
+
+    /// The winner selection adds columns of its own after the read, so no other filter input may leave the read.
+    auto keep_outputs = [](ActionsDAG & dag, const String & filter_column_name, const NameSet & names)
+    {
+        std::erase_if(
+            dag.getOutputs(),
+            [&](const auto * output) { return output->result_name != filter_column_name && !names.contains(output->result_name); });
+    };
+
+    NameSet extra_columns_seen;
+    const auto & columns_description = storage_snapshot->metadata->getColumns();
+    auto collect_storage_inputs = [&](const ActionsDAG & dag)
+    {
+        for (const auto * input : dag.getInputs())
+        {
+            const auto & name = input->result_name;
+            /// `ReadFromMergeTree` throws for a name that is not a storage column; the filters compute the rest.
+            if (!columns_description.hasColumnOrSubcolumn(GetColumnsOptions::All, name)
+                && !storage_snapshot->metadata->virtuals.has(name))
+                continue;
+            if (extra_columns_seen.insert(name).second)
+                result.extra_columns.push_back(name);
+        }
+    };
+
+    if (has_non_deferred_row_level_filter)
+    {
+        auto cloned = std::make_shared<FilterDAGInfo>();
+        cloned->actions = cloneFilterSubDAG(query_info.row_level_filter->actions, query_info.row_level_filter->column_name);
+        cloned->column_name = query_info.row_level_filter->column_name;
+
+        if (!is_safe_to_push(cloned->actions))
+            return std::nullopt;
+
+        result.row_level_filter = std::move(cloned);
+    }
+
+    if (has_non_deferred_prewhere)
+    {
+        auto cloned = std::make_shared<PrewhereInfo>(query_info.prewhere_info->clone());
+        cloned->prewhere_actions
+            = cloneFilterSubDAG(query_info.prewhere_info->prewhere_actions, query_info.prewhere_info->prewhere_column_name);
+        cloned->remove_prewhere_column = !required_columns.contains(cloned->prewhere_column_name);
+        /// Nothing above this read consumes the predicate column, so the read itself drops the rows.
+        cloned->need_filter = true;
+
+        if (!is_safe_to_push(cloned->prewhere_actions))
+            return std::nullopt;
+
+        keep_outputs(cloned->prewhere_actions, cloned->prewhere_column_name, required_columns);
+        collect_storage_inputs(cloned->prewhere_actions);
+        result.prewhere_info = std::move(cloned);
+    }
+
+    if (result.row_level_filter)
+    {
+        /// The PREWHERE runs after the row-level filter, on the columns it passes through.
+        NameSet row_level_filter_outputs = required_columns;
+        if (result.prewhere_info)
+        {
+            for (const auto * input : result.prewhere_info->prewhere_actions.getInputs())
+                row_level_filter_outputs.insert(input->result_name);
+        }
+
+        result.row_level_filter->do_remove_column = !row_level_filter_outputs.contains(result.row_level_filter->column_name);
+        keep_outputs(result.row_level_filter->actions, result.row_level_filter->column_name, row_level_filter_outputs);
+        collect_storage_inputs(result.row_level_filter->actions);
+    }
+
+    return result;
+}
+
 /// Add a FilterStep that keeps only rows where is_deleted == 0.
 /// If remove_is_deleted_column is true, the is_deleted column is also removed from output
 /// (used when the column was added internally and not requested by the query).
@@ -274,31 +377,44 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
 
 struct SplitResult
 {
+    enum class Outcome
+    {
+        /// All parts are non-intersecting and the reading node was replaced in place.
+        PlanReplaced,
+        /// The reading step was left untouched and keeps the ordinary FINAL read.
+        DeclinedLeaveUntouched,
+        /// The caller builds the lazy branch, unioned with `non_intersecting_plan` when it is set.
+        BuildLazyBranch,
+    };
+
     std::unique_ptr<QueryPlan> non_intersecting_plan;
-    /// Set when `optimizeLazyFinal` must stop right after the split: either the plan was replaced in-place
-    /// (all parts non-intersecting), or lazy FINAL does not apply and the reading step was left untouched.
-    bool fully_replaced = false;
+    Outcome outcome = Outcome::DeclinedLeaveUntouched;
 };
 
 /// Try to split parts into non-intersecting and intersecting by primary key.
-/// If all parts are non-intersecting, replaces the plan node directly and returns fully_replaced=true.
-/// Otherwise, if allow_partial_split is set, returns a plan for non-intersecting parts (or nullptr
-/// if none), and updates the reading step's analyzed result to contain only intersecting parts;
-/// if not set, leaves the reading step untouched and returns fully_replaced=true to stop.
+/// If all parts are non-intersecting, replaces the plan node directly and returns PlanReplaced.
+/// Otherwise, if allow_partial_split and lazy_branch_available are both set, returns BuildLazyBranch
+/// together with a plan for the non-intersecting parts (or null when there are none), and updates the
+/// reading step's analyzed result to contain only intersecting parts; if either is unset, leaves the
+/// reading step untouched and returns DeclinedLeaveUntouched to stop.
+/// For a key this splitter cannot analyse, returns BuildLazyBranch when lazy_branch_available is set.
 static SplitResult trySplitNonIntersectingParts(
     ReadFromMergeTree * reading_step,
     ReadFromMergeTree::AnalysisResultPtr analyzed_result,
     FilterStep * filter_step,
     QueryPlan::Node * read_node,
     QueryPlan & query_plan,
-    bool allow_partial_split)
+    bool allow_partial_split,
+    bool lazy_branch_available)
 {
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
     const auto & sorting_key = metadata_snapshot->getSortingKey();
 
     if (!isSafePrimaryKey(primary_key))
-        return {};
+        return {
+            .non_intersecting_plan = nullptr,
+            .outcome = lazy_branch_available ? SplitResult::Outcome::BuildLazyBranch : SplitResult::Outcome::DeclinedLeaveUntouched};
 
     bool in_reverse_order = false;
     if (!sorting_key.reverse_flags.empty())
@@ -308,7 +424,9 @@ static SplitResult trySplitNonIntersectingParts(
         for (size_t i = 1; i < num_pk && i < sorting_key.reverse_flags.size(); ++i)
         {
             if (in_reverse_order != sorting_key.reverse_flags[i])
-                return {};
+                return {
+                    .non_intersecting_plan = nullptr,
+                    .outcome = lazy_branch_available ? SplitResult::Outcome::BuildLazyBranch : SplitResult::Outcome::DeclinedLeaveUntouched};
         }
     }
 
@@ -321,11 +439,11 @@ static SplitResult trySplitNonIntersectingParts(
             std::move(split.non_intersecting_parts_ranges), reading_step, filter_step);
 
         if (!plan)
-            return {};
+            return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::DeclinedLeaveUntouched};
 
         auto expected_header = reading_step->getOutputHeader();
         query_plan.replaceNodeWithPlan(read_node, std::move(*plan), expected_header);
-        return {.non_intersecting_plan = nullptr, .fully_replaced = true};
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::PlanReplaced};
     }
 
     /// The set/true-branch machinery built for intersecting parts reads through the lazy true-branch
@@ -333,15 +451,19 @@ static SplitResult trySplitNonIntersectingParts(
     /// index. Leave the reading step untouched so the query falls back to a regular FINAL read.
     /// Must come before the `non_intersecting_parts_ranges.empty()` check to cover the all-intersecting case.
     if (!reading_step->getIndexReadTasks().empty())
-        return {.non_intersecting_plan = nullptr, .fully_replaced = true};
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::DeclinedLeaveUntouched};
 
     /// For queries that can stop reading early the set-building plan is a pessimization, and the
     /// partial split alone does not preserve the reading order; keep the regular FINAL read.
     if (!allow_partial_split)
-        return {.non_intersecting_plan = nullptr, .fully_replaced = true};
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::DeclinedLeaveUntouched};
+
+    /// Everything below needs the lazy branch, so decline before `analyzed_result` is narrowed.
+    if (!lazy_branch_available)
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::DeclinedLeaveUntouched};
 
     if (split.non_intersecting_parts_ranges.empty())
-        return {};
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::BuildLazyBranch};
 
     /// Update the original reading step to only have intersecting parts.
     /// Adjust index_stats by subtracting the non-intersecting contribution,
@@ -385,9 +507,11 @@ static SplitResult trySplitNonIntersectingParts(
         std::move(split.non_intersecting_parts_ranges), reading_step, filter_step);
 
     if (!plan)
-        return {};
+        return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::BuildLazyBranch};
 
-    return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
+    return {
+        .non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan)),
+        .outcome = SplitResult::Outcome::BuildLazyBranch};
 }
 
 void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
@@ -487,6 +611,19 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (primary_key.column_names.empty())
         return;
 
+    /// Deferral is recorded only by `optimizePrimaryKeyConditionAndLimit`, so without it (e.g. the automatic
+    /// parallel replicas candidate plan) a deferred filter cannot be told from a non-deferred one.
+    const bool deferral_undeterminable
+        = !optimization_settings.query_plan_optimize_primary_key
+        && (reading_step->getRowLevelFilter() || reading_step->getPrewhereInfo());
+
+    auto pre_final_filters = deferral_undeterminable
+        ? std::optional<LazyFinalPreFinalFilters>{}
+        : collectPreFinalFilters(reading_step, reading_step->getStorageSnapshot(), metadata_snapshot, data);
+
+    /// The all-non-intersecting replacement needs no winner-selection read, so the split runs either way.
+    const bool lazy_branch_available = pre_final_filters.has_value();
+
     /// Run early index analysis so the analyzed (PK-filtered) parts can be used
     /// both for the non-intersecting split and for the set/true-branch plans.
     /// The WHERE filter was already pushed by optimizePrimaryKeyConditionAndLimit,
@@ -509,11 +646,12 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
     /// aggregation-based FINAL on parts that have no duplicates.
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
-    /// and fully_replaced is set — in that case we're done.
+    /// and PlanReplaced is returned, in which case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early,
+        lazy_branch_available);
 
-    if (split_result.fully_replaced)
+    if (split_result.outcome != SplitResult::Outcome::BuildLazyBranch)
         return;
 
     /// `trySplitNonIntersectingParts` can return before running these checks, e.g. for a `Nullable` key.
@@ -632,6 +770,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
         }
     }
 
+    /// The primary key projection after the read needs these too, so a bare filter column among them is kept.
+    NameSet primary_key_inputs;
+    for (const auto * input : primary_key_dag.getInputs())
+        primary_key_inputs.insert(input->result_name);
+
     QueryPlan set_plan;
 
     {
@@ -657,7 +800,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             /// ALL of the WHERE's inputs, not only derived ones: the pushed predicate can be a plain
             /// storage column (e.g. `WHERE flag AND value != 7`), which is not in `filter_derived_inputs`.
             set_query_info.prewhere_info->remove_prewhere_column
-                = !filter_all_inputs.contains(set_query_info.prewhere_info->prewhere_column_name);
+                = !filter_all_inputs.contains(set_query_info.prewhere_info->prewhere_column_name)
+                && !primary_key_inputs.contains(set_query_info.prewhere_info->prewhere_column_name);
         }
         if (set_query_info.row_level_filter)
         {
@@ -667,7 +811,13 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             fixed->column_name = set_query_info.row_level_filter->column_name;
             /// Same reasoning as `remove_prewhere_column` above: keep the row-level-filter column
             /// when the copied WHERE still consumes it, checking all of the WHERE's inputs.
-            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name);
+            /// The PREWHERE runs after the row-level filter and may read that column as well.
+            const bool prewhere_reads_column = set_query_info.prewhere_info
+                && std::ranges::any_of(
+                    set_query_info.prewhere_info->prewhere_actions.getInputs(),
+                    [&](const auto * input) { return input->result_name == fixed->column_name; });
+            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name) && !prewhere_reads_column
+                && !primary_key_inputs.contains(fixed->column_name);
             set_query_info.row_level_filter = std::move(fixed);
         }
 
@@ -760,6 +910,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
 
+    chassert(pre_final_filters.has_value());
+
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
     /// checks if enough marks were filtered, and signals.
     auto analysis_step = std::make_unique<LazyFinalKeyAnalysisStep>(
@@ -774,7 +926,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
         max_block_numbers_to_read,
         parts_for_set,
         context,
-        optimization_settings.min_filtered_ratio_for_lazy_final);
+        optimization_settings.min_filtered_ratio_for_lazy_final,
+        std::move(*pre_final_filters));
     auto * analysis_step_ptr = analysis_step.get();
     set_plan.addStep(std::move(analysis_step));
 
