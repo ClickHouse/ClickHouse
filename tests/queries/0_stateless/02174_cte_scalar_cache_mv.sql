@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: tests materialized views with CTE, output depends on key direction
-SET force_primary_key_reverse_order = 0;
-
 -- TEST CACHE
 CREATE TABLE t1 (i Int64, j Int64) ENGINE = Memory;
 INSERT INTO t1 SELECT number, number FROM system.numbers LIMIT 100;
@@ -16,6 +13,8 @@ CREATE MATERIALIZED VIEW mv1 TO t2 AS
            t1 as n
     FROM t1
     LIMIT 5;
+
+set enable_analyzer = 1;
 
 -- FIRST INSERT ANALYZER
 INSERT INTO t1
@@ -61,6 +60,8 @@ SELECT
     sum(i) + sum(j) + (SELECT * FROM (SELECT min(i) + min(j) FROM (SELECT * FROM system.one _a, t1 _b))) AS z
 FROM t1;
 
+set enable_analyzer = 1;
+
 -- SECOND INSERT ANALYZER
 INSERT INTO t1
 SELECT 0 as i, number as j from numbers(100)
@@ -93,6 +94,8 @@ SELECT
     -- This includes an unnecessarily complex query but now it uses t2 so it can be cached
     min(i) + min(j) + (SELECT * FROM (SELECT min(k) + min(l) FROM (SELECT * FROM system.one _a, t2 _b))) AS z
 FROM t1;
+
+set enable_analyzer = 1;
 
 -- THIRD INSERT ANALYZER
 INSERT INTO t1

@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <filesystem>
 #include <thread>
 #include <Core/Settings.h>
@@ -22,8 +21,10 @@
 #include <Common/logger_useful.h>
 #include <Common/AsyncLoader.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Interpreters/ProcessList.h>
+
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -31,12 +32,6 @@ namespace Setting
 {
     extern const SettingsBool check_referential_table_dependencies;
     extern const SettingsBool check_table_dependencies;
-    extern const SettingsBool fsync_metadata;
-}
-
-namespace FailPoints
-{
-    extern const char rename_database_after_dependency_check[];
 }
 
 namespace ErrorCodes
@@ -67,11 +62,11 @@ public:
         : DatabaseTablesSnapshotIterator(std::move(base))
     {
     }
-    [[nodiscard]] UUID uuid() const override { return table()->getStorageID().uuid; }
+    UUID uuid() const override { return table()->getStorageID().uuid; }
 };
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_,
+    String name_,
     String metadata_path_,
     UUID uuid,
     const String & logger_name,
@@ -80,10 +75,10 @@ DatabaseAtomic::DatabaseAtomic(
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getStoreDirPath() / ""),
+        DatabaseCatalog::getStoreDirPath() / "",
         logger_name,
         context_,
-        std::move(database_metadata_disk_settings_))
+        database_metadata_disk_settings_)
     , path_to_table_symlinks(DatabaseCatalog::getDataDirPath(name_) / "")
     , path_to_metadata_symlink(DatabaseCatalog::getMetadataDirPath(name_))
     , db_uuid(uuid)
@@ -92,8 +87,8 @@ DatabaseAtomic::DatabaseAtomic(
 }
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
-    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, std::move(database_metadata_disk_settings_))
+    String name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
+    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, database_metadata_disk_settings_)
 {
 }
 
@@ -108,9 +103,9 @@ void DatabaseAtomic::createDirectoriesUnlocked()
     auto db_disk = getDisk();
 
     DatabaseOnDisk::createDirectoriesUnlocked();
-    db_disk->createDirectories(pathToGenericString(DatabaseCatalog::getMetadataDirPath()));
+    db_disk->createDirectories(DatabaseCatalog::getMetadataDirPath());
     if (db_disk->isSymlinkSupported())
-        db_disk->createDirectories(pathToGenericString(path_to_table_symlinks));
+        db_disk->createDirectories(path_to_table_symlinks);
     tryCreateMetadataSymlink();
 }
 
@@ -145,8 +140,8 @@ void DatabaseAtomic::drop(ContextPtr)
     {
         if (db_disk->isSymlinkSupported() && !db_disk->isReadOnly())
         {
-            db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
-            db_disk->removeRecursive(pathToGenericString(path_to_table_symlinks));
+            db_disk->removeFileIfExists(path_to_metadata_symlink);
+            db_disk->removeRecursive(path_to_table_symlinks);
         }
     }
     catch (...)
@@ -173,8 +168,6 @@ void DatabaseAtomic::attachTable(ContextPtr /* context_ */, const String & name,
 
 StoragePtr DatabaseAtomic::detachTable(ContextPtr /* context */, const String & name)
 {
-    ensurePopulated();
-
     // it is important to call the destructors of not_in_use without
     // locked mutex to avoid potential deadlock.
     DetachedTables not_in_use;
@@ -222,7 +215,7 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
         table = getTableUnlocked(table_name);
         table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table->getStorageID());
 
-        db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
+        db_disk->createDirectories(fs::path(table_metadata_path_drop).parent_path());
 
         auto txn = local_context->getZooKeeperMetadataTransaction();
         if (txn && !local_context->isInternalSubquery())
@@ -253,7 +246,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameTable");
-    if (!typeidEquals(typeid(*this), typeid(to_database)))
+    if (typeid(*this) != typeid(to_database))
     {
         if (typeid_cast<DatabaseOrdinary *>(&to_database))
         {
@@ -276,15 +269,8 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     auto & other_db = dynamic_cast<DatabaseAtomic &>(to_database);
     bool inside_database = this == &other_db;
 
-    ensurePopulated();
     if (!inside_database)
-        other_db.ensurePopulated();
-
-    if (!inside_database)
-    {
         other_db.createDirectories();
-        other_db.waitDatabaseStarted();
-    }
 
     String old_metadata_path = getObjectMetadataPath(table_name);
     String new_metadata_path = to_database.getObjectMetadataPath(to_table_name);
@@ -307,20 +293,13 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         return table_data_path_saved;
     };
 
-    /// The symlink is created after the database mutexes are released (see `create_symlink`), as in `commitCreateTable`.
     auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_) TSA_REQUIRES(db.mutex)
     {
         db.tables.emplace(table_name_, table_);
         if (table_data_path_.empty())
             return;
         db.table_name_to_path.emplace(table_name_, table_data_path_);
-    };
-
-    /// Asking a lazily loaded table for its data paths loads it, and loading a table can resolve other tables of
-    /// the same database (e.g. a subquery in a `TTL` expression), which needs the database mutex again.
-    auto create_symlink = [](DatabaseAtomic & db, const String & table_data_path_, const StoragePtr & table_)
-    {
-        if (!table_data_path_.empty() && table_->storesDataOnDisk())
+        if (table_->storesDataOnDisk())
             db.tryCreateSymlink(table_);
     };
 
@@ -381,12 +360,6 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         assert_can_move_mat_view(other_table);
     }
 
-    /// Check the destination `max_tables` quota only after the source table has been resolved
-    /// and validated, so that a full destination does not mask `UNKNOWN_TABLE` and other
-    /// source-side errors. An exchange does not change the number of tables.
-    if (!inside_database && !exchange)
-        other_db.checkTablesLimitUnlocked();
-
     /// Table renaming actually begins here
     auto txn = local_context->getZooKeeperMetadataTransaction();
     if (txn && !local_context->isInternalSubquery())
@@ -420,20 +393,11 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     attach(other_db, to_table_name, table_data_path, table);
     if (exchange)
         attach(*this, table_name, other_table_data_path, other_table);
-
-    if (db_lock)
-        db_lock.unlock();
-    if (other_db_lock)
-        other_db_lock.unlock();
-
-    create_symlink(other_db, table_data_path, table);
-    if (exchange)
-        create_symlink(*this, other_table_data_path, other_table);
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
                                        const String & table_metadata_tmp_path, const String & table_metadata_path,
-                                       const String & statement, ContextPtr query_context)
+                                       ContextPtr query_context)
 {
     auto db_disk = getDisk();
 
@@ -459,23 +423,13 @@ void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const Stora
         /// TODO better detection and recovery
 
         /// It throws if `table_metadata_path` already exists (it's possible if table was detached)
-        if (table_metadata_tmp_path.empty())
-        {
-            if (db_disk->existsFileOrDirectory(table_metadata_path))
-                throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "File {} already exists", table_metadata_path);
-            writeMetadataFile(db_disk, table_metadata_path, statement, query_context->getSettingsRef()[Setting::fsync_metadata]); /// Commit point (a sort of)
-        }
-        else
-        {
-            db_disk->moveFile(table_metadata_tmp_path, table_metadata_path); /// Commit point (a sort of)
-        }
+        db_disk->moveFile(table_metadata_tmp_path, table_metadata_path); /// Commit point (a sort of)
         attachTableUnlocked(query.getTable(), table);   /// Should never throw
         table_name_to_path.emplace(query.getTable(), table_data_path);
     }
     catch (...)
     {
-        if (!table_metadata_tmp_path.empty())
-            db_disk->removeFileIfExists(table_metadata_tmp_path);
+        db_disk->removeFileIfExists(table_metadata_tmp_path);
         throw;
     }
     if (table->storesDataOnDisk())
@@ -586,7 +540,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 {
     auto db_disk = getDisk();
 
-    if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+    if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
         return;
 
     if (!db_disk->isSymlinkSupported())
@@ -594,22 +548,22 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 
     // When `db_disk` is a `DiskLocal` object, `existsDirectory` will return false if the input path is a symlink.
     // So we use `existsFileOrDirectory` here to check if the symlink exists.
-    if (!db_disk->existsFileOrDirectory(pathToGenericString(path_to_table_symlinks)))
+    if (!db_disk->existsFileOrDirectory(path_to_table_symlinks))
         return;
 
     /// Recreate symlinks to table data dirs in case of force restore, because some of them may be broken
-    for (const auto it = db_disk->iterateDirectory(pathToGenericString(path_to_table_symlinks)); it->isValid(); it->next())
+    for (const auto it = db_disk->iterateDirectory(path_to_table_symlinks); it->isValid(); it->next())
     {
-        auto table_path = pathFromString(it->path());
+        auto table_path = fs::path(it->path());
         if (table_path.filename().empty())
             table_path = table_path.parent_path();
-        if (!db_disk->isSymlink(pathToGenericString(table_path)))
+        if (!db_disk->isSymlink(table_path))
         {
             throw Exception(
-                ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", pathToGenericString(table_path));
+                ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", std::string(table_path));
         }
 
-        db_disk->removeFileIfExists(pathToGenericString(table_path));
+        db_disk->removeFileIfExists(table_path);
     }
 }
 
@@ -624,7 +578,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
         fmt::format("startup Atomic database {}", getDatabaseName()),
         [this, mode, db_disk](AsyncLoader &, const LoadJobPtr &)
         {
-            if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+            if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
                 return;
             NameToPathMap table_names;
             {
@@ -632,7 +586,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
                 table_names = table_name_to_path;
             }
             if (db_disk->isSymlinkSupported())
-                db_disk->createDirectories(pathToGenericString(path_to_table_symlinks));
+                db_disk->createDirectories(path_to_table_symlinks);
             for (const auto & table : table_names)
             {
                 /// All tables in database should be loaded at this point
@@ -682,7 +636,7 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
     if (table->getDataPaths().empty())
         return;
 
-    const auto table_data_path = pathFromString(table->getDataPaths().front()).lexically_normal();
+    const auto table_data_path = fs::path(table->getDataPaths().front()).lexically_normal();
 
     try
     {
@@ -691,7 +645,7 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
         if (!table->storesDataOnDisk())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} doesn't have data path to create symlink", table_name);
 
-        String link = pathToGenericString(path_to_table_symlinks / escapeForFileName(table_name));
+        String link = path_to_table_symlinks / escapeForFileName(table_name);
 
         LOG_DEBUG(
             log,
@@ -701,13 +655,13 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
             link);
 
         /// If it already points where needed.
-        if (db_disk->equivalentNoThrow(pathToGenericString(table_data_path), link))
+        if (db_disk->equivalentNoThrow(table_data_path, link))
             return;
 
         if (if_data_path_exist && !db_disk->existsFileOrDirectory(data_path))
             return;
 
-        db_disk->createDirectorySymlink(pathToGenericString(table_data_path), link);
+        db_disk->createDirectorySymlink(table_data_path, link);
     }
     catch (...)
     {
@@ -724,7 +678,7 @@ void DatabaseAtomic::tryRemoveSymlink(const String & table_name)
 
     try
     {
-        String path = pathToGenericString(path_to_table_symlinks / escapeForFileName(table_name));
+        String path = path_to_table_symlinks / escapeForFileName(table_name);
         db_disk->removeFileIfExists(path);
     }
     catch (...)
@@ -742,9 +696,9 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
     /// Symlinks in data/db_name/ directory and metadata/db_name/ are not used by ClickHouse,
     /// it's needed only for convenient introspection.
     chassert(path_to_metadata_symlink != metadata_path);
-    if (db_disk->existsFileOrDirectory(pathToGenericString(path_to_metadata_symlink)))
+    if (db_disk->existsFileOrDirectory(path_to_metadata_symlink))
     {
-        if (!db_disk->isSymlink(pathToGenericString(path_to_metadata_symlink)))
+        if (!db_disk->isSymlink(path_to_metadata_symlink))
             throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Directory {} already exists", path_to_metadata_symlink);
     }
     else
@@ -752,8 +706,8 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
         try
         {
             /// fs::exists could return false for broken symlink
-            if (db_disk->isSymlinkNoThrow(pathToGenericString(path_to_metadata_symlink)))
-                db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
+            if (db_disk->isSymlinkNoThrow(path_to_metadata_symlink))
+                db_disk->removeFileIfExists(path_to_metadata_symlink);
 
             LOG_DEBUG(
                 log,
@@ -761,7 +715,7 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
                 path_to_metadata_symlink,
                 metadata_path);
 
-            db_disk->createDirectorySymlink(metadata_path, pathToGenericString(path_to_metadata_symlink));
+            db_disk->createDirectorySymlink(metadata_path, path_to_metadata_symlink);
         }
         catch (...)
         {
@@ -786,11 +740,6 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     for (const auto & detached_table : snapshot_detached_tables)
         checkTableNameLengthUnlocked(new_name, detached_table.first, getContext());
 
-    /// The `renameInMemory` loop below only notifies the storages, it does not ask them whether the new
-    /// database name is acceptable. Detached tables are not asked: no storage object exists for them here.
-    for (const auto & table : tables)
-        table.second->checkTableCanBeRenamedByDatabaseRename(new_name);
-
     bool check_ref_deps = query_context->getSettingsRef()[Setting::check_referential_table_dependencies];
     bool check_loading_deps = !check_ref_deps && query_context->getSettingsRef()[Setting::check_table_dependencies];
     if (check_ref_deps || check_loading_deps)
@@ -799,30 +748,12 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed({database_name, table.first}, check_ref_deps, check_loading_deps);
     }
 
-    /// The rename re-keys every table of the database under the new name in the server-wide dependency
-    /// graph, which can close a cycle - the simplest case being a table `db.t = Alias(<new name>, t)`,
-    /// accepted at `CREATE` because the target database did not exist yet and thus becoming a
-    /// self-reference. Refuse such a rename before anything is modified, the same way `RENAME TABLE`
-    /// refuses it for a single table. The check is done here, under `mutex` and the exclusive database
-    /// DDL lock held by the caller, so that it sees exactly the set of tables that is about to be
-    /// re-keyed below: no table can be created, attached or dropped in between.
-    Strings table_names;
-    table_names.reserve(tables.size());
-    for (const auto & table : tables)
-        table_names.push_back(table.first);
-    DatabaseCatalog::instance().checkDatabaseCanBeRenamedWithNoCyclicDependencies(database_name, new_name, table_names);
-
-    /// Lets a test hold the rename between the dependency check and the catalog rewrite, to prove
-    /// that a concurrent `CREATE TABLE` cannot slip a new table into the database at this point, and
-    /// that a concurrent `CREATE TABLE` in another database cannot close a cycle that this check missed.
-    FailPointInjection::pauseFailPoint(FailPoints::rename_database_after_dependency_check);
-
 
     try
     {
         auto db_disk = getDisk();
         if (db_disk->isSymlinkSupported())
-            db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
+            db_disk->removeFileIfExists(path_to_metadata_symlink);
     }
     catch (...)
     {
@@ -832,27 +763,19 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     auto old_metadata_file_path = DatabaseCatalog::getMetadataFilePath(database_name);
     auto new_metadata_file_path = DatabaseCatalog::getMetadataFilePath(new_name);
     auto default_db_disk = getContext()->getDatabaseDisk();
-    default_db_disk->moveFile(pathToGenericString(old_metadata_file_path), pathToGenericString(new_metadata_file_path));
+    default_db_disk->moveFile(old_metadata_file_path, new_metadata_file_path);
 
     String old_path_to_table_symlinks;
 
     {
-        /// `updateDatabaseName` repeats the cycle check under the same lock as the rewrite, because DDL in
-        /// other databases is not excluded by our locks and may have added a dependency edge since the
-        /// check above. If it refuses the rename, the catalog is untouched; put the metadata file back.
-        try
         {
+            Strings table_names;
+            table_names.reserve(tables.size());
+            for (auto & table : tables)
+                table_names.push_back(table.first);
             DatabaseCatalog::instance().updateDatabaseName(database_name, new_name, table_names);
         }
-        catch (...)
-        {
-            default_db_disk->moveFile(pathToGenericString(new_metadata_file_path), pathToGenericString(old_metadata_file_path));
-            tryCreateMetadataSymlink();
-            throw;
-        }
         database_name = new_name;
-
-        onDatabaseRenamed();
 
         for (auto & table : tables)
         {
@@ -867,14 +790,14 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
         }
 
         path_to_metadata_symlink = DatabaseCatalog::getMetadataDirPath(new_name);
-        old_path_to_table_symlinks = pathToGenericString(path_to_table_symlinks);
+        old_path_to_table_symlinks = path_to_table_symlinks;
         path_to_table_symlinks = DatabaseCatalog::getDataDirPath(new_name) / "";
     }
 
     auto db_disk = getDisk();
     if (db_disk->isSymlinkSupported())
     {
-        db_disk->moveDirectory(old_path_to_table_symlinks, pathToGenericString(path_to_table_symlinks));
+        db_disk->moveDirectory(old_path_to_table_symlinks, path_to_table_symlinks);
         tryCreateMetadataSymlink();
     }
 }
@@ -977,30 +900,25 @@ void registerDatabaseAtomic(DatabaseFactory & factory)
         DatabaseMetadataDiskSettings database_metadata_disk_settings;
         auto * engine_define = args.create_query.storage;
         chassert(engine_define);
-        database_metadata_disk_settings.loadFromQuery(
-            *engine_define, args.context, args.isLoadingFromExistingMetadata(), /* stored_definition */ args.create_query.attach_short_syntax);
+        database_metadata_disk_settings.loadFromQuery(*engine_define, args.context, args.isLoadingFromExistingMetadata());
 
         return make_shared<DatabaseAtomic>(
             args.database_name, args.metadata_path, args.uuid, args.context, database_metadata_disk_settings);
     };
-    factory.registerDatabase("Atomic", create_fn, SecretArgumentsSpec{}, /*features=*/{.supports_settings = true, .has_builtin_setting_fn = DatabaseMetadataDiskSettings::hasBuiltin}, Documentation{
+    factory.registerDatabase("Atomic", create_fn, /*features=*/{.supports_settings = true}, Documentation{
         .description = R"DOCS_MD(
 The `Atomic` engine supports non-blocking [`DROP TABLE`](#drop-detach-table) and [`RENAME TABLE`](#rename-table) queries, and atomic [`EXCHANGE TABLES`](#exchange-tables) queries. The `Atomic` database engine is used by default in open-source ClickHouse.
 
-<Note>
+:::note
 On ClickHouse Cloud, the [`Shared` database engine](/products/cloud/features/infrastructure/shared-catalog#shared-database-engine) is used by default and also supports
 the above mentioned operations.
-</Note>
+:::
 
 ## Creating a database {#creating-a-database}
 
 ```sql
-CREATE DATABASE test [ENGINE = Atomic] [SETTINGS name = value, ...];
+CREATE DATABASE test [ENGINE = Atomic] [SETTINGS disk=...];
 ```
-
-`ENGINE = Atomic` may be omitted, because it is the default. A `SETTINGS` clause may hold both settings
-of the database engine (such as [`disk`](#metadata-disk) or [`max_tables`](#limiting-the-number-of-tables))
-and ordinary query settings; each name is dispatched to whichever of the two it belongs to.
 
 ## Specifics and recommendations {#specifics-and-recommendations}
 
@@ -1022,9 +940,9 @@ For example:
 CREATE TABLE name UUID '28f1c61c-2970-457a-bffe-454156ddcfef' (n UInt64) ENGINE = ...;
 ```
 
-<Note>
+:::note
 You can use the [show_table_uuid_in_table_create_query_if_not_nil](/reference/settings/session-settings/show#show_table_uuid_in_table_create_query_if_not_nil) setting to display the UUID with the `SHOW CREATE` query.
-</Note>
+:::
 
 ### RENAME TABLE {#rename-table}
 
@@ -1054,48 +972,12 @@ For [`ReplicatedMergeTree`](/reference/engines/table-engines/mergetree-family/re
 
 ### Metadata disk {#metadata-disk}
 When `disk` is specified in `SETTINGS`, the disk is used to store table metadata files.
-It can name a disk from the server configuration, or define one inline with the `disk` function,
-the same way a single table does:
+For example:
 
 ```sql
-CREATE DATABASE db SETTINGS disk = 'db_disk';
-CREATE DATABASE db SETTINGS disk = disk(type = 'local', path = '/var/lib/clickhouse-disks/db_disk');
+CREATE TABLE db (n UInt64) ENGINE = Atomic SETTINGS disk=disk(type='local', path='/var/lib/clickhouse-disks/db_disk');
 ```
-
 If unspecified, the disk defined in `database_disk.disk` is used by default.
-
-The same `SETTINGS` clause works for `ATTACH DATABASE`, which is how a database whose metadata files
-live on another disk is attached to a server. `Atomic` requires the `UUID` of the database to be given
-explicitly in that case:
-
-```sql
-ATTACH DATABASE db UUID '28f1c61c-2970-457a-bffe-454156ddcfef'
-SETTINGS disk = disk(type = 'local', path = '/var/lib/clickhouse-disks/db_disk');
-```
-
-### Limiting the number of tables {#limiting-the-number-of-tables}
-
-The `max_tables` setting limits how many tables the database may contain. `0` (the default) means unlimited. Every table-like object counts toward the limit: an ordinary table, a view, a materialized view, and a dictionary created with `CREATE DICTIONARY`. When the limit is reached, `CREATE TABLE`, `CREATE DICTIONARY` and `ATTACH TABLE` throw a `TOO_MANY_TABLES` exception.
-
-```sql
-CREATE DATABASE db ENGINE = Atomic SETTINGS max_tables = 100;
-```
-
-The limit can be changed for an existing database with `ALTER DATABASE`:
-
-```sql
-ALTER DATABASE db MODIFY SETTING max_tables = 200;
-```
-
-Lowering the limit below the current number of tables does not drop any tables. It only prevents new ones from being created until the count drops below the limit again.
-
-`CREATE OR REPLACE TABLE` briefly creates the replacement under a temporary name before swapping it in, so replacing a table while the database is exactly at `max_tables` fails with `TOO_MANY_TABLES` even though the final table count would not grow. Moving an object into the database with `RENAME TABLE` or `RENAME DICTIONARY` is also subject to the limit.
-
-A materialized view created without a `TO` clause has a hidden inner table that counts toward the limit as a table of its own.
-
-The limit is checked before an operation starts, so it is best-effort: concurrent queries can push the database slightly over it.
-
-The setting is available for the on-disk database engines that keep their tables in memory and their metadata in local `.sql` files: `Atomic` and `Ordinary`. It is not supported by the `Replicated` engine.
 
 ## See also {#see-also}
 

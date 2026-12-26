@@ -40,41 +40,17 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-Rows are not escaped in any of the `Pretty` formats. Instead, by default, the control characters in the values and in the column names are shown as visible symbols, so that they do not deform the table or take control of the terminal:
-
-- The C0 controls `0x00`-`0x1F` and `DEL` `0x7F` are shown as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`).
-- The C1 controls (`U+0080`-`U+009F`) and the bytes that are not valid UTF-8 are shown as `U+FFFD` (`�`).
-
-For example, a NUL is shown as `␀`:
+Rows are not escaped in any of the `Pretty` formats. The following example is shown for the [`PrettyCompact`](/reference/formats/Pretty/PrettyCompact) format:
 
 ```sql title="Query"
-SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
+SELECT 'String with \'quotes\' and \t character' AS Escaping_test
 ```
 
 ```response title="Response"
-┌─Escaping_test─────────────────┐
-│ String with a NUL ␀ character │
-└───────────────────────────────┘
+┌─Escaping_test────────────────────────┐
+│ String with 'quotes' and      character │
+└──────────────────────────────────────┘
 ```
-
-There are three exceptions:
-
-- `TAB` is printed as is. It advances to the next tab stop.
-- A line feed breaks the line: inside a table cell when [`output_format_pretty_multiline_fields`](/reference/settings/formats#output_format_pretty_multiline_fields) is enabled, and as is otherwise. A line feed in a column name is replaced, because the header and the footer are a single line.
-- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what lets the data carry a visualization. Any other `ESC` is shown as `␛`, and the bytes after it are printed as text.
-
-Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
-
-To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
-
-```sql title="Query"
-SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
-SETTINGS output_format_pretty_display_control_characters = 0
-```
-
-The response then contains the raw `NUL` byte instead. A terminal swallows it, so the character
-is invisible and the row is one position wider than the border that was measured for it - the
-deformed table that displaying the Control Picture avoids.
 
 To avoid dumping too much data to the terminal, only the first `10,000` rows are printed. 
 If the number of rows is greater than or equal to `10,000`, the message "Showed first 10 000" is printed.

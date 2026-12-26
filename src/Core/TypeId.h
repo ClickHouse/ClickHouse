@@ -54,12 +54,7 @@ enum class TypeIndex : uint8_t
     IPv6,
     JSONPaths,
     Variant,
-    Dynamic,
-    /// The 512-bit types are at the end, so that the numbers of the other types stay as they were:
-    /// hashes of data types depend on the numbers, and so does the order of whatever is ordered by these hashes.
-    UInt512,
-    Int512,
-    Decimal512
+    Dynamic
 };
 
 /**
@@ -96,14 +91,12 @@ TYPEID_MAP(UInt32)
 TYPEID_MAP(UInt64)
 TYPEID_MAP(UInt128)
 TYPEID_MAP(UInt256)
-TYPEID_MAP(UInt512)
 TYPEID_MAP(Int8)
 TYPEID_MAP(Int16)
 TYPEID_MAP(Int32)
 TYPEID_MAP(Int64)
 TYPEID_MAP(Int128)
 TYPEID_MAP(Int256)
-TYPEID_MAP(Int512)
 TYPEID_MAP(BFloat16)
 TYPEID_MAP(Float32)
 TYPEID_MAP(Float64)
@@ -115,7 +108,6 @@ TYPEID_MAP(Decimal32)
 TYPEID_MAP(Decimal64)
 TYPEID_MAP(Decimal128)
 TYPEID_MAP(Decimal256)
-TYPEID_MAP(Decimal512)
 TYPEID_MAP(DateTime64)
 TYPEID_MAP(Time64)
 
