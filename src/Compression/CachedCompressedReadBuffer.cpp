@@ -27,6 +27,21 @@ void CachedCompressedReadBuffer::initInput()
         if (profile_callback)
             file_in->setProfileCallback(profile_callback, clock_type);
     }
+
+    if (has_pending_read_until)
+    {
+        has_pending_read_until = false;
+        if (read_until_position)
+            file_in->setReadUntilPosition(*read_until_position);
+        else
+            file_in->setReadUntilEnd();
+    }
+
+    if (pending_request_map)
+    {
+        auto ranges = std::move(pending_request_map);
+        file_in->setRequestMap(std::move(*ranges));
+    }
 }
 
 
@@ -105,6 +120,8 @@ CachedCompressedReadBuffer::CachedCompressedReadBuffer(
     allow_different_codecs = allow_different_codecs_;
 }
 
+CachedCompressedReadBuffer::~CachedCompressedReadBuffer() = default;
+
 void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t offset_in_decompressed_block)
 {
     /// Nothing to do if we already at required position
@@ -139,8 +156,15 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
 
 void CachedCompressedReadBuffer::setRequestMap(ByteRangeSet ranges)
 {
-    initInput();
-    file_in->setRequestMap(std::move(ranges));
+    if (file_in)
+    {
+        pending_request_map.reset();
+        file_in->setRequestMap(std::move(ranges));
+    }
+    else
+    {
+        pending_request_map = std::make_unique<ByteRangeSet>(std::move(ranges));
+    }
 }
 
 }
