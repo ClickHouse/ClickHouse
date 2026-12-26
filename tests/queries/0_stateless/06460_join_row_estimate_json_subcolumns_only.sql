@@ -20,13 +20,13 @@ DROP TABLE IF EXISTS t2;
 CREATE TABLE t1 (k String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t2 (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id;
 
-INSERT INTO t1 SELECT toString(number * 10) FROM numbers(1000);
-INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(100000);
+INSERT INTO t1 SELECT toString(number * 10) FROM numbers(100);
+INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(10000);
 
 SELECT 'only JSON subcolumns are read';
 SELECT
     countIf(explain LIKE '%no_stats%') AS sides_without_estimate,
-    countIf(explain LIKE '%Join: t2[%⋈ t1[1000]%') AS small_table_is_build_side
+    countIf(explain LIKE '%Join: t2[%⋈ t1[100]%') AS small_table_is_build_side
 FROM
 (
     EXPLAIN keep_logical_steps = 1
@@ -36,7 +36,7 @@ FROM
 SELECT 'a column with statistics is read too';
 SELECT
     countIf(explain LIKE '%no_stats%') AS sides_without_estimate,
-    countIf(explain LIKE '%Join: t2[%⋈ t1[1000]%') AS small_table_is_build_side
+    countIf(explain LIKE '%Join: t2[%⋈ t1[100]%') AS small_table_is_build_side
 FROM
 (
     EXPLAIN keep_logical_steps = 1
@@ -67,7 +67,7 @@ SELECT count() FROM t1 INNER JOIN t2 ON CAST(t2.j.k, 'Nullable(String)') = t1.k 
 -- Without statistics in the parts there is still no estimate. It is shown as `t2[no_stats~?]` or as `t2`.
 DROP TABLE t2;
 CREATE TABLE t2 (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
-INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(100000);
+INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(10000);
 
 SELECT 'no statistics in the parts';
 SELECT countIf(explain LIKE '%Join: %' AND NOT match(explain, 't2\\[(no_stats~)?[0-9]')) AS joins_without_row_count
