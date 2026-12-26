@@ -168,6 +168,8 @@ struct Reader
         /// the null rows; the group null map is later used to wrap the assembled ColumnTuple in
         /// ColumnNullable. See OutputColumnInfo::nullable_group.
         bool group_nullable = false;
+        /// Definition levels at which a requested non-Nullable Tuple on this leaf's path is NULL.
+        VectorWithMemoryTracking<UInt8> null_tuple_levels;
         /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
         /// `Dynamic`, `Variant`), so a NULL of the leaf itself is neither an error nor a missing value.
         bool output_holds_null = false;
