@@ -109,6 +109,10 @@ query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER on)")
 query("COPY copy_header TO STDOUT WITH (HEADER csv)")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER DELIMITER ',')")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false)")
+# A comma ends a bare `HEADER` but cannot supply a required value.
+query("COPY copy_header TO STDOUT WITH (DELIMITER, FORMAT csv)")
+query("COPY copy_header TO STDOUT WITH (HEADER, FORMAT csv)")
+query("COPY copy_header TO STDOUT (FORMAT csv, HEADER, DELIMITER ',')")
 # The legacy grammar: `HEADER` takes no value and may be followed by another option.
 query("COPY copy_header TO STDOUT HEADER CSV")
 query("COPY copy_header TO STDOUT CSV HEADER DELIMITER ','")

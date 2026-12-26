@@ -422,6 +422,8 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
                 --paren_depth;
             else if (pos->type != TokenType::Comma)
                 malformed = true;
+            else if (paren_depth > 0 && pending == PendingOption::Header)
+                pending = PendingOption::None;
             ++pos;
         }
         is_first_token = false;
