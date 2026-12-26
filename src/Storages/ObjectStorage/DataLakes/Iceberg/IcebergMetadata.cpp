@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -1522,7 +1523,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
     Poco::JSON::Array::Ptr snapshot_logs
         = metadata_object->has(f_snapshot_log) ? metadata_object->getArray(f_snapshot_log) : Poco::JSON::Array::Ptr(new Poco::JSON::Array);
 
-    std::vector<Int64> ancestors;
+    std::unordered_set<Int64> ancestors;
     std::map<Int64, Int64> parents_list;
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
@@ -1540,11 +1541,15 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
     {
         auto current_snapshot_id = metadata_object->getValue<Int64>(f_current_snapshot_id);
         /// Add current snapshot-id to ancestors list
-        ancestors.push_back(current_snapshot_id);
+        ancestors.insert(current_snapshot_id);
         while (parents_list[current_snapshot_id] != 0)
         {
-            ancestors.push_back(parents_list[current_snapshot_id]);
             current_snapshot_id = parents_list[current_snapshot_id];
+            if (!ancestors.insert(current_snapshot_id).second)
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Snapshot {} is its own ancestor in the Iceberg metadata",
+                    current_snapshot_id);
         }
     }
 
@@ -1606,7 +1611,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
         if (!found_in_snapshot_log)
             history_record.made_current_at = parse_timestamp_ms(snapshot);
 
-        if (std::find(ancestors.begin(), ancestors.end(), history_record.snapshot_id) != ancestors.end())
+        if (ancestors.contains(history_record.snapshot_id))
             history_record.is_current_ancestor = true;
         else
             history_record.is_current_ancestor = false;
