@@ -2976,8 +2976,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// view's own storage, so repeat it here for the table the read is actually handed to. For
                             /// `SQL SECURITY NONE` the override context has already dropped the invoker's key, so the
                             /// check is a no-op there.
-                            const auto & underlying_dist_cluster = *underlying_dist->as<const StorageDistributed &>().getCluster();
-                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(underlying_dist_cluster))
+                            const auto underlying_dist_cluster = underlying_dist->as<const StorageDistributed &>().getCluster();
+                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(*underlying_dist_cluster))
                             {
                                 auto custom_key_ast = parseCustomKeyForTable(
                                     inner_context->getSettingsRef()[Setting::parallel_replicas_custom_key], *inner_context);
