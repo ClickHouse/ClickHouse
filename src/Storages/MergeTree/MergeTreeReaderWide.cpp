@@ -20,6 +20,7 @@
 #include <Common/Stopwatch.h>
 #include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/S3/ReadCancellationScope.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 
 #include <algorithm>
@@ -98,6 +99,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     , read_without_marks(
         settings.can_read_part_without_marks
         && all_mark_ranges.isOneRangeForWholePart(data_part_info_for_read->getMarksCount()))
+    , check_prefetch_cancellation(settings.read_settings.remote_fs_settings.prefetch
+        && data_part_info_for_read->getDataPartStorage()->getDiskType() == "s3" && S3::ReadCancellationScope::isSelect())
     , log(getLogger("MergeTreeReaderWide"))
 {
     /// A part read without marks has streams that cannot seek, so a granule served from the
@@ -1900,6 +1903,8 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
             if (streams.isPrefetched(stream_key))
                 return;
 
+            S3::ReadCancellationScope scope(check_prefetch_cancellation || S3::ReadCancellationScope::isEnabled());
+            S3::ReadCancellationScope::check();
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))
             {
                 buf->prefetch(priority);
@@ -1960,6 +1965,8 @@ void MergeTreeReaderWide::prefetchForColumn(
             if (getStreamDataSize(substream_path, *stream_name) == 0)
                 return;
 
+            S3::ReadCancellationScope scope(check_prefetch_cancellation || S3::ReadCancellationScope::isEnabled());
+            S3::ReadCancellationScope::check();
             bool seek_to_mark = !continue_reading && !read_without_marks;
             if (ReadBuffer * buf = getStream(false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved))
             {

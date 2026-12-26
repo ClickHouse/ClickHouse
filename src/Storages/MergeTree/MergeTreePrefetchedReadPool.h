@@ -63,7 +63,7 @@ private:
     {
     public:
         PrefetchedReaders(
-            ThreadPool & pool, MergeTreeReadTask::Readers readers_, Priority priority_, MergeTreePrefetchedReadPool & read_prefetch);
+            ThreadPool & pool, MergeTreeReadTask::Readers readers_, Priority priority_, MergeTreePrefetchedReadPool & read_prefetch, bool check_cancellation);
 
         /// Refining constructor: runs "refine the task ranges, create readers, prefetch" as a
         /// single job in the prefetch thread pool, so that ranges dropped by the refiner are
@@ -126,7 +126,7 @@ private:
 
     void startPrefetches();
     void createPrefetchedReadersForTask(ThreadTask & task);
-    std::function<void()> createPrefetchedTask(IMergeTreeReader * reader, Priority priority);
+    std::function<void()> createPrefetchedTask(IMergeTreeReader * reader, Priority priority, bool check_cancellation);
 
     /// Returns a raw thread task to steal (the caller resolves it into a read task
     /// outside of the mutex), or nullptr if there is nothing to steal.

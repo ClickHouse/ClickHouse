@@ -10,6 +10,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key
 from helpers.config_manager import ConfigManager
 from helpers.mock_servers import start_mock_servers, start_s3_mock
+from helpers.test_tools import assert_eq_with_retry
 from helpers.utility import generate_values, replace_config
 from helpers.blobs import wait_blobs_count_synchronization
 from helpers.wait_for_helpers import (
@@ -195,6 +196,69 @@ def check_no_objects_after_drop(cluster, table_name="s3_test", node_name="node")
     node = cluster.instances[node_name]
     node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
     return wait_for_delete_s3_objects(cluster, 0, timeout=30)
+
+
+@pytest.fixture(scope="function")
+def s3_cancellation_table(cluster, broken_s3):
+    node = cluster.instances["node"]
+    table = f"s3_cancellation_{uuid.uuid4().hex}"
+    create_table(node, table, storage_policy="broken_s3", min_rows_for_wide_part=0, min_bytes_for_wide_part=0)
+    node.query(
+        f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, repeat('x', 1024) FROM numbers(4096)"
+    )
+    node.query("SYSTEM DROP MARK CACHE")
+    yield node, table
+    broken_s3.reset()
+    check_no_objects_after_drop(cluster, table_name=table)
+
+
+@pytest.mark.parametrize("sdk_retry", [False, True], ids=["region", "503"])
+def test_s3_prefetch_retry_after_cancellation(s3_cancellation_table, broken_s3, sdk_retry):
+    node, table = s3_cancellation_table
+    query_id = uuid.uuid4().hex
+    if sdk_retry:
+        broken_s3.setup_at_object_get(action="slow_down", action_args=[503])
+        message = "Slow Down."
+    else:
+        node.query("SYSTEM DROP S3 CLIENT CACHE")
+        broken_s3.setup_at_object_get(count=1, action="wrong_region")
+        message = "Wrong signing region"
+
+    initial_gets = broken_s3.object_get_count()
+    failpoint = "s3_prefetch_before_retry"
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        request = node.get_query_request(
+            f"SELECT sum(id) FROM {table} SETTINGS max_threads=1, "
+            "allow_prefetched_read_pool_for_remote_filesystem=1, load_marks_asynchronously=0, "
+            "use_statistics_for_sum_avg_aggregation=0, remote_filesystem_read_method='threadpool', "
+            "remote_filesystem_read_prefetch=1, filesystem_prefetches_limit=1, enable_filesystem_cache=0, "
+            "use_uncompressed_cache=0, use_page_cache_for_disks_without_file_cache=0",
+            query_id=query_id, timeout=90,
+        )
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        assert broken_s3.object_get_count() == initial_gets + 1
+        node.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
+        assert_eq_with_retry(node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{query_id}'", "1")
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+    answer, error = request.get_answer_and_error()
+    assert answer == ""
+    assert message in error, error
+    # The SDK may send the retry it admitted before cancellation.
+    assert 1 <= broken_s3.object_get_count() - initial_gets <= 1 + int(sdk_retry)
+
+    node.query("SYSTEM FLUSH LOGS query_log, text_log")
+    assert node.query(
+        "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+        f"WHERE query_id='{query_id}' AND type!='QueryStart'"
+    ).strip() == "1"
+    assert int(node.query(
+        f"SELECT count() FROM system.text_log WHERE query_id='{query_id}' AND logger_name='ReadBuffer' "
+        "AND startsWith(message, 'ReadBuffer is canceled by the exception') "
+        f"AND position(message, '{message}') > 0 AND position(message, 'Stack trace (') > 0"
+    )) > 0
 
 
 @pytest.mark.parametrize(
