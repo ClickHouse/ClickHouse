@@ -255,9 +255,13 @@ void recomputeImplicitIndexPolicy(
 /// The marker of `isAnalyzingBackgroundExpressions` is carried over as well: it does not change the analyzed types,
 /// and without it the rebuild of an existing projection would accept functions that cannot run in the background,
 /// e.g. after `MODIFY COLUMN y ALIAS aiGenerate(x)` of a column the projection uses.
+/// The query context of the issuer is kept: a scalar subquery of the projection is executed during the analysis, and a
+/// table function in it, e.g. `numbers` or the `EXPLAIN WHATIF` of a hypothetical projection, needs a query context.
 ContextPtr getProjectionAnalysisContext(const ContextPtr & context)
 {
     auto projection_context = Context::createCopy(context->getGlobalContext());
+    if (context->hasQueryContext())
+        projection_context->setQueryContext(context->getQueryContext());
     projection_context->setSetting(
         "enable_positional_arguments_for_projections",
         context->getSettingsRef()[Setting::enable_positional_arguments_for_projections].value);
