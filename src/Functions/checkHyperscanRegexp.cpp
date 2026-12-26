@@ -34,14 +34,13 @@ void checkHyperscanRegexp(const VectorWithMemoryTracking<std::string_view> & reg
 }
 
 void checkHyperscanFunctionArguments(
-    const VectorWithMemoryTracking<std::string_view> & regexps,
-    bool allow_hyperscan,
-    size_t max_hyperscan_regexp_length,
-    size_t max_hyperscan_regexp_total_length,
-    bool reject_expensive_hyperscan_regexps)
+    [[maybe_unused]] const VectorWithMemoryTracking<std::string_view> & regexps,
+    [[maybe_unused]] bool allow_hyperscan,
+    [[maybe_unused]] size_t max_hyperscan_regexp_length,
+    [[maybe_unused]] size_t max_hyperscan_regexp_total_length,
+    [[maybe_unused]] bool reject_expensive_hyperscan_regexps)
 {
 #if !USE_VECTORSCAN
-    UNUSED(regexps, allow_hyperscan, max_hyperscan_regexp_length, max_hyperscan_regexp_total_length, reject_expensive_hyperscan_regexps);
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClickHouse has been built without Hyperscan functions");
 #else
     if (!allow_hyperscan)

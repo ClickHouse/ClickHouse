@@ -18,9 +18,6 @@
 #include <Common/MultiVersion.h>
 #include <unordered_set>
 #include <Common/DNSPTRResolverProvider.h>
-#include <Common/Silk/FiberScheduler.h>
-
-#include "config.h"
 
 namespace ProfileEvents
 {
@@ -126,7 +123,6 @@ DNSResolver::IPAddresses hostByName(const std::string & host)
 
         try
         {
-            Silk::ThreadModeScope thread_mode;
             addresses = Poco::Net::DNS::hostByName(host, flags).addresses();
         }
         catch (const Poco::Net::DNSException & e)
@@ -161,7 +157,8 @@ DNSResolver::IPAddresses resolveIPAddressImpl(const std::string & host)
     /// - Poco::Net::IPAddress::tryParse() expect hex string for IPv6 (without brackets)
     if (host.starts_with('['))
     {
-        if (host.size() >= 2 && host.ends_with(']') && Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
+        chassert(host.ends_with(']'));
+        if (Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
             return DNSResolver::IPAddresses(1, ip);
     }
     else

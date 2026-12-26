@@ -39,15 +39,6 @@ SecureStreamSocketImpl::SecureStreamSocketImpl(StreamSocketImpl* pStreamSocket, 
 }
 
 
-SecureStreamSocketImpl::SecureStreamSocketImpl(Poco::AutoPtr<StreamSocketImpl> pStreamSocket, Context::Ptr pContext):
-    underlying_socket(pStreamSocket.get()),
-	_impl(pStreamSocket, pContext),
-	_lazyHandshake(false)
-{
-	reset(_impl.sockfd());
-}
-
-
 SecureStreamSocketImpl::~SecureStreamSocketImpl()
 {
 	try
@@ -159,36 +150,6 @@ int SecureStreamSocketImpl::sendBytes(const void* buffer, int length, int flags)
 int SecureStreamSocketImpl::receiveBytes(void* buffer, int length, int flags)
 {
 	return _impl.receiveBytes(buffer, length, flags);
-}
-
-
-int SecureStreamSocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
-{
-	return _impl.waitForSendOrReceive(timeout, mode);
-}
-
-
-int SecureStreamSocketImpl::sendNow(const void* buffer, int length)
-{
-	return _impl.sendNow(buffer, length);
-}
-
-
-int SecureStreamSocketImpl::receiveNow(void* buffer, int length)
-{
-	return _impl.receiveNow(buffer, length);
-}
-
-
-void SecureStreamSocketImpl::throwHeldSendError()
-{
-	_impl.throwHeldSendError();
-}
-
-
-Poco::UInt64 SecureStreamSocketImpl::bytesSentNow() const
-{
-	return _impl.bytesSentNow();
 }
 
 
@@ -309,6 +270,12 @@ void SecureStreamSocketImpl::setBlocking(bool flag)
 void SecureStreamSocketImpl::setBioMethod(const BIO_METHOD * method)
 {
     _impl.setBioMethod(method);
+}
+
+
+void SecureStreamSocketImpl::setMutex(std::unique_ptr<SecureSocketImpl::RecursiveMutex> mutex)
+{
+    _impl.setMutex(std::move(mutex));
 }
 
 
