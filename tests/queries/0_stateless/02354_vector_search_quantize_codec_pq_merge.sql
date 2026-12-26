@@ -1,6 +1,6 @@
--- The `product` method of the `Quantized(...)` codec trains a codebook per part. A merge re-runs the serialization write path
--- on the merged data, so the merged part gets a freshly retrained codebook: two source parts (two codebooks) collapse
--- to one part with one codebook, and the two-stage search stays correct against it.
+-- The `product` method of the `Quantized(...)` codec trains a codebook per part. A merge of parts smaller than a full
+-- training sample trains a new codebook on vectors of all of them: two source parts (two codebooks) collapse to one part
+-- with one codebook, and the two-stage search stays correct against it.
 
 SET enable_quantized_codec = 1;
 SET vector_search_use_quantized_codes = 1;

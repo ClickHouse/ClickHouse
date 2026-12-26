@@ -38,7 +38,8 @@ public:
         WrittenOffsetSubstreams * written_offset_substreams,
         bool try_adaptive_codec,
         StreamBaseManifestPtr stream_base_manifest,
-        std::optional<FinishedColumns> finished_columns = {});
+        std::optional<FinishedColumns> finished_columns = {},
+        ProductQuantizationCodebooksPtr product_quantization_codebooks = nullptr);
 
     [[nodiscard]] Block getHeader() const { return metadata_snapshot->getSampleBlock(); }
 

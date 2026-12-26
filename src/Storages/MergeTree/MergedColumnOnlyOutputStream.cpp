@@ -19,7 +19,8 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
     WrittenOffsetSubstreams * written_offset_substreams,
     bool try_adaptive_codec,
     PackedFilesWriter * external_packed_skip_indices_writer,
-    StreamBaseManifestPtr stream_base_manifest)
+    StreamBaseManifestPtr stream_base_manifest,
+    ProductQuantizationCodebooksPtr product_quantization_codebooks)
     : IMergedBlockOutputStream(
           std::move(data_settings),
           data_part->getDataPartStoragePtr(),
@@ -57,6 +58,7 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
             return storage.createPartDiskTemporaryDataScope(disk, settings);
         };
     }
+    writer_settings.product_quantization_codebooks = std::move(product_quantization_codebooks);
 
     writer = createMergeTreeDataPartWriter(
         data_part->getType(),
