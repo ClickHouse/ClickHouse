@@ -45,8 +45,7 @@ bool outputsPreservedRowsOnce(const JoinStepLogical & join, const QueryPlan::Nod
     }
 }
 
-/// Whether the types of the operands of a key equality are rejected when the join is built,
-/// see `predicateOperandsToCommonType`.
+/// Whether `predicateOperandsToCommonType` rejects the types of a key when the join is built.
 bool hasIncomparableKeys(const JoinStepLogical & join)
 {
     const auto & join_settings = join.getJoinSettings();
@@ -55,7 +54,6 @@ bool hasIncomparableKeys(const JoinStepLogical & join)
     if (isInequalityJoinPreferred(join.getJoinOperator(), join_settings))
         return false;
 
-    /// No value if none of the conditions is a key.
     const auto has_incomparable = [&](const VectorWithMemoryTracking<JoinActionRef> & conditions) -> std::optional<bool>
     {
         std::optional<bool> result;
@@ -141,7 +139,6 @@ size_t tryRemoveUnusedJoin(QueryPlan::Node * node, QueryPlan::Nodes & /*nodes*/,
     if (canProduceTotals(other_node) || isPreparedJoinStorage(*node->children.back()) || readsExchange(other_node))
         return 0;
 
-    /// Building the join reports the error.
     if (hasIncomparableKeys(*join))
         return 0;
 
