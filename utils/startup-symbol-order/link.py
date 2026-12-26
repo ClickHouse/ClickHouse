@@ -5,10 +5,12 @@ queries with `generate.py`, and links it again with the traced order. See README
 
 Usage: link.py <order file> <link command>
 The link command reads the order file with `--symbol-ordering-file`, so the second link differs from the first only by
-the content of the file, and by the debug sections, which the first link leaves out. The order file is a byproduct of
-the link for the build system.
+the content of the file, and by the debug sections, which the first link leaves out. With the lld that
+`ci/jobs/build_toolchain.py` builds, the second link also takes the native objects of LTO from the first one instead of
+running LTO again. The order file is a byproduct of the link for the build system.
 """
 
+import glob
 import os
 import shutil
 import signal
@@ -35,6 +37,19 @@ if any(arg.startswith("-flto") for arg in command) and not any("--thinlto-cache-
 # The trace needs only the symbol table, which `--strip-debug` keeps.
 first_command = list(command) + ["-Wl,--strip-debug"]
 first_command[output_index] = unordered
+
+# The second link takes the native objects that LTO made in the first one instead of running LTO again, as only the
+# order of the sections differs: lld saves the objects next to the list (hard links to the ThinLTO cache entries). These
+# options of lld are a patch of the toolchain of CI (`ci/jobs/build_toolchain.py`), so check for them.
+lto_objects = f"{order_file}.lto-objects"
+ld = next((arg.split("=", 1)[1] for arg in command if arg.startswith("--ld-path=")), None)
+if (
+    ld
+    and any(arg.startswith("-flto") for arg in command)
+    and "--lto-native-objects-in" in subprocess.run([ld, "--help"], capture_output=True, text=True).stdout
+):
+    first_command.append(f"-Wl,--lto-native-objects-out={lto_objects}")
+    command = command + [f"-Wl,--lto-native-objects-in={lto_objects}"]
 
 # lld writes the time trace of `--time-trace` next to the output. The first link does the work of ThinLTO, so its trace
 # is the one that the build profile has to see.
@@ -71,7 +86,8 @@ finally:
     # created or replaced above, could make the previous binary look up to date.
     if not succeeded and os.path.exists(order_file):
         os.remove(order_file)
-    for path in (unordered, traced, *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES)):
+    lto_files = glob.glob(glob.escape(lto_objects) + "*")
+    for path in (unordered, traced, *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES), *lto_files):
         if os.path.exists(path):
             os.remove(path)
     if private_cache:
