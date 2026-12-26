@@ -19,6 +19,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -29,6 +30,7 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/processColumnTransformers.h>
 #include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -161,7 +163,8 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_,
+    bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -173,6 +176,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -534,7 +538,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                         col_idx,
                         ColumnWithTypeAndName(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
+                            makeNullableOrLowCardinalityNullable(
+                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
                             query_columns[col_idx].name));
                     nulls_from_source_only[col_idx] = true;
                 }
@@ -736,7 +741,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -910,7 +919,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
@@ -1298,6 +1308,18 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
 
+    if (!no_destination)
+    {
+        /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
+        auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
+        if (insert_dependencies->destinationSharesNestedOffsets())
+            addNestedSizesDefaults(*insertion_columns, *query_sample_block);
+
+        auto insertion_context = getContext();
+        insertion_context->setInsertionTable(
+            insertion_context->getInsertionTable(), insertion_context->getInsertionTableColumnNames(), std::move(insertion_columns));
+    }
+
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
             insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr);
@@ -1313,7 +1335,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
         }
 
-        auto pipe = getSourceFromInputFormat(query_ptr, std::move(format), context, nullptr);
+        auto pipe = getSourceFromInputFormat(std::move(format), getContext()->getInsertionTableColumnsDescription(), context, nullptr);
         pipeline.complete(std::move(pipe));
     }
     else if (query.returning)
@@ -1323,7 +1345,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto query_context = context->getQueryContext();
         checkClientSupportsReturningWithDataSentSeparately(query_context);
 
-        query_context->initializeInput(metadata_snapshot->getColumns(), *query_sample_block);
+        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block);
         pipeline.complete(StorageInput::createInputFromClient(query_context, query_sample_block));
     }
 
@@ -1382,7 +1404,11 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
-        auto counting = std::make_shared<CountingTransform>(insert_header, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
+            context_->getQuota(),
+            context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));
@@ -1951,6 +1977,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     auto select_context = Context::createCopy(context);
     select_context->addViewSource(inserted_data_storage);
+    /// Table functions in the query use these columns as a structure hint, so they go without the defaults of `addNestedSizesDefaults`.
+    select_context->setInsertionTable(
+        context->getInsertionTable(),
+        context->getInsertionTableColumnNames(),
+        std::make_shared<ColumnsDescription>(returning_metadata->getColumns()));
 
     /// The RETURNING query without FROM reads the inserted data. This is the only way to refer to the data inserted into a table function.
     const auto & inserted_data_storage_id = inserted_data_storage->getStorageID();
@@ -2044,7 +2075,10 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            /* query_snapshot_store */nullptr,
+            /* query_snapshot_participant */nullptr,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }

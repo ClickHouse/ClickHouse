@@ -33,7 +33,39 @@ Possible values:
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-Move arithmetic operations out of aggregation functions
+Move an arithmetic operation with a constant out of an aggregate function, for example `sum(x * 2)` becomes `sum(x) * 2`.
+
+These operations are moved:
+- out of `sum`: `x * c`, `c * x` and `x / c`;
+- out of `min`, `max` and `avg`: `x * c`, `c * x`, `x / c`, `x + c`, `c + x`, `x - c` and `c - x`. `min` and `max` are swapped if the operation reverses the order, for example `max(x * -1)` becomes `min(x) * -1`.
+
+An operation is not moved if:
+- an operand is not an integer or a floating-point number, for example a `Decimal`, a date, a time, an interval, an `Array` or a `Tuple`;
+- the constant is not finite, or it is zero in `*` or `/`;
+- the operation is `divideExact` with an integer result;
+- out of `min` and `max`: the result is an integer and the operation can overflow for some value of `x`, for example `x * 2` or `x + 1` for an `Int64` `x`. For an `Int32` `x`, `x * 2` is an `Int64` and is moved;
+- out of `avg`: the result is an integer, and the operation is `+` or `-`, the constant is `-1` or does not fit the result type, or the result is summed in a wider type than `x`. With `+`, `-` or `-1`, the sum of `x` can overflow where the sum of the expression does not, for example in `avg(x - 2147483647)` over more than 2^32 rows of an `Int32` `x` equal to 2147483647;
+- out of `sum`: the result is an integer that is summed in a wider type than `x`, for example `x * toInt128(2)` for an `Int64` `x`;
+- out of `sum` and `avg`: the result is a floating-point number and `x` is an integer, for example `x / 1e10`, because the integer sum of `x` can overflow where the sum of the expression does not;
+- out of `avg`: the constant is an integer wider than 64 bits and the operation is not `/`.
+
+Out of `sum` and `avg`, an operation is not moved either if an operation in its argument must stay inside, for example `avg((x + 1e15) - 1e15)` for an integer `x`.
+
+For example, `min(date + 1)` is not moved, so it is not answered from the statistics.
+
+After the rewrite, `sum` and `avg` sum `x` instead of the expression. `avg(x * 2)` returns the mean of `x * 2` also where `x * 2` overflows its integer type, while without the rewrite it returns the mean of the wrapped values.
+
+## optimize_comparisons_of_monotonic_functions {#optimize_comparisons_of_monotonic_functions}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to simplify a filter with a comparison of a monotonic function of a numeric expression and comparisons of the expression itself."}]}]}/>
+
+Simplify a `WHERE` or `PREWHERE` condition that compares a monotonic function of a numeric expression with a constant and also compares the expression itself with constants.
+
+A function tells where it is monotonic, and this is how an index is used for `floor(x) = 3` or `intDiv(x, 10) < 5`. The same property tells what a comparison of the expression says about a comparison of the function: while `x > 10`, `floor(x)` is at least 10. So `floor(x) = 3 AND x > 10` is rewritten to `false`, and a comparison of the function is replaced by a comparison of the expression that implies it: `floor(x) = 3 AND x = 3.5` is rewritten to `x = 3.5`, and `ceil(x) >= 3 AND x >= 5` to `x >= 5`. It works for every function of one argument (with constants after it) that describes where it is monotonic and that it cannot throw: `floor`, `ceil`, `round`, `trunc`, `roundBankers`, `negate`, `abs`, `sign`, `intDiv`, addition, subtraction and division with a constant, and for the functions of such functions, like `floor(x / 2)`.
+
+Nothing else is changed: the comparison of the function is not replaced by a range of the expression, as the function with one comparison is faster than two comparisons, and indexes use the function as it is.
 
 ## optimize_const_name_size {#optimize_const_name_size}
 
@@ -145,6 +177,8 @@ Allow extracting common expressions from disjunctions in WHERE, PREWHERE, ON, HA
 - indices in simple filtering expressions
 - cross to inner join optimization
 
+In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them if what is left of the conjuncts cannot be true together: `(A OR C) AND (B OR C)` is rewritten to `C` if `A AND B` is always false, for example `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` is rewritten to `id = 7`.
+
 ## optimize_functions_to_subcolumns {#optimize_functions_to_subcolumns}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -171,6 +205,19 @@ Possible values:
 
 - 0 — Optimization disabled.
 - 1 — Optimization enabled.
+
+## optimize_functions_to_subcolumns_on_shards {#optimize_functions_to_subcolumns_on_shards}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to apply `optimize_functions_to_subcolumns` in `WHERE` and `PREWHERE` on shards of distributed queries."}]}]}/>
+
+Enables or disables [optimize_functions_to_subcolumns](/reference/settings/session-settings/optimize#optimize_functions_to_subcolumns) inside `WHERE` and `PREWHERE` on shards of distributed queries. Requires `optimize_functions_to_subcolumns` to be enabled.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
 
 ## optimize_insert_select_in_order {#optimize_insert_select_in_order}
 
