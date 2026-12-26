@@ -574,6 +574,36 @@ bool optimizePrewhere(
         }
     }
 
+    /// Compact parts report no per-column sizes. Without them, a cheap condition on a fixed-size column could be
+    /// ordered after a condition on a large column of unknown size (e.g. JSON), so fixed-size columns are sized
+    /// by the number of rows and the size of a value. Columns of other types keep no size and are ordered later.
+    if (!single_node_sizing)
+    {
+        UInt64 total_rows = 0;
+        if (use_pruned_parts)
+            total_rows = prewhere_parts.parts.getRowsCountAllParts();
+        else if (selectivity_estimator)
+            total_rows = selectivity_estimator->getTotalRows();
+
+        if (total_rows)
+        {
+            for (const auto & name : queried_columns)
+            {
+                auto it = column_compressed_sizes.find(name);
+                if (it != column_compressed_sizes.end() && it->second != 0)
+                    continue;
+
+                auto name_and_type = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                if (!name_and_type)
+                    continue;
+
+                const auto & type = name_and_type->getTypeInStorage();
+                if (type->haveMaximumSizeOfValue())
+                    column_compressed_sizes[name] = total_rows * type->getMaximumSizeOfValueInMemory();
+            }
+        }
+    }
+
     /// Only the probe plan of automatic parallel replicas reads it.
     if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
         read_from_merge_tree_step->setPrewhereSizing(
