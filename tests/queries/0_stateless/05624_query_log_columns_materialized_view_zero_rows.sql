@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test prints every `QueryStart` row of `system.query_log` with the `log_comment` of its
+--   `INSERT`s, and the internal `ATTACH TABLE` queries of the four tables are logged with the same `log_comment`
+
 -- The columns in the query log describe the statement, not the data: an insert that moves no rows lists the columns
 -- of the inserted table. The columns a view writes are known only when its SELECT is analyzed with the first block,
 -- so such an insert lists the target by name only, like the QueryStart row.

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the holder query runs in the background while other queries of the test run, and
+#   reattaching its table can make it fail before it starts, so there is nothing to `KILL`.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

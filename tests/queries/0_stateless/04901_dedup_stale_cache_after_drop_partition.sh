@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-random-detach
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 # no-replicated-database: extra replicas perturb the two-replica setup.
+# no-random-detach: the test checks hits of the deduplication cache, which the reattachment clears.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

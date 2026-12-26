@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: needs USE_AZURE_BLOB_STORAGE and Azurite.
+# Tag no-random-detach: `azure_hardening_opt_in_*` is created with `s3_allow_server_credentials_in_user_queries = 1`
+#   to use the identity of the server, and `ATTACH` under a later query without the setting is refused with
+#   `ACCESS_DENIED`
 #
 # Azure access from user SQL may not authenticate with the server's own identity. The restriction is applied
 # when the client is built, so the refused cases need no reachable endpoint.

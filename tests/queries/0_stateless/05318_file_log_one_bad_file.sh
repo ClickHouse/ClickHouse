@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-msan, no-fasttest
+# Tags: no-msan, no-fasttest, no-random-detach
 # no-fasttest: Too slow for fast test (~14s), covered by regular stateless runs.
+# Tag no-random-detach: `ATTACH` of the single-file `FileLog` table `file_log_sel` fails with `BAD_ARGUMENTS` while
+#   the target of its symlink is removed, which a running table tolerates, so the table stays detached
 # In a FileLog directory, a file that cannot be opened and a file with lines that do not parse
 # (default handle_error_mode) must not stop the table: both are logged and the other rows still arrive.
 

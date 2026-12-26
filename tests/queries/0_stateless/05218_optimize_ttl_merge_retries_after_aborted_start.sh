@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: after `SYSTEM START TTL MERGES` the `DETACH` of `t_ttl_aborted_start` waits for its merge
+#   selecting task, parked at the fail point `mt_merge_selecting_task_pause_when_scheduled` that only the last
+#   statement disables
 # - no-parallel: the test toggles the server-global failpoints
 #   `mt_fail_selected_merge_before_start_once` and `mt_merge_selecting_task_pause_when_scheduled`.
 # - no-fasttest: failpoints are not available in the fast test build.

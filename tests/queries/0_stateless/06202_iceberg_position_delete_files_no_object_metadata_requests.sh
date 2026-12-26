@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: no-fasttest, no-parallel-replicas, no-random-detach
 # Tag no-fasttest: Iceberg needs the Avro, Parquet and ORC libraries and MinIO
 # Tag no-parallel-replicas: counts the requests of a query, and under parallel replicas they are made by other replicas
+# Tag no-random-detach: counts the object storage requests of a query, and a reattached table reads its metadata again
 
 # Reading an Iceberg table makes no object-metadata request (S3 HEAD) for the position delete files of a data file
 # that is itself read without one: the manifests record their sizes. Each DELETE adds one position delete file to the

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, zookeeper, no-fasttest, no-sanitizers-lsan, long
+# Tags: replica, zookeeper, no-fasttest, no-sanitizers-lsan, long, no-random-detach
+# no-random-detach: the reattachment before a query waits for the running mutation, so the `ALTER` does not start in time.
 # Test that KILL QUERY works for ALTER DELETE with mutations_sync=1 on ReplicatedMergeTree.
 # Ref: https://github.com/ClickHouse/ClickHouse/issues/97535
 

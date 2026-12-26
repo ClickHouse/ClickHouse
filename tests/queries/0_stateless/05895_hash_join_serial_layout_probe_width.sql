@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: a part written by `INSERT` keeps its statistics estimates in memory; a reattached part has
+--   none and a read of fewer than 64 marks does not load them, so it is not pruned by statistics and the estimate of
+--   0 rows is lost
+
 -- Random settings limits: materialize_statistics_on_insert=(1, 1)
 -- A hash join whose serial layout `parallel_hash_join_threshold` chose still runs a single-stream probe in `max_threads` streams,
 -- unless the probe has no work for them.

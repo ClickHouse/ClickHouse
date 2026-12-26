@@ -1,5 +1,7 @@
--- Tags: no-replicated-database, no-parallel-replicas
+-- Tags: no-replicated-database, no-parallel-replicas, no-random-detach
 -- Tag no-replicated-database: re-attaches an `Atomic` database with `lazy_load_tables`.
+-- Tag no-random-detach: the test checks that a table of a database with `lazy_load_tables` is still `TableProxy`, and
+--   a table reattached before a query shows its real engine
 
 -- A `STREAM` query and an incremental refresh work on a `MergeTree` table that has not been loaded yet.
 

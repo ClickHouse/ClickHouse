@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, zookeeper, no-parallel, no-replicated-database
+# Tags: no-fasttest, zookeeper, no-parallel, no-replicated-database, no-random-detach
 # Tag no-fasttest: the Paimon engine is built only with Avro
 # Tag zookeeper: Paimon incremental read keeps its cursor and its processing lock in Keeper
 # Tag no-parallel: SYSTEM ENABLE FAILPOINT is system-global, a second copy would resume this read
 # Tag no-replicated-database: the test addresses one replica's Keeper nodes by their literal path
+# Tag no-random-detach: a read of the table is parked on a failpoint while the next queries run, and a query that
+#   reattaches the table waits for the parked read, which the test resumes only after that query
 #
 # Releasing the Paimon processing lock is fail-closed: the owning read removes the node only
 # while it is still the ephemeral that read created, carrying the token that read wrote. A read

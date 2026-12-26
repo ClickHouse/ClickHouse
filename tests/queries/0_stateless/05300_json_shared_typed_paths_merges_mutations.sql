@@ -1,6 +1,8 @@
--- Tags: long, no-msan
+-- Tags: long, no-msan, no-random-detach
 -- long: many statements; over the time limit of the flaky check under the thread fuzzer.
 -- no-msan: a median of 299 s under MSan against 7 s in a debug build, and it hits the 600 s per-test timeout;
+-- Tag no-random-detach: `ALTER TABLE ... DELETE WHERE 1` leaves an empty active part that the test counts in
+--   `system.parts`, and the startup of a reattached `MergeTree` table removes empty parts at once
 -- the test still runs under ASan, UBSan and TSan.
 
 -- The writers through merges and mutations: horizontal and vertical merges in small blocks, mutations that rewrite the

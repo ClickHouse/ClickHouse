@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-shared-merge-tree
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: the reattachment waits for the query paused on a fail point
 # Neither ALTER MOVE PART nor a move TTL moves a part whose inserting transaction is open; the TTL moves it after COMMIT.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

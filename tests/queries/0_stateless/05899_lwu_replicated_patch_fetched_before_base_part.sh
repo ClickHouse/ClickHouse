@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-shared-catalog, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-shared-catalog, no-shared-merge-tree, no-random-detach
 # Tag no-parallel: replicated_queue_fail_next_entry is a server-global ONCE failpoint, so a concurrent
 #                  test's queue entry would consume it instead of the fetch of the base part
 # Tag no-shared-merge-tree, no-shared-catalog: tests the ReplicatedMergeTree queue and the leader's cleanup
 # Tag no-replicated-database: the test drives individual replicas
+# Tag no-random-detach: a reattached replica fetches the part again, consuming the fail point which the test checks
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

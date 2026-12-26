@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: atomic-database
+# Tags: atomic-database, no-random-detach
 # Tag atomic-database: a refreshable materialized view without APPEND and with a MergeTree target needs an Atomic database.
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+#   the table it uses is detached at that moment
 
 # A refresh of a materialized view fills a new table and exchanges it with the target table of the view.
 # A user for whom a row policy restricts the rows of a table is not allowed to rename the table or to exchange it

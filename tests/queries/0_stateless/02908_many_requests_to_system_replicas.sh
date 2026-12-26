@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, zookeeper, no-parallel, no-fasttest, no-asan
+# Tags: long, zookeeper, no-parallel, no-fasttest, no-asan, no-random-detach
+# Tag no-random-detach: the test counts the rows of `system.replicas` while other clients query it, and a replica
+#   detached by the query of another client is missing
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

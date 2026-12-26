@@ -1,6 +1,8 @@
--- Tags: no-replicated-database, no-shared-merge-tree
+-- Tags: no-replicated-database, no-shared-merge-tree, no-random-detach
 -- no-replicated-database: a Replicated database refuses the explicit ZooKeeper path and replica name of t_epl_rmt.
 -- no-shared-merge-tree: the test is about the empty part cleanup of MergeTree and ReplicatedMergeTree.
+-- Tag no-random-detach: the outdated empty part of partition 1 stays on disk due to `old_parts_lifetime`, `ATTACH`
+--   loads it as active again, and with `empty_parts_lifetime = 86400` it is kept, so `active` is 1 instead of 0
 
 -- old_parts_lifetime is pinned so that an outdated empty part stays visible in system.parts.
 

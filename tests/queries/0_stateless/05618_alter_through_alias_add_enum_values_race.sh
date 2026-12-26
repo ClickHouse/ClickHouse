@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree
+# Tags: no-shared-merge-tree, no-random-detach
 # no-shared-merge-tree: it records even a metadata-only ALTER in system.mutations
+# Tag no-random-detach: two background clients run `ALTER`s of `tgt` and of its `Alias` tables at once, and one
+#   detaches `tgt` or `al` under the other, whose `ALTER` fails with `UNKNOWN_TABLE` or `NO_SUCH_COLUMN_IN_TABLE` and
+#   ends its script
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

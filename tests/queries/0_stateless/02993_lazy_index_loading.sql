@@ -1,5 +1,7 @@
--- Tags: no-object-storage
+-- Tags: no-object-storage, no-random-detach
 -- no-object-storage: remote reads allocate prefetch buffers that can exceed the 200M limit
+-- Tag no-random-detach: the test checks `primary_key_bytes_in_memory` in `system.parts`, and the primary key of a
+--   reattached table is not loaded yet
 DROP TABLE IF EXISTS test;
 CREATE TABLE test (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 1, use_primary_key_cache = 0;
 

@@ -1,4 +1,6 @@
--- Tags: atomic-database, no-parallel-replicas
+-- Tags: atomic-database, no-parallel-replicas, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+--   the target table is detached by a concurrent query of the test
 -- `max_rows_to_read` and `max_bytes_to_read` limit a `STREAM` query: whole parts are counted before they are read.
 -- With `read_overflow_mode = 'break'` the query stops at the limit, with 'throw' it fails.
 

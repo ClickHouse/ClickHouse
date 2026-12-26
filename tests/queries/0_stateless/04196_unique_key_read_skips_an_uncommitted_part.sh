@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: an INSERT is paused by a failpoint while it holds the table, so a DETACH of the table before
+#   the next query waits for it and the test hangs
 # UNIQUE KEY: a read takes the parts visible at its snapshot, not every active one. An INSERT's part is
 # active from before its commit point, and the kill it puts on the row it replaces is not yet visible.
 # Red if the overwritten key reads twice (`during` [1,2]) or the trivial count counts both rows.

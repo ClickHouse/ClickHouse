@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 -- Tag no-parallel: messes with the query condition cache
 
 -- `parseQueryToJSON` and `formatQueryFromJSON` snapshot `max_ast_depth`, `max_ast_elements` and

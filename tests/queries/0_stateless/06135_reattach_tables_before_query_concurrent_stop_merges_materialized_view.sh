@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-parallel, no-fasttest
+# Tags: no-replicated-database, no-parallel, no-fasttest, no-random-detach
 # Tag no-replicated-database: tables of `Replicated` databases are not reattached.
 # Tags no-parallel, no-fasttest: the failpoint is server-global state.
+# Tag no-random-detach: the test sets `reattach_tables_before_query_execution_probability` itself. A random reattachment
+# of the client that waits for the failpoint would pause it at the failpoint instead of the intended query.
 
 # `reattach_tables_before_query_execution_probability` must keep `SYSTEM STOP MERGES mv` issued after the inner table
 # of `mv` was checked and before it was detached: the lock is kept under `mv` and is carried over to the reattached

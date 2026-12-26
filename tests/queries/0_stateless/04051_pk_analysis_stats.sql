@@ -1,8 +1,10 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- Tag no-parallel: depends on the server-level query condition cache entry written by the
 -- pre-warm query still being resident for the measured query (same reason as 04065, 04275).
 -- Tag no-parallel-replicas: parallel replicas read the full mark set and bypass the QCC
 -- granule drop, so the single-node PK-analysis mark-count assertion below would fire.
+-- Tag no-random-detach: the measured query expects the query condition cache entry written by the
+-- pre-warm query, and a reattached table starts with an empty cache.
 
 -- Previously, the logs looked like this:
 --

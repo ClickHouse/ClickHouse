@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the poll of `system.processes` from another client detaches `t2` while the background
+#   `INSERT ... PARALLEL WITH` resolves it, so the query fails with `UNKNOWN_TABLE` instead of `QUERY_WAS_CANCELLED`
 # Test that PARALLEL WITH queries can be cancelled via Ctrl+C (SIGINT).
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

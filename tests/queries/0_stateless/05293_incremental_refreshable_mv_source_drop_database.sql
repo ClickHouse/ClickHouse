@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: the refresh of the view runs in the background and fails with `UNKNOWN_TABLE`
+--   if it writes to `tgt` while a reattach before another query has detached it.
 -- `DROP DATABASE` of the source of an incremental refreshable view in another database is rejected
 -- before the source is prepared for shutdown, so its background merges keep working.
 

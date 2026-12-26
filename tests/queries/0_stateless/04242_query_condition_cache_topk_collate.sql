@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-fasttest
+-- Tags: no-parallel, no-fasttest, no-random-detach
+-- Tag no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 -- Tag no-parallel: Messes with internal cache.
 -- Tag no-fasttest: COLLATE requires ICU, which is not available in the Fast test build.
 --

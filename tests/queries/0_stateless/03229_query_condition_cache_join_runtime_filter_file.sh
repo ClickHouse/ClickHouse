@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-random-detach
 # Tag no-parallel: asserts query condition cache profile events. A parallel sibling test dropping or
+# Tag no-random-detach: run 2 of each read of `t_qcc_jrf_file` must hit the query condition cache entry of run 1
+#   (`QueryConditionCacheHits`), but `ATTACH` of the `MergeTree` table `t_qcc_jrf_dim` before every query clears the
+#   whole cache
 # renaming any UUID-less (path-keyed) `MergeTree` table calls `Context::clearCaches`, which wipes the
 # query condition cache and turns an expected hit into a miss.
 

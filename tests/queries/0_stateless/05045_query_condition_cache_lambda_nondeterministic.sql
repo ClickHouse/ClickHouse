@@ -1,5 +1,7 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: Messes with internal cache
+-- Tag no-random-detach: the test checks that a query reuses an entry of the query condition cache written by an
+--   earlier query, and `ATTACH` of a `MergeTree` table clears the whole query condition cache
 
 -- `FunctionCapture::isDeterministic` must report the determinism of the lambda body: the outer
 -- `ActionsDAG` only sees the capture node, so without it a filter calling a non-deterministic

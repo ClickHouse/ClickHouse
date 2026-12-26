@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # Tag no-parallel: mt_background_executor_pretend_busy and replicated_queue_fail_next_entry are
 #   server-global failpoints (the first one refuses every background task while it is enabled), and
 #   the test asserts a server-wide ProfileEvent delta.
 # Tag no-shared-merge-tree: SharedMergeTree does not use this scheduling path.
 # Tag no-replicated-database: additional replicas or shards change the queue contents.
+# Tag no-random-detach: checks `num_tries` of the replication queue, which is kept in memory and reset when the table is reattached
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

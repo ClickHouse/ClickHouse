@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database
+# Tags: no-ordinary-database, no-replicated-database, no-random-detach
+# Tag no-random-detach: `REPLACE PARTITION` from another session detaches `t_replace_dst` while the transaction of
+#   `tx 1` holds an uncommitted `INSERT` into it, and the `DETACH` waits for that transaction, which ends only after
+#   the `ALTER`
 #
 # `REPLACE PARTITION FROM` and `MOVE PARTITION TO TABLE` commit their new parts *before* removing
 # the old ones. Refusing the removal at that point (05161) would leave the destination half

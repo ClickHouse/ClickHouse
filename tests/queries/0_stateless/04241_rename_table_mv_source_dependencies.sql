@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test pins that after `RENAME TABLE a TO c` the source edge of `mv` is re-keyed to `c`
+--   only in memory, and `ATTACH` of `mv` registers `a` from its stored `SELECT` again, so the new `a` feeds `dst`
+
 -- Companion to https://github.com/ClickHouse/ClickHouse/issues/105021.
 --
 -- Expected behavior (not yet implemented):

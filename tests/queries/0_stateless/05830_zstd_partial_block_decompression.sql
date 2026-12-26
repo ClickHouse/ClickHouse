@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: compares the profile events of reads, and a reattached table loads its marks and primary index again
+
 -- A read that needs only the beginning of a ZSTD-compressed block decompresses only the ZSTD blocks of its frame up to
 -- the needed data; later reads of the same block continue the frame.
 -- Blocks smaller than a granule of `t` (8192 rows) make the prefix read decompress more than half of the full read.

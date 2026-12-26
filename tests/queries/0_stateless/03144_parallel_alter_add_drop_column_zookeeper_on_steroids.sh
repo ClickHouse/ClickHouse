@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest
+# Tags: zookeeper, no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: the parallel `SYSTEM SYNC REPLICA ... STRICT` of `check_replication_consistency` hold no table
+#   lock and detach the `concurrent_alter_add_drop_steroids_N` replicas under each other, so a sync fails (HTTP 500
+#   from curl)
 
 # Regression test for https://github.com/ClickHouse/ClickHouse/pull/63353
 # A LOGICAL_ERROR "Unexpected return type from materialize" could occur during SELECT

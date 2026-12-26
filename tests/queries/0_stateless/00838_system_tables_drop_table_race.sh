@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: race
+# Tags: race, no-random-detach
+# Tag no-random-detach: the test creates and drops a table in a loop while another client reads `system.tables`, and a
+#   query does not find the table while the query of the other client has it detached
 
 set -e
 

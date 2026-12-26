@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the test expects at most one `IcebergMetadataJSONSchemaRegistrations` per metadata file, but a
+#   reattached `IcebergLocal` table has an empty in-memory schema registry, so each query registers the schemas again
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

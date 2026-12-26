@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the projection is added under
+--   `rewrite_count_distinct_if_with_count_distinct_implementation = 1`, kept only in memory, and `ATTACH` under 0
+--   names its column `countDistinctIf(...)`, not `uniqExactIf(...)` (issue #139662)
+
 -- a projection added with `rewrite_count_distinct_if_with_count_distinct_implementation` keeps the rewrite on later INSERTs
 
 DROP TABLE IF EXISTS t_projection_count_distinct_if_rewrite;

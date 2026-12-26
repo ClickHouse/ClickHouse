@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `index_granularity_bytes_in_memory_allocated` is 25 only for a part just written with
+--   `use_const_adaptive_granularity`; with `enable_index_granularity_compression = 0` a part loaded from disk keeps
+--   the per-mark vector
+
 -- Firstly write parts with use_const_adaptive_granularity=0 and then enable it and check that index_granularity_bytes_in_memory_allocated=25 (sizeof constant granularity)
 
 drop table if exists test_materialize;

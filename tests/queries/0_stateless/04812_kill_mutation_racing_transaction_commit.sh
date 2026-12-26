@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
+# Tags: no-ordinary-database, no-replicated-database, no-parallel, no-fasttest, no-random-detach
 # Tag rationale: transactions are unsupported in Ordinary databases; a Replicated database enqueues
 # the ALTER as a distributed DDL, which is rejected inside a transaction, so no mutation entry is
 # ever registered here and the failpoint can never fire; enables server-wide failpoints.
+# Tag no-random-detach: the reattachment waits for the query paused on a fail point
 #
 # `KILL MUTATION` must not destroy the `current_mutations_by_version` entry of a mutation whose
 # transaction is already past its commit point: `MergeTreeTransaction::afterCommit` still has to

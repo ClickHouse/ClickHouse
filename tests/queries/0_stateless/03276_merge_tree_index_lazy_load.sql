@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test checks `primary_key_bytes_in_memory` in `system.parts`, and the primary key of a
+--   reattached table is not loaded yet
+
 -- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
 SET force_primary_key_reverse_order = 0;
 

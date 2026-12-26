@@ -1,5 +1,8 @@
--- Tags: no-random-merge-tree-settings, long
+-- Tags: no-random-merge-tree-settings, long, no-random-detach
 -- long: one run of this file goes past the flaky check's 180s per-run budget under ASan
+-- Tag no-random-detach: `latest_fail_reason` in `system.mutations` of the mutations that fail with
+--   `INCORRECT_FILE_NAME` is kept in memory, and a reattached table shows it empty until the background retry fails
+--   again
 -- with S3 storage and metadata in Keeper, where every statement pays an object-storage
 -- round trip. Untagged, that budget fails the check outright rather than reporting a flake.
 -- The arms below pin the merge-tree settings that decide whether a colliding stream exists at all

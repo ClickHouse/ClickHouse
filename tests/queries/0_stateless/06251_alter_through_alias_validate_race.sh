@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-shared-merge-tree
+# Tags: long, no-shared-merge-tree, no-random-detach
 # no-shared-merge-tree: it records even a metadata-only ALTER in system.mutations
+# Tag no-random-detach: races `ALTER` queries of concurrent clients on the same table, and the reattachment by one of them makes the others fail with `TABLE_IS_DROPPED`
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

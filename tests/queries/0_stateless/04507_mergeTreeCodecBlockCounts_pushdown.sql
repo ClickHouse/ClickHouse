@@ -1,6 +1,7 @@
--- Tags: no-random-merge-tree-settings, no-object-storage
+-- Tags: no-random-merge-tree-settings, no-object-storage, no-random-detach
 -- no-random-merge-tree-settings: the output enumerates the physical representation, which many randomised settings change
 -- no-object-storage: the FileOpen profile event fires only for local-disk reads.
+-- no-random-detach: the reattachment changes the in-memory state (loaded marks and caches) that the FileOpen counts depend on.
 
 -- The test compares FileOpen counts. A read through the mmap path skips FileOpen on a
 -- cache hit, so keep mmap reads disabled when randomized settings are applied.

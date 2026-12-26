@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest, no-random-detach
+# Tag no-random-detach: `rmt_master` is detached while `rmt_slave` fetches the merged part from it, the fetch breaks
+#   with `Unexpected EOF` instead of the `ABORTED` reply, and that adds a failed `DownloadPart` row to
+#   `system.part_log`
 # SMT: The merge process is completely different from RMT
 # no-fasttest: Avoid long waits
 

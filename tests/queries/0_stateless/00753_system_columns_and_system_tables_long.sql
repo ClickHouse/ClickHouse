@@ -1,4 +1,6 @@
--- Tags: long, no-object-storage, no-random-merge-tree-settings
+-- Tags: long, no-object-storage, no-random-merge-tree-settings, no-random-detach
+-- Tag no-random-detach: `total_rows` in `system.tables` for `Log` and `StripeLog` is known only after the marks or
+--   the index were loaded into memory, and a reattached table reports NULL until then
 -- Random settings limits: send_table_structure_on_insert_with_inline_data=(1, 1)
 -- This test asserts exact `total_bytes` values returned by `system.tables` for several
 -- engines (notably `Memory`). The inline-server-parsed path

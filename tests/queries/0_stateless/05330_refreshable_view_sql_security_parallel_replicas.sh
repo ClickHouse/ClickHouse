@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: atomic-database
+# Tags: atomic-database, no-random-detach
 # Tag atomic-database: a refreshable materialized view without APPEND and with a MergeTree target needs an Atomic database.
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+#   detached at that moment
 
 # The refresh of a `SQL SECURITY DEFINER` refreshable materialized view whose query asks for parallel replicas
 # returns only the rows that the definer's row policy allows. A refresh has no invoker, so the context that runs it

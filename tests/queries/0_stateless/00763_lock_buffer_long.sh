@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-object-storage, no-msan, no-asan, no-tsan, no-debug
+# Tags: long, no-object-storage, no-msan, no-asan, no-tsan, no-debug, no-random-detach
+# Tag no-random-detach: the test runs queries on the same tables from several clients at once, and a query does not
+#   find a table while the query of another client has it detached
 # Some kind of stress test, it doesn't make sense to test in a non-release build
 
 set -e

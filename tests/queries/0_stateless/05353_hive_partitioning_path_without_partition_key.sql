@@ -1,5 +1,8 @@
--- Tags: no-fasttest, need-query-parameters
+-- Tags: no-fasttest, need-query-parameters, no-random-detach
 -- Tag no-fasttest: depends on S3
+-- Tag no-random-detach: the internal `ATTACH TABLE` runs with the settings of the query it precedes, so `t_05353`
+--   reattached before a query with `use_hive_partitioning = 0` loses its Hive column `a`
+--   (https://github.com/ClickHouse/ClickHouse/issues/139676)
 
 -- Some paths of a glob do not carry the Hive partition column `a`: a filter or a read that needs it fails
 -- with INCORRECT_DATA, a filter that does not need it works.

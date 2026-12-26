@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-shared-merge-tree, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-shared-merge-tree, no-replicated-database, no-random-detach
 # Tag no-fasttest: requires S3
 # Tag no-parallel: uses a server-wide failpoint that pauses the loading of mutations of every MergeTree table
 # Tag no-shared-merge-tree: does not support replication
 # Tag no-replicated-database: plain rewritable should not be shared between replicas
+# Tag no-random-detach: the reattachment waits for the query paused on a fail point
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

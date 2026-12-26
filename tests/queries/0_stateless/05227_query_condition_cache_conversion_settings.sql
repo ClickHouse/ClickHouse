@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- no-parallel: the query condition cache is server-wide and this test drops it.
+-- no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 
 -- The query condition cache keys a granule verdict by a hash of the filter expression, which named
 -- the conversion function and its result type but not the settings the conversion captured when it

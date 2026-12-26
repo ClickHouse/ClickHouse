@@ -1,5 +1,7 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-random-detach
 -- Tag no-parallel-replicas: the replicas would size the parts, and the test counts the jobs and the reads of the initiator.
+-- Tag no-random-detach: the `json_both_warm` query expects the subcolumn sizes computed by the previous query to be
+--   in memory and to start no pool jobs, and a reattached table has to size its parts again
 
 -- The PREWHERE optimizer sizes the subcolumns of the parts whose sizing reads their files on up to `max_threads` threads, and
 -- the subcolumns of one column of a part with one reader, so that a prefix they share is read once. A reattached part has

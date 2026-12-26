@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: long
+# Tags: long, no-random-detach
+# Tag no-random-detach: the background `INSERT`s and the polling `SELECT`s detach `src_b` while
+#   `ALTER TABLE mv MODIFY QUERY ... FROM src_b` of the other loop resolves it, so the `ALTER` fails with
+#   `UNKNOWN_TABLE`
 
 set -e
 

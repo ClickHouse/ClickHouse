@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: replica, no-shared-merge-tree, no-replicated-database
+# Tags: replica, no-shared-merge-tree, no-replicated-database, no-random-detach
 # - replica: uses ReplicatedMergeTree
 # - no-shared-merge-tree: relies on two explicit replicas + sequential quorum + STOP FETCHES to keep quorum unsatisfied
 # - no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path
+# - no-random-detach: a reattachment of r2 drops its `SYSTEM STOP FETCHES`, so the quorum is reached and the INSERT ends before `KILL QUERY`
 
 # Regression for ReplicatedMergeTreeSink::waitForQuorum: a quorum INSERT that is killed must stop waiting for
 # quorum promptly and fail with QUERY_WAS_CANCELLED, instead of blocking for the whole insert_quorum_timeout.

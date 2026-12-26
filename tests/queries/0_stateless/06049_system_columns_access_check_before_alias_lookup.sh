@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # Tag justification:
 #   no-fasttest: needs the PostgreSQL database engine, which is built only with libpqxx.
 #   no-parallel: the database created here points at an unreachable host and the `Alias` table resolves into it;
 #     both are visible to every concurrent scan of `system.tables` and `system.columns`.
+# Tag no-random-detach: a `PostgreSQL` table with an unreachable server cannot be attached back
+#   (`POSTGRESQL_CONNECTION_FAILURE`)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

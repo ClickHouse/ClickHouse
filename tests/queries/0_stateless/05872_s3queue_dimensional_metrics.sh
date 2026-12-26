@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
+# Tag no-random-detach: the test checks the per-table gauges of an `S3Queue` table, such as
+#   `object_storage_queue_newest_committed_object_timestamp_seconds`, and they are kept in memory and are empty in a
+#   reattached table
 
 # Per-table dimensional metrics of `S3Queue`: the counter of processed files, the gauge with
 # the time of the last poll, and the removal of the gauges when the table is dropped.

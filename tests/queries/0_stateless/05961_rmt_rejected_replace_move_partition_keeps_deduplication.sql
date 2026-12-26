@@ -1,6 +1,7 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-random-detach
 -- no-replicated-database: `SYSTEM STOP MERGES` stops merges on the local replica only, and the MOVE case needs three parts
 -- no-shared-merge-tree: tests the Keeper deduplication blocks of ReplicatedMergeTree
+-- no-random-detach: the reattached `ReplicatedMergeTree` table is briefly read-only.
 
 SET insert_deduplicate = 1, async_insert = 0, insert_keeper_fault_injection_probability = 0;
 

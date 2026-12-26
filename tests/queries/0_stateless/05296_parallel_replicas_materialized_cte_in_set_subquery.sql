@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the next statement detaches `t_05296` while replica queries of the previous one, which the
+--   initiator did not wait for, still resolve it, and the test counts their `UNKNOWN_TABLE` in `system.query_log`
+
 -- A MATERIALIZED CTE read more than once inside an IN subquery of a parallel replicas read with a local
 -- plan: the query shipped to the other replicas reads the CTE by its temporary table name, so the CTE
 -- must be materialized before it is sent to them (issue #112642). The CTE bodies sleep so that the other

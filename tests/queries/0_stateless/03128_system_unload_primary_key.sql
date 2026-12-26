@@ -1,4 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: the first `SELECT` expects the primary index of the inserted parts of `test` and `test2` in
+--   memory (`primary_key_bytes_in_memory`), but `ATTACH` loads the parts without it (`primary_key_lazy_load`): `0`
 DROP TABLE IF EXISTS test;
 DROP TABLE IF EXISTS test2;
 

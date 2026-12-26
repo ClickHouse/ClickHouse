@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: the repeated query of the cache arm reads the entry the first one wrote to the server-wide query condition cache, which other tests clear
+-- no-random-detach: attaching a `MergeTree` table clears the query condition cache, and the test checks the hits of entries a previous query wrote
 
 -- A WHERE condition on the only column of `ORDER BY ... LIMIT` is moved to PREWHERE next to `__topKFilter`,
 -- which reads that column anyway, so PREWHERE records the granules the condition rejects in the query condition cache.

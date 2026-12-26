@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
+# Tag no-random-detach: the `OPTIMIZE` in the background waits for a replica that a reattachment before a query of
+#   another client shuts down (same as `03100_lwu_29_concurrent_merges`)
 # Clone of 03100_lwu_29_concurrent_merges with the legacy patch part format (`patch_parts_version = 'v1'`).
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

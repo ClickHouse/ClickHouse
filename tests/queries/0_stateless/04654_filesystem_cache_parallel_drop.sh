@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-distributed-cache
+# Tags: no-fasttest, no-parallel, no-distributed-cache, no-random-detach
 # Tag no-fasttest: requires S3 disk
 # Tag no-parallel: uses SYSTEM DROP FILESYSTEM CACHE
 # Tag no-distributed-cache: reads go through the distributed cache and do not populate the local filesystem cache
+# Tag no-random-detach: the last query expects an empty `system.filesystem_cache` after
+#   `SYSTEM DROP FILESYSTEM CACHE`, and `ATTACH` of `test` before it reads files of the part (e.g. marks for
+#   `prewarm_mark_cache`) through the `cache` disk
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

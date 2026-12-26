@@ -3,7 +3,9 @@
 # `remove_orphan_files` with the default window keeps its files, and an `expire_snapshots`
 # commit in between makes the INSERT retry its commit instead of losing rows.
 #
-# Tags: no-fasttest, no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-random-detach
+# Tag no-random-detach: the `SYSTEM WAIT FAILPOINT` client reattaches the table while the background `INSERT` starts;
+#   it fails with `UNKNOWN_TABLE` and never reaches `iceberg_writes_pause_before_commit`, so the wait hangs
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 # - no-parallel: failpoints are server-wide and would pause INSERTs of other tests
 

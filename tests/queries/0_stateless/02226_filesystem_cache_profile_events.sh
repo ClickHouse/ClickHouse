@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-replicated-database, no-random-detach
 # min_bytes_for_full_part_storage = 0: the test checks the cache hits and misses for the separate files of a part,
 # and on object storage a small part is in packed storage by default.
+# no-random-detach: test checks profile events and cache state
 
 # set -x
 

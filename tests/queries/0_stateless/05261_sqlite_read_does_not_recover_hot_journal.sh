@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: requires the SQLite library, which is not built in the fast test.
+# Tag no-random-detach: a `SQLite` table attached while the hot journal exists cannot read the schema to classify
+#   generated columns and logs an `<Error>`, which the client of a later statement prints to stderr
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

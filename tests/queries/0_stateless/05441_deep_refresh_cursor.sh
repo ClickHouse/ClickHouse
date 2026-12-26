@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+#   detached at that moment
 # A cursor with an absurdly deep structure must be rejected with an exception instead of exhausting the stack:
 # both in `STREAM CURSOR` of a query and in the refresh cursor that is stored in Iceberg metadata.
 

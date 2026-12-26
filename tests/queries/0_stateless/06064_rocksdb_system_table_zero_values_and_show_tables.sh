@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-ordinary-database, use-rocksdb
+# Tags: no-fasttest, no-ordinary-database, use-rocksdb, no-random-detach
 # Tag no-fasttest: In fasttest, ENABLE_LIBRARIES=0, so rocksdb engine is not enabled by default
 # Tag no-ordinary-database: EmbeddedRocksDB sometimes cannot lock its file in an Ordinary database
 # Tag use-rocksdb: the test needs the EmbeddedRocksDB table engine
+# Tag no-random-detach: the test checks the counters of `system.rocksdb`, which start from zero in a reattached table
 
 # Two properties of `system.rocksdb`, neither of which any other test checks.
 #

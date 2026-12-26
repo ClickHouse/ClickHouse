@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica
+# Tag no-random-detach: the test checks that a query reuses an entry of the query condition cache written by an
+#   earlier query, and `ATTACH` of a `MergeTree` table clears the whole query condition cache
 
 # Tests the query condition cache for conditions involving the current time in TopK reads, i.e.
 # `ORDER BY ... LIMIT n` with dynamic filtering: they reuse the entries written by plain reads, but

@@ -63,6 +63,9 @@ SETTINGS
 
 SYSTEM FLUSH LOGS query_log, text_log;
 
+-- `system.text_log` of the last 10 minutes can exceed the default `max_rows_to_read` limit of the test configuration.
+SET max_rows_to_read = 0;
+
 SELECT q.log_comment, countIf(t.message LIKE 'Shrinking stored blocks%') > 0 AS shrunk_stored_blocks
 FROM
 (

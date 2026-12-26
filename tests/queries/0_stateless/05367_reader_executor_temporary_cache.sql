@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-parallel, no-parallel-replicas, no-distributed-cache
+-- Tags: no-fasttest, no-parallel, no-parallel-replicas, no-distributed-cache, no-random-detach
+-- Tag no-random-detach: the test counts the bytes each query reads from the filesystem cache, and reattaching the table changes what is read from the cache.
 -- Tag no-fasttest: needs S3 storage with a filesystem cache.
 -- Tag no-parallel: uses the dedicated cache of `04511_reader_executor_disk_cache`.
 -- Tag no-parallel-replicas: the replicas, not the initiator, count the bytes in `query_log`.

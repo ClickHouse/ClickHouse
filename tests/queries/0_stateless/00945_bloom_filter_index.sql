@@ -1,4 +1,5 @@
--- Tags: long, no-msan
+-- Tags: long, no-random-detach, no-msan
+-- no-random-detach: long test, DETACH/ATTACH adds too much overhead
 -- Disable force_primary_key_reverse_order: reversed key changes data layout in granules breaking max_rows_to_read limits
 SET force_primary_key_reverse_order = 0;
 

@@ -1,8 +1,9 @@
--- Tags: no-ordinary-database, no-replicated-database, no-object-storage, no-shared-merge-tree
+-- Tags: no-ordinary-database, no-replicated-database, no-object-storage, no-shared-merge-tree, no-random-detach
 -- no-ordinary-database: transactions need an Atomic database.
 -- no-replicated-database: a Replicated database runs ALTER in its own context, so the mutation loses its transaction.
 -- no-object-storage: object storage does not fsync files.
 -- no-shared-merge-tree: transactions are supported only by MergeTree.
+-- Tag no-random-detach: checks the in-memory state of the parts after merges and mutations, which a reattached table loads from disk again
 
 -- Once a commit records the source parts of a merge or mutation as removed, the part that replaces
 -- them is synced, files and directory, whatever the fsync settings say (issue #144151).
