@@ -679,3 +679,45 @@ TEST(IcebergSchemaProcessor, ManifestHeaderSchemaStructuralRulesAreChecked)
     }
     EXPECT_FALSE(from_manifest.hasClickHouseTableSchemaById(1));
 }
+
+/// A change between a nested and a primitive type, or between two kinds of nested types, is not a valid
+/// promotion, also inside a nested type.
+TEST(IcebergSchemaProcessor, NestedTypeKindChangeRejected)
+{
+    const std::vector<std::pair<std::string, std::string>> changes = {
+        {R"json({"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":{"type":"struct","fields":[{"id":3,"name":"y","required":false,"type":"int"}]}}]})json",
+         R"json({"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":"int"}]})json"},
+        {R"json({"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":"int"}]})json",
+         R"json({"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":{"type":"struct","fields":[{"id":3,"name":"y","required":false,"type":"int"}]}}]})json"},
+        {R"json({"type":"list","element-id":2,"element-required":false,"element":"int"})json",
+         R"json({"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":"int"}]})json"},
+    };
+    for (const auto & [old_type, new_type] : changes)
+    {
+        IcebergSchemaProcessor processor;
+        processor.addIcebergTableSchema(parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"v","required":false,"type":)json" + old_type + "}]}"));
+        processor.addIcebergTableSchema(parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"v","required":false,"type":)json" + new_type + "}]}"));
+        try
+        {
+            processor.getSchemaTransformationDagByIds(0, 1);
+            FAIL() << "expected ICEBERG_SPECIFICATION_VIOLATION for " << old_type << " -> " << new_type;
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION) << e.message();
+        }
+    }
+}
+
+/// Iceberg v3 allows promoting `unknown` to any type, including a nested one.
+TEST(IcebergSchemaProcessor, NestedUnknownPromotedToStruct)
+{
+    auto old_schema = parseSchema(
+        R"json({"schema-id":0,"fields":[{"id":1,"name":"v","required":false,"type":{"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":"unknown"}]}}]})json");
+    auto new_schema = parseSchema(
+        R"json({"schema-id":1,"fields":[{"id":1,"name":"v","required":false,"type":{"type":"struct","fields":[{"id":2,"name":"x","required":false,"type":{"type":"struct","fields":[{"id":3,"name":"y","required":false,"type":"int"}]}}]}}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+    EXPECT_NO_THROW(processor.getSchemaTransformationDagByIds(0, 1));
+}
