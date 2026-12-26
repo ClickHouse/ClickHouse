@@ -160,4 +160,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which appends the read-in-order
+/// soft-limit threshold (`query_task_size_limit`) to the read-in-order contract of a bucketed read. Without it a worker
+/// rebuilds the read with a zero threshold and sizes the first in-order task as a full range where the coordinator had
+/// chosen a single range for an outer `LIMIT`. A peer at plan version 23 (the released 26.12) keeps getting step version 1.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }
