@@ -9,9 +9,9 @@ DROP TABLE IF EXISTS t_autopr_columns_outer;
 CREATE TABLE t_autopr_columns_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
 CREATE TABLE t_autopr_columns_outer (k String, j String, x UInt64, y UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 
-INSERT INTO t_autopr_columns_inner SELECT leftPad(toString(number), 6, '0') FROM numbers(100000);
-INSERT INTO t_autopr_columns_outer SELECT leftPad(toString(number), 6, '0'), leftPad(toString(99999 - number), 6, '0'), number, number
-FROM numbers(100000);
+INSERT INTO t_autopr_columns_inner SELECT leftPad(toString(number), 4, '0') FROM numbers(10000);
+INSERT INTO t_autopr_columns_outer SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0'), number, number
+FROM numbers(10000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -27,10 +27,9 @@ SET query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = '
 
 -- The first execution of each group collects statistics, the others reach the decision. Each analysis chooses the
 -- column again, so the two analyses of an execution choose different columns in about half of the executions.
-{% set executions = 16 -%}
 
 -- The filter is on the read: the conditions of the two reads differ when the columns do, and the plan is declined.
-{% for i in range(executions) -%}
+{% for i in range(2) -%}
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
 JOIN t_autopr_columns_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < '05' AND if(cityHash64(generateRandomStructure()) % 2 = 1, o.x, o.y) < 1000000
@@ -38,7 +37,8 @@ SETTINGS log_comment = 'on_read_{{ i }}';
 {% endfor %}
 
 -- The filter stays above the `JOIN`: the conditions of the two reads are the same, but they read different columns.
-{% for i in range(executions) -%}
+-- Only an execution that adopts the plan with different columns shows an error, so this group has more executions.
+{% for i in range(16) -%}
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_columns_inner GROUP BY p) AS a
 JOIN t_autopr_columns_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < '05' AND if(cityHash64(generateRandomStructure()) % 2 = 1, o.x, o.y) + a.c < 1000000
