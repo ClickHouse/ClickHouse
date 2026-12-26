@@ -21,6 +21,13 @@ d	Nullable(Tuple(a Nullable(String)))
 d	JSON					
 {"":1,"a":1}
 {"":1,"a":{"b":1}}
+-- The same for value types that have no common type
+d	JSON					
+{"":1}
+{"":[1]}
+d	JSON					
+{"":1,"a":1}
+{"":1,"a":[1]}
 -- Variant
 d	Array(Variant(Int64, JSON))					
 ['{"":0}',1]

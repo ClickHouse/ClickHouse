@@ -19,6 +19,7 @@ printf '1e5\n'  > "${T}_exp_a.tsv"
 printf 'x=1e5'  > "${T}_exp_a.form"
 printf '(1e5)\n' > "${T}_exp_q.values"
 printf '{"a":[42,"hello",[1,2,3]]}\n' > "${T}_dyn_a.json"
+printf '{"a":{"":0}}\n' > "${T}_obj_a.json"
 printf 'x=${c1:CSV}\n' > "${T}_row.tpl"
 printf 'x=1e5\n' > "${T}_tpl_a.txt"
 $CLICKHOUSE_LOCAL -q "SELECT [[[[[[toUInt32(1)]]]]]] AS x INTO OUTFILE '${T}_deep_a.parquet' TRUNCATE FORMAT Parquet"
@@ -54,6 +55,13 @@ $CLICKHOUSE_LOCAL -m -q "
     DESC file('${T}_dyn_a.json', 'JSONEachRow') SETTINGS input_format_json_infer_array_of_dynamic_from_array_of_different_types = 1 FORMAT Null;
     DESC file('${T}_dyn_a.json', 'JSONEachRow') SETTINGS input_format_json_infer_array_of_dynamic_from_array_of_different_types = 0 FORMAT Null;
     SELECT extract(additional_format_info, 'infer_array_of_dynamic_from_array_of_different_values=\w+')
+    FROM system.schema_inference_cache ORDER BY ALL;"
+
+echo "-- JSON key carries the make_json_columns_nullable field, once per setting value"
+$CLICKHOUSE_LOCAL -m -q "
+    DESC file('${T}_obj_a.json', 'JSONEachRow') SETTINGS schema_inference_make_json_columns_nullable = 1 FORMAT Null;
+    DESC file('${T}_obj_a.json', 'JSONEachRow') SETTINGS schema_inference_make_json_columns_nullable = 0 FORMAT Null;
+    SELECT extract(additional_format_info, 'schema_inference_make_json_columns_nullable=\w+')
     FROM system.schema_inference_cache ORDER BY ALL;"
 
 echo "-- Template key follows the row format's rule, not format_regexp_escaping_rule"

@@ -138,8 +138,9 @@ namespace
                     {
                         auto rhs_type_copy = rhs_type;
                         transform_types(type, rhs_type_copy);
-                        /// If types for the same path are different even after transform, we cannot merge these objects.
-                        if (!type->equals(*rhs_type_copy))
+                        /// If types for the same path are different even after transform, we cannot merge these objects,
+                        /// unless the path is inside an object that will be JSON.
+                        if (!type->equals(*rhs_type_copy) && !isInsideJSON(rhs_path, paths) && !isInsideJSON(rhs_path, rhs.paths))
                             return false;
                     }
                 }
@@ -185,6 +186,22 @@ namespace
         }
 
     private:
+        /// Whether an object on this path has a key that makes it JSON (see PathNode::getType).
+        static bool isInsideJSON(const VectorWithMemoryTracking<String> & path, const Paths & all_paths)
+        {
+            for (const auto & [other_path, _] : all_paths)
+            {
+                for (size_t i = 0; i != std::min(path.size(), other_path.size()); ++i)
+                {
+                    if (!DataTypeTuple::isValidElementName(other_path[i]))
+                        return true;
+                    if (other_path[i] != path[i])
+                        break;
+                }
+            }
+            return false;
+        }
+
         struct PathNode
         {
             /// Use just map to have result tuple with names in lexicographic order.

@@ -31,6 +31,13 @@ SELECT '-- But not inside an object inferred as JSON';
 DESC format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":{"b":1}}}');
 SELECT * FROM format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":{"b":1}}}');
 
+SELECT '-- The same for value types that have no common type';
+DESC format(JSONEachRow, '{"d":{"":1}}, {"d":{"":[1]}}');
+SELECT * FROM format(JSONEachRow, '{"d":{"":1}}, {"d":{"":[1]}}');
+DESC format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":[1]}}');
+SELECT * FROM format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":[1]}}');
+DESC format(JSONEachRow, '{"d":{"x":{"":1},"a":1}}, {"d":{"x":{"":1},"a":[1]}}'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+
 SELECT '-- Variant';
 DESC format(JSONEachRow, '{"d":[{"":0}, 1]}') SETTINGS input_format_try_infer_variants = 1;
 SELECT * FROM format(JSONEachRow, '{"d":[{"":0}, 1]}') SETTINGS input_format_try_infer_variants = 1;
