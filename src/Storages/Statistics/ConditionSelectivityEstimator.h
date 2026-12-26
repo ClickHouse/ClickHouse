@@ -21,6 +21,8 @@ struct ColumnStats
     std::optional<Field> max_value = {};
     /// Fraction of NULL values; unset when unknown.
     std::optional<Float64> null_fraction = {};
+    /// `num_distinct_values` was capped at an estimated, not exact, row count.
+    bool ndv_capped_at_estimated_rows = false;
 };
 
 struct RelationProfile
