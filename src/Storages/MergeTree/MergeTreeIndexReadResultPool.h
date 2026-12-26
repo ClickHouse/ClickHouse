@@ -138,6 +138,10 @@ public:
     /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
     bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const;
 
+    /// Whether `read` would see every JOIN runtime filter it prunes by built (always true if it prunes by none). False
+    /// while no readiness check is set.
+    bool areRuntimeFiltersReady() const;
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -165,6 +169,9 @@ private:
     TopKThresholdTrackerPtr top_k_threshold_tracker;
     ContextPtr context;
     LoggerPtr log;
+
+    /// Caches a true answer of `runtime_filters_ready`.
+    mutable std::atomic_bool runtime_filters_known_ready = false;
 
     std::atomic_bool is_cancelled = false;
 };
@@ -427,14 +434,14 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
+    /// See `MergeTreeSkipIndexReader::areRuntimeFiltersReady`.
+    bool areRuntimeFiltersReady() const { return !skip_index_reader || skip_index_reader->areRuntimeFiltersReady(); }
+
     /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
     size_t getMaxGranularityOfPlainSkipIndexes() const
     {
         return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
     }
-
-    /// Whether index read results depend on JOIN runtime filters (see `MergeTreeSkipIndexReader::hasRuntimeFilters`).
-    bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }
 
     void cancel() noexcept;
 

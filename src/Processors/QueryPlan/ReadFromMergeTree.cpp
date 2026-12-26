@@ -850,12 +850,6 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (!settings[Setting::use_indexes_refiner_in_read_pools])
         return nullptr;
 
-    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published and narrow the tasks by
-    /// that result. Keep the build at reader initialization instead, where a result built before the filters are ready
-    /// is built again once they are (see `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`).
-    if (index_build_context->index_reader_pool->hasRuntimeFilters())
-        return nullptr;
-
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
