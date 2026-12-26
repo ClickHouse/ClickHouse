@@ -37,11 +37,23 @@ Possible values:
 - 0 - Disabled
 - 1 - Enabled
 
+## query_cache_herd_wait_timeout {#query_cache_herd_wait_timeout}
+
+<SettingsInfoBlock type="Seconds" default_value="300" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "300"},{"label": "Wait for concurrent identical queries to populate the query cache."}]}]}/>
+
+Maximum time in seconds (fractional values allowed) to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
+Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
+
 ## query_cache_max_entries {#query_cache_max_entries}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 The maximum number of query results the current user may store in the in-memory [query cache](/concepts/features/performance/caches/query-cache). 0 means unlimited.
+
+If a new query result would exceed the limit, the stale and then the least recently used query results of the user are evicted from the query cache.
 
 This limit does not apply to the query cache on disk (setting `query_cache_on_disk_cache_name`), whose entries are bounded by the size of the underlying filesystem cache instead.
 
@@ -54,6 +66,8 @@ Possible values:
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 The maximum amount of memory (in bytes) the current user may allocate in the in-memory [query cache](/concepts/features/performance/caches/query-cache). 0 means unlimited.
+
+If a new query result would exceed the limit, the stale and then the least recently used query results of the user are evicted from the query cache. A query result which is bigger than the limit is not cached.
 
 This limit does not apply to the query cache on disk (setting `query_cache_on_disk_cache_name`), whose entries are bounded by the size of the underlying filesystem cache instead.
 
@@ -128,7 +142,7 @@ Possible values:
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-Squash partial result blocks to blocks of size [max_block_size](/reference/settings/session-settings/max#max_block_size). Reduces performance of inserts into the [query cache](/concepts/features/performance/caches/query-cache) but improves the compressability of cache entries (see [query_cache_compress-entries](/reference/settings/session-settings/query-cache#query_cache_compress_entries)).
+Squash partial result blocks to blocks of size [max_block_size](/reference/settings/session-settings/max#max_block_size). Reduces performance of inserts into the [query cache](/concepts/features/performance/caches/query-cache) but improves the compressibility of cache entries (see [query_cache_compress-entries](/reference/settings/session-settings/query-cache#query_cache_compress_entries)).
 
 Possible values:
 

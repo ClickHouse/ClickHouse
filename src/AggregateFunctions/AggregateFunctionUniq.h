@@ -17,6 +17,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HyperLogLogWithSmallSetOptimization.h>
+#include <Common/SipHashStrings.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
@@ -151,11 +152,7 @@ struct AggregateFunctionUniqExactData
 {
     using Key = T;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 4;
-    using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, HashCRC32<Key>>;
 
     Set set;
 
@@ -172,11 +169,7 @@ struct AggregateFunctionUniqExactData<std::string_view, is_able_to_parallelize_m
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
@@ -193,11 +186,7 @@ struct AggregateFunctionUniqExactData<IPv6, is_able_to_parallelize_merge_>
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
@@ -268,6 +257,10 @@ struct IsUniquesHashSet<UniquesHashSet<Hash>> : std::true_type
 {
 };
 
+/// The sets that implement `intersect`: `UniquesHashSet`, `UniqExactSet` and `ThetaSketchData`, but not HyperLogLog.
+template <typename Set>
+concept IntersectableSet = requires(Set & lhs, const Set & rhs) { lhs.intersect(rhs); };
+
 /** Hash function for uniq.
   */
 template <typename T, typename ColumnType>
@@ -302,9 +295,8 @@ struct AggregateFunctionUniqTraits
     {
         if constexpr (std::is_same_v<T, std::string_view>)
         {
-            SipHash hash;
-            hash.update(x.data(), x.size());
-            return hash.get128();
+            /// The strings come from the padded `ColumnString` and `ColumnFixedString`.
+            return sipHash128Padded(x.data(), x.size());
         }
         else if constexpr (std::is_same_v<T, IPv6>)
         {
@@ -327,6 +319,52 @@ struct AggregateFunctionUniqTraits
         else
         {
             return assert_cast<const ColumnType &>(column).getData()[row_num];
+        }
+    }
+
+    static constexpr bool has_batched_hash_exact = std::is_same_v<T, std::string_view> || std::is_same_v<T, IPv6>;
+
+    /// hashes[i] = hashExact(value(column, begin + i)), for i in [0, num_rows), several values at a time.
+    static void hashExactRange(const IColumn & column, size_t begin, size_t num_rows, UInt128 * hashes)
+        requires has_batched_hash_exact
+    {
+        const auto & typed_column = assert_cast<const ColumnType &>(column);
+        if constexpr (std::is_same_v<ColumnType, ColumnString>)
+        {
+            sipHash128PaddedStrings(
+                reinterpret_cast<const char *>(typed_column.getChars().data()), typed_column.getOffsets().data() + begin, num_rows, hashes);
+        }
+        else if constexpr (std::is_same_v<ColumnType, ColumnFixedString>)
+        {
+            const size_t n = typed_column.getN();
+            sipHash128PaddedFixedStrings(reinterpret_cast<const char *>(typed_column.getChars().data()) + begin * n, n, num_rows, hashes);
+        }
+        else
+        {
+            /// `hashExact` of an `IPv6` is the SipHash of its 16 bytes, as for a `FixedString(16)`.
+            sipHash128PaddedFixedStrings(reinterpret_cast<const char *>(typed_column.getData().data() + begin), sizeof(IPv6), num_rows, hashes);
+        }
+    }
+
+    /// hashes[rows[i]] = hashExact(value(column, begin + rows[i])), for i in [0, num_rows), several values at a time.
+    static void hashExactRows(const IColumn & column, size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * hashes)
+        requires has_batched_hash_exact
+    {
+        const auto & typed_column = assert_cast<const ColumnType &>(column);
+        if constexpr (std::is_same_v<ColumnType, ColumnString>)
+        {
+            sipHash128PaddedStringRows(
+                reinterpret_cast<const char *>(typed_column.getChars().data()), typed_column.getOffsets().data() + begin, rows, num_rows, hashes);
+        }
+        else if constexpr (std::is_same_v<ColumnType, ColumnFixedString>)
+        {
+            const size_t n = typed_column.getN();
+            sipHash128PaddedFixedStringRows(reinterpret_cast<const char *>(typed_column.getChars().data()) + begin * n, n, rows, num_rows, hashes);
+        }
+        else
+        {
+            sipHash128PaddedFixedStringRows(
+                reinterpret_cast<const char *>(typed_column.getData().data() + begin), sizeof(IPv6), rows, num_rows, hashes);
         }
     }
 };
@@ -499,8 +537,15 @@ private:
             {
                 num_keys = chunk_size;
 
-                for (size_t i = 0; i < chunk_size; ++i)
-                    keys[i] = getKey(AggregateFunctionUniqTraits<T, ColumnType>::value(column, row + i));
+                if constexpr (is_uniq_exact && std::is_same_v<T, std::string_view>)
+                {
+                    AggregateFunctionUniqTraits<T, ColumnType>::hashExactRange(column, row, chunk_size, keys.data());
+                }
+                else
+                {
+                    for (size_t i = 0; i < chunk_size; ++i)
+                        keys[i] = getKey(AggregateFunctionUniqTraits<T, ColumnType>::value(column, row + i));
+                }
             }
 
             insertManyKeys<hint>(data, keys.data(), num_keys);
@@ -562,39 +607,199 @@ private:
     static constexpr bool is_able_to_parallelize_merge = Data::is_able_to_parallelize_merge;
     static constexpr bool is_parallelize_merge_prepare_needed = Data::is_parallelize_merge_prepare_needed;
     static constexpr bool is_uniques_hash_set = detail::IsUniquesHashSet<DataSet>::value;
+    static constexpr bool is_uniq_exact_set = detail::IsUniqExactSet<DataSet>::value;
+    static constexpr size_t chunk_size = 256;
+
+    /// `uniqExact` with GROUP BY: a row whose place and value equal those of the previous row is not inserted,
+    /// because inserting a key that a set already contains never changes it.
+    template <bool check_places>
+    void addBatchExact(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const
+    {
+        using Traits = detail::AggregateFunctionUniqTraits<T, ColumnType>;
+        using Key = typename DataSet::value_type;
+        static constexpr auto hint = is_able_to_parallelize_merge ? SetLevelHint::unknown : SetLevelHint::singleLevel;
+        static constexpr bool value_is_key = std::is_same_v<std::decay_t<decltype(Traits::hashExact(T{}))>, T>;
+
+        const char8_t * flags = nullptr;
+        if (if_argument_pos >= 0)
+            flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+        const IColumn & column = *columns[0];
+
+        std::array<Key, chunk_size> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `count` entries are read
+        std::array<DataSet *, chunk_size> sets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        AggregateDataPtr last_place = nullptr;
+        T last_value{};
+        size_t considered = 0;
+        size_t repeats = 0;
+
+        size_t row = row_begin;
+        while (row < row_end)
+        {
+            const size_t chunk_end = row + std::min(chunk_size, row_end - row);
+            size_t count = 0;
+            size_t chunk_considered = 0;
+            for (; row < chunk_end; ++row)
+            {
+                if constexpr (check_places)
+                {
+                    if (!places[row])
+                        continue;
+                }
+                if (flags && !flags[row])
+                    continue;
+
+                ++chunk_considered;
+                AggregateDataPtr place = places[row] + place_offset;
+                const auto value = Traits::value(column, row);
+                if constexpr (value_is_key)
+                {
+                    /// Branch-free: on short runs a skip branch mispredicts more than a skipped insert saves.
+                    const bool repeated = (place == last_place) & bitEquals(value, last_value);
+                    keys[count] = value;
+                    sets[count] = &this->data(place).set;
+                    count += !repeated;
+                }
+                else
+                {
+                    if (place == last_place && bitEquals(value, last_value))
+                        continue;
+                    keys[count] = Traits::hashExact(value);
+                    sets[count++] = &this->data(place).set;
+                }
+                last_place = place;
+                last_value = value;
+            }
+
+            for (size_t i = 0; i < count; ++i)
+                sets[i]->template insert<const Key &, hint>(keys[i]);
+
+            /// Repeats are rare: for the rest of the batch, hash a chunk of values at once if most rows have a place, or add one
+            /// row at a time.
+            considered += chunk_considered;
+            repeats += chunk_considered - count;
+            if (repeats * 2 <= considered)
+            {
+                if constexpr (Traits::has_batched_hash_exact)
+                {
+                    if (!flags && considered * 2 >= row - row_begin)
+                    {
+                        addBatchHashed<check_places>(row, row_end, places, place_offset, column);
+                        return;
+                    }
+                }
+                using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>;
+                if constexpr (check_places)
+                    Base::addBatch(row, row_end, places, place_offset, columns, arena, if_argument_pos);
+                else
+                {
+                    if constexpr (value_is_key && is_able_to_parallelize_merge)
+                    {
+                        /// The set of the next row tells whether the sets are large. The sets of many small groups are not.
+                        if (!flags && row < row_end && this->data(places[row] + place_offset).set.isTwoLevel())
+                        {
+                            addBatchWithPrefetch(row, row_end, places, place_offset, column);
+                            return;
+                        }
+                    }
+                    Base::addBatchWithNonNullPlaces(row, row_end, places, place_offset, columns, arena, if_argument_pos);
+                }
+                return;
+            }
+        }
+    }
+
+    /// GROUP BY without `-If` where every row has a place and the values are the keys: inserts the rows one by one, as the
+    /// base class does. An insert into a large set is a cache miss, so it prefetches the cell of a row ahead. A two-level set
+    /// in the Robin Hood mode is filled up to 0.9, and an insert that waits for its cell costs about two times more there.
+    void addBatchWithPrefetch(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, const IColumn & column) const
+    {
+        using Traits = detail::AggregateFunctionUniqTraits<T, ColumnType>;
+        using Key = typename DataSet::value_type;
+        static constexpr size_t look_ahead = 16;
+
+        size_t row = row_begin;
+        for (; row + look_ahead < row_end; ++row)
+        {
+            const Key ahead = Traits::value(column, row + look_ahead);
+            this->data(places[row + look_ahead] + place_offset).set.prefetch(ahead);
+            const Key key = Traits::value(column, row);
+            this->data(places[row] + place_offset).set.template insert<const Key &, SetLevelHint::unknown>(key);
+        }
+        for (; row < row_end; ++row)
+        {
+            const Key key = Traits::value(column, row);
+            this->data(places[row] + place_offset).set.template insert<const Key &, SetLevelHint::unknown>(key);
+        }
+    }
+
+    /// GROUP BY without `-If`: hashes the values of a chunk of rows at once, then inserts them in row order. With `check_places`,
+    /// only the rows with a place are hashed.
+    template <bool check_places>
+    void addBatchHashed(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, const IColumn & column) const
+    {
+        using Traits = detail::AggregateFunctionUniqTraits<T, ColumnType>;
+        using Key = typename DataSet::value_type;
+        static constexpr auto hint = is_able_to_parallelize_merge ? SetLevelHint::unknown : SetLevelHint::singleLevel;
+
+        std::array<Key, chunk_size> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the entries of hashed rows are read
+        for (size_t begin = row_begin; begin < row_end; begin += chunk_size)
+        {
+            const size_t num_rows = std::min(chunk_size, row_end - begin);
+            if constexpr (check_places)
+            {
+                std::array<UInt32, chunk_size> rows; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `count` entries are read
+                size_t count = 0;
+                for (size_t i = 0; i < num_rows; ++i)
+                {
+                    rows[count] = static_cast<UInt32>(i);
+                    count += places[begin + i] != nullptr;
+                }
+                Traits::hashExactRows(column, begin, rows.data(), count, hashes.data());
+                for (size_t j = 0; j < count; ++j)
+                    this->data(places[begin + rows[j]] + place_offset).set.template insert<const Key &, hint>(hashes[rows[j]]);
+            }
+            else
+            {
+                Traits::hashExactRange(column, begin, num_rows, hashes.data());
+                for (size_t i = 0; i < num_rows; ++i)
+                    this->data(places[begin + i] + place_offset).set.template insert<const Key &, hint>(hashes[i]);
+            }
+        }
+    }
 
 public:
     explicit AggregateFunctionUniq(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, make_intrusive<DataTypeUInt64>())
     {
     }
 
-    String getName() const override { return Data::getName(); }
+    [[nodiscard]] String getName() const override { return Data::getName(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Version 1 of the `uniq` state carries an additional small sample of 64-bit hashes,
     /// which fixes the overflow of the estimate at cardinalities above ten billion (issue #6078).
-    bool isVersioned() const override { return is_uniques_hash_set; }
+    [[nodiscard]] bool isVersioned() const override { return is_uniques_hash_set; }
 
     /// The default version - the one used when the type carries no explicit version - must stay 0,
     /// so that unversioned `AggregateFunction(uniq, ...)` types in persisted data keep the byte
     /// layout unversioned data always had. Version 1 applies only where it is spelled out
     /// in the type name (see `getStateType`) or derived from the negotiated revision on the `Native` wire.
     /// See the analogous comment for `quantileDeterministic` in AggregateFunctionQuantile.h for the full reasoning.
-    size_t getDefaultVersion() const override { return 0; }
+    [[nodiscard]] size_t getDefaultVersion() const override { return 0; }
 
     /// The state type spells the version out, so that the type name and the payload stay consistent
     /// on every medium the state can travel through.
-    DataTypePtr getStateType() const override
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         if (is_uniques_hash_set && revision >= DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1)
             return 1;
@@ -617,6 +822,8 @@ public:
                 [&](size_t row) { return DataSet::fullHash(Traits::hash(Traits::value(*columns[0], row))); },
                 [&](AggregateDataPtr place) { return &this->data(place).set; });
         }
+        else if constexpr (is_uniq_exact_set)
+            addBatchExact</* check_places = */ true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
         else
             IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>::addBatch(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
@@ -627,6 +834,8 @@ public:
     {
         if constexpr (std::is_same_v<Data, AggregateFunctionUniqUniquesHashSetData>)
             addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        else if constexpr (is_uniq_exact_set)
+            addBatchExact</* check_places = */ false>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
         else
             /// Unlike its addBatch, the base's non-null variant skips the per-row places[] test.
             IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>::addBatchWithNonNullPlaces(
@@ -669,7 +878,21 @@ public:
         detail::Adder<T, ColumnType, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, null_map);
     }
 
-    bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
+    [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
+
+    size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return this->data(place).set.size();
+        return 0;
+    }
+
+    [[nodiscard]] size_t getStateBytesPerDistinctInput() const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return Data::Set::getEstimatedBytesPerValue();
+        return 0;
+    }
 
     constexpr static bool parallelizeMergeWithKey() { return true; }
 
@@ -690,8 +913,34 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
-    bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (detail::IntersectableSet<typename Data::Set>)
+        {
+            auto & set = this->data(place).set;
+            set.intersect(this->data(rhs).set);
+            return set.size() > 0;
+        }
+        else
+            return IAggregateFunction::intersect(place, rhs, arena);
+    }
+
+    [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
+    [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
+
+    bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
+    {
+        if constexpr (is_able_to_parallelize_merge)
+            return this->data(place).set.worthMergingInParallel(this->data(rhs).set);
+        else
+            return false;
+    }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena *) const override
     {
@@ -733,6 +982,17 @@ public:
     {
         assert_cast<ColumnUInt64 &>(to).getData().push_back(this->data(place).set.size());
     }
+
+    /// `uniqExact` counts an exact set union: at least the largest and at most the sum of the
+    /// partial counts. The bound is not declared for the estimating variants (`uniq`,
+    /// `uniqHLL12`): their estimates are only approximately subadditive.
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return MergedValueBound::Subadditive;
+        else
+            return MergedValueBound::Unknown;
+    }
 };
 
 
@@ -747,14 +1007,90 @@ private:
     using T = typename Data::Set::value_type;
 
     static constexpr size_t is_able_to_parallelize_merge = Data::is_able_to_parallelize_merge;
+    static constexpr bool is_parallelize_merge_prepare_needed = Data::is_parallelize_merge_prepare_needed;
     static constexpr size_t argument_is_tuple = Data::argument_is_tuple;
     static constexpr bool is_uniques_hash_set = detail::IsUniquesHashSet<typename Data::Set>::value;
+    static constexpr bool is_exact_set = detail::IsUniqExactSet<typename Data::Set>::value && Data::is_exact;
+    static constexpr size_t key_chunk_size = 256;
 
     size_t num_args = 0;
 
+    /// Inserts the same keys in the same order as `add`.
+    template <SetLevelHint hint>
+    void addManyExactImpl(
+        Data & data, const IColumn ** columns, size_t row_begin, size_t row_end, const char8_t * flags, const UInt8 * null_map) const
+    {
+        std::array<T, key_chunk_size> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first num_keys entries are read
+        for (size_t chunk_begin = row_begin; chunk_begin < row_end; chunk_begin += key_chunk_size)
+        {
+            const size_t chunk_end = std::min(row_end, chunk_begin + key_chunk_size);
+            size_t num_keys = 0;
+            for (size_t row = chunk_begin; row < chunk_end; ++row)
+                if ((!flags || flags[row]) && (!null_map || !null_map[row]))
+                    keys[num_keys++] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
+            data.set.template insertMany<hint>(keys.data(), num_keys);
+        }
+    }
+
+    /// Same level handling as `Adder::addMany`.
+    void addManyExact(
+        Data & data, const IColumn ** columns, size_t row_begin, size_t row_end, const char8_t * flags, const UInt8 * null_map) const
+    {
+        bool use_single_level_hash_table = true;
+        if constexpr (Data::is_able_to_parallelize_merge)
+            use_single_level_hash_table = data.set.isSingleLevel();
+
+        if (use_single_level_hash_table)
+            addManyExactImpl<SetLevelHint::singleLevel>(data, columns, row_begin, row_end, flags, null_map);
+        else
+            addManyExactImpl<SetLevelHint::twoLevel>(data, columns, row_begin, row_end, flags, null_map);
+
+        if constexpr (Data::is_able_to_parallelize_merge)
+        {
+            if (data.set.isSingleLevel() && data.set.worthConvertingToTwoLevel(data.set.size()))
+                data.set.convertToTwoLevel();
+        }
+    }
+
+    /// GROUP BY: inserts the same keys in the same order per set as `add`.
+    template <bool check_places>
+    void addBatchExact(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, const IColumn ** columns, ssize_t if_argument_pos) const
+    {
+        static constexpr auto hint = Data::is_able_to_parallelize_merge ? SetLevelHint::unknown : SetLevelHint::singleLevel;
+
+        const char8_t * flags = nullptr;
+        if (if_argument_pos >= 0)
+            flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+        std::array<T, key_chunk_size> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `count` entries are read
+        std::array<typename Data::Set *, key_chunk_size> sets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        for (size_t chunk_begin = row_begin; chunk_begin < row_end; chunk_begin += key_chunk_size)
+        {
+            const size_t chunk_end = std::min(row_end, chunk_begin + key_chunk_size);
+            size_t count = 0;
+            for (size_t row = chunk_begin; row < chunk_end; ++row)
+            {
+                if constexpr (check_places)
+                {
+                    if (!places[row])
+                        continue;
+                }
+                if (flags && !flags[row])
+                    continue;
+
+                keys[count] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
+                sets[count++] = &this->data(places[row] + place_offset).set;
+            }
+
+            for (size_t i = 0; i < count; ++i)
+                sets[i]->template insert<const T &, hint>(keys[i]);
+        }
+    }
+
 public:
     explicit AggregateFunctionUniqVariadic(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, make_intrusive<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();
@@ -762,26 +1098,33 @@ public:
             num_args = arguments.size();
     }
 
-    String getName() const override { return Data::getName(); }
+    [[nodiscard]] String getName() const override { return Data::getName(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] size_t getStateBytesPerDistinctInput() const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return Data::Set::getEstimatedBytesPerValue();
+        return 0;
+    }
+
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Version 1 of the `uniq` state carries an additional small sample of 64-bit hashes,
     /// which fixes the overflow of the estimate at cardinalities above ten billion (issue #6078).
     /// The versioning follows the same scheme as the single-argument `uniq` above, see the comments there.
-    bool isVersioned() const override { return is_uniques_hash_set; }
+    [[nodiscard]] bool isVersioned() const override { return is_uniques_hash_set; }
 
-    size_t getDefaultVersion() const override { return 0; }
+    [[nodiscard]] size_t getDefaultVersion() const override { return 0; }
 
-    DataTypePtr getStateType() const override
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         if (is_uniques_hash_set && revision >= DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1)
             return 1;
@@ -801,7 +1144,10 @@ public:
         if (if_argument_pos >= 0)
             flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
 
-        detail::Adder<T, ColumnTuple, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, nullptr /* null_map */);
+        if constexpr (is_exact_set)
+            addManyExact(this->data(place), columns, row_begin, row_end, flags, nullptr /* null_map */);
+        else
+            detail::Adder<T, ColumnTuple, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, nullptr /* null_map */);
     }
 
     void addBatchSinglePlaceNotNull(
@@ -817,7 +1163,42 @@ public:
         if (if_argument_pos >= 0)
             flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
 
-        detail::Adder<T, ColumnTuple, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, null_map);
+        if constexpr (is_exact_set)
+            addManyExact(this->data(place), columns, row_begin, row_end, flags, null_map);
+        else
+            detail::Adder<T, ColumnTuple, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, null_map);
+    }
+
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (is_exact_set)
+            addBatchExact</* check_places = */ true>(row_begin, row_end, places, place_offset, columns, if_argument_pos);
+        else
+            IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>::addBatch(
+                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (is_exact_set)
+            addBatchExact</* check_places = */ false>(row_begin, row_end, places, place_offset, columns, if_argument_pos);
+        else
+            IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>::addBatchWithNonNullPlaces(
+                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
@@ -825,8 +1206,57 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
-    bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (detail::IntersectableSet<typename Data::Set>)
+        {
+            auto & set = this->data(place).set;
+            set.intersect(this->data(rhs).set);
+            return set.size() > 0;
+        }
+        else
+            return IAggregateFunction::intersect(place, rhs, arena);
+    }
+
+    [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
+    [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return this->data(place).set.size();
+        return 0;
+    }
+    [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
+
+    [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
+
+    constexpr static bool parallelizeMergeWithKey() { return true; }
+
+    void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
+    {
+        if constexpr (is_parallelize_merge_prepare_needed)
+        {
+            using DataSet = typename Data::Set;
+            DataSet::parallelizeMergePrepare(places, [this](AggregateDataPtr p) { return &this->data(p).set; }, thread_pool, is_cancelled);
+        }
+        else
+        {
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "parallelizeMergePrepare() is only implemented when is_parallelize_merge_prepare_needed is true for {} ", getName());
+        }
+    }
+
+    bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
+    {
+        if constexpr (is_able_to_parallelize_merge)
+            return this->data(place).set.worthMergingInParallel(this->data(rhs).set);
+        else
+            return false;
+    }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena *) const override
     {
@@ -868,6 +1298,15 @@ public:
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
         assert_cast<ColumnUInt64 &>(to).getData().push_back(this->data(place).set.size());
+    }
+
+    /// See `AggregateFunctionUniq::getMergedValueBound`.
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
+    {
+        if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
+            return MergedValueBound::Subadditive;
+        else
+            return MergedValueBound::Unknown;
     }
 };
 

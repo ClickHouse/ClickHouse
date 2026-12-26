@@ -1,7 +1,6 @@
 ---
 description: 'Allows to perform queries on data stored in a SQLite database.'
 sidebarTitle: 'sqlite'
-slug: /sql-reference/table-functions/sqlite
 title: 'sqlite'
 doc_type: 'reference'
 ---
@@ -23,6 +22,10 @@ sqlite('db_path', 'table_name')
 ## Returned value {#returned-value}
 
 - A table object with the same columns as in the original `SQLite` table.
+
+## Query push-down {#query-push-down}
+
+When reading a SQLite table by name, simple `WHERE` conditions are executed on the SQLite side. The `LIMIT` clause is pushed to SQLite only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse. Joins, aggregations and sorting are always executed in ClickHouse.
 
 ## Passing a query instead of a table name {#passing-a-query}
 

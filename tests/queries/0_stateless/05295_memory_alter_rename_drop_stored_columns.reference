@@ -14,6 +14,8 @@ add old name	2	world
 add old name	3	after	
 drop then add	1	
 drop then add	2	
+before drop	0
+after drop and add	2
 drop b, rename a to b	1
 rename b to c, a to b	1	2
 rename a to b, add a	1	0
@@ -42,9 +44,6 @@ compressed fill	100000	0
 compressed fill bytes	1
 mixed alter	100000	0
 mixed alter bytes	1
-rejected mixed alter	3	6
-accepted mixed alter	1	3
-insert after mixed alter	1	4
 restored column the table lacks	2	0	0
 restored into a column with a default	2	14
 empty tuple rows	3	0

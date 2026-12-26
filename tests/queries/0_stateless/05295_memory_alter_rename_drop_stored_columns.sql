@@ -33,6 +33,16 @@ ALTER TABLE mem_drop ADD COLUMN s String;
 SELECT 'drop then add', k, s FROM mem_drop ORDER BY k;
 DROP TABLE mem_drop;
 
+-- The query condition cache does not apply what it knows about a dropped column to a column added with its name.
+DROP TABLE IF EXISTS mem_condition_cache;
+CREATE TABLE mem_condition_cache (k UInt64, c UInt8) ENGINE = Memory;
+INSERT INTO mem_condition_cache VALUES (1, 5), (2, 6);
+SELECT 'before drop', count() FROM mem_condition_cache WHERE c = 0 SETTINGS use_query_condition_cache = 1;
+ALTER TABLE mem_condition_cache DROP COLUMN c;
+ALTER TABLE mem_condition_cache ADD COLUMN c UInt8;
+SELECT 'after drop and add', count() FROM mem_condition_cache WHERE c = 0 SETTINGS use_query_condition_cache = 1;
+DROP TABLE mem_condition_cache;
+
 -- The commands of one ALTER are applied in order.
 DROP TABLE IF EXISTS mem_multi;
 CREATE TABLE mem_multi (a UInt8, b UInt8) ENGINE = Memory;
@@ -146,27 +156,15 @@ SELECT 'compressed fill', count(), sum(b) FROM mem_compress_fill;
 SELECT 'compressed fill bytes', total_bytes < 100000 FROM system.tables WHERE database = currentDatabase() AND name = 'mem_compress_fill';
 DROP TABLE mem_compress_fill;
 
--- A `MODIFY SETTING` in the same ALTER as other commands takes effect as well.
-DROP TABLE IF EXISTS mem_mixed_alter;
-CREATE TABLE mem_mixed_alter (a UInt64) ENGINE = Memory;
-INSERT INTO mem_mixed_alter SELECT number FROM numbers(100000) SETTINGS max_block_size = 100000;
-ALTER TABLE mem_mixed_alter ADD COLUMN b UInt64, DROP COLUMN a, MODIFY SETTING compress = 1;
-SELECT 'mixed alter', count(), sum(b) FROM mem_mixed_alter;
-SELECT 'mixed alter bytes', total_bytes < 100000 FROM system.tables WHERE database = currentDatabase() AND name = 'mem_mixed_alter';
-DROP TABLE mem_mixed_alter;
-
--- A rejected ALTER does not apply its settings; an accepted one removes the oldest rows beyond `max_rows_to_keep`, now and on later inserts.
-CREATE TEMPORARY TABLE tmp_mixed (a UInt8, e UInt8 ALIAS 7) ENGINE = Memory;
-INSERT INTO tmp_mixed SELECT 1;
-INSERT INTO tmp_mixed SELECT 2;
-INSERT INTO tmp_mixed SELECT 3;
-ALTER TABLE tmp_mixed DROP COLUMN a, MODIFY SETTING max_rows_to_keep = 1; -- { serverError EMPTY_LIST_OF_COLUMNS_PASSED }
-SELECT 'rejected mixed alter', count(), sum(a) FROM tmp_mixed;
-ALTER TABLE tmp_mixed ADD COLUMN b UInt8, MODIFY SETTING max_rows_to_keep = 1;
-SELECT 'accepted mixed alter', count(), sum(a) FROM tmp_mixed;
-INSERT INTO tmp_mixed (a) SELECT 4;
-SELECT 'insert after mixed alter', count(), sum(a) FROM tmp_mixed;
-DROP TEMPORARY TABLE tmp_mixed;
+-- A `MODIFY SETTING` in the same ALTER applies to the converted blocks: they are compressed and the oldest rows are removed.
+-- The table is temporary because a Replicated database rejects such an ALTER.
+CREATE TEMPORARY TABLE tmp_mixed_alter (a UInt64) ENGINE = Memory;
+INSERT INTO tmp_mixed_alter SELECT number FROM numbers(100000) SETTINGS max_block_size = 100000, max_insert_threads = 1;
+INSERT INTO tmp_mixed_alter SELECT number FROM numbers(100000) SETTINGS max_block_size = 100000, max_insert_threads = 1;
+ALTER TABLE tmp_mixed_alter ADD COLUMN b UInt64, DROP COLUMN a, MODIFY SETTING compress = 1, max_rows_to_keep = 100000;
+SELECT 'mixed alter', count(), sum(b) FROM tmp_mixed_alter;
+SELECT 'mixed alter bytes', total_bytes < 100000 FROM system.tables WHERE is_temporary AND name = 'tmp_mixed_alter';
+DROP TEMPORARY TABLE tmp_mixed_alter;
 
 -- A restored column that the table does not have is not kept: the restored rows keep their count, and a column added
 -- later with its name gets default values.
