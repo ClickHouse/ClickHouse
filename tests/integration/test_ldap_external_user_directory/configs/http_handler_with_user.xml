@@ -11,6 +11,15 @@
                 <user>http_handler_user</user>
             </handler>
         </rule>
+        <rule>
+            <url>/handler_with_ldap_user</url>
+            <methods>GET,POST</methods>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT sum(id) FROM default.trusted_auth_local_table</query>
+                <user>johndoe</user>
+            </handler>
+        </rule>
         <defaults/>
     </http_handlers>
 </clickhouse>

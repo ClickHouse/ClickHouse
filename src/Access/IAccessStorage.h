@@ -38,6 +38,9 @@ struct AuthResult
     /// Username determined by the access storage during authentication,
     /// should be treated as the authenticated user name
     String user_name;
+    /// Roles granted to the user which must not be enabled by default for this authentication,
+    /// e.g. the roles mapped from LDAP which could not be refreshed because the authentication did not contact LDAP.
+    std::vector<UUID> roles_disabled_by_default{};
 };
 
 /// Contains entities, i.e. instances of classes derived from IAccessEntity.
