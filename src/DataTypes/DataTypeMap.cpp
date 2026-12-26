@@ -224,11 +224,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
-    /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
-    /// older versions put such keys into buckets by another hash of them.
+    /// so the other zero may be in another bucket. NaNs with different bits may also match each other.
+    /// A key with a float zero or NaN at any depth, e.g. in a `Tuple` or in a path of a `JSON`, reads the whole Map.
+    /// So does a key with a `JSON` or `Dynamic` value: older versions put such keys into buckets by another hash of them.
     bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
-        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
+        && (key_type->hasDynamicStructure()
+            || anyFieldSatisfies((*key_column)[0], [](const Field & field) { return isFloatZeroField(field) || isNaNField(field); }));
 
     auto key_value_serialization = SerializationMapKeyValue::create(
         map_serialization.getValueSerialization(),
