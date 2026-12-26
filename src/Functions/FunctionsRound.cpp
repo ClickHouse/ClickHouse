@@ -106,7 +106,7 @@ REGISTER_FUNCTION(Round)
 {
     {
         FunctionDocumentation::Description description = R"(
-Returns the largest rounded number less than or equal to `x`, where the rounded number is a multiple of `1 / 10 * N`, or the nearest number of the appropriate data type if `1 / 10 * N` isn't exact.
+Returns the largest rounded number less than or equal to `x`, where the rounded number is a multiple of `10^-N` (`0.01` for `N = 2`), or the nearest number of the appropriate data type if that multiple isn't exact.
 
 Integer arguments may be rounded with a negative `N` argument.
 With non-negative `N` the function returns `x`.

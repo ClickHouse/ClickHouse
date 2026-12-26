@@ -21,6 +21,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Core/Defines.h>
+#include <bit>
 #include <cmath>
 #include <type_traits>
 #include <array>
@@ -266,21 +267,63 @@ struct FloatRoundingComputation
 
     static ALWAYS_INLINE T compute(T val, T scale)
     {
-        if constexpr (scale_mode == ScaleMode::Positive)
+        if constexpr (scale_mode == ScaleMode::Zero)
+            return roundWithMode(val, rounding_mode);
+        else if constexpr (std::is_same_v<T, Float64> && rounding_mode != RoundingMode::Round)
+            return computeDirected(val, scale);
+        else if constexpr (scale_mode == ScaleMode::Positive)
         {
             /// `val * scale` overflows only if `val` has no digits after the N-th decimal place.
             const T scaled = val * scale;
             const T res = roundWithMode(scaled, rounding_mode) / scale;
             return isFinite(scaled) ? res : val;
         }
-        else if constexpr (scale_mode == ScaleMode::Negative)
+        else
         {
             const T res = roundWithMode(val / scale, rounding_mode) * scale;
             /// Overflows only for `val` at the type max, which has no digits below `scale`.
             return isFinite(res) ? res : val;
         }
-        else
-            return roundWithMode(val, rounding_mode);
+    }
+
+private:
+    /// `floor(val)` is the largest value not above `val` among all `k / scale` (`k * scale` for a negative `N`) rounded to `Float64`.
+    /// `ceil(x)` is `-floor(-x)` and `trunc(x)` is `floor` of the magnitude: only the sign of the scale differs.
+    static ALWAYS_INLINE Float64 computeDirected(Float64 val, Float64 scale)
+    {
+        Float64 signed_scale = scale;
+        if constexpr (rounding_mode == RoundingMode::Ceil)
+            signed_scale = -scale;
+        else if constexpr (rounding_mode == RoundingMode::Trunc)
+            signed_scale = std::copysign(scale, val);
+
+        const Float64 scaled = scale_mode == ScaleMode::Positive ? val * signed_scale : val / signed_scale;
+
+        /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or at `k - 1`.
+        Float64 k = std::ceil(scaled);
+        k -= isAbove(k, val, scale, signed_scale) ? 1.0 : 0.0;
+        const Float64 res = scale_mode == ScaleMode::Positive ? k / signed_scale : k * signed_scale;
+
+        /// From 2^53 steps on, the neighbours of `val` are more than a step away, so `val` is one of these values.
+        /// `scale * 0x1p53` is exact, and this check does not wait for the division.
+        const bool is_rounded = scale_mode == ScaleMode::Positive ? std::abs(scaled) < 0x1p53 : std::abs(val) < scale * 0x1p53;
+        return is_rounded ? res : val;
+    }
+
+    /// Whether `k / scale` (`k * scale` for a negative `N`), rounded to `Float64`, is above the argument of `floor`.
+    static ALWAYS_INLINE bool isAbove(Float64 k, Float64 val, Float64 scale, [[maybe_unused]] Float64 signed_scale)
+    {
+#if defined(__FMA__) || defined(__FP_FAST_FMA)
+        if constexpr (scale_mode == ScaleMode::Positive)
+        {
+            /// The same without a division: `k / scale` rounds to `val` or below if it exceeds `val` by at most half of the
+            /// last binary digit of `val`. The residual is exact when it is that small, and a tie is not possible.
+            const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
+            return std::fma(val, signed_scale, -k) < -(power_of_two * (scale * 0x1p-53));
+        }
+#endif
+        const Float64 argument = rounding_mode == RoundingMode::Trunc ? std::abs(val) : rounding_mode == RoundingMode::Ceil ? -val : val;
+        return (scale_mode == ScaleMode::Positive ? k / scale : k * scale) > argument;
     }
 };
 
