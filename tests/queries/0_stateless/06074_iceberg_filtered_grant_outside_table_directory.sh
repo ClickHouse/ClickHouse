@@ -153,6 +153,7 @@ $CLICKHOUSE_CLIENT -q "
     GRANT READ ON S3('$URL/mine/own(/.*)?') TO ${user}_slash;
     GRANT READ ON S3('$URL/mine/def|$URL/mine/defmetadata/.*|$URL/mine/defdata/.*') TO ${user}_slash;
     GRANT READ ON FILE('$USER_DIR/mine/o%41wn(/.*)?') TO ${user}_slash;
+    GRANT READ ON FILE('$USER_DIR/mine/rel/(metadata/.*)?') TO ${user}_slash;
     GRANT READ ON FILE('$USER_DIR/mine/def|$USER_DIR/mine/defmetadata/.*|$USER_DIR/mine/defdata/.*') TO ${user}_slash;
     CREATE USER ${user}_pct;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_pct;
@@ -269,8 +270,8 @@ $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
     INSERT INTO t_local_own VALUES ('own');
     CREATE TABLE t_local_def (s String) ENGINE = IcebergLocal('$USER_DIR/mine/def/');
     INSERT INTO t_local_def VALUES ('def');
-    CREATE TABLE t_local_rel (s String) ENGINE = IcebergLocal('$DIR/mine/rel/');
-    INSERT INTO t_local_rel VALUES ('rel');"
+    CREATE TABLE t_local_rel (s String, n Int64) ENGINE = IcebergLocal('$DIR/mine/rel/');
+    INSERT INTO t_local_rel VALUES ('rel', 42);"
 mkdir -p "$USER_DIR/mine/escape/metadata"
 python3 -c "
 import glob, json, re
@@ -286,6 +287,12 @@ run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/def')"
 echo '-- local, a path relative to the user files'
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/rel/')"
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/escape/')"
+
+echo '-- local, a grant covering the metadata but not the data file'
+run --user "${user}_slash" -q "SELECT n FROM icebergLocal('$USER_DIR/mine/rel/')"
+stats="SELECT min(n), max(n), count(n) FROM icebergLocal('$USER_DIR/mine/rel/') SETTINGS optimize_trivial_min_max_query = 1"
+run --user "${user}_slash" -q "$stats"
+as_user -q "$stats"
 
 echo '-- a table created from the function does not check the grant for its files'
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
