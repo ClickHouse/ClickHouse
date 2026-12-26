@@ -127,6 +127,12 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     }
     if (!constant)
         return {};
+    /// `<=>` compares a `Dynamic`, `Variant` or `JSON` value together with its type, and the constant's `Field` holds only the value:
+    /// `(k = 1) <=> toUInt16(1)::Dynamic` is 0 for every row.
+    if (name == "isNotDistinctFrom"
+        && anyInTypeTree(*arguments[1 - function_index]->getResultType(),
+            [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); }))
+        return {};
     const auto * child = arguments[function_index]->as<FunctionNode>();
     if (!child)
         return {};
