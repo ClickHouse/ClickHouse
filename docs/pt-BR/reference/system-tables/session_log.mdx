@@ -76,8 +76,6 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — Emissor do certificado TLS do cliente. Vazio se nenhum certificado foi apresentado.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/pt-BR/reference/data-types/nullable)) — Horário a partir do qual o certificado TLS do cliente é válido. NULL se nenhum certificado foi apresentado.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/pt-BR/reference/data-types/nullable)) — Horário após o qual o certificado TLS do cliente expira. NULL se nenhum certificado foi apresentado.
-* `tls_sni` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — O nome do servidor solicitado pelo cliente na extensão Server Name Indication (SNI) do handshake TLS. Indica qual nome do host o cliente usou para acessar o servidor. Vazio se a conexão não era segura ou se o cliente não enviou SNI.
-* `http_host` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — Cabeçalho HTTP `Host` da requisição HTTP que fez login. Indica qual nome do host (e, possivelmente, a porta) o cliente usou para acessar o servidor. Vazio se o login não foi feito via HTTP.
 
 ## Exemplo {#example}
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/InsertDeduplication.h>
-#include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Common/Logger.h>
@@ -16,6 +15,7 @@ namespace DB
 class IMergeTreeDataPart;
 class MergeTreeDeduplicationLog;
 
+/// An INSERT's block number and its entry in the dedup log, from allocation until the part commits.
 class BlockAllocation
 {
 public:
@@ -26,17 +26,23 @@ public:
         IMergeTreeDataPart & part,
         const std::vector<DeduplicationHash> & deduplication_hashes);
 
-    /// Block ids already in the dedup log: the block is a replay, and nothing is published.
-    [[nodiscard]] const std::vector<std::string> & dedupConflicts() const { return dedup_conflicts; }
+    ~BlockAllocation();
 
-    void registerBlock(const MergeTreeTransactionPtr & txn);
+    /// Block ids already in the dedup log: the block is a replay, and nothing is published.
+    const std::vector<std::string> & dedupConflicts() const { return dedup_conflicts; }
+
+    /// Names `part` after the allocated block number
+    void assignTo(IMergeTreeDataPart & part) const;
+
+    void commit() { committed = true; }
 
 private:
     std::unique_ptr<PlainCommittingBlockHolder> block_holder;
     MergeTreeDeduplicationLog * deduplication_log;
     MergeTreePartInfo part_info;
-    std::vector<std::string> block_ids;
     std::vector<std::string> dedup_conflicts;
+    bool registered = false;
+    bool committed = false;
 };
 
 }

@@ -129,6 +129,9 @@ export class Chart {
             // Add the new point to the series data array
             newSeries.data.push(newPoint);
 
+            // Sort the data by x values
+            //newSeries.data.sort((a, b) => a.x - b.x);
+
             // Update scales
             const xDomain = [
                 d3.min(this.series.flatMap(s => s.data), d => d.x),
@@ -260,7 +263,7 @@ export class Chart {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Chart Module Example</title>
     <script type="module" src="chart.js"></script>
-    <script src="vendor/d3.min.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
 </head>
 <body>
     <div id="chart-container"></div>
