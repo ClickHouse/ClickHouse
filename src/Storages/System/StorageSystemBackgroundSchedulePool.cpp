@@ -1,5 +1,6 @@
 #include <Storages/System/StorageSystemBackgroundSchedulePool.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
+#include <Access/ContextAccess.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeUUID.h>
@@ -31,11 +32,20 @@ ColumnsDescription StorageSystemBackgroundSchedulePool::getColumnsDescription()
 
 void StorageSystemBackgroundSchedulePool::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
+    const auto access = context->getAccess();
+    const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
+
     auto fill_from_pool = [&](BackgroundSchedulePool & pool, const String & pool_name)
     {
         auto tasks = pool.getTasks();
         for (const auto & task_info : tasks)
         {
+            const auto & storage = task_info.storage;
+            /// A storage without a database name cannot be checked by name.
+            if (check_access_for_tables && !storage.empty()
+                && (!storage.hasDatabase() || !access->isGranted(AccessType::SHOW_TABLES, storage.database_name, storage.table_name)))
+                continue;
+
             size_t i = 0;
             res_columns[i++]->insert(pool_name);
             res_columns[i++]->insert(task_info.storage.database_name);

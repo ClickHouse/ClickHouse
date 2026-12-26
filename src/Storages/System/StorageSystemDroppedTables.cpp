@@ -1,11 +1,13 @@
 #include <Storages/System/StorageSystemDroppedTables.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
+#include <Access/ContextAccess.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <base/types.h>
 #if CLICKHOUSE_CLOUD
@@ -31,8 +33,11 @@ ColumnsDescription StorageSystemDroppedTables::getColumnsDescription()
 }
 
 
-void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
+    const auto access = context->getAccess();
+    const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
+
     auto tables_mark_dropped = DatabaseCatalog::instance().getTablesMarkedDropped();
 
     size_t index = 0;
@@ -61,7 +66,13 @@ void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextP
 
     UInt32 idx = 0;
     for (const auto & table_mark_dropped : tables_mark_dropped)
-        add_row(idx++, table_mark_dropped);
+    {
+        const UInt32 position = idx++;
+        const auto & table_id = table_mark_dropped.table_id;
+        if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, table_id.getDatabaseName(), table_id.getTableName()))
+            continue;
+        add_row(position, table_mark_dropped);
+    }
 }
 
 }
