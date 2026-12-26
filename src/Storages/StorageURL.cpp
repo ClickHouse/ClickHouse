@@ -85,12 +85,11 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/parseURI.h>
 
-#include <boost/algorithm/string/predicate.hpp>
-
 #include <algorithm>
 #include <mutex>
 #include <optional>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -1546,7 +1545,7 @@ Chunk StorageURLSource::generate()
         const bool read_whole_file = !isCancelled() && !cancellation->isCancelled();
 
         if (read_whole_file && input_format && !has_request_body && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
-            && (!format_filter_info || !format_filter_info->hasFilter()))
+            && (!format_filter_info || !format_filter_info->hasFilter()) && !input_format->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(curr_uri.toString(), total_rows_in_file);
 
         /// With TopN dynamic filtering a row group can end up without a returned row only because the
@@ -2575,6 +2574,9 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
+    bool supportsMinMaxFromStatistics() const override;
+    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
+
     bool canRemoveUnusedColumns() const override
     {
         return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
@@ -2641,12 +2643,20 @@ private:
     std::shared_ptr<StorageURLSource::IteratorWrapper> iterator_wrapper;
     bool is_url_with_globs = false;
     bool is_empty_glob = false;
+    bool read_min_max_from_statistics = false;
     /// The number of URLs to read, if it is known before reading, for `RowsToReadTotal`.
     std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
     void createIterator(const ActionsDAG::Node * predicate);
 };
+
+bool ReadFromURL::supportsMinMaxFromStatistics() const
+{
+    return boost::iequals(storage->format_name, "Parquet") && !need_only_count
+        && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+}
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
@@ -2856,6 +2866,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_streams);
     auto format_filter_info = std::make_shared<FormatFilterInfo>(
         info.getFormatFilter(filter_actions_dag), context, nullptr, query_info.row_level_filter, query_info.prewhere_info);
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
     format_filter_info->need_row_numbers = VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
 
@@ -4400,6 +4411,7 @@ void registerStorageURL(StorageFactory & factory)
 
             auto configuration = std::make_shared<StorageWebConfiguration>(tableEngineURLCaller());
             configuration->is_replayed_definition = is_replayed_definition;
+            configuration->may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
             StorageObjectStorageConfiguration::initialize(*configuration, object_storage_args, context, /* with_table_structure */ false);
 
             /// Same contract as `createStorageObjectStorage`: only a user-issued `CREATE` applies the

@@ -130,7 +130,14 @@ public:
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }
 
-    void doNotWritePrefix() { need_write_prefix = false; }
+    /// For appending to existing data.
+    void doNotWritePrefix()
+    {
+        need_write_prefix = false;
+        need_write_bom = false;
+    }
+
+    void setWriteBOM() { need_write_bom = true; }
 
     void resetFormatter()
     {
@@ -153,6 +160,7 @@ public:
     {
         if (need_write_prefix)
         {
+            writeBOMIfNeeded();
             writePrefix();
             need_write_prefix = false;
         }
@@ -265,6 +273,8 @@ protected:
     /// Flush data on each consumed chunk. This is intended for interactive applications to output data as soon as it's ready.
     bool auto_flush = false;
 
+    /// Separate from `need_write_prefix`, because the progress can be written before the prefix.
+    bool need_write_bom = false;
     bool need_write_prefix  = true;
     bool need_write_suffix = true;
 
@@ -296,6 +306,8 @@ private:
     }
 
     void writePendingProgressUnlocked();
+
+    void writeBOMIfNeeded();
 
     size_t rows_read_before = 0;
     bool are_totals_written = false;
