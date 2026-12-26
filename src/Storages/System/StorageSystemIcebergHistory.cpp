@@ -81,9 +81,9 @@ ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
 }
 
 void StorageSystemIcebergHistory::fillData(
-    [[maybe_unused]] MutableColumns & res_columns,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] const ActionsDAG::Node * predicate,
+    MutableColumns & res_columns,
+    ContextPtr context,
+    const ActionsDAG::Node * predicate,
     std::vector<UInt8>) const
 {
 #if USE_AVRO
@@ -252,6 +252,8 @@ void StorageSystemIcebergHistory::fillData(
 
         try_add_history_record(database_name, table_name, storage);
     }
+#else
+    UNUSED(res_columns, context, predicate);
 #endif
 }
 Block StorageSystemIcebergHistory::getFilterSampleBlock() const
