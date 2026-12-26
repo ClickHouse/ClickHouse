@@ -24,6 +24,11 @@ struct TimeSeriesID
     /// The same as `getDefaultExpression`, but returns null if there is no default expression for the type.
     static ASTPtr tryGetDefaultExpression(const DataTypePtr & id_type);
 
+    /// Returns true if the default id generator for `id_type` hashes `tags` with a 128-bit hash function, so
+    /// distinct tags rows have distinct ids. For a two-component tuple only the second component is a hash of the tags.
+    /// Meaningful only for types with a default generator, whose existence the caller checks first.
+    static bool tagsHashIs128Bit(const DataTypePtr & id_type);
+
     /// Returns true if `id_generator` references the `all_tags` identifier
     /// (so that column needs to be populated at INSERT time).
     static bool expressionUsesAllTags(const ASTPtr & id_generator);

@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using namespace DB;
@@ -54,6 +55,42 @@ namespace
         return keys;
     }
 
+    /// Rows of string values, all of the same length.
+    using Rows = std::vector<std::vector<String>>;
+
+    /// Makes a block of the string columns `c0`, `c1`, ... from non-empty `rows`.
+    Block makeBlockOfRows(const Rows & rows)
+    {
+        MutableColumns columns;
+        for (size_t i = 0; i != rows.front().size(); ++i)
+            columns.push_back(ColumnString::create());
+        for (const auto & row : rows)
+            for (size_t i = 0; i != columns.size(); ++i)
+                columns[i]->insert(row.at(i));
+
+        Block block;
+        for (size_t i = 0; i != columns.size(); ++i)
+            block.insert(ColumnWithTypeAndName{std::move(columns[i]), DB::make_intrusive<DataTypeString>(), "c" + std::to_string(i)});
+        return block;
+    }
+
+    Rows rowsOf(const Block & block)
+    {
+        Rows rows(block.rows());
+        for (const auto & column : block)
+            for (size_t i = 0; i != rows.size(); ++i)
+                rows[i].emplace_back(column.column->getDataAt(i));
+        return rows;
+    }
+
+    /// The numbers of the hits and the misses of the cache counted by the process so far.
+    std::pair<ProfileEvents::Count, ProfileEvents::Count> getHitsAndMisses()
+    {
+        return {
+            ProfileEvents::global_counters[ProfileEvents::TimeSeriesTagsDeduplicationCacheHits],
+            ProfileEvents::global_counters[ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses]};
+    }
+
     struct Fixture
     {
         static constexpr UInt64 EXPIRATION_SECONDS = 3600;
@@ -90,6 +127,25 @@ namespace
         {
             TimeSeriesDeduplicationCache::PendingRows pending_rows;
             return keysOf(cache.filterOutWrittenRows(makeBlock(keys), 0, pending_rows));
+        }
+
+        /// Writes the rows an insert of `rows` writes now, identified by the column `key_column_index`
+        /// (and only by it if `key_identifies_row`), marks them as written and returns them.
+        Rows writeRows(const Rows & rows, size_t key_column_index, bool key_identifies_row)
+        {
+            TimeSeriesDeduplicationCache::PendingRows pending_rows;
+            auto written = cache.filterOutWrittenRows(makeBlockOfRows(rows), key_column_index, pending_rows, {}, key_identifies_row);
+            cache.markRowsAsWritten(std::move(pending_rows));
+            return rowsOf(written);
+        }
+
+        /// The same for rows identified by two columns together.
+        Rows writeRows(const Rows & rows, std::pair<size_t, size_t> key_column_indices, bool key_identifies_row)
+        {
+            TimeSeriesDeduplicationCache::PendingRows pending_rows;
+            auto written = cache.filterOutWrittenRows(makeBlockOfRows(rows), key_column_indices, pending_rows, {}, key_identifies_row);
+            cache.markRowsAsWritten(std::move(pending_rows));
+            return rowsOf(written);
         }
     };
 }
@@ -163,4 +219,69 @@ TEST(TimeSeriesDeduplicationCache, OneSecondPeriodExpiresWithinASecond)
 
     f.now += std::chrono::seconds(1);
     EXPECT_EQ(f.toWrite({"a"}), std::vector<String>{"a"});
+}
+
+TEST(TimeSeriesDeduplicationCache, RowWithOtherValuesIsWritten)
+{
+    Fixture f;
+    const auto [hits_before, misses_before] = getHitsAndMisses();
+
+    /// A row with the key of a written row but other values is written and replaces the written row.
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, false), (Rows{{"a", "1"}}));
+    EXPECT_EQ(f.writeRows({{"a", "2"}}, 0, false), (Rows{{"a", "2"}}));
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, false), (Rows{{"a", "1"}}));
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, false), Rows{});
+
+    /// The same in one insert: a row with other values than the pending row of its key is written and becomes the pending row.
+    EXPECT_EQ(f.writeRows({{"b", "1"}, {"b", "2"}, {"b", "2"}, {"b", "1"}}, 0, false), (Rows{{"b", "1"}, {"b", "2"}, {"b", "1"}}));
+
+    const auto [hits_after, misses_after] = getHitsAndMisses();
+    EXPECT_EQ(hits_after - hits_before, 2u);
+    EXPECT_EQ(misses_after - misses_before, 6u);
+}
+
+TEST(TimeSeriesDeduplicationCache, KeyIdentifiesRow)
+{
+    Fixture f;
+    const auto [hits_before, misses_before] = getHitsAndMisses();
+
+    /// If the key identifies the row, the other values aren't compared: a row with the key of a written row is skipped.
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, true), (Rows{{"a", "1"}}));
+    EXPECT_EQ(f.writeRows({{"a", "2"}}, 0, true), Rows{});
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, true), Rows{});
+
+    /// The same in one insert: only the first row of a key is written.
+    EXPECT_EQ(f.writeRows({{"b", "1"}, {"b", "2"}, {"a", "3"}, {"c", "1"}, {"b", "1"}}, 0, true), (Rows{{"b", "1"}, {"c", "1"}}));
+
+    const auto [hits_after, misses_after] = getHitsAndMisses();
+    EXPECT_EQ(hits_after - hits_before, 5u);
+    EXPECT_EQ(misses_after - misses_before, 3u);
+}
+
+TEST(TimeSeriesDeduplicationCache, KeyOfTwoColumnsIdentifiesRow)
+{
+    /// Rows identified by the first two columns together (like `id` and `bucket` of the tags table), the third column differs.
+    const Rows first_rows{{"a", "x", "1"}, {"a", "y", "1"}};
+    const Rows next_rows{{"a", "x", "2"}, {"a", "y", "1"}, {"b", "x", "2"}};
+
+    Fixture f;
+    EXPECT_EQ(f.writeRows(first_rows, std::pair{0, 1}, false), first_rows);
+    EXPECT_EQ(f.writeRows(next_rows, std::pair{0, 1}, false), (Rows{{"a", "x", "2"}, {"b", "x", "2"}}));
+
+    Fixture g;
+    EXPECT_EQ(g.writeRows(first_rows, std::pair{0, 1}, true), first_rows);
+    EXPECT_EQ(g.writeRows(next_rows, std::pair{0, 1}, true), (Rows{{"b", "x", "2"}}));
+}
+
+TEST(TimeSeriesDeduplicationCache, KeyIdentifyingRowExpires)
+{
+    Fixture f;
+
+    EXPECT_EQ(f.writeRows({{"a", "1"}}, 0, true), (Rows{{"a", "1"}}));
+
+    f.now += std::chrono::seconds(Fixture::MIN_LIFETIME_SECONDS - 1);
+    EXPECT_EQ(f.writeRows({{"a", "2"}}, 0, true), Rows{});
+
+    f.now += std::chrono::seconds(Fixture::EXPIRATION_SECONDS);
+    EXPECT_EQ(f.writeRows({{"a", "2"}}, 0, true), (Rows{{"a", "2"}}));
 }
