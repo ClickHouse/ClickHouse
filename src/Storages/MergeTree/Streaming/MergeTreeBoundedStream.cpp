@@ -56,7 +56,7 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , query_snapshot_participant(std::move(query_snapshot_participant_))
     , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))
-    , read_state(reading_context.context, stream_settings, clock)
+    , read_state(reading_context.context, stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, clock, read_budget)
 {
