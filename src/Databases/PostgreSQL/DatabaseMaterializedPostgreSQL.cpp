@@ -122,7 +122,8 @@ void DatabaseMaterializedPostgreSQL::startSynchronization()
             getContext(),
             is_attach,
             *settings,
-            /* is_materialized_postgresql_database = */ true);
+            /* is_materialized_postgresql_database = */ true,
+            connection_interrupter);
 
     std::set<String> tables_to_replicate;
     std::set<String> new_unmaterialized_published_tables;
@@ -215,6 +216,10 @@ void DatabaseMaterializedPostgreSQL::waitDatabaseStarted() const
 
 void DatabaseMaterializedPostgreSQL::stopLoading()
 {
+    /// A `CREATE` replaces the old publication and slot in steps that only make sense as a whole.
+    if (is_attach)
+        connection_interrupter->interrupt();
+
     LoadTaskPtr stop_startup_postgresql_database;
     {
         std::scoped_lock lock(mutex);

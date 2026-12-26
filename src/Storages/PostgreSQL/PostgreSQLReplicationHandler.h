@@ -30,7 +30,8 @@ public:
             ContextPtr context_,
             bool is_attach_,
             const MaterializedPostgreSQLSettings & replication_settings,
-            bool is_materialized_postgresql_database_);
+            bool is_materialized_postgresql_database_,
+            postgres::ConnectionInterrupterPtr connection_interrupter_);
 
     ~PostgreSQLReplicationHandler();
 
@@ -128,6 +129,9 @@ private:
 
     /// Connection string and address for logs.
     postgres::ConnectionInfo connection_info;
+
+    /// The startup's connections use it; the owner interrupts it on the stops that need no cleanup.
+    const postgres::ConnectionInterrupterPtr connection_interrupter;
 
     /// max_block_size for replication stream.
     const size_t max_block_size;
