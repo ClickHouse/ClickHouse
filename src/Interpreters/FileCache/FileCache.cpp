@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -329,6 +330,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -362,7 +364,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     {
         case FileCachePolicy::LRU:
         {
-            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, size_t /*size_ratio*/, size_t /*overcommit_eviction_evict_step*/, String description) -> IFileCachePriorityPtr
+            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, size_t /*size_ratio*/, size_t /*overcommit_eviction_evict_step*/, const String & description) -> IFileCachePriorityPtr
             {
                 return std::make_unique<LRUFileCachePriority>(
                     queue_type,
@@ -374,7 +376,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         }
         case FileCachePolicy::SLRU:
         {
-            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, double size_ratio, size_t /*overcommit_eviction_evict_step*/, String description) -> IFileCachePriorityPtr
+            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, double size_ratio, size_t /*overcommit_eviction_evict_step*/, const String & description) -> IFileCachePriorityPtr
             {
                 return std::make_unique<SLRUFileCachePriority>(
                     queue_type,
@@ -474,8 +476,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         idle_client_eviction_job = maintenance_task.addJob(
             "evict idle clients",
             [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
-
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -1043,7 +1043,8 @@ FileCache::getOrSet(
     size_t file_segments_limit,
     const OriginInfo & origin_info,
     std::optional<size_t> boundary_alignment_,
-    bool split_into_cells)
+    bool split_into_cells,
+    std::optional<FileSegment::Range> alignment_bounds)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheGetOrSetMicroseconds);
 
@@ -1062,10 +1063,19 @@ FileCache::getOrSet(
     const size_t cell = split_into_cells && alignment
         ? FileCacheUtils::roundUpToMultiple(std::max<size_t>(alignment, FILECACHE_DEFAULT_FILE_SEGMENT_ALIGNMENT), alignment)
         : 0;
-    const auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
+    /// Not const: the alignment bounds below may raise it to the region's start.
+    auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
     auto aligned_end_offset = (file_size
         ? std::min(FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment), file_size)
         : FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment)) - 1;
+
+    /// The segments stay within the bounds of the caller's reads, cut at their edges, and keep the alignment inside
+    /// them. A request outside the bounds is still covered whole.
+    if (alignment_bounds)
+    {
+        aligned_offset = std::max(aligned_offset, std::min(alignment_bounds->left, initial_range.left));
+        aligned_end_offset = std::min(aligned_end_offset, std::max(alignment_bounds->right, initial_range.right));
+    }
 
     chassert(aligned_offset <= initial_range.left);
     chassert(aligned_end_offset >= initial_range.right);
@@ -3188,6 +3198,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
         if (prev_limits.max_elements != main_priority->getElementsLimit(cache_lock))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
+
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
 
     SizeLimits result_limits;
     bool modified_size_limit = false;

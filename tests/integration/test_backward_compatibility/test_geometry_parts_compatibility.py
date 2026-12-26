@@ -1,13 +1,14 @@
 """
-`MultiPoint` was appended to the variants of `Geometry` after 26.7, so a part with a `Geometry` column
-written by an older version has no streams for it. Such parts must stay readable, mergeable and mutable.
+`MultiPoint` was appended to the variants of `Geometry` after 26.7, and `GeometryCollection` after it,
+so a part with a `Geometry` column written by an older version has no streams for them.
+Such parts must stay readable, mergeable and mutable.
 """
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 
-# The last release whose `Geometry` has no `MultiPoint`.
+# The last release whose `Geometry` has no `MultiPoint` (and no `GeometryCollection`).
 OLD_VERSION = "26.6"
 
 WIDE = "min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
@@ -41,6 +42,13 @@ def start_cluster():
         yield cluster
     finally:
         cluster.shutdown()
+
+
+def read(table):
+    # Over HTTP, so that the server writes the text. The client is of the new version, and a `Geometry` column
+    # cannot be transferred in the native protocol between the versions with and without `GeometryCollection`:
+    # this type made the prefix of a `Geometry` column in the `Native` format longer.
+    return node.http_query(QUERIES[table])
 
 
 def parts_substreams(table):
@@ -110,19 +118,27 @@ def test_geometry_parts_without_multipoint(start_cluster):
         "INSERT INTO t_geo_only VALUES ((1., 2.)::Point), ([(1., 2.), (3., 4.)]::LineString)"
     )
 
-    expected = {table: node.query(query) for table, query in QUERIES.items()}
+    expected = {table: read(table) for table in QUERIES}
 
     node.restart_with_latest_version()
 
     for table in QUERIES:
         for substreams in parts_substreams(table):
             assert (
-                "variant_discr" in substreams and "MultiPoint" not in substreams
+                "variant_discr" in substreams
+                and "MultiPoint" not in substreams
+                and "GeometryCollection" not in substreams
             ), substreams
 
     assert node.query("SELECT groupUniqArray(g.MultiPoint) FROM t") == "[[]]\n"
     assert node.query("SELECT groupUniqArray(g.MultiPoint.size0) FROM t") == "[0]\n"
     assert node.query("SELECT groupUniqArray(g.MultiPoint) FROM t_compact") == "[[]]\n"
+    assert node.query("SELECT groupUniqArray(g.GeometryCollection) FROM t") == "[[]]\n"
+    assert node.query("SELECT groupUniqArray(g.GeometryCollection.size0) FROM t") == "[0]\n"
+    assert (
+        node.query("SELECT groupUniqArray(g.GeometryCollection) FROM t_compact")
+        == "[[]]\n"
+    )
     assert (
         node.query("SELECT a.MultiPoint FROM t_arr ORDER BY id")
         == "[[],[]]\n[]\n[[],[]]\n"
@@ -133,20 +149,20 @@ def test_geometry_parts_without_multipoint(start_cluster):
         == "[[],[]]\n[]\n[[],[]]\n"
     )
 
-    for table, query in QUERIES.items():
-        assert node.query(query) == expected[table], table
+    for table in QUERIES:
+        assert read(table) == expected[table], table
     assert node.query("SELECT id FROM t WHERE variantType(g) = 'LineString'") == "2\n"
 
     assert node.query("SELECT uniqExact(_part), count() FROM t_geo_only") == "1\t2\n"
     node.query("ALTER TABLE t_default MATERIALIZE COLUMN g SETTINGS mutations_sync = 2")
-    assert node.query(QUERIES["t_default"]) == expected["t_default"]
+    assert read("t_default") == expected["t_default"]
 
     node.query(
         "ALTER TABLE t UPDATE g = [(5., 6.), (7., 8.)]::MultiPoint WHERE id = 3 SETTINGS mutations_sync = 2"
     )
     assert "3\t\\N\tNone\n" in expected["t"]
     expected["t"] = expected["t"].replace("3\t\\N\tNone\n", "3\t[(5,6),(7,8)]\tMultiPoint\n")
-    assert node.query(QUERIES["t"]) == expected["t"]
+    assert read("t") == expected["t"]
     part = node.query("SELECT _part FROM t WHERE id = 3").strip()
     path = node.query(
         f"SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't' AND name = '{part}'"
@@ -154,11 +170,21 @@ def test_geometry_parts_without_multipoint(start_cluster):
     assert "MultiPoint" in node.exec_in_container(["cat", f"{path}columns_substreams.txt"])
 
     node.query("INSERT INTO t VALUES (8, 8, [(7., 8.), (9., 10.)]::MultiPoint)")
+    node.query(
+        "INSERT INTO t SELECT 9, 9, readWKT('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))')"
+    )
     for table in QUERIES:
         node.query(f"OPTIMIZE TABLE {table} FINAL")
         for substreams in parts_substreams(table):
-            assert "MultiPoint" in substreams, substreams
+            assert (
+                "MultiPoint" in substreams and "GeometryCollection" in substreams
+            ), substreams
 
-    assert node.query(QUERIES["t"]) == expected["t"] + "8\t[(7,8),(9,10)]\tMultiPoint\n"
+    assert (
+        read("t")
+        == expected["t"]
+        + "8\t[(7,8),(9,10)]\tMultiPoint\n"
+        + "9\t[(1,2),[(0,0),(1,1)]]\tGeometryCollection\n"
+    )
     for table in ["t_compact", "t_arr", "t_json", "t_nested", "t_default", "t_geo_only"]:
-        assert node.query(QUERIES[table]) == expected[table], table
+        assert read(table) == expected[table], table

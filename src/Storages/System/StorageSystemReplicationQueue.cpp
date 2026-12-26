@@ -12,6 +12,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Access/ContextAccess.h>
 #include <Common/typeid_cast.h>
 #include <Databases/IDatabase.h>
@@ -56,7 +57,11 @@ ColumnsDescription StorageSystemReplicationQueue::getColumnsDescription()
         /// Processing status of item.
         { "is_currently_executing",  make_intrusive<DataTypeUInt8>(), "The flag indicates whether a specific task is being performed right now."},
         { "num_tries",               make_intrusive<DataTypeUInt32>(), "The number of failed attempts to complete the task."},
-        { "last_exception",          make_intrusive<DataTypeString>(), "Text message about the last error that occurred (if any)."},
+        { "last_exception",          make_intrusive<DataTypeString>(),
+            "Text message about the last error that occurred (if any). "
+            "Empty without the `SELECT` privilege on the table, or when a row policy or masking policy restricts the table for the user, "
+            "because the message can contain the table's values."
+        },
         { "last_exception_time",     make_intrusive<DataTypeDateTime>(), "Date and time when the last error occurred."},
         { "last_attempt_time",       make_intrusive<DataTypeDateTime>(), "Date and time when the task was last attempted."},
         { "num_postponed",           make_intrusive<DataTypeUInt32>(), "The number of times the action was postponed."},
@@ -151,7 +156,15 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
         String table = (*col_table_to_filter)[i].safeGet<String>();
 
         /// NOLINT(storage-cast): `replicated_tables` is filled with already resolved storages.
-        dynamic_cast<StorageReplicatedMergeTree &>(*replicated_tables[database][table]).getQueue(queue, replica_name);
+        auto & replicated_table = dynamic_cast<StorageReplicatedMergeTree &>(*replicated_tables[database][table]);
+        replicated_table.getQueue(queue, replica_name);
+
+        /// The message of an exception can quote values of the table's rows.
+        /// Reads apply masking policies by the table's current name, so both names are checked.
+        const bool can_read_exception = !queue.empty() && access->isGranted(AccessType::SELECT, database, table)
+            && !isReadRestrictedByRowPolicies(replicated_table, StorageID(database, table), context)
+            && !MergeTreeData::hasEnabledMaskingPolicies(StorageID(database, table), context)
+            && !replicated_table.hasEnabledMaskingPolicies(context);
 
         for (size_t j = 0, queue_size = queue.size(); j < queue_size; ++j)
         {
@@ -177,7 +190,7 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
             res_columns[col_num++]->insert(entry.detach);
             res_columns[col_num++]->insert(entry.currently_executing);
             res_columns[col_num++]->insert(entry.num_tries);
-            res_columns[col_num++]->insert(entry.exception ? getExceptionMessage(entry.exception, true) : "");
+            res_columns[col_num++]->insert(can_read_exception && entry.exception ? getExceptionMessage(entry.exception, true) : "");
             res_columns[col_num++]->insert(entry.last_exception_time_ms / 1000ull);
             res_columns[col_num++]->insert(UInt64(entry.last_attempt_time));
             res_columns[col_num++]->insert(entry.num_postponed);

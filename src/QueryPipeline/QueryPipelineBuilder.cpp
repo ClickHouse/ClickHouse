@@ -5,6 +5,7 @@
 #include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IJoin.h>
@@ -993,6 +994,29 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
         }
 
         right->resize(1);
+
+        /// Squash like the parallel build, but into small blocks: the last block is added only after the read ends.
+        /// Not for `ConstantJoin`: its cartesian product emits each stored right block whole for every left row,
+        /// so a squashed block would make the output blocks larger than `max_joined_block_size_rows`.
+        if ((min_block_size_rows > 0 || min_block_size_bytes > 0) && !typeid_cast<const ConstantJoin *>(join.get()))
+        {
+            static constexpr size_t serial_build_squash_rows = 8192;
+            static constexpr size_t serial_build_squash_bytes = 64 * 1024;
+            /// A rows setting of 0 still gets the row cap: a constant column has the same byte size at any row count.
+            const size_t squash_rows
+                = min_block_size_rows ? std::min(min_block_size_rows, serial_build_squash_rows) : serial_build_squash_rows;
+            const size_t squash_bytes = std::min(min_block_size_bytes, serial_build_squash_bytes);
+            right->addSimpleTransform(
+                [&](const SharedHeader & header, Pipe::StreamType stream_type) -> ProcessorPtr
+                {
+                    if (stream_type != Pipe::StreamType::Main)
+                        return nullptr;
+                    /// The maximum counts a constant column at its materialized size; a chunk with a replicated or sparse column passes as it is.
+                    return std::make_shared<SimpleSquashingChunksTransform>(
+                        header, squash_rows, squash_bytes, /*max_block_size_rows_=*/0, /*max_block_size_bytes_=*/2 * serial_build_squash_bytes,
+                        /*pass_first_rows_=*/false, /*pass_replicated_and_sparse_=*/true);
+                });
+        }
 
         auto filling_finish_counter = std::make_shared<FinishCounter>(1);
         auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(

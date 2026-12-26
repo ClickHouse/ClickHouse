@@ -155,6 +155,9 @@ void normalizeAnalyzerSettings(ASTPtr ast);
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
 String formatQueryForLogging(const String & query, const Settings & settings);
 
+/// `log_comment` for logging, masked as the query text that sets it, before it is cut to `max_query_size`.
+String logCommentForLogging(const Settings & settings);
+
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
 QueryLogElement logQueryStart(
     const std::chrono::time_point<std::chrono::system_clock> & query_start_time,
@@ -168,8 +171,11 @@ QueryLogElement logQueryStart(
     bool log_as_internal,
     const String & query_database,
     const String & query_table,
-    bool async_insert);
+    bool async_insert,
+    bool * added_to_query_log = nullptr);
 
+/// If `added_to_query_log` is set, it is set to true when the element is added to `system.query_log`, and the element keeps
+/// its `profile_counters`, so that the caller can take the element as it was logged.
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
@@ -179,7 +185,8 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal);
+    bool log_as_internal,
+    bool * added_to_query_log = nullptr);
 
 void logQueryException(
     QueryLogElement & elem,
@@ -190,7 +197,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events = true);
+    bool charge_quota_profile_events = true,
+    bool * added_to_query_log = nullptr);
 
 void logExceptionBeforeStart(
     const String & query_for_logging,
