@@ -46,7 +46,7 @@ FROM (EXPLAIN SELECT sum(k) FROM t_pr_stu1_other);
 -- A distributed plan ships the table name as is.
 SELECT sum(k) FROM `t_pr_stu1#read_0123456789abcdef_1`
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0,
-    enable_parallel_replicas = 0, distributed_plan_default_reader_bucket_count = 1;
+    enable_parallel_replicas = 0, distributed_plan_default_reader_bucket_count = 1, max_rows_to_group_by = 0;
 
 DROP TABLE `t_pr_stu1#read_0123456789abcdef_1`;
 DROP TABLE t_pr_stu1_other;
