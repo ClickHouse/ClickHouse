@@ -51,3 +51,20 @@ SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, inf, 0)]) AS t, t.1 AS a,
 SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, nan, 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b WITH FILL, c WITH FILL TO 1;
 SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, -inf, 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b DESC WITH FILL, c WITH FILL TO 1;
 SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, inf, 0), (1, 0., 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b WITH FILL, c WITH FILL TO 1;
+
+-- NaN fills like the infinity at its end of the sort order, whatever the NULLS order.
+SELECT arrayJoin([0., nan]) AS x ORDER BY x DESC WITH FILL TO -1;
+SELECT arrayJoin([2., nan]) AS x ORDER BY x DESC WITH FILL TO -1;
+SELECT toFloat32(arrayJoin([2., nan])) AS x ORDER BY x DESC WITH FILL TO -1;
+SELECT arrayJoin([nan, 2.]) AS x ORDER BY x ASC NULLS FIRST WITH FILL FROM 0;
+SELECT arrayJoin([-inf, nan, 0., 2., inf]) AS x ORDER BY x ASC NULLS FIRST WITH FILL FROM -1 TO 4;
+SELECT * FROM values('a Int64, b Float64', (0, 3), (1, 3), (1, nan), (2, 0)) ORDER BY a WITH FILL, b DESC WITH FILL;
+SELECT * FROM values('a Int64, b Float64', (0, 3), (1, 3), (1, nan), (2, 0)) ORDER BY a WITH FILL, b ASC NULLS FIRST WITH FILL;
+SELECT * FROM values('a Int64, b Int64, c Float64', (1, 1, 0), (1, 0, nan)) ORDER BY a WITH FILL, b DESC WITH FILL, c ASC NULLS FIRST WITH FILL FROM 0 TO 3;
+SELECT * FROM values('a Int64, b Float64, c Int64', (1, 1, 0), (2, nan, 5)) ORDER BY a WITH FILL, b ASC NULLS FIRST WITH FILL FROM 0, c WITH FILL FROM 0;
+SELECT a, b FROM (SELECT arrayJoin([(nan, 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a DESC WITH FILL TO -1, b WITH FILL FROM 5;
+-- Nothing is filled after a leading NaN, as after a leading -inf: https://github.com/ClickHouse/ClickHouse/issues/135728
+SELECT a, b FROM (SELECT arrayJoin([(nan, 0), (5., 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a ASC NULLS FIRST WITH FILL TO 10, b WITH FILL TO 3;
+SELECT a, b FROM (SELECT arrayJoin([(1, 1.), (2, nan)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a WITH FILL STALENESS 2, b NULLS FIRST WITH FILL FROM 0;
+SELECT * FROM values('a Int64, b Float64', (1, nan), (3, 0)) ORDER BY a WITH FILL FROM 0, b DESC WITH FILL FROM 1;
+SELECT * FROM values('a Int64, b Float64, c Int64', (0, 0, 0), (1, nan, 4)) ORDER BY a WITH FILL, b DESC NULLS FIRST WITH FILL FROM -3, c WITH FILL FROM 1;
