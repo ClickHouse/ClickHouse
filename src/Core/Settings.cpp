@@ -3585,7 +3585,7 @@ DECLARE(Bool, query_plan_optimize_join_order_with_unknown_row_counts, false, R"(
 Reorder the joins of a query of more than two tables when the number of rows of one of the joined inputs is unknown, for example a table read with a filter that cannot be estimated, or a subquery with `LIMIT BY` or a window function.
 The join order optimizer takes such an input as one row, so the order it chooses depends on which of the sizes happen to be known.
 By default such joins are executed in the order they are written in the query. The sides of each join may still be swapped when both sizes are known.
-Queries with a cross join, a comma join, or a semi or anti join are always reordered.
+Queries with a cross join, or a semi or anti join that only the `dpsub` algorithm can reorder, are always reordered. The same is true for a comma join, unless conditions in `WHERE` turn all of it into inner joins.
 )", 0, \
         {"27.1", false, false, "New setting. The join order optimizer reordered joins with inputs of unknown size as if they had one row."}) \
 DECLARE(UInt64, query_plan_optimize_join_order_max_searched_plans, 100000, R"(
