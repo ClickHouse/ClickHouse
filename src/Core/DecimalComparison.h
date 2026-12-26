@@ -85,7 +85,7 @@ int compare512BitIntegerWithDecimal(const Integer & integer, const Int512 & deci
 }
 
 /// A comparison with a decimal is done in two steps. Both arguments are brought to the common integer type
-/// (`DecCompareInt`), without the scale: a column of a type with the same representation is used as it is,
+/// (see `compareDecimalColumns`), without the scale: a column of a type with the same representation is used as it is,
 /// another one is converted. Then the values are compared, and this is where the scale is applied.
 ///
 /// So the code that depends on the types of the arguments is only the conversion, and it does not depend
@@ -109,29 +109,34 @@ inline ColumnPtr NO_INLINE createConstResult(size_t size, UInt8 value)
     return DataTypeUInt8().createColumnConst(size, Field(value));
 }
 
+template <typename To, typename From>
+ALWAYS_INLINE bool tryConvertForCompare(const From & from, To & to)
+{
+    if constexpr (is_decimal<From>)
+        to = static_cast<To>(from.value);
+    else
+        to = static_cast<To>(from);
+
+    bool overflow = false;
+    if constexpr (sizeof(From) > sizeof(To))
+        overflow |= (static_cast<From>(to) != from);
+    if constexpr (is_unsigned_v<From>)
+        overflow |= (to < 0);
+
+    return !overflow;
+}
+
 /// Converts a value of an argument to the common integer type. With the check, throws if the value does not fit.
 template <typename To, bool check_overflow, typename From>
 ALWAYS_INLINE To convertOneForCompare(const From & from)
 {
     To x{};
-    if constexpr (is_decimal<From>)
-        x = static_cast<To>(from.value);
-    else
-        x = static_cast<To>(from);
-
+    [[maybe_unused]] const bool fits = tryConvertForCompare(from, x);
     if constexpr (check_overflow)
     {
-        bool overflow = false;
-
-        if constexpr (sizeof(From) > sizeof(To))
-            overflow |= (static_cast<From>(x) != from);
-        if constexpr (is_unsigned_v<From>)
-            overflow |= (x < 0);
-
-        if (overflow)
+        if (!fits)
             throwOverflow();
     }
-
     return x;
 }
 
@@ -382,9 +387,8 @@ inline constexpr DecimalComparisonKernels decimal_comparison_kernels
 /// Compares two columns, at least one of which is a decimal (`Decimal`, `DateTime64`, `Time64`), and another one
 /// is a decimal or an integer. Returns a column of `UInt8`, or nullptr if the types of the arguments are different.
 ///
-/// With `check_overflow`, a value that does not fit into the common integer type is an error (`DECIMAL_OVERFLOW`),
-/// and the arguments with different scales are compared exactly. Without it, such a value is truncated,
-/// and the multiplication by the difference of the scales wraps around.
+/// An integer and a decimal are compared exactly. Two decimals with different scales are compared exactly with `check_overflow`,
+/// otherwise the scaling wraps around. A 512-bit integer must be compared by `compare512BitIntegerWithDecimalColumns` instead.
 ColumnPtr compareDecimalColumns(
     const DecimalComparisonKernels & kernels, const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, bool check_overflow);
 
