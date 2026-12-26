@@ -5,21 +5,27 @@
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
+#include <base/defines.h>
 
 #include <IO/S3/Client.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -105,6 +111,60 @@ std::string escapeForKernelUrl(std::string path)
     return escaped;
 }
 
+/// The task executor of all kernel engines. By default every engine owns a runtime with its own thread,
+/// so a server with thousands of tables would keep thousands of idle threads.
+/// Created on first use; a failed creation is not remembered, so the next engine tries again.
+std::mutex task_executor_mutex;
+::SharedTaskExecutor * task_executor TSA_GUARDED_BY(task_executor_mutex) = nullptr;
+
+/// The blocking pool runs the reads through the object storage of ClickHouse, local file I/O and DNS lookups.
+/// A read holds a blocking thread, and a listing holds one until its stream is consumed, so a small limit shared
+/// by all tables would queue the reads of one table behind the listings of others. The default of Tokio;
+/// idle threads exit after 10 seconds, so the limit bounds only the peak.
+constexpr size_t task_executor_max_blocking_threads = 512;
+
+}
+
+::SharedExternEngine * buildEngine(::ExclusiveEngineBuilder * builder)
+{
+    BuilderGuard guard(builder);
+    {
+        std::lock_guard lock(task_executor_mutex);
+        if (!task_executor)
+            task_executor = KernelUtils::unwrapResult(
+                ::get_multithreaded_task_executor(
+                    getNumberOfCPUCoresToUse(), task_executor_max_blocking_threads, &KernelUtils::allocateError),
+                "get_multithreaded_task_executor");
+        /// The builder takes its own reference to the executor, and the engine keeps it.
+        guard.reset(::builder_with_task_executor(guard.release(), task_executor));
+    }
+    /// `builder_build` consumes the builder.
+    return KernelUtils::unwrapResult(::builder_build(guard.release()), "builder_build");
+}
+
+void shutdownKernelTaskExecutor()
+{
+    ::SharedTaskExecutor * executor = nullptr;
+    {
+        std::lock_guard lock(task_executor_mutex);
+        std::swap(executor, task_executor);
+    }
+    /// If no engine is left, this stops the runtime, which must not happen on one of its own threads.
+    if (executor)
+        ::free_task_executor(executor);
+}
+
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
+{
+    auto * builder = createBuilder();
+    if (!read_object_storage)
+        return builder;
+    return builderWithObjectStorage(
+        builder,
+        read_object_storage,
+        getTableLocation(),
+        getTableDirectoryKey(),
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
@@ -191,6 +251,13 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
+        /// the headers of the client against the current `http_forbid_headers`.
+        const auto client = object_storage->getS3StorageClient();
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
@@ -203,7 +270,7 @@ public:
         };
 
         /// Read credentials from the *current* client — see `getCredentialsFingerprint`.
-        const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
+        const auto & credentials = client->getCredentials();
         auto access_key_id = credentials.GetAWSAccessKeyId();
         auto secret_access_key = credentials.GetAWSSecretKey();
         auto token = credentials.GetSessionToken();
@@ -671,6 +738,11 @@ public:
             "get_engine_builder");
     }
 
+    [[nodiscard]] std::string getTableDirectoryKey() const override
+    {
+        return std::filesystem::absolute(directory).lexically_normal().string();
+    }
+
     /// The kernel's local `object_store` backend requires the table directory to exist before `get_engine_builder`; create it here.
     void prepareForTableCreation() const override
     {
@@ -705,7 +777,15 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString region;
 }
 
-DeltaLake::KernelHelperPtr getKernelHelper(
+namespace DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool delta_lake_read_through_object_storage;
+}
+
+namespace
+{
+
+DeltaLake::KernelHelperPtr createKernelHelper(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage)
 {
@@ -740,6 +820,18 @@ DeltaLake::KernelHelperPtr getKernelHelper(
                                 "Unsupported storage type: {}", configuration->getType());
         }
     }
+}
+
+}
+
+DeltaLake::KernelHelperPtr getKernelHelper(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage)
+{
+    auto helper = createKernelHelper(configuration, object_storage);
+    if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
+        helper->readThroughObjectStorage(object_storage);
+    return helper;
 }
 
 }
