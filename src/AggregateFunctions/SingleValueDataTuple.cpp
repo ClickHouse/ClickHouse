@@ -86,6 +86,7 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         }
         element.serialization = element.type->getDefaultSerialization();
         has_destructor |= element.kind == Kind::Field;
+        fields_hold_strings |= element.kind == Kind::Field && singleValueTypeHoldsStrings(element.type);
 
         element.offset = ::Memory::alignUp(block_size, alignment);
         if (element.kind == Kind::String)
@@ -224,6 +225,8 @@ void SingleValueDataTuple::set(const IColumn & column, size_t row_num, Arena * a
     size_t strings_size = 0;
     for (size_t i = 0; i < elements.size(); ++i)
         setElement(elements[i], tuple_column.getColumn(i), row_num, strings_size);
+    if (layout->fieldsHoldStrings())
+        checkMemoryLimitAfterStoringField();
 }
 
 void SingleValueDataTuple::setElement(const Element & element, const SingleValueDataTuple & source, size_t & strings_size)
@@ -267,6 +270,8 @@ void SingleValueDataTuple::set(const SingleValueDataBase & other, Arena * arena)
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
         setElement(element, source, strings_size);
+    if (layout->fieldsHoldStrings())
+        checkMemoryLimitAfterStoringField();
 }
 
 void SingleValueDataTuple::insertElementInto(const Element & element, IColumn & to) const
@@ -462,6 +467,8 @@ void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & seriali
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
         readElement(element, buf, strings_size, arena);
+    if (layout->fieldsHoldStrings())
+        checkMemoryLimitAfterStoringField();
 }
 
 bool SingleValueDataTuple::isEqualTo(const IColumn &, size_t) const
