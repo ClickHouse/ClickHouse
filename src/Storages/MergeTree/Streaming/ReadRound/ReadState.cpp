@@ -80,10 +80,10 @@ bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
 
 int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_settings) const
 {
-    const auto & watermark = stream_settings.watermark;
+    const auto & time_attribute = stream_settings.time_attribute;
     const auto now = std::chrono::steady_clock::now();
 
-    if (!watermark || watermark->idle_timeout.count() == 0 || !last_round_active_partitions)
+    if (!time_attribute || time_attribute->idle_timeout.count() == 0 || !last_round_active_partitions)
         return -1;
 
     std::optional<std::chrono::steady_clock::time_point> next_idle_time;
@@ -92,7 +92,7 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
         if (!last_round_active_partitions->contains(partition_id))
             continue;
 
-        const auto deadline = last_read_time + watermark->idle_timeout;
+        const auto deadline = last_read_time + time_attribute->idle_timeout;
         if (!next_idle_time || deadline < *next_idle_time)
             next_idle_time = deadline;
     }
@@ -135,11 +135,11 @@ bool ReadState::isPartitionIdle(const std::string & partition, const StreamSetti
 {
     const auto now = std::chrono::steady_clock::now();
 
-    if (!stream_settings.watermark)
+    if (!stream_settings.time_attribute)
         return false;
 
     auto it = partition_last_read_time.find(partition);
-    return it != partition_last_read_time.end() && isIdleExpired(now, it->second, stream_settings.watermark);
+    return it != partition_last_read_time.end() && isIdleExpired(now, it->second, stream_settings.time_attribute);
 }
 
 }
