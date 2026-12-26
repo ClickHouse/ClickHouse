@@ -14,7 +14,7 @@
     <!-- Fixed UUIDs give the inner tables known names, so merges are stopped only on them. UUIDs need an Atomic database. -->
     <create_query>CREATE DATABASE IF NOT EXISTS promql_small_parts_db ENGINE = Atomic</create_query>
     <!-- The TTL keeps the fixed timestamps below in the recent samples table. -->
-    <create_query>CREATE TABLE promql_small_parts_db.ts UUID '7e5a0000-0000-4000-8000-000000000003' ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 1000000000</create_query>
+    <create_query>CREATE TABLE promql_small_parts_db.ts UUID '7e5a0000-0000-4000-8000-000000000003' ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 2207520000</create_query>
     <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000003`</create_query>
     <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000003`</create_query>
     <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.tags.7e5a0000-0000-4000-8000-000000000003`</create_query>

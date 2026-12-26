@@ -16,14 +16,15 @@ DROP TABLE IF EXISTS ts_v12;
 DROP TABLE IF EXISTS ts_uint32;
 DROP VIEW IF EXISTS source;
 
--- The TTL of 31 years keeps the samples of 2023 in the recent samples tables. The buckets end at multiples of 300 seconds, e.g. at 1700000100.
+-- The TTL of 70 years keeps the samples of 2023 in the recent samples tables until 2093, after the latest clock of the "clock offset" CI job (2080).
+-- The buckets end at multiples of 300 seconds, e.g. at 1700000100.
 -- Every row is a granule of its own in the first two tables, so too narrow conditions on `bucket` can skip rows of the result.
 CREATE TABLE ts ENGINE = TimeSeries
-SETTINGS recent_samples_ttl_seconds = 1000000000, recent_samples_bucket_step_seconds = 300, recent_samples_index_granularity = 1;
+SETTINGS recent_samples_ttl_seconds = 2207520000, recent_samples_bucket_step_seconds = 300, recent_samples_index_granularity = 1;
 
 -- In version 12 a bucket includes its start instead of its end, and the time ranges table is joined to the tags table.
 CREATE TABLE ts_v12 ENGINE = TimeSeries
-SETTINGS version = 12, recent_samples_ttl_seconds = 1000000000, recent_samples_bucket_step_seconds = 300, recent_samples_index_granularity = 1
+SETTINGS version = 12, recent_samples_ttl_seconds = 2207520000, recent_samples_bucket_step_seconds = 300, recent_samples_index_granularity = 1
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(metric_name, tags));
 
 CREATE VIEW source AS SELECT * FROM values(
