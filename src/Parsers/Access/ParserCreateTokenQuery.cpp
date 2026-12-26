@@ -179,13 +179,15 @@ what those sessions leave behind:
   expired. A view does this work with the rights of its
   [`DEFINER`](/reference/statements/create/view#sql_security), which is by default the user which created the
   view - the full rights of the user, not the rights which the `GRANTS` clause of the token left it with.
+  Since version 27.1, a session limited by a `GRANTS` clause can make its own user the definer only if
+  `SET DEFINER` on that user is granted to the user and listed in the clause.
 
 A token which is allowed to create tables, views or dictionaries can therefore extend both of its limits in
 practice: it can leave a persistent job behind which keeps running after the deadline and does, with the
 rights of the user, what the token itself was not allowed to do. Grant a token only what the application
 needs - usually `SELECT` and `INSERT` on named tables - and keep `CREATE TABLE`, `CREATE VIEW`,
-`CREATE DICTIONARY` and the `ACCESS MANAGEMENT` privileges out of its `GRANTS` clause when the limits are
-meant to hold.
+`CREATE DICTIONARY`, `SET DEFINER` and the `ACCESS MANAGEMENT` privileges out of its `GRANTS` clause
+when the limits are meant to hold.
 
 A session which authenticated with a token that has a `GRANTS` clause cannot issue tokens at all: adding an
 authentication method to an existing user is denied for such a session. The `GRANTS` clause of a new

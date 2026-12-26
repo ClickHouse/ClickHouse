@@ -102,7 +102,7 @@ void checkAccessForStoredSQLSecurity(const ASTCreateHandlerQuery & handler, cons
     if (!sql_security.definer)
         return;
 
-    if (!isDefinerTheCurrentUser(sql_security, context))
+    if (!isDefinerTheCurrentUser(sql_security, context) || context->getAuthenticationGrants())
         context->checkAccess(AccessType::SET_DEFINER, sql_security.definer->toString());
 }
 

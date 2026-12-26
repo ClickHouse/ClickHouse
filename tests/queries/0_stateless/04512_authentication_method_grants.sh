@@ -19,6 +19,7 @@ user9="u9_04512_${CLICKHOUSE_DATABASE}"
 user10="u10_04512_${CLICKHOUSE_DATABASE}"
 user11="u11_04512_${CLICKHOUSE_DATABASE}"
 user12="u12_04512_${CLICKHOUSE_DATABASE}"
+user13="u13_04512_${CLICKHOUSE_DATABASE}"
 victim="uv_04512_${CLICKHOUSE_DATABASE}"
 role="r_04512_${CLICKHOUSE_DATABASE}"
 role2="r2_04512_${CLICKHOUSE_DATABASE}"
@@ -50,6 +51,9 @@ function cleanup()
 {
     admin "DROP USER IF EXISTS ${user}, ${user2}, ${user3}, ${user4}, ${user5}, ${user6}, ${user7}, ${user8}, ${user9}, ${user10}, ${user11}, ${user12}, ${victim}"
     admin "DROP ROLE IF EXISTS ${role}, ${role2}, ${role2}_x, ${role3}"
+    # The user cannot be dropped while it is the definer of an object.
+    admin "DROP TABLE IF EXISTS v13_invoker, v13_inv_named, v13_def, v13_def2, runner13, v13_att, mv13, v13_full, v13_restored, v13_granted, rmv13, rmv13_granted"
+    admin "DROP USER IF EXISTS ${user13}"
 }
 trap cleanup EXIT
 
@@ -277,3 +281,81 @@ admin "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user12}&password=token12" -d "SELECT count() FROM system.user_query_log WHERE query_id = '${query_id}'" 2>&1 | grep -m1 -o "ACCESS_DENIED" | head -n 1
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user12}&password=log_token12" -d "SELECT count() > 0 FROM system.user_query_log WHERE query_id = '${query_id}'"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user12}&password=log_token12" -d "SELECT query FROM system.user_query_log WHERE query_id = '${query_id}'" 2>&1 | grep -m1 -o "ACCESS_DENIED" | head -n 1
+
+# A `SQL SECURITY DEFINER` object runs with all the rights of its definer, so a session limited by the GRANTS clause
+# needs `SET DEFINER` on its own user to make that user the definer, as for any other user.
+function login13()
+{
+    local password=$1
+    shift
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${user13}&password=${password}" -d "$@"
+}
+
+function login13_expect_error()
+{
+    local password=$1
+    local error=$2
+    shift 2
+    login13 "$password" "$@" 2>&1 | grep -m1 -o "$error" | head -n 1
+}
+
+db_engine13=$(admin "SELECT engine FROM system.databases WHERE name = currentDatabase()")
+uuid_clause13() { [ "${db_engine13}" = "Ordinary" ] || echo "UUID '$(admin "SELECT generateUUIDv4()")'"; }
+
+backup13="04512_definer_${CLICKHOUSE_DATABASE}"
+admin "CREATE TABLE secret13 (s String) ENGINE = MergeTree ORDER BY s"
+admin "INSERT INTO secret13 VALUES ('hidden')"
+admin "CREATE TABLE allowed13 (s String) ENGINE = MergeTree ORDER BY s"
+admin "INSERT INTO allowed13 VALUES ('allowed')"
+admin "CREATE TABLE sink13 (s String) ENGINE = MergeTree ORDER BY s"
+admin "CREATE TABLE rmv_sink13 (s String) ENGINE = MergeTree ORDER BY s"
+admin "CREATE USER ${user13} IDENTIFIED WITH plaintext_password BY 'full13',
+    plaintext_password BY 'token13' GRANTS (SELECT ON allowed13, SELECT ON v13_invoker, SELECT ON v13_inv_named, SELECT ON v13_full,
+        CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, ALTER VIEW ON ${CLICKHOUSE_DATABASE}.*, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*,
+        TABLE ENGINE ON QueryRunner, READ ON DISK, SELECT ON rmv_sink13, INSERT ON rmv_sink13),
+    plaintext_password BY 'definer13' GRANTS (SELECT ON v13_granted, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, SET DEFINER ON ${user13}, SELECT ON rmv_sink13, INSERT ON rmv_sink13, SELECT ON allowed13)"
+admin "GRANT SELECT, INSERT, CREATE VIEW, ALTER VIEW, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${user13}"
+admin "GRANT TABLE ENGINE ON QueryRunner, READ ON DISK TO ${user13}"
+
+echo "-- A limited session cannot read the protected table"
+login13_expect_error "token13" "ACCESS_DENIED" "SELECT s FROM secret13"
+
+echo "-- An INVOKER view of a limited session is limited too, also when its own user is named as the definer"
+login13 "token13" "CREATE VIEW v13_invoker (s String) SQL SECURITY INVOKER AS SELECT s FROM secret13"
+login13_expect_error "token13" "ACCESS_DENIED" "SELECT s FROM v13_invoker"
+login13 "token13" "CREATE VIEW v13_inv_named (s String) DEFINER = ${user13} SQL SECURITY INVOKER AS SELECT s FROM secret13"
+login13_expect_error "token13" "ACCESS_DENIED" "SELECT s FROM v13_inv_named"
+
+echo "-- A limited session cannot make its own user the definer without SET DEFINER"
+login13_expect_error "token13" "SET DEFINER" "CREATE VIEW v13_def (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
+login13_expect_error "token13" "SET DEFINER" "CREATE VIEW v13_def2 (s String) DEFINER = ${user13} SQL SECURITY DEFINER AS SELECT s FROM secret13"
+login13_expect_error "token13" "SET DEFINER" "CREATE TABLE runner13 (query String, database String) ENGINE = QueryRunner SETTINGS mode = 'synchronous', threads = 1 DEFINER = CURRENT_USER SQL SECURITY DEFINER"
+login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_invoker MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
+login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_inv_named MODIFY SQL SECURITY DEFINER"
+login13_expect_error "token13" "SET DEFINER" "ATTACH VIEW v13_att $(uuid_clause13) (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
+login13_expect_error "token13" "SET DEFINER" "CREATE MATERIALIZED VIEW rmv13 REFRESH EVERY 1 HOUR APPEND TO rmv_sink13 AS SELECT s FROM allowed13"
+
+echo "-- A limited session cannot rewrite the query of a materialized view that runs as its own user without SET DEFINER"
+login13 "full13" "CREATE MATERIALIZED VIEW mv13 TO sink13 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM allowed13"
+login13_expect_error "token13" "SET DEFINER" "ALTER TABLE mv13 MODIFY QUERY SELECT concat(s, '-rewritten') AS s FROM allowed13"
+
+echo "-- The unlimited credential makes its own user the definer without any grant"
+login13 "full13" "CREATE VIEW v13_full (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
+
+echo "-- An existing definer object runs with the rights of its definer for a limited session too"
+login13 "token13" "SELECT s FROM v13_full"
+
+echo "-- A limited session cannot restore a view that runs as its own user without SET DEFINER"
+admin "BACKUP TABLE v13_full TO Disk('backups', '${backup13}')" > /dev/null
+login13_expect_error "token13" "SET DEFINER" "RESTORE TABLE ${CLICKHOUSE_DATABASE}.v13_full AS ${CLICKHOUSE_DATABASE}.v13_restored FROM Disk('backups', '${backup13}')"
+
+echo "-- With SET DEFINER on its own user granted and listed, a limited session makes its own user the definer"
+admin "GRANT SET DEFINER ON ${user13} TO ${user13}"
+login13 "definer13" "CREATE VIEW v13_granted (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
+login13 "definer13" "SELECT s FROM v13_granted"
+login13 "definer13" "CREATE MATERIALIZED VIEW rmv13_granted REFRESH EVERY 1 HOUR APPEND TO rmv_sink13 EMPTY AS SELECT s FROM allowed13"
+admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'rmv13_granted' AND create_table_query LIKE '%DEFINER = ${user13} SQL SECURITY DEFINER%'"
+
+echo "-- The refused statements created and rewrote nothing"
+admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('v13_def', 'v13_def2', 'runner13', 'v13_att', 'v13_restored', 'rmv13')"
+admin "SELECT as_select LIKE '%rewritten%' FROM system.tables WHERE database = currentDatabase() AND name = 'mv13'"

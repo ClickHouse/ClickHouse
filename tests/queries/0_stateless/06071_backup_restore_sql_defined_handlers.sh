@@ -16,9 +16,11 @@ BASE="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}
 U_DEFINER="u_definer_${DB}"
 U_RESTORER="u_restorer_${DB}"
 U_ADMIN="u_admin_${DB}"
+U_SELF="u_self_${DB}"
 backup_all="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_all')"
 backup_two="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_two')"
 backup_none="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_none')"
+backup_self="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_self')"
 
 show_handlers()
 {
@@ -38,13 +40,14 @@ drop_handlers()
         DROP HANDLER IF EXISTS \`${H}_a_plain\`;
         DROP HANDLER IF EXISTS \`${H}_b_definer\`;
         DROP HANDLER IF EXISTS \`${H}_c_param\`;
-        DROP HANDLER IF EXISTS \`${H}_d_none\`;"
+        DROP HANDLER IF EXISTS \`${H}_d_none\`;
+        DROP HANDLER IF EXISTS \`${H}_e_self\`;"
 }
 
 cleanup()
 {
     drop_handlers
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${U_DEFINER}, ${U_RESTORER}, ${U_ADMIN}"
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${U_DEFINER}, ${U_RESTORER}, ${U_ADMIN}, ${U_SELF}"
 }
 trap cleanup EXIT
 cleanup
@@ -161,3 +164,19 @@ drop_handlers
 $CLICKHOUSE_CLIENT -q "DROP USER ${U_DEFINER}"
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE system.handlers FROM ${backup_two}" | cut -f2
 show_handlers
+
+echo '--- a session limited by GRANTS needs SET DEFINER to restore a handler that runs as its own user ---'
+drop_handlers
+$CLICKHOUSE_CLIENT -q "
+    CREATE USER ${U_SELF} IDENTIFIED WITH plaintext_password BY 'full',
+        plaintext_password BY 'limited' GRANTS (CREATE HANDLER ON *.*, SELECT ON ${DB}.t, READ ON DISK),
+        plaintext_password BY 'definer' GRANTS (CREATE HANDLER ON *.*, SELECT ON ${DB}.t, READ ON DISK, SET DEFINER ON ${U_SELF});
+    GRANT CREATE HANDLER ON *.*, READ ON DISK, SET DEFINER ON ${U_SELF} TO ${U_SELF};
+    GRANT SELECT ON ${DB}.t TO ${U_SELF};"
+$CLICKHOUSE_CLIENT --user "${U_SELF}" --password full -q "CREATE HANDLER \`${H}_e_self\` URL '${P}/self' DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x FROM ${DB}.t FORMAT TSV"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE system.handlers TO ${backup_self}" | cut -f2
+drop_handlers
+$CLICKHOUSE_CLIENT --user "${U_SELF}" --password limited -q "RESTORE TABLE system.handlers FROM ${backup_self}" 2>&1 | grep -o -m1 "SET DEFINER"
+count_handlers
+$CLICKHOUSE_CLIENT --user "${U_SELF}" --password definer -q "RESTORE TABLE system.handlers FROM ${backup_self}" | cut -f2
+count_handlers
