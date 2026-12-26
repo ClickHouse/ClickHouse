@@ -6,7 +6,9 @@ https://github.com/duckdb/duckdb-iceberg/tree/b57f45c2c78965c71f699aa23ae73c2929
 `05625_iceberg_duckdb_*` are taken from the sqllogictest files of the extension, `test/sql/local/**/*.test`
 at the same commit, and from the comments in them that describe how the tables were written.
 The tests `05568_iceberg_initial_default` (tables `add_columns_with_defaults`, `add_columns_with_defaults_in_struct`
-and `partition_values_missing_edge_cases/default/mixed`), `05572_parquet_map_requested_as_tuple`
+and `partition_values_missing_edge_cases/default/mixed`), `05570_iceberg_v1_embedded_manifests`
+(table `iceberg_v1_deprecated/default/legacy_v1`), `05571_iceberg_deletion_vector_puffin_footer`
+(table `legacy_bare_deletion_vector`), `05572_parquet_map_requested_as_tuple`
 (table `mapping_failures/map_to_struct`) and `05612_iceberg_row_lineage_stored_values_pruning`
 (table `row_lineage_stored_columns`) use the same tables.
 
@@ -17,7 +19,13 @@ uses the manifests of `partition_bool`, `manifest_newer_than_table` uses a manif
 The tests run the queries from this directory. The names of the metadata files are kept as they are, including
 the non-standard ones (`vfinal.metadata.json`, `final.metadata.json`, `spec_id_999.metadata.json`,
 `no-snapshot-schema-id.metadata.json` and so on), they are selected with `iceberg_metadata_file_path`.
-No file is modified.
+The checked-in files are unchanged. Two tables, `equality_delete_cross_partition` and `equality_delete_extra_column`,
+use a snapshot id larger than a signed 64-bit integer. `05621_iceberg_duckdb_deletes` checks that ClickHouse
+rejects the original metadata, then tests the deletes on temporary copies with an in-range snapshot id.
+
+Queries with `serverError` hints redirect standard error to standard output so the reference comparison catches
+an unexpected success even when the query returns no rows. For corrupt deletion vectors and invalid v1 partition
+specs, the tests also check the diagnostic because unrelated errors can have the same exception code.
 
 Changes compared to the originals:
 

@@ -9,34 +9,13 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+set -e
 
 # The table locations are relative (`data/persistent/<table>`), so the queries run from the directory containing `data`.
 cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 
-# Prints the error code of a query that has to fail.
-function error_code()
-{
-    $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 'Code: [0-9]*'
-}
-
-# For data that has to be refused: prints `rejected` for an exception, but not for a raw Poco exception,
-# a logical error or a missing file, which are not the reason to refuse it.
-function rejected()
-{
-    local error
-    error=$($CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -m1 'Code: ')
-    if [ -z "$error" ]; then
-        echo 'not rejected'
-    elif grep -q -E '\((POCO_EXCEPTION|LOGICAL_ERROR|FILE_DOESNT_EXIST)\)' <<< "$error"; then
-        echo 'unexpected error'
-    else
-        echo 'rejected'
-    fi
-}
-
 # Written by PyIceberg: 'col1' is the original column, all other columns were added later with an `initial-default`
 # (two rows written before, one row after). Iceberg 'time' is read as Int64 microseconds since midnight.
-# Bug initial-default: the defaults are not applied, NULL is returned.
 DEFAULTS="icebergLocal('data/persistent/add_columns_with_defaults/default.db/add_columns_with_defaults')"
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'add_columns_with_defaults';
@@ -76,7 +55,7 @@ SELECT * FROM icebergLocal('data/persistent/column_mapping/warehouse/default.db/
 # v3: a and b are mapped; v3.1: b is removed from the name mapping; v3.2: the name mapping is empty;
 # v4: b is removed from the schema, but not from the name mapping; v4.1: b is removed from both;
 # v7: b is removed and added again with a different field id.
-# Bug https://github.com/ClickHouse/ClickHouse/issues/130019: the name mapping is ignored, the columns removed from it are read by name.
+# https://github.com/ClickHouse/ClickHouse/issues/130019
 echo 'name_mapping'
 for v in 3 3.1 3.2 4 4.1 7
 do
@@ -95,20 +74,22 @@ $CLICKHOUSE_LOCAL -q "
 SELECT 'issue1270';
 SELECT metadata.uid FROM $ISSUE1270 ORDER BY id;
 SELECT id, metadata.uid FROM $ISSUE1270 WHERE id >= 3 ORDER BY id;
-"
-error_code "SELECT metadata.profiles FROM $ISSUE1270 FORMAT Null"
-error_code "SELECT * FROM $ISSUE1270 FORMAT Null"
-error_code "SELECT id FROM $ISSUE1270 WHERE notEmpty(metadata.profiles) FORMAT Null"
+SELECT metadata.profiles FROM $ISSUE1270 FORMAT Null; -- { serverError TYPE_MISMATCH }
+SELECT * FROM $ISSUE1270 FORMAT Null; -- { serverError TYPE_MISMATCH }
+SELECT id FROM $ISSUE1270 WHERE notEmpty(metadata.profiles) FORMAT Null; -- { serverError TYPE_MISMATCH }
+" 2>&1
 
 # One data file matches the schema, the other one has a different nested type for the column `payload`
 # (a struct instead of a list, a map instead of a struct, ...).
-# Bug https://github.com/ClickHouse/ClickHouse/issues/130020: the map of `map_to_struct` is read as a struct by the field id of
-# its value, instead of refusing it.
+# Reading just `id` must work for both files (https://github.com/ClickHouse/ClickHouse/issues/130020).
 echo 'mapping_failures'
 for t in struct_to_list struct_to_map list_to_struct list_to_map map_to_struct map_to_list struct_child list_element map_value
 do
     MF="icebergLocal('data/persistent/mapping_failures/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')"
-    echo "$t $(error_code "SELECT payload FROM $MF FORMAT Null") $($CLICKHOUSE_LOCAL -q "SELECT groupArray(id) FROM (SELECT id FROM $MF ORDER BY id)")"
+    $CLICKHOUSE_LOCAL -q "
+    SELECT payload FROM $MF FORMAT Null; -- { serverError TYPE_MISMATCH }
+    SELECT '$t', groupArray(id) FROM (SELECT id FROM $MF ORDER BY id);
+    " 2>&1
 done
 
 # A map key, a map in a struct and a map in a list with a field id in the data file that the table never assigned.
@@ -116,7 +97,9 @@ done
 echo 'missing_map_keys'
 for t in map struct list
 do
-    echo "$t $(rejected "SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')")"
+    $CLICKHOUSE_LOCAL -q "
+    SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json'); -- { serverError ICEBERG_SPECIFICATION_VIOLATION }
+    " 2>&1
 done
 # The value of a map has a field id in the data file that the table never assigned. The value is optional,
 # so it is read as NULL, as DuckDB does.
@@ -139,7 +122,6 @@ DESCRIBE icebergLocal('data/persistent/timestamptz_ns') FORMAT TSV;
 SELECT count() FROM icebergLocal('data/persistent/timestamptz_ns');
 
 -- decimal(38, 38) is the widest decimal type of Iceberg.
--- Bug metadata-file-names: \`decimal_max_precision.metadata.json\`.
 SELECT 'invalid_decimal_type/decimal_max_precision';
 DESCRIBE icebergLocal('data/persistent/invalid_decimal_type', SETTINGS iceberg_metadata_file_path = 'metadata/decimal_max_precision.metadata.json') FORMAT TSV;
 "

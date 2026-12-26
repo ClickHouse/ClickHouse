@@ -35,8 +35,6 @@ e	2025-01-05
 equality_deletes	a
 equality_deletes	d
 equality_deletes	e
-equality_delete_cross_partition rejected
-equality_delete_extra_column rejected
 equality_delete_cross_partition with a valid snapshot id
 0	999	p0-k999
 1	100	p1-k100
@@ -60,6 +58,9 @@ moved_deletion_vector_path
 deletion_vector_bitmap_count
 1	legacy
 3	legacy
-count_huge rejected
-count_negative rejected
-count_truncated rejected
+count_huge
+Invalid deletion vector bitmap count
+count_negative
+Invalid deletion vector bitmap count
+count_truncated
+Deletion vector bitmap is truncated

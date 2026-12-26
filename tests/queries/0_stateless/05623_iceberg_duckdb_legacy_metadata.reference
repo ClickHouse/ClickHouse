@@ -32,8 +32,10 @@ legacy_v1 no-optional-manifest-keys
 1	10
 3	\N
 2	20
-legacy_v1 some-partition-field-ids rejected
-legacy_v1 no-matching-partition-spec rejected
+legacy_v1 some-partition-field-ids
+no 'field-id'
+legacy_v1 no-matching-partition-spec
+no 'partition-spec-id'
 merch_v1
 2	nba	20
 3	mlb	30

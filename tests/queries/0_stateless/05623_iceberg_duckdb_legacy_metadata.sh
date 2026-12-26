@@ -15,23 +15,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The table locations are relative (`data/persistent/<table>`), so the queries run from the directory containing `data`.
 cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 
-# For metadata that has to be refused: prints `rejected` for an exception, but not for a raw Poco exception,
-# a logical error, a missing file or a rejected metadata file name, which are not the reason to refuse it.
-# The snapshot of `legacy_v1` has embedded `manifests` instead of a `manifest-list`, which is valid in v1,
-# so refusing it for the missing manifest list path is not the reason to refuse the partition spec either.
-function rejected()
-{
-    local error
-    error=$($CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -m1 'Code: ')
-    if [ -z "$error" ]; then
-        echo 'not rejected'
-    elif grep -q -E "Bad metadata file name|doesn't contain a manifest list path|\((POCO_EXCEPTION|LOGICAL_ERROR|FILE_DOESNT_EXIST)\)" <<< "$error"; then
-        echo 'unexpected error'
-    else
-        echo 'rejected'
-    fi
-}
-
 LEGACY='data/persistent/iceberg_v1_deprecated/default/legacy_v1'
 
 # A v1 table that has only the deprecated `schema` and `partition-spec` (a bare list of fields), and a snapshot
@@ -47,7 +30,7 @@ do
     "
 done
 
-# The same snapshot with variations of the metadata. Bug metadata-file-names for all of them.
+# The same snapshot with variations of the metadata.
 # - The fields of the partition spec have no field ids: they are assigned 1000, 1001, ... by position,
 #   in the deprecated `partition-spec` and in `partition-specs`.
 # - The snapshot has no `schema-id` (https://github.com/ClickHouse/ClickHouse/issues/129991).
@@ -66,11 +49,13 @@ done
 # Only some fields of a partition spec have a field id, so the missing ones can't be assigned by position.
 # The v1 manifest has no `partition-spec-id`, and its own `partition-spec` (bucket[4]) does not match the
 # partition spec of the table (identity).
-# Bug https://github.com/ClickHouse/ClickHouse/issues/139686: both are read instead of being refused
-# (the fix is https://github.com/ClickHouse/ClickHouse/pull/140220).
+# Check which id is missing. Rejecting the valid embedded `manifests` used to give the same error code.
+# https://github.com/ClickHouse/ClickHouse/issues/139686 and https://github.com/ClickHouse/ClickHouse/pull/140220
 for f in some-partition-field-ids no-matching-partition-spec
 do
-    echo "legacy_v1 $f $(rejected "SELECT * FROM icebergLocal('$LEGACY', SETTINGS iceberg_metadata_file_path = 'metadata/$f.metadata.json')")"
+    echo "legacy_v1 $f"
+    $CLICKHOUSE_LOCAL -q "SELECT * FROM icebergLocal('$LEGACY', SETTINGS iceberg_metadata_file_path = 'metadata/$f.metadata.json')" 2>&1 \
+        | grep -F '(ICEBERG_SPECIFICATION_VIOLATION)' | grep -oE "no '(field-id|partition-spec-id)'"
 done
 
 MERCH='data/persistent/iceberg_v1_repro/repro/merch_v1'

@@ -10,8 +10,11 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+set -e
 
 DATA="$CUR_DIR/data_iceberg/duckdb"
+EXTRACTED=$(mktemp -d "$(realpath "$CLICKHOUSE_TMP")/05620.XXXXXX")
+trap 'rm -rf "$EXTRACTED"' EXIT
 
 # The table locations are relative (`data/persistent/<table>`), so the queries run from the directory containing `data`.
 cd "$DATA" || exit 1
@@ -76,7 +79,8 @@ SELECT count() FROM icebergLocal('data/persistent/partition_values_missing_from_
 "
 
 # The identity source is a field of a struct, and the struct in the data files does not have it.
-# Bug nested-identity-source (https://github.com/ClickHouse/ClickHouse/pull/117122): the field is read as NULL instead of the partition value.
+# Reading the entire `address` must include the partition value of `address.country`.
+# https://github.com/ClickHouse/ClickHouse/pull/117122
 $CLICKHOUSE_LOCAL -q "
 SELECT 'partition_values_missing_from_files/nested_source';
 SELECT id, address FROM icebergLocal('data/persistent/partition_values_missing_from_files/warehouse/default/nested_source') ORDER BY id;
@@ -85,11 +89,8 @@ SELECT count() FROM icebergLocal('data/persistent/partition_values_missing_from_
 
 # Identity partitions across files and spec evolution, with nested sources, NULL partition values,
 # and `initial-default` values for fields that are not partition sources.
-# Bugs metadata-file-names (`final.metadata.json`), nested-identity-source and initial-default.
-# The data file of the row 10 has no field ids and is read with `schema.name-mapping.default` (`legacy_id` for `id`).
-# The name mapping is applied since https://github.com/ClickHouse/ClickHouse/issues/130019 was fixed.
-# Bug nested-identity-source (https://github.com/ClickHouse/ClickHouse/pull/117122): `address.country` is read as NULL.
-# Bug initial-default: the rows 7 and 8 read NULL instead of the `initial-default` values.
+# In rows 7 and 8, partition values make the struct present, so its missing fields get their `initial-default`.
+# The data file for row 10 has no field ids and uses `schema.name-mapping.default` (`legacy_id` for `id`).
 # A NULL struct is read as a tuple of NULLs in ClickHouse.
 MIXED="icebergLocal('data/persistent/partition_values_missing_edge_cases/default/mixed', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 $CLICKHOUSE_LOCAL -q "
@@ -105,9 +106,6 @@ SELECT count(), min(extra) FROM $MIXED;
 "
 
 # Tables with partition values that need escaping in file names are stored in a tar archive.
-EXTRACTED="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
-rm -rf "$EXTRACTED"
-mkdir -p "$EXTRACTED"
 tar -xf "$DATA/special_paths.tar" -C "$EXTRACTED"
 cd "$EXTRACTED" || exit 1
 
@@ -141,6 +139,3 @@ SELECT id FROM icebergLocal('data/persistent/partition_timestamptz_ns') WHERE ts
 SELECT id FROM icebergLocal('data/persistent/partition_timestamptz_ns') WHERE ts IS NULL;
 SELECT toTimeZone(ts, 'Europe/Amsterdam') FROM icebergLocal('data/persistent/partition_timestamptz_ns') WHERE id = 1;
 "
-
-cd "$CUR_DIR" || exit 1
-rm -rf "$EXTRACTED"

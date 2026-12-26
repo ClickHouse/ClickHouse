@@ -34,23 +34,17 @@ row-3
 row-4
 3	row-3
 4	row-4
-Code: 53
-Code: 53
-Code: 53
 mapping_failures
-struct_to_list Code: 53 [1,2]
-struct_to_map Code: 53 [1,2]
-list_to_struct Code: 53 [1,2]
-list_to_map Code: 53 [1,2]
-map_to_struct Code: 53 [1,2]
-map_to_list Code: 53 [1,2]
-struct_child Code: 53 [1,2]
-list_element Code: 53 [1,2]
-map_value Code: 53 [1,2]
+struct_to_list	[1,2]
+struct_to_map	[1,2]
+list_to_struct	[1,2]
+list_to_map	[1,2]
+map_to_struct	[1,2]
+map_to_list	[1,2]
+struct_child	[1,2]
+list_element	[1,2]
+map_value	[1,2]
 missing_map_keys
-map rejected
-struct rejected
-list rejected
 missing_value 1	{'key':NULL}
 missing_map 1	{}
 manifest_column_sizes 1	{'key':'value'}
