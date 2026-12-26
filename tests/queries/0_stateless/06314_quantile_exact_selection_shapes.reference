@@ -1,0 +1,17 @@
+rows	88	178016
+quantileExact	0
+quantilesExact	0
+quantilesExactLow	0
+quantilesExactHigh	0
+quantilesExactExclusive	0
+quantilesExactInclusive	0
+types	0	0	0	0	0	0	0	0
+merge	0
+group_by	0
+running_frame	40	0
+running_frame	300	0
+sliding_frame	nearly_sorted	0
+sliding_frame	sawtooth	0
+[0,100,500,900,1000]
+5	3	5
+[1.75,4,7.5]	[2.25,4,6.5]

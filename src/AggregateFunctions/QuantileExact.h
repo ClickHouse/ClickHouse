@@ -10,6 +10,8 @@
 #include <base/sort.h>
 #include <base/types.h>
 
+#include <ipnsort.h>
+
 namespace DB
 {
 struct Settings;
@@ -43,6 +45,294 @@ static inline Float64 quantileExactInterpolate(const Value & a, const Value & b,
     if (weight == 0)
         return static_cast<Float64>(a);
     return static_cast<Float64>(a) + weight * quantileExactInterpolationDelta(a, b);
+}
+
+
+/// Whether a previous selection on the same state left the range partitioned around `nth` or `nth - 1`, judged by up
+/// to 4 samples on each side. The last element, where a running window frame appends, is not sampled.
+template <typename T, typename Less>
+bool quantileExactLooksPartitioned(const T * first, const T * nth, const T * last, Less & less)
+{
+    static constexpr size_t max_samples = 4;
+    const size_t index = static_cast<size_t>(nth - first);
+    const size_t left_size = std::max<size_t>(index, 1);
+    const size_t right_size = static_cast<size_t>(last - nth) - 2;
+    const size_t left_samples = std::min(max_samples, left_size);
+    const size_t right_samples = std::min(max_samples, right_size);
+    const size_t left_step = left_size / left_samples;
+    const size_t right_step = right_size / right_samples;
+
+    T max_left = first[left_step / 2];
+    for (size_t i = 1; i < left_samples; ++i)
+        max_left = std::max(max_left, first[left_step / 2 + i * left_step], less);
+
+    const T * right = nth + 1;
+    T min_right = right[right_step / 2];
+    for (size_t i = 1; i < right_samples; ++i)
+        min_right = std::min(min_right, right[right_step / 2 + i * right_step], less);
+
+    if (!less(*nth, max_left) && !less(min_right, *nth))
+        return true;
+    return index >= 1 && !less(nth[-1], max_left) && !less(min_right, nth[-1]);
+}
+
+/// Moves the `last - nth` greatest values (at most 8) to [nth, last), the least of them to `nth`. One pass over
+/// [first, nth) only records the candidates, and at most 8 values move at the end.
+template <typename T, typename Less>
+void quantileExactSelectGreatest(T * first, T * nth, T * last, Less & less)
+{
+    static constexpr size_t max_count = 8;
+    const size_t count = static_cast<size_t>(last - nth);
+    T * candidates[max_count];
+    for (size_t i = 0; i < count; ++i)
+        candidates[i] = nth + i;
+
+    auto find_least = [&]
+    {
+        size_t least = 0;
+        for (size_t i = 1; i < count; ++i)
+            if (less(*candidates[i], *candidates[least]))
+                least = i;
+        return least;
+    };
+
+    size_t least = find_least();
+    T threshold = *candidates[least];
+    bool replaced = false;
+    auto visit = [&](T * it)
+    {
+        if (unlikely(less(threshold, *it)))
+        {
+            candidates[least] = it;
+            least = find_least();
+            threshold = *candidates[least];
+            replaced = true;
+        }
+    };
+
+    /// 4 values per iteration: with one, the speed of this loop on x86 depended on its code alignment.
+    static constexpr size_t unroll = 4;
+    if (first != nth)
+    {
+        if (less(*first, nth[-1]))
+        {
+            T * it = nth;
+            for (; static_cast<size_t>(it - first) >= unroll; it -= unroll)
+                for (size_t i = 1; i <= unroll; ++i)
+                    visit(it - i);
+            while (it != first)
+                visit(--it);
+        }
+        else
+        {
+            T * it = first;
+            for (; static_cast<size_t>(nth - it) >= unroll; it += unroll)
+                for (size_t i = 0; i < unroll; ++i)
+                    visit(it + i);
+            for (; it != nth; ++it)
+                visit(it);
+        }
+    }
+
+    if (replaced)
+    {
+        UInt32 occupied = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (candidates[i] >= nth)
+                occupied |= 1u << (candidates[i] - nth);
+
+        size_t free_slot = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (candidates[i] >= nth)
+                continue;
+            while (occupied & (1u << free_slot))
+                ++free_slot;
+            std::swap(*candidates[i], nth[free_slot]);
+            candidates[i] = nth + free_slot;
+            occupied |= 1u << free_slot;
+        }
+    }
+    std::swap(*nth, *candidates[least]);
+}
+
+/// The same for the `nth - first + 1` least values (at most 8): the greatest of them goes to `nth`.
+template <typename T, typename Less>
+void quantileExactSelectLeast(T * first, T * nth, T * last, Less & less)
+{
+    static constexpr size_t max_count = 8;
+    const size_t count = static_cast<size_t>(nth - first) + 1;
+    T * candidates[max_count];
+    for (size_t i = 0; i < count; ++i)
+        candidates[i] = first + i;
+
+    auto find_greatest = [&]
+    {
+        size_t greatest = 0;
+        for (size_t i = 1; i < count; ++i)
+            if (less(*candidates[greatest], *candidates[i]))
+                greatest = i;
+        return greatest;
+    };
+
+    size_t greatest = find_greatest();
+    T threshold = *candidates[greatest];
+    bool replaced = false;
+    auto visit = [&](T * it)
+    {
+        if (unlikely(less(*it, threshold)))
+        {
+            candidates[greatest] = it;
+            greatest = find_greatest();
+            threshold = *candidates[greatest];
+            replaced = true;
+        }
+    };
+
+    static constexpr size_t unroll = 4;
+    if (nth + 1 != last)
+    {
+        if (less(nth[1], last[-1]))
+        {
+            T * it = nth + 1;
+            for (; static_cast<size_t>(last - it) >= unroll; it += unroll)
+                for (size_t i = 0; i < unroll; ++i)
+                    visit(it + i);
+            for (; it != last; ++it)
+                visit(it);
+        }
+        else
+        {
+            T * it = last;
+            for (; static_cast<size_t>(it - (nth + 1)) >= unroll; it -= unroll)
+                for (size_t i = 1; i <= unroll; ++i)
+                    visit(it - i);
+            while (it != nth + 1)
+                visit(--it);
+        }
+    }
+
+    if (replaced)
+    {
+        UInt32 occupied = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (candidates[i] <= nth)
+                occupied |= 1u << (candidates[i] - first);
+
+        size_t free_slot = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (candidates[i] <= nth)
+                continue;
+            while (occupied & (1u << free_slot))
+                ++free_slot;
+            std::swap(*candidates[i], first[free_slot]);
+            candidates[i] = first + free_slot;
+            occupied |= 1u << free_slot;
+        }
+    }
+    std::swap(*nth, *candidates[greatest]);
+}
+
+/// Same result as `::nth_element`. Unordered ranges of up to 4096 values use `ipnsort::try_select`, whose partition
+/// does not branch on the values; outer targets and ranges that look nearly ordered or partitioned keep Floyd-Rivest.
+/// A target among the 8 greatest or least values of a range of up to 600 takes one pass over the range.
+template <typename T>
+void quantileExactNthElementImpl(T * first, T * nth, T * last)
+{
+    std::less<T> less_impl;
+    ComparatorWrapper<std::less<T>> less = less_impl;
+    auto greater = [&](const T & a, const T & b) { return less(b, a); };
+
+    size_t len = static_cast<size_t>(last - first);
+    size_t index = static_cast<size_t>(nth - first);
+
+    static constexpr size_t max_introselect_size = 4096;
+    static constexpr size_t floyd_rivest_sample_threshold = 600;
+    if (len > max_introselect_size
+        || (len > floyd_rivest_sample_threshold && (index < len / 32 || index >= len - len / 32)))
+    {
+        ::nth_element(first, nth, last);
+        return;
+    }
+
+    static constexpr size_t max_extreme_rank = 8;
+    if (len - index <= max_extreme_rank)
+    {
+        quantileExactSelectGreatest(first, nth, last, less);
+        return;
+    }
+
+    if (index < max_extreme_rank)
+    {
+        quantileExactSelectLeast(first, nth, last, less);
+        return;
+    }
+
+    const bool partition_checked = len >= 17 && index <= len / 2;
+    if (partition_checked && quantileExactLooksPartitioned(first, nth, last, less))
+    {
+        ::nth_element(first, nth, last);
+        return;
+    }
+
+    if (len >= 256 || (len >= 64 && (index > len / 2 || index < len / 8)))
+    {
+        const size_t samples = len > 600 ? 128 : 32;
+        const size_t max_descents = len > 600 ? 32 : 3;
+        const size_t step = len / samples;
+        size_t descents = 0;
+        for (size_t i = 1; i < samples; ++i)
+            descents += less(first[i * step], first[(i - 1) * step]);
+
+        if (descents == 0 && std::is_sorted(first, last, less))
+            return;
+
+        if (descents == samples - 1 && std::is_sorted(first, last, greater))
+        {
+            std::reverse(first, last);
+            return;
+        }
+
+        if (descents <= max_descents)
+        {
+            ::nth_element(first, nth, last);
+            return;
+        }
+    }
+    else
+    {
+        /// A sorted range passes the partition check.
+        if (!partition_checked && std::is_sorted(first, last, less))
+            return;
+
+        if (std::is_sorted(first, last, greater))
+        {
+            std::reverse(first, last);
+            return;
+        }
+    }
+
+    if (!ipnsort::try_select(first, nth, last, less))
+        ::nth_element(first, nth, last);
+}
+
+template <typename T>
+void quantileExactNthElement(T * first, T * nth, T * last)
+{
+    if (nth >= last)
+        return;
+
+#ifndef NDEBUG
+    ::shuffle(first, last);
+#endif
+
+    quantileExactNthElementImpl(first, nth, last);
+
+#ifndef NDEBUG
+    ::shuffle(first, nth);
+    ::shuffle(nth + 1, last);
+#endif
 }
 
 
@@ -194,7 +484,7 @@ struct QuantileExact : QuantileExactBase<Value, QuantileExact<Value>>
         if (!array.empty())
         {
             size_t n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
-            ::nth_element(array.begin(), array.begin() + n, array.end());  /// NOTE: You can think of the radix-select algorithm.
+            quantileExactNthElement(array.begin(), array.begin() + n, array.end());
             return array[n];
         }
 
@@ -213,7 +503,7 @@ struct QuantileExact : QuantileExactBase<Value, QuantileExact<Value>>
                 auto level = levels[indices[i]];
 
                 size_t n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
-                ::nth_element(array.begin() + prev_n, array.begin() + n, array.end());
+                quantileExactNthElement(array.begin() + prev_n, array.begin() + n, array.end());
                 result[indices[i]] = array[n];
                 prev_n = n;
             }
@@ -249,7 +539,7 @@ struct QuantileExactExclusive : public QuantileExact<Value>
             if (n < 1)
                 return static_cast<Float64>(*std::min_element(array.begin(), array.end()));
 
-            ::nth_element(array.begin(), array.begin() + n - 1, array.end());
+            quantileExactNthElement(array.begin(), array.begin() + n - 1, array.end());
             auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
             return quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
@@ -278,7 +568,7 @@ struct QuantileExactExclusive : public QuantileExact<Value>
                     result[indices[i]] = static_cast<Float64>(*std::min_element(array.begin(), array.end()));
                 else
                 {
-                    ::nth_element(array.begin() + prev_n, array.begin() + n - 1, array.end());
+                    quantileExactNthElement(array.begin() + prev_n, array.begin() + n - 1, array.end());
                     auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
                     result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
@@ -313,7 +603,7 @@ struct QuantileExactInclusive : public QuantileExact<Value>
                 return static_cast<Float64>(*std::max_element(array.begin(), array.end()));
             if (n < 1)
                 return static_cast<Float64>(*std::min_element(array.begin(), array.end()));
-            ::nth_element(array.begin(), array.begin() + n - 1, array.end());
+            quantileExactNthElement(array.begin(), array.begin() + n - 1, array.end());
             auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
             return quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
@@ -340,7 +630,7 @@ struct QuantileExactInclusive : public QuantileExact<Value>
                     result[indices[i]] = static_cast<Float64>(*std::min_element(array.begin(), array.end()));
                 else
                 {
-                    ::nth_element(array.begin() + prev_n, array.begin() + n - 1, array.end());
+                    quantileExactNthElement(array.begin() + prev_n, array.begin() + n - 1, array.end());
                     auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
                     result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
@@ -390,7 +680,7 @@ struct QuantileExactLow : public QuantileExactBase<Value, QuantileExactLow<Value
                 // then return array[1].
                 n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
             }
-            ::nth_element(array.begin(), array.begin() + n, array.end());
+            quantileExactNthElement(array.begin(), array.begin() + n, array.end());
             return array[n];
         }
         return std::numeric_limits<Value>::quiet_NaN();
@@ -425,7 +715,7 @@ struct QuantileExactLow : public QuantileExactBase<Value, QuantileExactLow<Value
                     // level and size of array. Example if level = 0.1 and size of array is 10.
                     n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
                 }
-                ::nth_element(array.begin() + prev_n, array.begin() + n, array.end());
+                quantileExactNthElement(array.begin() + prev_n, array.begin() + n, array.end());
                 result[indices[i]] = array[n];
                 prev_n = n;
             }
@@ -464,7 +754,7 @@ struct QuantileExactHigh : public QuantileExactBase<Value, QuantileExactHigh<Val
                 // level and size of array. Example if level = 0.1 and size of array is 10.
                 n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
             }
-            ::nth_element(array.begin(), array.begin() + n, array.end());
+            quantileExactNthElement(array.begin(), array.begin() + n, array.end());
             return array[n];
         }
         return std::numeric_limits<Value>::quiet_NaN();
@@ -492,7 +782,7 @@ struct QuantileExactHigh : public QuantileExactBase<Value, QuantileExactHigh<Val
                     // level and size of array. Example if level = 0.1 and size of array is 10.
                     n = level < 1 ? static_cast<size_t>(level * static_cast<Float64>(array.size())) : (array.size() - 1);
                 }
-                ::nth_element(array.begin() + prev_n, array.begin() + n, array.end());
+                quantileExactNthElement(array.begin() + prev_n, array.begin() + n, array.end());
                 result[indices[i]] = array[n];
                 prev_n = n;
             }

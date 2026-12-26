@@ -1,0 +1,6 @@
+<test>
+    <!-- Levels near the ends of small states: a 101-row sliding window and running frames of 300 rows. -->
+    <query>SELECT quantileExact(0.99)(v) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) FROM (SELECT number AS i, (number * 7919) % 100000 AS v FROM numbers(1000000)) FORMAT Null</query>
+    <query>SELECT quantileExact(0.99)(v) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) FROM (SELECT number AS i, (1000000 - number) * 64 + intHash32(number) % 256 AS v FROM numbers(1000000)) FORMAT Null</query>
+    <query>SELECT quantileExact(0.9)(v) OVER (PARTITION BY intDiv(i, 300) ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM (SELECT number AS i, (number * 7919) % 100000 AS v FROM numbers(300000)) FORMAT Null</query>
+</test>
