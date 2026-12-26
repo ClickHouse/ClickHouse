@@ -818,7 +818,7 @@ The total number of parts detached from MergeTree tables by users with the `ALTE
 
 ### NumberOfDetachedParts {#numberofdetachedparts}
 
-The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. The server does not care about detached parts and they can be removed.
+The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. Every entry in the `detached` directories is counted, including entries whose names cannot be parsed as part names (for example, parts detached by a newer server version after a downgrade). The server does not care about detached parts and they can be removed.
 
 ### NumberOfPendingMutations {#numberofpendingmutations}
 

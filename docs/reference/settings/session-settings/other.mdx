@@ -2349,6 +2349,14 @@ Scheduling priority of the query within its workload, used by the `priority` wor
 
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
 
+## ytsaurus_check_table_schema {#ytsaurus_check_table_schema}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting."}]}]}/>
+
+Enable schema compatibility checks for ytsaurus table function.
+
 ## zstd_window_log_max {#zstd_window_log_max}
 
 <SettingsInfoBlock type="Int64" default_value="0" />

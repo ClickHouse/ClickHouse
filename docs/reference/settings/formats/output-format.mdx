@@ -1344,6 +1344,37 @@ Write statistics about read rows, bytes, time elapsed in suitable output formats
 
 Enabled by default
 
+## output_format_write_utf8_bom {#output_format_write_utf8_bom}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting to write the UTF-8 byte order mark at the start of the output of text formats."}]}]}/>
+
+Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the output of a text format.
+
+Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
+
+If a client writes the results of several queries to the same stream, every result starts with the mark.
+
+The setting has no effect on:
+
+- Binary formats, `RawBLOB` and `Null`.
+- Data appended to a non-empty file.
+- The results of the functions `formatRow`, `formatRowNoNewline` and `groupFormat`.
+- Messages of `Kafka` and the other message queue engines.
+- Data sent to executable and WebAssembly functions, to HTTP dictionaries and to MySQL.
+- `COPY ... TO` over the PostgreSQL protocol.
+
+RFC 8259 does not allow the mark in JSON sent over a network, so some parsers reject such JSON.
+
+ClickHouse skips the mark when it reads most text formats. The exceptions are:
+
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled, and the structure is not specified or the first column is a `String`.
+- `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
+- `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
+
+This setting is available since version 27.1.
+
 ## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
 
 <SettingsInfoBlock type="String" default_value="Sheet1" />
