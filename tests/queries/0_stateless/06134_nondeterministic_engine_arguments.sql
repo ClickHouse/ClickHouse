@@ -2,6 +2,10 @@
 -- no-fasttest: the S3 engine
 -- no-replicated-database: DETACH TABLE is not allowed in a Replicated database
 
+-- Reset the stress test's `compatibility` without setting `allow_nondeterministic_engine_arguments`
+-- explicitly, so that `compatibility = '26.11'` below can still enable it.
+SET compatibility = '';
+
 -- A value that would be evaluated again on every load (#136198) or stored with its value (#139598, #139599).
 CREATE TABLE t_kv (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_partition_id}.json', 'NOSIGN', 'JSONEachRow', partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none')) PARTITION BY p; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_pos (x UInt8) ENGINE = S3('http://127.0.0.1:1/test/a.csv', 'key_id', getMacro('replica'), 'CSV'); -- { serverError BAD_ARGUMENTS }
