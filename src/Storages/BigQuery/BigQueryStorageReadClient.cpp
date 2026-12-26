@@ -13,6 +13,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
 #include <Common/config_version.h>
+#include <Common/quoteString.h>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
@@ -35,6 +36,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -280,6 +282,14 @@ BigQueryStorageReadClient::BigQueryStorageReadClient(
             "specify it with the `storage_api_url` argument, or disable the setting `bigquery_use_storage_read_api`");
 
     Poco::URI uri(url);
+    /// gRPC reads `%` in a target as URI syntax, so only the characters of a host name and an IP address are accepted:
+    /// then `remote_url_allow_hosts` checks the host that is dialed.
+    if (!std::ranges::all_of(uri.getHost(), [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "BigQuery storage_api_url host {} contains characters which gRPC would read as URI syntax. "
+            "Specify a plain host name or IP address",
+            quoteString(uri.getHost()));
     /// Enforce `remote_url_allow_hosts` before any connection is established: gRPC connects by itself.
     context->getRemoteHostFilter().checkURL(uri);
 
@@ -330,7 +340,8 @@ std::shared_ptr<BigQueryStorageReadClient::Channel> BigQueryStorageReadClient::c
         credentials = grpc::InsecureChannelCredentials();
 
     auto result = std::make_shared<Channel>();
-    result->channel = grpc::CreateCustomChannel(target, credentials, arguments);
+    /// The prefix gRPC adds to a target that is not a URI of one of its resolvers: without it, `unix:443` is a Unix socket.
+    result->channel = grpc::CreateCustomChannel("dns:///" + target, credentials, arguments);
     result->stub = bigquery_storage::BigQueryRead::NewStub(result->channel);
     return result;
 }

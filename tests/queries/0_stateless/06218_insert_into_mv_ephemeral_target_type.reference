@@ -1,0 +1,7 @@
+target	Int32	7	8
+view	Int32	42	43
+Int32	1
+Int32	6
+0
+target	9	Bool
+view	9	Bool

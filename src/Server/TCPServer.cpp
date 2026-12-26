@@ -118,9 +118,9 @@ void TCPServer::stop()
         socket.close();
     });
 
-    // FIXME: On Darwin and illumos, shutdown(SHUT_RD) on a listening socket
+    // FIXME: On Darwin, illumos and Windows, shutdown(SHUT_RD) on a listening socket
     // returns ENOTCONN, so accept() is not explicitly awakened.
-#if !defined(OS_DARWIN) && !defined(OS_SUNOS)
+#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_WINDOWS)
     // Shutdown the listen socket before stopping tcp server to avoid 2.5second delay
     try
     {

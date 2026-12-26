@@ -10,11 +10,16 @@
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
+#include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <base/find_symbols.h>
 #include <Poco/String.h>
+#include <boost/program_options/options_description.hpp>
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -719,6 +724,33 @@ void skipSpacesAndComments(const char*& pos, const char* end, std::function<void
     } while (pos != end);
 }
 
+const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end)
+{
+    if (insert_ast.format == "Values")
+    {
+        // Invoke the VALUES format parser to skip the inserted data.
+        // Skip SQL comments too (as ValuesBlockInputFormat::read does), not just
+        // whitespace: a trailing comment after the last row would otherwise be scanned
+        // as row data past the terminating ';', swallowing the following queries.
+        ReadBufferFromMemory data_in(insert_ast.data, all_queries_end - insert_ast.data);
+        skipBOMIfExists(data_in);
+        do
+        {
+            skipWhitespaceAndSQLComments(data_in);
+            if (data_in.eof() || *data_in.position() == ';')
+                break;
+        }
+        while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
+        return insert_ast.data + data_in.count();
+    }
+
+    // Handling of generic formats
+    auto pos_newline = std::string_view(insert_ast.data, all_queries_end - insert_ast.data).find("\n\n");
+    if (pos_newline != std::string_view::npos)
+        return insert_ast.data + pos_newline;
+    return all_queries_end;
+}
+
 String formatQuery(String query)
 {
     const unsigned max_parser_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
@@ -798,6 +830,18 @@ String formatQuery(String query)
     }
 
     return res;
+}
+
+String printToString(const std::function<void(std::ostream &)> & print)
+{
+    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    print(stream);
+    return stream.str();
+}
+
+String formatOptionsDescription(const boost::program_options::options_description & description)
+{
+    return printToString([&](std::ostream & stream) { stream << description; });
 }
 
 }

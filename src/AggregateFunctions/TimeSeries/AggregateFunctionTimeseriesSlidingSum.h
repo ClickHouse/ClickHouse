@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <utility>
 
 #include <base/Decimal.h>
@@ -51,8 +52,11 @@ public:
         chassert(!is_invertible || stack_size == 0);
         if (use_two_stacks)
         {
-            back_stack.reserve(stack_size);
-            front_stack.reserve(stack_size);
+            /// `stack_size` is an estimate of the populated buckets per window, so the reservation is capped: a wrong estimate
+            /// must not cost much memory, and a bigger window grows the stacks on demand.
+            const size_t reserved_size = std::min(stack_size, MAX_RESERVED_STACK_SIZE);
+            back_stack.reserve(reserved_size);
+            front_stack.reserve(reserved_size);
         }
     }
 
@@ -162,6 +166,9 @@ private:
         SummaryType single;     /// this value alone
         SummaryType combined;   /// running combine over this stack up to this entry
     };
+
+    /// The most entries reserved in each stack up front.
+    static constexpr size_t MAX_RESERVED_STACK_SIZE = 1024;
 
     bool use_two_stacks;
     mutable SummaryType current_sum;

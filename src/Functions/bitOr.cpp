@@ -34,6 +34,7 @@ struct BitOrImpl
     /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
     static constexpr bool has_left_constant_loop = true;
     static constexpr bool has_right_constant_loop = true;
+    static constexpr bool is_commutative = true;
     /// Documentation-only: the legacy validator stays authoritative, including
     /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
     static constexpr auto signature_documentation =
