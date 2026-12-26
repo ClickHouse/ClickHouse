@@ -543,7 +543,8 @@ public:
             const auto * step = node->step.get();
             if (typeid_cast<const BuildRuntimeFilterStep *>(step))
                 steps_to_move = depth;
-            else if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step))
+            else if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step)
+                     && !typeid_cast<const ArrayJoinStep *>(step))
                 break;
         }
 
@@ -582,9 +583,10 @@ public:
         /// side, so the split step has to pass it too. The step becomes part of the plan fragment, where it
         /// does nothing: a deserialized step cannot publish its filter, so every replica builds its own.
         /// If the split is not lifted above the join after all, it moves back below the step, see
-        /// `moveBuildRuntimeFiltersAboveSplit`.
+        /// `moveBuildRuntimeFiltersAboveSplit`. `ArrayJoinStep` works row by row like an expression, so an aggregation
+        /// above `ARRAY JOIN` runs on the replicas too.
         if (typeid_cast<const ExpressionStep *>(parent_step) || typeid_cast<const FilterStep *>(parent_step)
-            || typeid_cast<const BuildRuntimeFilterStep *>(parent_step))
+            || typeid_cast<const BuildRuntimeFilterStep *>(parent_step) || typeid_cast<const ArrayJoinStep *>(parent_step))
         {
             /// Move the split step above the expression/filter step and update its header to match
             /// the new child, since the split step just passes data through.
