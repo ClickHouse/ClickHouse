@@ -19,7 +19,7 @@ ipv4_min_off	2
 -- { echoOn }
 -- EXPLAIN AST optimize = 1 prints the query after the query tree passes, and must not fail either:
 -- neither NULL is moved out of its aggregate function, while the numeric constant still is.
-EXPLAIN AST optimize = 1 SELECT min(NULL * number), max(number * NULL), min(-2 * number) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
+EXPLAIN AST optimize = 1 SELECT min(NULL * number), max(number * NULL), min(-2 * toInt32(number)) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SelectWithUnionQuery (children 1)
  ExpressionList (children 1)
   SelectQuery (children 3)
@@ -42,12 +42,14 @@ SelectWithUnionQuery (children 1)
          ExpressionList (children 2)
           Literal NULL
           Literal \'Nullable(Nothing)\'
-    Function multiply (alias min(multiply(-2, number))) (children 1)
+    Function multiply (alias min(multiply(-2, toInt32(number)))) (children 1)
      ExpressionList (children 2)
       Literal Int64_-2
       Function max (children 1)
        ExpressionList (children 1)
-        Identifier __table1.number
+        Function toInt32 (children 1)
+         ExpressionList (children 1)
+          Identifier __table1.number
    TablesInSelectQuery (children 1)
     TablesInSelectQueryElement (children 1)
      TableExpression (children 1)

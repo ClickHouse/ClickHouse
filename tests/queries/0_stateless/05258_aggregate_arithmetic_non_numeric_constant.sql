@@ -36,18 +36,20 @@ SELECT 'ipv4_min_off', min((number + 1) * toIPv4('0.0.0.2')) FROM numbers(3) SET
 -- { echoOn }
 -- EXPLAIN AST optimize = 1 prints the query after the query tree passes, and must not fail either:
 -- neither NULL is moved out of its aggregate function, while the numeric constant still is.
-EXPLAIN AST optimize = 1 SELECT min(NULL * number), max(number * NULL), min(-2 * number) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
+EXPLAIN AST optimize = 1 SELECT min(NULL * number), max(number * NULL), min(-2 * toInt32(number)) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 -- { echoOff }
 
 -- With a numeric constant the rewrite still happens: a negative factor turns min into max. These
 -- four statements observe the rewrite itself, so the checks above cannot pass by it being skipped.
-SELECT 'ast_hoist_on', countIf(explain ILIKE '%Function max%') FROM (EXPLAIN AST optimize = 1 SELECT min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1);
-SELECT 'ast_hoist_off', countIf(explain ILIKE '%Function max%') FROM (EXPLAIN AST optimize = 1 SELECT min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0);
-SELECT 'qtree_hoist_on', countIf(explain ILIKE '%function_name: max%') FROM (EXPLAIN QUERY TREE SELECT min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1);
-SELECT 'qtree_hoist_off', countIf(explain ILIKE '%function_name: max%') FROM (EXPLAIN QUERY TREE SELECT min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0);
+-- The argument is `Int32`, so that multiplying it by the constant cannot overflow: otherwise the
+-- pass keeps the multiplication inside the aggregate function anyway.
+SELECT 'ast_hoist_on', countIf(explain ILIKE '%Function max%') FROM (EXPLAIN AST optimize = 1 SELECT min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1);
+SELECT 'ast_hoist_off', countIf(explain ILIKE '%Function max%') FROM (EXPLAIN AST optimize = 1 SELECT min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0);
+SELECT 'qtree_hoist_on', countIf(explain ILIKE '%function_name: max%') FROM (EXPLAIN QUERY TREE SELECT min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1);
+SELECT 'qtree_hoist_off', countIf(explain ILIKE '%function_name: max%') FROM (EXPLAIN QUERY TREE SELECT min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0);
 
 -- And it keeps returning the right values for numeric constants.
-SELECT 'numeric_min_on', min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
-SELECT 'numeric_min_off', min(number * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT 'numeric_min_on', min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
+SELECT 'numeric_min_off', min(toInt32(number) * -2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'numeric_sum_on', sum(number * 2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'numeric_sum_off', sum(number * 2) FROM numbers(3) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
