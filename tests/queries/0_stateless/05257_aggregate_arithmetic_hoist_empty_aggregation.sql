@@ -1,7 +1,7 @@
 -- Without GROUP BY, an aggregation returns a row over no rows, and so does the grand total of WITH TOTALS. The setting
 -- optimize_arithmetic_operations_in_aggregate_functions must not change it, so every query runs with the setting on and off.
 
-SET empty_result_for_aggregation_by_empty_set = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SET empty_result_for_aggregation_by_empty_set = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
 -- Turns `min` into `minOrNull`, which the optimization does not rewrite.
 SET aggregate_functions_null_for_empty = 0;
 SET allow_suspicious_low_cardinality_types = 1;
@@ -37,8 +37,11 @@ SELECT 'totals next to groups', min(i32 + 1), max(f64 * -3) FROM t_empty GROUP B
 SELECT 'totals next to groups', min(i32 + 1), max(f64 * -3) FROM t_empty GROUP BY k WITH TOTALS SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'totals next to groups', min(i32 + 1) FROM t_empty GROUP BY k WITH TOTALS SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, empty_result_for_aggregation_by_empty_set = 1;
 SELECT 'totals next to groups', min(i32 + 1) FROM t_empty GROUP BY k WITH TOTALS SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_empty_set = 1;
-SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
-SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT 'constant key', min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+-- The optimizer replaces the key with 0, and the planner removes it.
+SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY k = 1 AND k = 2 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT 'key replaced with a constant', min(i32 + 1) FROM t_empty GROUP BY k = 1 AND k = 2 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT 'empty grouping set', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS (()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'empty grouping set', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS (()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'empty grouping set next to groups', min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), ()) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
@@ -67,16 +70,17 @@ SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SEL
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY ROLLUP('x')) WHERE explain LIKE '%Aggregates: %';
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY CUBE(k)) WHERE explain LIKE '%Aggregates: %';
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), (k2))) WHERE explain LIKE '%Aggregates: %';
-SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1) WHERE explain LIKE '%Aggregates: %';
+SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY 'x') WHERE explain LIKE '%Aggregates: %';
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), ()) SETTINGS empty_result_for_aggregation_by_empty_set = 1) WHERE explain LIKE '%Aggregates: %';
 SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
 SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT max(f64 * -3) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
 SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + toNullable(1)) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
-SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY 'x') WHERE explain LIKE '%Aggregates: %';
+SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY 'x' SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0) WHERE explain LIKE '%Aggregates: %';
 SELECT 'guarded', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS (())) WHERE explain LIKE '%Aggregates: %';
 SELECT 'guarded once', explain FROM (EXPLAIN actions = 1 SELECT min(-1 + ((f64 + -3) + -5)) FROM t_empty) WHERE explain LIKE 'Output: %';
 -- A guard would add `count()` to every group.
 SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY k WITH TOTALS) WHERE explain LIKE '%Aggregates: %';
 SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY GROUPING SETS ((k), ())) WHERE explain LIKE '%Aggregates: %';
+SELECT 'not moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 1) FROM t_empty GROUP BY k SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0) WHERE explain LIKE '%Aggregates: %';
 
 DROP TABLE t_empty;

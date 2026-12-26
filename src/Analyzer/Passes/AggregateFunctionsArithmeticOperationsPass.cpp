@@ -242,24 +242,23 @@ EmptyStates getEmptyStates(const QueryNode & query_node, const Settings & settin
     const auto & group_by_nodes = query_node.getGroupBy().getNodes();
     size_t sets = 1;
     size_t sets_without_keys = 0;
+    bool returns_empty_state = false;
     if (query_node.isGroupByWithGroupingSets())
     {
         sets = group_by_nodes.size();
         sets_without_keys = std::ranges::count_if(group_by_nodes, [](const auto & set) { return !hasKeys(set->template as<ListNode &>().getNodes()); });
+        returns_empty_state = sets_without_keys != 0;
     }
     /// ROLLUP and CUBE keep constant keys and derive the rows without keys from the groups.
-    else if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !hasKeys(group_by_nodes))
+    else if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube())
     {
-        sets_without_keys = 1;
+        sets_without_keys = !hasKeys(group_by_nodes);
+        /// Later passes can replace any key with a constant, for example `k = 1 AND k = 2`.
+        returns_empty_state = !query_node.hasGroupBy() || !settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set];
     }
 
-    bool returns_empty_state = sets_without_keys && !settings[Setting::empty_result_for_aggregation_by_empty_set];
-    if (query_node.hasGroupBy() && !query_node.isGroupByWithGroupingSets()
-        && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
-        returns_empty_state = false;
-
     /// No setting removes the grand total.
-    if (!returns_empty_state && !query_node.isGroupByWithTotals())
+    if (!query_node.isGroupByWithTotals() && (!returns_empty_state || settings[Setting::empty_result_for_aggregation_by_empty_set]))
         return EmptyStates::None;
     return sets_without_keys == sets ? EmptyStates::WithoutKeys : EmptyStates::NextToGroups;
 }

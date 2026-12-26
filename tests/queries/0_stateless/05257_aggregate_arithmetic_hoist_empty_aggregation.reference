@@ -34,6 +34,8 @@ totals next to groups	0
 totals next to groups	0
 constant key	0
 constant key	0
+key replaced with a constant	0
+key replaced with a constant	0
 empty grouping set	0
 empty grouping set	0
 empty grouping set next to groups	0
@@ -73,5 +75,6 @@ guarded	Aggregates: count(), min(i32)
 guarded	Aggregates: count(), min(i32)
 guarded	Aggregates: count(), min(i32)
 guarded once	Output: if(count() = 0, 0., -1 + min(f64) + -3 + -5)
+not moved	Aggregates: min(i32 + 1)
 not moved	Aggregates: min(i32 + 1)
 not moved	Aggregates: min(i32 + 1)
