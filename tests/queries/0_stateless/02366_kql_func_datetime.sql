@@ -22,39 +22,26 @@ print endofday(datetime(2017-01-01 10:10:17));
 print endofday(datetime(2017-01-01 10:10:17), -1);
 print endofday(datetime(2017-01-01 10:10:17), 1);
 print '-- endofmonth()';
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofmonth(datetime(2017-01-01 10:10:17));
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofmonth(datetime(2017-01-01 10:10:17), -1);
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofmonth(datetime(2017-01-01 10:10:17), 1);
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofmonth(datetime(2022-09-23));
+print endofmonth(datetime(2017-01-01 10:10:17));
+print endofmonth(datetime(2017-01-01 10:10:17), -1);
+print endofmonth(datetime(2017-01-01 10:10:17), 1);
+print endofmonth(datetime(2022-09-23));
 print '-- startofweek()';
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print startofweek(datetime(2017-01-01 10:10:17));
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print startofweek(datetime(2017-01-01 10:10:17), -1);
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print startofweek(datetime(2017-01-01 10:10:17), 1);
+print startofweek(datetime(2017-01-01 10:10:17));
+print startofweek(datetime(2017-01-01 10:10:17), -1);
+print startofweek(datetime(2017-01-01 10:10:17), 1);
 print '-- endofweek()';
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofweek(datetime(2017-01-01 10:10:17));
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofweek(datetime(2017-01-01 10:10:17), -1);
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofweek(datetime(2017-01-01 10:10:17), 1);
+print endofweek(datetime(2017-01-01 10:10:17));
+print endofweek(datetime(2017-01-01 10:10:17), -1);
+print endofweek(datetime(2017-01-01 10:10:17), 1);
 print '-- startofyear()';
 print startofyear(datetime(2017-01-01 10:10:17));
 print startofyear(datetime(2017-01-01 10:10:17), -1);
 print startofyear(datetime(2017-01-01 10:10:17), 1);
 print '-- endofyear()';
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofyear(datetime(2017-01-01 10:10:17));
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofyear(datetime(2017-01-01 10:10:17), -1);
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- print endofyear(datetime(2017-01-01 10:10:17), 1);
+print endofyear(datetime(2017-01-01 10:10:17));
+print endofyear(datetime(2017-01-01 10:10:17), -1);
+print endofyear(datetime(2017-01-01 10:10:17), 1);
 print '-- unixtime_seconds_todatetime()';
 -- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
 -- print unixtime_seconds_todatetime(1546300800);
