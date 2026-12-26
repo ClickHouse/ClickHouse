@@ -46,3 +46,8 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06445_binary_text.orc', ORC, 'i
 SELECT ip FROM file(currentDatabase() || '_06445_binary_text.orc', ORC, 'ip LowCardinality(IPv6)');
 SELECT n FROM file(currentDatabase() || '_06445_binary_text.orc', ORC, 'n LowCardinality(Int128)'); -- { serverError INCORRECT_DATA }
 SELECT u256 FROM file(currentDatabase() || '_06445_types.orc', ORC, 'u256 LowCardinality(Nullable(Int128))'); -- { serverError INCORRECT_DATA }
+
+SELECT 'text of 16 characters in a binary column is read as the plain types read it';
+INSERT INTO FUNCTION file(currentDatabase() || '_06445_binary_text16.orc', ORC, 'ip String, n String') SELECT '2001:db8::123:45', '1234567890123456' SETTINGS output_format_orc_string_as_string = 0;
+SELECT (SELECT ip FROM file(currentDatabase() || '_06445_binary_text16.orc', ORC, 'ip LowCardinality(IPv6)')) = (SELECT ip FROM file(currentDatabase() || '_06445_binary_text16.orc', ORC, 'ip IPv6'));
+SELECT (SELECT n FROM file(currentDatabase() || '_06445_binary_text16.orc', ORC, 'n LowCardinality(Int128)')) = (SELECT n FROM file(currentDatabase() || '_06445_binary_text16.orc', ORC, 'n Int128'));

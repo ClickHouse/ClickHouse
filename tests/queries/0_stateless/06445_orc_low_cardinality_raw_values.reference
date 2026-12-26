@@ -35,3 +35,6 @@ text of 16 characters in a string column
 1234567890123456
 text and values of another width in a binary column
 ::1
+text of 16 characters in a binary column is read as the plain types read it
+1
+1
