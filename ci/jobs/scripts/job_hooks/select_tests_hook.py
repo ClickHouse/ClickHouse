@@ -59,6 +59,9 @@ def _raise_selection_timeout(signum, frame):
 
 def check():
     info = Info()
+    if info.is_local_run:
+        print("Local run - the tests are not selected from CIDB")
+        return True
     # The parameter is part of the job name, e.g.
     # "Stateless tests (arm_asan_ubsan, targeted)". Only the targeted checks
     # select from CIDB; every other job that shares this pre-hook is a no-op.
