@@ -1714,6 +1714,10 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         if (rpn_template_for_part)
         {
+            recordPrimaryKeyResultsForDisjunctions(
+                part, ranges.ranges, metadata_snapshot, params.key_condition.generateForPart(part), *rpn_template_for_part,
+                params.pk_to_minmax_slot, params.settings, partial_eval_results);
+
             ranges.ranges = mergePartialResultsForDisjunctions(*part_for_skip_indexes,
                                 ranges.ranges, *rpn_template_for_part,
                                 partial_eval_results, reader_settings, log);
@@ -3433,13 +3437,14 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchAlgorithm);
         if (search_result.reached_step_limit)
             ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchStepLimitReached);
-        LOG_TRACE(
-            log,
-            "Used generic exclusion search {}over index for part {} with {} steps{}",
-            exact_ranges ? "with exact ranges " : "",
-            part_name,
-            search_result.num_steps,
-            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+        if (log)
+            LOG_TRACE(
+                log,
+                "Used generic exclusion search {}over index for part {} with {} steps{}",
+                exact_ranges ? "with exact ranges " : "",
+                part_name,
+                search_result.num_steps,
+                search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
     }
     else
     {
@@ -3449,7 +3454,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
         res.search_algorithm = MarkRanges::SearchAlgorithm::BinarySearch;
         ProfileEvents::increment(ProfileEvents::IndexBinarySearchAlgorithm);
-        LOG_TEST(log, "Running binary search on index range for part {} ({} marks)", part_name, marks_count);
+        if (log)
+            LOG_TEST(log, "Running binary search on index range for part {} ({} marks)", part_name, marks_count);
 
         size_t steps = 0;
 
@@ -3477,7 +3483,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                 ++steps;
             }
             result_range.begin = searched_left;
-            LOG_TEST(log, "Found (LEFT) boundary mark: {}", searched_left);
+            if (log)
+                LOG_TEST(log, "Found (LEFT) boundary mark: {}", searched_left);
 
             /// Invariant:  check_in_range(searched_left..part_range.end).can_be_true
             ///            !check_in_range(searched_right..part_range.end).can_be_true
@@ -3494,7 +3501,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                 ++steps;
             }
             result_range.end = searched_right;
-            LOG_TEST(log, "Found (RIGHT) boundary mark: {}", searched_right);
+            if (log)
+                LOG_TEST(log, "Found (RIGHT) boundary mark: {}", searched_right);
 
             if (result_range.begin < result_range.end)
             {
@@ -3568,17 +3576,18 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                                     conditions_description
                                         += fmt::format("; total offset condition {}", describe_condition(*total_offset_condition));
 
-                                LOG_ERROR(
-                                    log,
-                                    "Inconsistent KeyCondition behavior: matchesExactContinuousRange() reported an exact "
-                                    "continuous range, but the mark range [{}, {}) (exact subrange [{}, {})) of part {} is "
-                                    "not exactly continuous. This is most likely caused by a function reporting inaccurate "
-                                    "monotonicity (see https://github.com/ClickHouse/ClickHouse/issues/90461). "
-                                    "Participating conditions: {}",
-                                    result_range.begin, result_range.end,
-                                    result_exact_range.begin, result_exact_range.end,
-                                    part_name,
-                                    conditions_description);
+                                if (log)
+                                    LOG_ERROR(
+                                        log,
+                                        "Inconsistent KeyCondition behavior: matchesExactContinuousRange() reported an exact "
+                                        "continuous range, but the mark range [{}, {}) (exact subrange [{}, {})) of part {} is "
+                                        "not exactly continuous. This is most likely caused by a function reporting inaccurate "
+                                        "monotonicity (see https://github.com/ClickHouse/ClickHouse/issues/90461). "
+                                        "Participating conditions: {}",
+                                        result_range.begin, result_range.end,
+                                        result_exact_range.begin, result_exact_range.end,
+                                        part_name,
+                                        conditions_description);
                                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Inconsistent KeyCondition behavior");
                             }
 #endif
@@ -3592,8 +3601,9 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             }
         }
 
-        LOG_TRACE(
-            log, "Found {} range {}in {} steps", res.empty() ? "empty" : "continuous", exact_ranges ? "with exact range " : "", steps);
+        if (log)
+            LOG_TRACE(
+                log, "Found {} range {}in {} steps", res.empty() ? "empty" : "continuous", exact_ranges ? "with exact range " : "", steps);
     }
 
     return res;
@@ -3681,30 +3691,33 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isVectorSimilarityIndex())
         read_hints.vector_search_results.reset();
 
-    auto create_update_partial_disjunction_result_fn = [&](size_t range_begin) -> KeyCondition::UpdatePartialDisjunctionResultFn
+    auto create_update_partial_disjunction_result_fn = [&](size_t range_begin, size_t range_end) -> KeyCondition::UpdatePartialDisjunctionResultFn
     {
         if (use_skip_indexes_for_disjunctions && key_condition_rpn_template)
         {
             /// One bit per element of the RPN template per mark.
             const size_t rpn_size = key_condition_rpn_template->getRPN().size();
-            return [range_begin, rpn_size, &partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
+            return [range_begin, range_end, rpn_size, &partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
             {
                 /// Index conditions may have extra condition-local RPN nodes after rewrites.
                 /// `mergePartialResultsForDisjunctions` reads only positions from
                 /// `key_condition_rpn_template`, so leave extra positions at the default.
-                if (is_unknown || position >= rpn_size)
+                if (is_unknown || element_result || position >= rpn_size)
                     return;
 
-                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
-                if (bit_index >= partial_disjunction_result.bits.size())
+                for (size_t mark = range_begin; mark < range_end; ++mark)
                 {
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
-                }
+                    const auto bit_index = partial_disjunction_result.bitIndex(mark, rpn_size, position);
+                    if (bit_index >= partial_disjunction_result.bits.size())
+                    {
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR,
+                            "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                            bit_index, partial_disjunction_result.bits.size(), mark, partial_disjunction_result.first_mark, position);
+                    }
 
-                partial_disjunction_result.bits[bit_index] = element_result;
+                    partial_disjunction_result.bits[bit_index] = false;
+                }
             };
         }
         return nullptr;
@@ -3736,7 +3749,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             {
                 for (size_t mark = range.begin; mark < range.end; ++mark)
                 {
-                    if (may_be_true_on_range(mark, mark + 1, create_update_partial_disjunction_result_fn(mark)))
+                    if (may_be_true_on_range(mark, mark + 1, create_update_partial_disjunction_result_fn(mark, mark + 1)))
                     {
                         if (res.empty() || mark - res.back().end > min_marks_for_seek)
                             res.push_back(MarkRange(mark, mark + 1));
@@ -3938,15 +3951,15 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 }
                 else
                 {
-                    size_t range_begin = std::max(ranges[i].begin, index_mark * skip_index_granularity);
-                    bool may_be_true = condition->mayBeTrueOnGranule(granule, create_update_partial_disjunction_result_fn(range_begin));
-
-                    if (!may_be_true)
-                        continue;
-
                     MarkRange data_range(
                         std::max(ranges[i].begin, index_mark * skip_index_granularity),
                         std::min(ranges[i].end, (index_mark + 1) * skip_index_granularity));
+
+                    bool may_be_true = condition->mayBeTrueOnGranule(
+                        granule, create_update_partial_disjunction_result_fn(data_range.begin, data_range.end));
+
+                    if (!may_be_true)
+                        continue;
 
                     if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
                         res.push_back(data_range);
@@ -4104,6 +4117,44 @@ bool MergeTreeDataSelectExecutor::useSkipIndexesForDisjunctions(
         && key_condition_rpn_template != nullptr
         && isRPNSizeAllowedForSkipIndexesForDisjunctions(
             key_condition_rpn_template->generateUnsubstituted().getRPN().size(), settings);
+}
+
+void MergeTreeDataSelectExecutor::recordPrimaryKeyResultsForDisjunctions(
+    const IMergeTreeDataPartInfoForReader & part,
+    const MarkRanges & ranges,
+    const StorageMetadataPtr & metadata_snapshot,
+    const KeyCondition & key_condition,
+    const KeyCondition & rpn_template_for_eval_result,
+    const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
+    const Settings & settings,
+    PartialDisjunctionResult & partial_eval_results)
+{
+    const size_t rpn_size = rpn_template_for_eval_result.getRPN().size();
+    for (const auto & [position, atom_condition] : key_condition.getAtomConditionsWithPositions())
+    {
+        /// The merge reads only the positions of the template.
+        if (position >= rpn_size)
+            continue;
+
+        /// Not logged: a read task can run this over its own ranges, so the lines would flood the log.
+        const MarkRanges atom_ranges = markRangesFromPKRange(
+            part, ranges, /*part_starting_offset_in_query=*/ 0, metadata_snapshot, atom_condition,
+            /*part_offset_condition=*/ nullptr, /*total_offset_condition=*/ nullptr, /*exact_ranges=*/ nullptr,
+            pk_to_minmax_slot, settings, /*log=*/ nullptr);
+
+        /// Both are sorted.
+        const auto * atom_range = atom_ranges.begin();
+        for (const auto & range : ranges)
+        {
+            for (size_t mark = range.begin; mark < range.end; ++mark)
+            {
+                while (atom_range != atom_ranges.end() && atom_range->end <= mark)
+                    ++atom_range;
+                if (atom_range == atom_ranges.end() || mark < atom_range->begin)
+                    partial_eval_results.bits[partial_eval_results.bitIndex(mark, rpn_size, position)] = false;
+            }
+        }
+    }
 }
 
 /// Evaluate the predicate condition using the saved partial results.

@@ -136,7 +136,7 @@ public:
     static std::vector<std::optional<size_t>> buildPrimaryKeyToMinMaxSlotMapping(
         const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettingsPtr & data_settings);
 
-    /// Works on any part description, not only on an `IMergeTreeDataPart`.
+    /// Works on any part description, not only on an `IMergeTreeDataPart`. Logs nothing if `log` is null.
     static MarkRanges markRangesFromPKRange(
         const IMergeTreeDataPartInfoForReader & part,
         const MarkRanges & part_ranges,
@@ -515,6 +515,17 @@ public:
     /// Calculate row limits for reading based on settings and query info.
     /// Returns limits and leaf_limits that should be applied during part processing.
     static RowLimits getRowLimits(const Context & context, const SelectQueryInfo & query_info);
+
+    /// Writes into `partial_eval_results` the marks of `ranges` where an atom of the primary key condition cannot be true.
+    static void recordPrimaryKeyResultsForDisjunctions(
+        const IMergeTreeDataPartInfoForReader & part,
+        const MarkRanges & ranges,
+        const StorageMetadataPtr & metadata_snapshot,
+        const KeyCondition & key_condition,
+        const KeyCondition & rpn_template_for_eval_result,
+        const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
+        const Settings & settings,
+        PartialDisjunctionResult & partial_eval_results);
 
     static MarkRanges mergePartialResultsForDisjunctions(
         const IMergeTreeDataPartInfoForReader & part_info,
