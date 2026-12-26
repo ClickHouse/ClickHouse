@@ -1125,6 +1125,19 @@ TEST(TransformQueryForExternalDatabase, QueryTableArgumentIdentifierQuotingForPo
         "SELECT CamelCase FROM MixedCase");
 }
 
+TEST(TransformQueryForExternalDatabase, QueryTableArgumentNamedWindowForPostgreSQL)
+{
+    const State & state = State::instance();
+
+    /// Named windows are quoted in the style of the external database like any other identifier.
+    EXPECT_EQ(
+        formatQueryTableArgument(state,
+            R"((SELECT sum(field) OVER "weird window" AS s FROM test.table WINDOW "base window" AS (), "weird window" AS ("base window" ORDER BY field)))",
+            IdentifierQuotingStyle::DoubleQuotesPostgreSQL, LiteralEscapingStyle::PostgreSQL,
+            IdentifierQuotingRule::AlwaysUnlessUpperCase),
+        R"(SELECT sum("field") OVER "weird window" AS "s" FROM "test"."table" WINDOW "base window" AS (), "weird window" AS ("base window" ORDER BY "field" ASC))");
+}
+
 TEST(TransformQueryForExternalDatabase, QueryTableArgumentForMySQL)
 {
     const State & state = State::instance();
