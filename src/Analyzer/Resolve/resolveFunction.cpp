@@ -1036,11 +1036,14 @@ static bool inFunctionComparesNulls(std::string_view function_name)
         || function_name == "globalNotNullIn";
 }
 
-static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, size_t tuple_size)
+static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, const DataTypes & key_types)
 {
     QueryTreeNodePtr result;
-    for (size_t i = 0; i != tuple_size; ++i)
+    for (size_t i = 0; i != key_types.size(); ++i)
     {
+        if (inKeyKeepsNullAsValue(key_types[i]))
+            continue;
+
         auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
         tuple_element_function->getArguments().getNodes().push_back(tuple_value->clone());
         tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(i + 1)));
@@ -1406,19 +1409,23 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     has_fn->getArguments().getNodes().push_back(element_arg);
 
     QueryTreeNodePtr in_result = has_fn;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
-    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
-    /// values.
-    if (const size_t key_column_count = getInKeyColumnTypes(element_arg->getResultType()).size(); key_column_count > 1)
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
+    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
+    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
+    const DataTypes key_types = getInKeyColumnTypes(element_arg->getResultType());
+    if (key_types.size() > 1)
     {
-        auto and_fn = std::make_shared<FunctionNode>("and");
-        and_fn->getArguments().getNodes() =
+        if (auto elements_are_not_null = makeTupleHasNoNullElementsPredicate(element_arg, key_types))
         {
-            makeTupleHasNoNullElementsPredicate(element_arg, key_column_count),
-            std::move(in_result),
-        };
-        in_result = std::move(and_fn);
+            auto and_fn = std::make_shared<FunctionNode>("and");
+            and_fn->getArguments().getNodes() =
+            {
+                std::move(elements_are_not_null),
+                std::move(in_result),
+            };
+            in_result = std::move(and_fn);
+        }
     }
 
     auto null_const = std::make_shared<ConstantNode>(
@@ -1698,8 +1705,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -2565,7 +2573,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2575,7 +2583,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 
