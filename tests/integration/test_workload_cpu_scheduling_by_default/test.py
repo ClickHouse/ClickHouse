@@ -32,26 +32,35 @@ def restore_defaults():
     reload_config()
     node.query("DROP RESOURCE IF EXISTS cpu")
     node.query("DROP RESOURCE IF EXISTS query")
+    node.query("DROP RESOURCE IF EXISTS memory")
 
 
-def get_slots():
-    """The CPU slots that a query without the setting `workload` takes: (limited, not competing for the limit)."""
-    query_id = f"slots_{uuid.uuid4()}"
+def get_profile_events(events, settings):
+    query_id = f"query_{uuid.uuid4()}"
     node.query(
-        "SELECT sum(number) FROM numbers_mt(1000000) SETTINGS max_threads = 4, use_concurrency_control = 1",
+        f"SELECT sum(number) FROM numbers_mt(1000000) SETTINGS max_threads = 4, use_concurrency_control = 1{settings}",
         query_id=query_id,
     )
     node.query("SYSTEM FLUSH LOGS query_log")
-    acquired, noncompeting = node.query(
-        f"""
-        SELECT
-            ProfileEvents['ConcurrencyControlSlotsAcquired'],
-            ProfileEvents['ConcurrencyControlSlotsAcquiredNonCompeting']
-        FROM system.query_log
-        WHERE query_id = '{query_id}' AND type = 'QueryFinish'
-        """
-    ).split()
-    return int(acquired), int(noncompeting)
+    columns = ", ".join(f"ProfileEvents['{event}']" for event in events)
+    row = node.query(
+        f"SELECT {columns} FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+    )
+    return tuple(int(value) for value in row.split())
+
+
+def get_slots(settings=""):
+    """The CPU slots that a query takes: (limited, not competing for the limit)."""
+    return get_profile_events(
+        ["ConcurrencyControlSlotsAcquired", "ConcurrencyControlSlotsAcquiredNonCompeting"],
+        settings,
+    )
+
+
+def get_memory_reservations():
+    return get_profile_events(
+        ["MemoryReservationIncreases"], ", reserve_memory = '128Mi'"
+    )[0]
 
 
 def get_scheduler_settings():
@@ -143,3 +152,22 @@ def test_strict_resource_access():
 
     reload_config(throw_on_unknown_workload="true", implicit_default_workload="false")
     assert "RESOURCE_ACCESS_DENIED" in node.query_and_get_error("SELECT 1")
+
+
+def test_own_memory_resource_without_default_workload():
+    node.query("CREATE RESOURCE memory (MEMORY RESERVATION)")
+    assert get_memory_reservations() > 0
+
+    reload_config(implicit_default_workload="false")
+    assert get_memory_reservations() == 0
+
+
+def test_unknown_workload():
+    assert get_slots(", workload = 'unknown'") == (0, 0)
+
+    reload_config(throw_on_unknown_workload="true")
+    error = node.query_and_get_error(
+        "SELECT sum(number) FROM numbers_mt(1000000) SETTINGS max_threads = 4, workload = 'unknown'"
+    )
+    assert "Could not access resource '__server_cpu__'" in error
+    assert "RESOURCE_ACCESS_DENIED" in error

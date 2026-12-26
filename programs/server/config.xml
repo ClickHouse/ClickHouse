@@ -438,7 +438,7 @@
     <!-- The maximum number of query processing threads, excluding threads for retrieving data from remote servers, allowed to run all queries.
          This is not a hard limit. Query can upscale to desired number of threads during execution if more threads become available.
          By default, the limit is applied by the workload scheduler (see workloads_respect_server_cpu_limit), and concurrent_threads_scheduler has no effect.
-         If workloads_respect_server_cpu_limit is false, a query gets at least one thread also when the limit is reached.
+         If workloads_respect_server_cpu_limit is false, a query gets at least one thread even when the limit is reached.
     -->
     <concurrent_threads_soft_limit_num>0</concurrent_threads_soft_limit_num>
     <concurrent_threads_soft_limit_ratio_to_cores>2</concurrent_threads_soft_limit_ratio_to_cores>

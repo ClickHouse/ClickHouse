@@ -1220,9 +1220,9 @@ A value of `0` means unlimited.
 </Note>
 )", 0) \
     DECLARE(UInt64, concurrent_threads_soft_limit_num, 0, R"(
-The maximum number of query processing threads, excluding threads for retrieving data from remote servers, allowed to run all queries. This is not a hard limit. In case if the limit is reached the query will still get at least one thread to run. Query can upscale to desired number of threads during execution if more threads become available.
+The maximum number of query processing threads, excluding threads for retrieving data from remote servers, allowed to run all queries. This is not a hard limit. Query can upscale to desired number of threads during execution if more threads become available.
 
-By default since version 27.1, this limit is applied by the workload scheduler, where the first thread of a query needs a CPU slot too, see [`workloads_respect_server_cpu_limit`](#workloads_respect_server_cpu_limit).
+By default since version 27.1, this limit is applied by the workload scheduler, where the first thread of a query needs a CPU slot too, see [`workloads_respect_server_cpu_limit`](#workloads_respect_server_cpu_limit). With the built-in concurrency control, a query gets at least one thread even when the limit is reached.
 
 <Note>
 A value of `0` (default) means unlimited.
@@ -1519,6 +1519,8 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 - If `true`, RESOURCE_ACCESS_DENIED exception is thrown from a query that is trying to access unknown workload. Useful to enforce resource scheduling for all queries after WORKLOAD hierarchy is established and contains WORKLOAD default.
 - If `false` (default), unlimited access w/o resource scheduling is provided to a query with 'workload' setting pointing to unknown WORKLOAD. This is important during setting up hierarchy of WORKLOAD, before WORKLOAD default is added.
 
+Since version 27.1, a query without the setting 'workload' uses the implicit WORKLOAD `default`, see [`implicit_default_workload`](#implicit_default_workload).
+
 **Example**
 
 ```xml
@@ -1529,7 +1531,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, workloads_respect_server_cpu_limit, true, R"(
-When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
+When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control. If you define separate CPU resources for master and worker threads, each of them gets the full limit. If you define only one of them, the other kind of thread has no limit.
 
 Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value is not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to it either. With `throw_on_unknown_workload = 1`, such queries fail instead. Merges and mutations do not take CPU slots, so this budget does not limit them.
 
