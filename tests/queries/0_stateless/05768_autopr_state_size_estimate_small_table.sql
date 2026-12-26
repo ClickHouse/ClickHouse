@@ -55,7 +55,7 @@ CREATE TABLE t_1000 (k UInt16, s String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_1000 SELECT number % 1000, '' FROM numbers(65536);
 INSERT INTO t_1000 SELECT 995, randomString(100000);
 
--- Only the `NULL` key: after the pass of the second state stops, no state of the call is priced in full, though the third would fit.
+-- Only the `NULL` key: its states do not fit into one compressed block together, but each of them is priced.
 CREATE TABLE t_null_only (k Nullable(UInt16), s1 String, s2 String, s3 String) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO t_null_only SELECT NULL, randomString(600000), randomString(600000), randomString(300000);
@@ -131,8 +131,8 @@ FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15))) AND (current_database = currentDatabase())
     AND (log_comment = '05768_autopr_state_size_estimate_small_table_1000') AND (type = 'QueryFinish');
 
--- Only the first state is priced; there is no non-`NULL` state to sample for the other two.
-SELECT ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] BETWEEN 5e5 AND 7.5e5
+-- The three states take 1500000 bytes and do not compress.
+SELECT ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] BETWEEN 1.3e6 AND 1.7e6
 FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15))) AND (current_database = currentDatabase())
     AND (log_comment = '05768_autopr_state_size_estimate_small_table_null_only') AND (type = 'QueryFinish');
