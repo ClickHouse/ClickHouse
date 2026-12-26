@@ -6,6 +6,7 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -24,6 +25,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <Columns/IColumn.h>
+#include <algorithm>
 #include <bitset>
 #include <iterator>
 
@@ -103,6 +105,16 @@ bool SerializationVariant::isElementSubcolumn(const SubstreamPath & path, const 
     return !path.empty() && path.back().type == Substream::VariantElement && path.back().variant_element_name == element_name;
 }
 
+static VectorWithMemoryTracking<size_t> moveTuplesToFront(
+    VectorWithMemoryTracking<size_t> order, const SerializationVariant::VariantSerializations & variant_serializations)
+{
+    std::stable_partition(order.begin(), order.end(), [&](size_t global_discr)
+    {
+        return typeid_cast<const SerializationTuple *>(variant_serializations[global_discr].get()) != nullptr;
+    });
+    return order;
+}
+
 SerializationVariant::SerializationVariant(
     const DataTypes & variant_types_,
     const VariantSerializations & variant_serializations_,
@@ -113,6 +125,8 @@ SerializationVariant::SerializationVariant(
     , variant_names(variant_names_)
     , deserialize_text_order(getVariantsDeserializeTextOrder(variant_types_))
     , deserialize_text_fallback_order(getVariantsDeserializeTextFallbackOrder(variant_types_))
+    , deserialize_csv_order(moveTuplesToFront(deserialize_text_order, variant_serializations))
+    , deserialize_csv_fallback_order(moveTuplesToFront(deserialize_text_fallback_order, variant_serializations))
     , variant_name(variant_name_)
 {
 }
@@ -1207,7 +1221,8 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     IColumn & column,
     const String & field,
     std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-    const FormatSettings & settings) const
+    const FormatSettings & settings,
+    bool tuples_first) const
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
@@ -1244,7 +1259,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     if (!settings.variant_text_fallback_order)
     {
         modified_settings.time_overflow_saturated = &time_overflow_saturated;
-        auto global_discr = read_first_variant(deserialize_text_order);
+        auto global_discr = read_first_variant(tuples_first ? deserialize_csv_order : deserialize_text_order);
         if (!global_discr)
             return false;
 
@@ -1263,7 +1278,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
 
     modified_settings.time_overflow_saturated = nullptr;
     modified_settings.variant_text_fallback_order = true;
-    auto global_discr = read_first_variant(deserialize_text_fallback_order);
+    auto global_discr = read_first_variant(tuples_first ? deserialize_csv_fallback_order : deserialize_text_fallback_order);
     return global_discr && insert_discriminator(*global_discr);
 }
 
@@ -1272,7 +1287,8 @@ bool SerializationVariant::tryDeserializeImpl(
     const String & field,
     std::function<bool(ReadBuffer &)> check_for_null,
     std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-    const FormatSettings & settings) const
+    const FormatSettings & settings,
+    bool tuples_first) const
 {
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     ReadBufferFromString null_buf(field);
@@ -1282,7 +1298,7 @@ bool SerializationVariant::tryDeserializeImpl(
         return true;
     }
 
-    return tryDeserializeVariantFromField(column, field, try_deserialize_nested, settings);
+    return tryDeserializeVariantFromField(column, field, try_deserialize_nested, settings, tuples_first);
 }
 
 void SerializationVariant::serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -1488,6 +1504,8 @@ void SerializationVariant::serializeTextCSV(const IColumn & column, size_t row_n
     auto global_discr = col.globalDiscriminatorAt(row_num);
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
         SerializationNullable::serializeNullCSV(ostr, settings);
+    else if (const auto * tuple = typeid_cast<const SerializationTuple *>(variant_serializations[global_discr].get()))
+        tuple->serializeTextCSVAsSingleField(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
     else
         variant_serializations[global_discr]->serializeTextCSV(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
 }
@@ -1515,10 +1533,12 @@ bool SerializationVariant::tryDeserializeTextCSVImpl(DB::IColumn & column, const
     };
     auto try_deserialize_variant = [](IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer & buf, const FormatSettings & settings_)
     {
+        if (const auto * tuple = typeid_cast<const SerializationTuple *>(variant_serialization.get()))
+            return tuple->tryDeserializeTextCSVFromSingleField(variant_column, buf, settings_);
         return variant_serialization->tryDeserializeTextCSV(variant_column, buf, settings_);
     };
 
-    return tryDeserializeImpl(column, field, check_for_null, try_deserialize_variant, settings);
+    return tryDeserializeImpl(column, field, check_for_null, try_deserialize_variant, settings, /*tuples_first=*/ true);
 }
 
 void SerializationVariant::serializeText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -1640,6 +1660,8 @@ size_t SerializationVariant::allocatedBytes() const
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
     bytes += deserialize_text_order.capacity() * sizeof(size_t);
     bytes += deserialize_text_fallback_order.capacity() * sizeof(size_t);
+    bytes += deserialize_csv_order.capacity() * sizeof(size_t);
+    bytes += deserialize_csv_fallback_order.capacity() * sizeof(size_t);
     bytes += variant_name.capacity();
     return bytes;
 }
