@@ -7,8 +7,8 @@ DROP TABLE IF EXISTS t_in;
 DROP TABLE IF EXISTS t_in2;
 DROP VIEW IF EXISTS v_in;
 
-CREATE TABLE t_in (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024;
-CREATE TABLE t_in2 (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024;
+CREATE TABLE t_in (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_in2 (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_in SELECT number FROM numbers(100000);
 INSERT INTO t_in2 SELECT number FROM numbers(100000);
 CREATE VIEW v_in AS SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0);
