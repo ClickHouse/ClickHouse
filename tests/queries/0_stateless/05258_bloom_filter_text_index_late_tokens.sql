@@ -5,6 +5,9 @@
 -- Random settings limits: max_insert_threads=(1, 1); use_skip_indexes_on_data_read=(0, 0); use_query_condition_cache=(0, 0)
 -- Tags: no-parallel-replicas
 
+-- An asynchronous insert would report the profile event in its flush query, not in the INSERT.
+SET async_insert = 0;
+
 DROP TABLE IF EXISTS t_token;
 DROP TABLE IF EXISTS t_ngram;
 DROP TABLE IF EXISTS t_sparse;
