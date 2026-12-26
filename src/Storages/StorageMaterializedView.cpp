@@ -938,6 +938,9 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         create_query->has_uuid = true;
         if (create_query->targets)
             create_query->targets->resetInnerUUIDs();
+        /// The target may have been created by an older version that accepted repeated settings.
+        if (create_query->storage)
+            InterpreterCreateQuery::removeOverriddenStorageSettings(*create_query->storage);
 
         /// Bypass the dropped-table size limits so CREATE OR REPLACE can drop a large leftover temp
         /// table from a previous failed refresh instead of leaking it as `_tmp_replace_*` (issue #104900).

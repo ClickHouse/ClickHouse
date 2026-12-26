@@ -141,6 +141,12 @@ public:
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
 
+    /// Older versions accepted a setting repeated in the `SETTINGS` of a `MergeTree` table, and the last occurrence is
+    /// the effective one. Keeps only the last occurrence of each setting (an alias counts as the same setting) among the
+    /// assignments of values and among the `name = DEFAULT` resets separately, so that a stored definition replayed as a
+    /// new one (a refreshable materialized view, `RESTORE`) passes the check of duplicate settings and keeps its effect.
+    static void removeOverriddenStorageSettings(ASTStorage & storage);
+
     /// Remove transaction metadata files (txn_version.txt and txn_version.txt.tmp) from all parts for a table.
     /// Both routes converting a table to a replicated engine call it: `ATTACH TABLE ... AS REPLICATED` and the
     /// `convert_to_replicated` flag `DatabaseOrdinary` acts upon while loading the table.

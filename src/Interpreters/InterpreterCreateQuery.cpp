@@ -1480,6 +1480,30 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
 }
 
+void InterpreterCreateQuery::removeOverriddenStorageSettings(ASTStorage & storage)
+{
+    if (!storage.settings || !storage.engine || !storage.engine->name.ends_with("MergeTree"))
+        return;
+
+    auto keep_last = [](auto & names_list, auto get_name)
+    {
+        UnorderedSetWithMemoryTracking<String> names;
+        std::decay_t<decltype(names_list)> effective;
+        for (auto it = names_list.rbegin(); it != names_list.rend(); ++it)
+            if (names.emplace(MergeTreeSettings::resolveName(get_name(*it))).second)
+                effective.push_back(*it);
+
+        if (effective.size() == names_list.size())
+            return;
+
+        std::reverse(effective.begin(), effective.end());
+        names_list = std::move(effective);
+    };
+
+    keep_last(storage.settings->changes, [](const SettingChange & change) -> std::string_view { return change.name; });
+    keep_last(storage.settings->default_settings, [](const String & name) -> std::string_view { return name; });
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
