@@ -631,6 +631,27 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 {makeFunctionWithArguments("log", {arguments[1]}), makeFunctionWithArguments("log", {arguments[0]})});
             UNUSED(function);
         }},
+        {"sign", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// Trino sign returns the type of its argument and keeps NaN and -0; ClickHouse sign returns Int8.
+            /// The lambda takes the argument once, so nested calls do not multiply the AST.
+            /// `-(-x)` keeps a signed or float type and makes an unsigned one signed, so it has a common type with Int8.
+            /// `sign(x) < 0` keeps the argument check of sign.
+            requireArguments(function, arguments, 1, 1, "(x)");
+            const String parameter = "__trino_sign_x";
+            auto x = [&]() -> ASTPtr { return make_intrusive<ASTIdentifier>(parameter); };
+            ASTPtr body = makeFunctionWithArguments(
+                "multiIf",
+                {makeFunctionWithArguments("less", {makeFunctionWithArguments("sign", {x()}), make_intrusive<ASTLiteral>(UInt64(0))}),
+                 makeFunctionWithArguments("toInt8", {make_intrusive<ASTLiteral>(Int64(-1))}),
+                 makeFunctionWithArguments("greater", {x(), make_intrusive<ASTLiteral>(UInt64(0))}),
+                 makeFunctionWithArguments("toInt8", {make_intrusive<ASTLiteral>(UInt64(1))}),
+                 makeFunctionWithArguments("negate", {makeFunctionWithArguments("negate", {x()})})});
+            node = makeFunctionWithArguments(
+                "arrayElement",
+                {makeFunctionWithArguments("arrayMap", {makeLambda({parameter}, body), makeFunctionWithArguments("array", {arguments[0]})}),
+                 make_intrusive<ASTLiteral>(UInt64(1))});
+        }},
         {"random", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             requireArguments(function, arguments, 0, 2, "(), (bound) or (low, high)");
