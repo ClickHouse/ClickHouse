@@ -39,6 +39,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     LoggerPtr log,
     Int32 current_schema_id,
     Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
     std::string_view operation);
 
 struct ReachableFilesResult

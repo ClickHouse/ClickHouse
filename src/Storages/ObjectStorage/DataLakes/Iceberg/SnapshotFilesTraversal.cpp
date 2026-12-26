@@ -16,6 +16,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <base/pathToString.h>
 
 namespace DB::Iceberg
 {
@@ -28,6 +29,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     LoggerPtr log,
     Int32 current_schema_id,
     Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
     std::string_view operation)
 {
     SnapshotReferencedFiles files;
@@ -56,7 +58,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
 
             throwIfQueryCancelled(context, operation);
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version,
+                table_partition_specs);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -107,7 +110,7 @@ void collectMetadataRootFiles(
     out.insert(metadata_path);
 
     /// version-hint.text is not a metadata path: it is a fixed object under the storage root.
-    out.insert(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text");
+    out.insert(pathToGenericString(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text"));
 
     if (metadata->has(f_metadata_log))
     {
@@ -163,7 +166,6 @@ ReachableFilesResult collectReachableFiles(
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid);
 
     std::unordered_set<String> reachable;
@@ -198,6 +200,7 @@ ReachableFilesResult collectReachableFiles(
         log,
         current_schema_id,
         metadata->getValue<Int32>(f_format_version),
+        tryGetPartitionSpecs(metadata),
         operation);
 
     for (const auto & path : snapshot_files.manifest_list_paths)

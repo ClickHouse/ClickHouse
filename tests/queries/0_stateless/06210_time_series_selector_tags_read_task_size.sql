@@ -19,16 +19,16 @@ INSERT INTO ts (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [
 INSERT INTO ts12 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
 INSERT INTO ts12_nr (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
 
-SELECT count() FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210_latest';
 
-SELECT count() FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210_user_value', merge_tree_min_read_task_size = 8;
 
-SELECT count() FROM timeSeriesSelector(ts12, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts12, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210_join';
 
-SELECT count() FROM timeSeriesSelector(ts12_nr, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts12_nr, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210_no_join';
 
 SYSTEM FLUSH LOGS query_log, text_log;

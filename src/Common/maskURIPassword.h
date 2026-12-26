@@ -79,7 +79,8 @@ bool maskURICredentials(String & url);
 ///     `.`, `:` or `'`. The escapes `\'` and `\\` do not end it. A URL inside it, like a failover option, is masked too;
 ///   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators;
 ///   - the values the query of the current thread hides in its text (`CurrentThread::attachQuerySecrets`), where they
-///     are not part of a longer word.
+///     are not part of a longer word. A URL or an Azure key with its value that overlaps such a value is hidden together
+///     with it.
 /// Returns the masked text, or nothing when there was nothing to mask. Costs a few substring searches otherwise.
 std::optional<String> maskSecretsInText(std::string_view text);
 bool maskSecretsInText(String & text);

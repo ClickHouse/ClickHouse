@@ -22,6 +22,7 @@
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/FailPoint.h>
 #include <Common/ThrottlerArray.h>
@@ -490,7 +491,9 @@ Pipe createMergeTreeSequentialSource(
 
         addPatchPartsColumns(
             info->task_columns,
+            info_for_reader,
             storage_snapshot,
+            /*index_read_tasks*/ {},
             options,
             info->patch_parts,
             all_read_columns,
