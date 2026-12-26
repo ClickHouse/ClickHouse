@@ -7,6 +7,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
+#include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -14,6 +15,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeUUID.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
@@ -25,7 +27,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -36,14 +37,19 @@ namespace Setting
     extern const SettingsBool show_remote_databases_in_system_tables;
 }
 
-StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_uuids_for_columns;
+}
+
+StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_, ContextPtr context)
     : StorageWithCommonVirtualColumns(table_id_)
 {
     StorageInMemoryMetadata storage_metadata;
 
     /// NOTE: when changing the list of columns, take care of the ColumnsSource::generate method,
     /// when they are referenced by their numeric positions.
-    auto description = ColumnsDescription({
+    std::vector<ColumnDescription> columns = {
         { "database",           make_intrusive<DataTypeString>(), "Database name."},
         { "table",              make_intrusive<DataTypeString>(), "Table name."},
         { "name",               make_intrusive<DataTypeString>(), "Column name."},
@@ -76,7 +82,16 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
         { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."},
         { "is_nullable",                make_intrusive<DataTypeUInt8>(),
             "Flag that indicates whether the column can contain NULL, i.e. whether its type is Nullable(...) or LowCardinality(Nullable(...))."}
-    });
+    };
+
+    /// Appended at the end, so that the numeric positions that `ColumnsSource::generate` relies on do not shift.
+    if (context->getServerSettings()[ServerSetting::enable_uuids_for_columns])
+        columns.emplace_back(
+            "uuid",
+            make_intrusive<DataTypeUUID>(),
+            "The UUID of the column, preserved when the column is renamed or altered. Zero if the column has no UUID: the database engine does not support them, or the table predates the feature.");
+
+    auto description = ColumnsDescription(columns);
 
     description.setAliases({
         {"column", make_intrusive<DataTypeString>(), "name"}
@@ -391,6 +406,14 @@ protected:
                 /// is_nullable
                 if (columns_mask[src_index++])
                     res_columns[res_index++]->insert(isNullableOrLowCardinalityNullable(column.type));
+
+                /// uuid (the column exists only when `enable_uuids_for_columns` is enabled)
+                if (src_index < columns_mask.size())
+                {
+                    if (columns_mask[src_index])
+                        res_columns[res_index++]->insert(columns.getUUID(column.name));
+                    ++src_index;
+                }
 
                 ++rows_count;
             }

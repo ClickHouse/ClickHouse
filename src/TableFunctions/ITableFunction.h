@@ -11,6 +11,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 
@@ -95,6 +96,28 @@ public:
 
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
+
+    /// Validates `COLUMN_UUID` clauses in a lazily parsed structure argument of a fresh table definition,
+    /// before a proxy storage is created for `CREATE TABLE ... (outer columns) AS table_function(...)`.
+    virtual void validateUserColumnUUIDClauses(const ContextPtr & /*context*/) const {}
+
+    struct StructureForColumnUUIDReset
+    {
+        String structure;
+        /// Position of the positional structure argument in the table function argument list.
+        std::optional<size_t> argument_index;
+    };
+
+    /// Returns the structure argument resolved by `parseArguments` together with its position in
+    /// the table function arguments when it came from a positional argument. Used to reset
+    /// `COLUMN_UUID` clauses in a stored definition without scanning unrelated argument values.
+    virtual std::optional<StructureForColumnUUIDReset> getStructureForColumnUUIDReset() const { return std::nullopt; }
+
+    /// Returns the position of a positional argument that this call classified as a column schema
+    /// while parsing a fresh table definition. The table's outer column declarations are authoritative
+    /// for identities, so its `COLUMN_UUID` clauses can be removed from the stored definition at creation
+    /// time instead of being inferred again when the definition is rendered later.
+    virtual std::optional<size_t> getColumnSchemaArgumentForUUIDNormalization() const { return std::nullopt; }
 
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)
@@ -213,6 +236,14 @@ protected:
     /// `cached_columns` come from the metadata of a table created `AS` this function, so `executeImpl` receives
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
+
+    /// A structure argument contains user-written column declarations only for a fresh table definition.
+    /// Stored definitions loaded back (metadata loading, DDL replays, backups, internal recreations) keep
+    /// their clauses without re-validating them.
+    [[nodiscard]] bool shouldValidateColumnUUIDClauses() const
+    {
+        return creates_table && !arguments_from_stored_definition;
+    }
 
     /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
     /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.

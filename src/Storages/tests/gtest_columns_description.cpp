@@ -61,6 +61,41 @@ TEST_F(ColumnsDescriptionTest, Normalize)
     ASSERT_EQ(ColumnsDescription::parse(columns), ColumnsDescription::parse(columns_normalized));
 }
 
+TEST_F(ColumnsDescriptionTest, ColumnUUIDSurvivesTextRoundTrip)
+{
+    tryRegisterFunctions();
+
+    ColumnDescription column("x", make_intrusive<DataTypeUInt8>());
+    column.comment = "identity";
+    const UUID expected_uuid = UUIDHelpers::generateV4();
+
+    ColumnsDescription columns({column});
+    columns.setUUID("x", expected_uuid);
+    ASSERT_EQ(columns.getUUID("x"), expected_uuid);
+
+    const String text = columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
+    ASSERT_NE(text.find("COLUMN_UUID"), String::npos);
+
+    /// `toString` is the payload of the replicated `ALTER_METADATA` entry and of the ZooKeeper
+    /// `/columns` node, so the identity must survive the parse.
+    ColumnsDescription restored = ColumnsDescription::parse(text);
+    EXPECT_EQ(restored.getUUID("x"), expected_uuid);
+    EXPECT_EQ(restored, columns);
+}
+
+TEST_F(ColumnsDescriptionTest, NilColumnUUIDIsNotWritten)
+{
+    tryRegisterFunctions();
+
+    ColumnDescription column("x", make_intrusive<DataTypeUInt8>());
+    ColumnsDescription columns({column});
+
+    /// A column without an identity keeps the text form of the previous versions, and the default text
+    /// form never carries identities (it is shared with `KeeperMap`, `S3Queue` and ZooKeeper `/columns`).
+    EXPECT_EQ(columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true).find("COLUMN_UUID"), String::npos);
+    EXPECT_EQ(ColumnsDescription::parse(columns.toString(/*include_comments=*/ true)).getUUID("x"), UUIDHelpers::Nil);
+}
+
 TEST_F(ColumnsDescriptionTest, ColumnsSameAsSubcolumns1)
 {
     auto columns = ColumnsDescription::parse(trim(R"(

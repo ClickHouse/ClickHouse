@@ -53,6 +53,12 @@ public:
     /// Every read runs the script again, and its output is not guaranteed to be the same.
     bool isDeterministicInScopeOfQuery() const override { return false; }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (!structure.empty() && structure != "auto")
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
@@ -181,7 +187,7 @@ void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, Contex
 
 ColumnsDescription TableFunctionExecutable::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 StoragePtr TableFunctionExecutable::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const

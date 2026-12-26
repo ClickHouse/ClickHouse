@@ -39,6 +39,8 @@ public:
 
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override;
+
     bool supportsReadingSubsetOfColumns(const ContextPtr & context) override;
 
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;

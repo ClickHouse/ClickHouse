@@ -203,7 +203,7 @@ ColumnsDescription TableFunctionFile::getActualTableStructure(ContextPtr context
         return columns;
     }
 
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 void registerTableFunctionFile(TableFunctionFactory & factory)

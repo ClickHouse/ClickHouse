@@ -46,6 +46,7 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
         compression_method = *parsing_result.compression_method;
     if (parsing_result.structure.has_value())
         structure = *parsing_result.structure;
+    structure_argument_index = parsing_result.structure_argument_index;
     path_suffix = parsing_result.path_suffix;
 }
 
@@ -93,6 +94,7 @@ void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool 
         if (args.size() > 2)
         {
             structure = checkAndGetLiteralArgument<String>(args[2], "structure");
+            structure_argument_index = 2;
         }
         if (args.size() > 3)
         {

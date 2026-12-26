@@ -28,6 +28,7 @@
 #include <Interpreters/BlobStorageLog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/CrashLog.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ErrorLog.h>
 #include <Interpreters/FilesystemCacheLog.h>
@@ -480,8 +481,9 @@ ASTPtr getCreateTableQueryClean(const StorageID & table_id, ContextPtr context)
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     ASTPtr old_ast = database->getCreateTableQuery(table_id.table_name, context);
     auto & old_create_query_ast = old_ast->as<ASTCreateQuery &>();
-    /// Reset UUID
-    old_create_query_ast.uuid = UUIDHelpers::Nil;
+    /// Reset the UUIDs, both of the table and of its columns
+    resetUUIDs(old_create_query_ast);
+
     return old_ast;
 }
 

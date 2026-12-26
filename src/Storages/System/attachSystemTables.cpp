@@ -814,7 +814,7 @@ numeric_precision_radix: ᴺᵁᴸᴸ
 numeric_scale:           ᴺᵁᴸᴸ
 datetime_precision:      ᴺᵁᴸᴸ
 ```
-)DOCS_MD");
+)DOCS_MD", context);
     attach<StorageSystemFunctions>(context, system_database, "functions", R"DOCS_MD(
 .description
 Contains information about normal and aggregate functions.

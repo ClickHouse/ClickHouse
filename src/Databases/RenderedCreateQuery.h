@@ -60,6 +60,6 @@ RenderOptions resolveRenderOptions(const ContextPtr & context);
 
 /// Modifies `ast` in place when the UUID has to be hidden. A null `ast` renders as empty strings.
 RenderedCreateQueryPtr
-renderCreateQuery(const ASTPtr & ast, const RenderOptions & options, RenderedCreateQueryFields fields = {});
+renderCreateQuery(const ASTPtr & ast, const ContextPtr & context, const RenderOptions & options, RenderedCreateQueryFields fields = {});
 
 }

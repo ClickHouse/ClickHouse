@@ -89,7 +89,7 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
 {
     ColumnsDescription columns;
     if (structure != "auto")
-        columns = parseColumnsListFromString(structure, context);
+        columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     else if (!structure_hint.empty())
         columns = structure_hint;
 
@@ -97,6 +97,12 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
         filename, format, columns, context, table_name, compression_method, is_insert_query, isTableDefinition(cached_columns));
     storage->startup();
     return storage;
+}
+
+void ITableFunctionFileLike::validateUserColumnUUIDClauses(const ContextPtr & context) const
+{
+    if (structure != "auto")
+        validateColumnUUIDClausesInStructure(structure, context);
 }
 
 }

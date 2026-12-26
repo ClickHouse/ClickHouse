@@ -148,6 +148,8 @@ namespace CurrentMetrics
     extern const Metric AttachedView;
 }
 
+#include <base/EnumReflection.h>
+
 namespace DB
 {
 namespace Setting
@@ -201,6 +203,7 @@ namespace MergeTreeSetting
 namespace ServerSetting
 {
     extern const ServerSettingsBool ignore_empty_sql_security_in_create_view_query;
+    extern const ServerSettingsBool enable_uuids_for_columns;
     extern const ServerSettingsBool apply_default_sql_security_to_streaming_tables;
     extern const ServerSettingsBool create_table_as_table_function_with_engine;
 }
@@ -320,6 +323,15 @@ bool holdsNoTableData(const fs::path & path)
 InterpreterCreateQuery::InterpreterCreateQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
     : WithMutableContext(context_), query_ptr(query_ptr_)
 {
+}
+
+bool InterpreterCreateQuery::isColumnUUIDsEnabled() const
+{
+    if (initiator_enable_uuids_for_columns.has_value())
+        return *initiator_enable_uuids_for_columns;
+    if (auto initiator_value = getContext()->getInitiatorEnableColumnUUIDs())
+        return *initiator_value;
+    return getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
 }
 
 
@@ -658,6 +670,9 @@ ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
             settings->changes = column.settings;
             column_declaration->setSettings(std::move(settings));
         }
+
+        if (UUID column_uuid = columns.getUUID(column.name); column_uuid != UUIDHelpers::Nil)
+            column_declaration->setUUID(column_uuid);
 
         columns_list->children.push_back(column_declaration_ptr);
     }
@@ -1024,7 +1039,10 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             MergeTreeColumnSettings::validate(column.settings);
         }
 
+        const String column_name = column.name;
+        const UUID column_uuid = col_decl.getUUID();
         res.add(std::move(column));
+        res.setUUID(column_name, column_uuid);
     }
 
     if (mode == LoadingStrictnessLevel::CREATE && !already_normalized_on_initiator
@@ -1480,7 +1498,7 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
 }
 
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
-    ASTCreateQuery & create, LoadingStrictnessLevel mode)
+    ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids)
 {
     /// CLONE AS only makes sense with a source table: the partition-attach step performed after table
     /// creation needs real partitions to copy. Reject CLONE AS SELECT / CLONE AS table_function for a
@@ -1534,6 +1552,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     TableProperties properties;
     TableLockHolder as_storage_lock;
+    if (!create.as_table.empty() && create.as_table_function)
+        properties.as_table_function_inherited = true;
 
     /// Whether the table definition is fresh user input, as opposed to metadata read back from disk.
     /// A full-definition `ATTACH TABLE t (...) ENGINE = ...` (with or without `FROM '/path/'`) is CREATE-like
@@ -1547,6 +1567,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
 
+    /// A table function such as `values` may classify its first argument as either a schema or row data
+    /// while parsing a fresh definition. If it was a schema, strip its `COLUMN_UUID` clauses now, while
+    /// that interpretation is known: the outer columns carry the identities, and rendering must never
+    /// reclassify the stored argument under settings that changed after creation.
+    auto normalize_table_function_column_uuids = [&](const ITableFunction & table_function, const ContextPtr & context)
+    {
+        if (!is_fresh_definition || is_restore_from_backup || internal
+            || getContext()->isDDLOrOnClusterInternal() || !create.as_table_function)
+            return;
+
+        if (auto argument_index = table_function.getColumnSchemaArgumentForUUIDNormalization())
+            resetColumnUUIDsInTableFunctionStructureArgument(
+                create.as_table_function, context, *argument_index);
+    };
+
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
     {
@@ -1558,6 +1593,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         if (create.as_table_function && (create.columns_list->indices || create.columns_list->constraints))
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Indexes and constraints are not supported for table functions");
+
+        /// An explicit column list skips schema inference, so the structure argument of the table
+        /// function is not parsed until the table is constructed. Validate its declarations on the
+        /// initiator, before a Replicated/ON CLUSTER query is sent to a DDL worker where the definition
+        /// is treated as already validated.
+        if (create.as_table_function && !properties.as_table_function_inherited && !create.isTemporary()
+            && isFreshDefinition(mode) && !is_restore_from_backup
+            && !getContext()->isDDLOrOnClusterInternal() && !internal)
+        {
+            const ASTPtr validation_ast = create.as_table_function->clone();
+            /// Use the attach context, so that a full-definition `ATTACH` still accepts legacy
+            /// representations such as an explicit aggregate state version 0.
+            auto validation_context = getAttachContext(create, getContext());
+            auto table_function = TableFunctionFactory::instance().get(
+                validation_ast, validation_context, /*is_replayed_definition=*/false, /*creates_table=*/true);
+            table_function->validateUserColumnUUIDClauses(validation_context);
+            normalize_table_function_column_uuids(*table_function, validation_context);
+        }
 
         /// Dictionaries have dictionary_attributes_list instead of columns_list
         chassert(!create.is_dictionary);
@@ -1633,6 +1686,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
         properties.columns_copied_from_as_table = true;
+
+        /// The copy is a new table. When column UUIDs are not being assigned (the feature is disabled, or the
+        /// database cannot keep them), the copy must not inherit identities that it could not expose either.
+        /// The copied TimeSeries `INNER COLUMNS` are fresh declarations for the inner internal CREATEs too,
+        /// so their copied UUIDs have to be cleared as well.
+        if (!generate_column_uuids)
+            properties.columns.resetColumnUUIDs();
 
         /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
         auto check_access_to_copied_definition = [&](const IAST & definition)
@@ -1899,7 +1959,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// Table function without columns list.
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast,
+            getContext(),
+            isReplayedTableDefinition(mode, create, getContext()) || is_restore_from_backup || internal
+                || getContext()->isDDLOrOnClusterInternal(),
+            /* creates_table = */ true);
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         /// Classify the table function before inferring the structure from it: the inference opens and
@@ -1910,7 +1974,15 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             && table_function->hasUnreplicatedTableDataOnDisk())
             throwUnreplicatedTableDataNotAllowed();
 
+        normalize_table_function_column_uuids(*table_function, getContext());
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+
+        /// A table function can infer a schema from an existing table (`remote`, `cluster`), which carries
+        /// the source identities. When this table cannot keep UUIDs, they must not be copied into it. Explicit
+        /// clauses of a structure string were validated while it was parsed.
+        if (!generate_column_uuids && is_fresh_definition && !is_restore_from_backup
+            && !getContext()->isDDLOrOnClusterInternal() && !internal)
+            properties.columns.resetColumnUUIDs();
     }
     else if (create.is_dictionary)
     {
@@ -1936,6 +2008,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// supports schema inference (will determine table structure in it's constructor).
     else if (!StorageFactory::instance().getStorageFeatures(create.storage->engine->name).supports_schema_inference)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Incorrect CREATE query: required list of column descriptions or AS section or SELECT.");
+
+    /// `CREATE TABLE ... AS src` copies the source schema, including any TimeSeries `INNER COLUMNS`
+    /// declarations that normalization pulled into `create.targets`. When this table cannot carry
+    /// identities (feature disabled or a non-UUID database), those copied declarations must lose the
+    /// source UUIDs too, otherwise the inner internal CREATEs reject them as user-written identifiers.
+    if (!create.as_table.empty() && !generate_column_uuids)
+    {
+        properties.columns.resetColumnUUIDs();
+        if (create.targets)
+        {
+            for (auto & target : create.targets->targets)
+            {
+                if (!target.inner_columns)
+                    continue;
+                auto * inner_columns = target.inner_columns->as<ASTColumns>();
+                if (!inner_columns || !inner_columns->columns)
+                    continue;
+                for (auto & child : inner_columns->columns->children)
+                    child->as<ASTColumnDeclaration &>().resetUUID();
+            }
+        }
+    }
 
     /// Even if query has list of columns, canonicalize it (unfold Nested columns).
     if (!create.columns_list)
@@ -1984,6 +2078,46 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             }
         }
     }
+
+    /// The outer columns of a new TimeSeries table are regenerated from its resolved types. On a
+    /// replay the ordinary fresh-create pass below does not run, so give every column that has no
+    /// identity one derived from the shared table UUID and its name. This makes the generated
+    /// columns (`help`, `histograms`, ...) agree across the hosts of an `ON CLUSTER` view.
+    if (create.is_time_series_table
+        && !create.isTemporary()
+        && !reset_column_uuids
+        && create.uuid != UUIDHelpers::Nil
+        && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
+        && !is_restore_from_backup
+        && isColumnUUIDsEnabled())
+    {
+        Names columns_without_uuid;
+        for (const auto & column : properties.columns)
+            if (properties.columns.getUUID(column.name) == UUIDHelpers::Nil)
+                columns_without_uuid.push_back(column.name);
+
+        for (const auto & name : columns_without_uuid)
+            properties.columns.setUUID(name, UUIDHelpers::makeUUIDv4FromHash(toString(create.uuid) + "." + name));
+    }
+
+    /// The columns of `CREATE ... AS SELECT` are inferred from the query and the ones of `CREATE ... AS table`
+    /// are copied, so the UUIDs must be minted on the final list, not on the declarations written in the query.
+    /// Done before `formatColumns` below, which writes them back into the AST: the metadata and the DDL query
+    /// sent to the other hosts carry the same identities.
+    if (generate_column_uuids)
+    {
+        Names columns_without_uuid;
+        for (const auto & column : properties.columns)
+            if (properties.columns.getUUID(column.name) == UUIDHelpers::Nil)
+                columns_without_uuid.push_back(column.name);
+
+        for (const auto & name : columns_without_uuid)
+            properties.columns.setUUID(name, UUIDHelpers::generateV4());
+    }
+
+    /// A database that cannot keep identities must not store the ones a table function copied from its source.
+    if (reset_column_uuids)
+        properties.columns.resetColumnUUIDs();
 
     ASTPtr new_columns = formatColumns(properties.columns);
     ASTPtr new_codec_declarations = formatCodecDeclarations(properties.columns);
@@ -2691,7 +2825,8 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
 
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
-        create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
+        create.as_table_function->clone(), getContext(),
+        /*is_replayed_definition=*/ properties.as_table_function_inherited, /*creates_table=*/ true);
 
     ASTPtr storage = table_function->getTableEngineDefinition();
     if (!storage)
@@ -3190,9 +3325,128 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
+    /// Whether this execution creates a table from user input (as opposed to replaying a stored definition,
+    /// a DDL entry or a backup), which is the only case where fresh column UUIDs are minted.
+    const bool is_fresh_create = mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal();
+    const bool enable_column_uuids = isColumnUUIDsEnabled();
+
+    DatabasePtr target_database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+    /// An unknown database is the normal case for an `ON CLUSTER` statement submitted from a host that
+    /// does not have it; the hosts may well support UUIDs, so it is not treated as a database without them.
+    const bool database_supports_uuids = !target_database || target_database->getUUID() != UUIDHelpers::Nil;
+
+    auto for_each_column_declaration_list = [&](auto && func)
+    {
+        if (create.columns_list && create.columns_list->columns)
+            func(create.columns_list->columns->children);
+        if (create.targets)
+            for (const auto & target : create.targets->targets)
+                if (target.inner_columns)
+                    if (const auto * inner_columns = target.inner_columns->as<const ASTColumns>(); inner_columns && inner_columns->columns)
+                        func(inner_columns->columns->children);
+    };
+
+    /// A user-written `COLUMN_UUID` is accepted only while the feature is enabled. A stored definition keeps
+    /// the UUIDs it carries: metadata read back from disk, a DDL replay and a backup stay loadable after the
+    /// server is restarted with the setting disabled. `ATTACH ... FROM '<path>'` supplies a fresh declaration
+    /// for data whose directory does not encode identities, so it is validated like `CREATE`. An internal
+    /// `CREATE` repeats a stored or already checked definition (e.g. the target a refreshable view
+    /// re-creates). The inner tables of a TimeSeries table are checked here as well, before any of them is created.
+    if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal() && !internal)
+    {
+        if (!enable_column_uuids)
+        {
+            for_each_column_declaration_list([&](const ASTs & declarations)
+            {
+                for (const auto & child : declarations)
+                {
+                    const auto & column = child->as<const ASTColumnDeclaration &>();
+                    if (column.hasUUID())
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
+                            "cannot specify `COLUMN_UUID` for column {}",
+                            backQuote(column.name));
+                }
+            });
+        }
+
+        /// An explicit nil `COLUMN_UUID` is not the same as an absent clause: reject it rather than
+        /// silently treating it as a request to generate a fresh identity.
+        for_each_column_declaration_list([&](const ASTs & declarations)
+        {
+            for (const auto & child : declarations)
+            {
+                const auto & column = child->as<const ASTColumnDeclaration &>();
+                if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "COLUMN_UUID cannot be the nil UUID for column {}",
+                        backQuote(column.name));
+            }
+        });
+
+        /// A UUID identifies one column, so a table cannot give the same `COLUMN_UUID` to two of its
+        /// columns. Each declaration list is a separate table (`columns_list` the outer table, each
+        /// TimeSeries target's `INNER COLUMNS` its own inner table). Checked on the declarations the
+        /// user wrote only: stored metadata and backups stay loadable even if they carry a duplicate.
+        /// A `Nested` declaration's UUID counts as well, before its elements are flattened.
+        for_each_column_declaration_list([&](const ASTs & declarations)
+        {
+            std::map<UUID, String> columns_by_uuid;
+            for (const auto & child : declarations)
+            {
+                const auto & column = child->as<const ASTColumnDeclaration &>();
+                const UUID column_uuid = column.getUUID();
+                if (column_uuid == UUIDHelpers::Nil)
+                    continue;
+
+                if (auto [it, inserted] = columns_by_uuid.try_emplace(column_uuid, column.name); !inserted)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                        toString(column_uuid), backQuote(it->second), backQuote(column.name));
+            }
+        });
+    }
+
+    /// A host that merely dispatches an `ON CLUSTER` statement does not own the table: its own database
+    /// engine need not match the engines of the hosts that do, so it must neither drop the identities
+    /// (the workers may keep them) nor rely on the local database to decide whether to mint them.
+    const bool is_on_cluster_dispatch = !create.cluster.empty() && !getContext()->isDDLOrOnClusterInternal();
+
+    /// A database that cannot keep identities never stores one, including the columns an engine copies
+    /// from another table (`ENGINE = Merge`) or infers while it is constructed.
+    const bool reset_column_uuids
+        = !create.isTemporary() && target_database && !database_supports_uuids && !is_on_cluster_dispatch;
+
+    /// UUIDs may have been generated on the initiator of an `ON CLUSTER` query), so they are dropped
+    /// before the metadata is written. The structure strings of a table function are cleared after
+    /// normalization has validated their fresh user-written clauses.
+    if (create.columns_list && reset_column_uuids)
+        create.resetColumnUUIDs();
+
+    /// The UUIDs are minted on the initiator, so that every host of an `ON CLUSTER` query (and every
+    /// replica of a `Replicated` database) gets the same ones. A stored definition (`ATTACH`, `RESTORE`,
+    /// a DDL replay) keeps the UUIDs it already carries, and a definition that carries none keeps none,
+    /// which is what makes tables created before this feature stay untouched.
+    const bool generate_column_uuids
+        = !create.isTemporary() && is_fresh_create && enable_column_uuids
+        && (database_supports_uuids || is_on_cluster_dispatch);
+
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
+    if (reset_column_uuids && create.as_table_function)
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
     rewriteTableFunctionToTableEngine(create, properties, mode);
+
+    /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
+    /// identities derived), so check the final identities as well as the declarations checked above.
+    if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal() && !internal)
+        properties.columns.validateColumnUUIDsUnique();
 
     /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`
     /// or with a full `ATTACH`, and without the clause, gets `default_streaming_table_sql_security` only with
@@ -3375,7 +3629,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         || (create.replace_view && (database->getEngineName() == "Atomic" || database->getEngineName() == "Replicated")))
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids, reset_column_uuids);
     }
 
     /// A plain `CREATE TABLE ... AS SELECT` (no REPLACE) on an Atomic database is executed by creating a
@@ -3400,7 +3654,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         && database && database->getUUID() != UUIDHelpers::Nil)
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids, reset_column_uuids);
     }
 
     /// An atomically populated materialized view also needs the DDL guard of its *source table's name*
@@ -3481,7 +3735,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// Actually creates table
-    bool created = doCreateTable(create, properties, ddl_guard, mode);
+    bool created = doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids, reset_column_uuids);
 
     if (!created)   /// Table already exists
     {
@@ -3609,9 +3863,77 @@ catch (...)
 
 }
 
+void InterpreterCreateQuery::publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr query_context)
+{
+    auto metadata = storage.getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+
+    auto columns = metadata->getColumns();
+    Names columns_to_update;
+    for (const auto & column : definition)
+        if (columns.has(column.name) && columns.getUUID(column.name) != definition.getUUID(column.name))
+            columns_to_update.push_back(column.name);
+
+    if (columns_to_update.empty())
+        return;
+
+    for (const auto & name : columns_to_update)
+        columns.setUUID(name, definition.getUUID(name));
+
+    StorageInMemoryMetadata updated_metadata = *metadata;
+    updated_metadata.setColumns(std::move(columns));
+    storage.setInMemoryMetadata(updated_metadata);
+}
+
+void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
+    IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids,
+    bool deterministic_uuids) const
+{
+    if (!generate_column_uuids && !reset_column_uuids && !deterministic_uuids)
+        return;
+
+    auto metadata = storage.getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+    auto columns = metadata->getColumns();
+
+    Names columns_to_update;
+    for (const auto & column : columns)
+    {
+        if (reset_column_uuids)
+        {
+            if (columns.getUUID(column.name) != UUIDHelpers::Nil)
+                columns_to_update.push_back(column.name);
+        }
+        else if (deterministic_uuids)
+            columns_to_update.push_back(column.name);
+        else if (generate_column_uuids && columns.getUUID(column.name) == UUIDHelpers::Nil)
+            columns_to_update.push_back(column.name);
+    }
+
+    if (columns_to_update.empty())
+        return;
+
+    for (const auto & name : columns_to_update)
+    {
+        if (reset_column_uuids)
+            columns.setUUID(name, UUIDHelpers::Nil);
+        else if (deterministic_uuids)
+            columns.setUUID(name, UUIDHelpers::makeUUIDv4FromHash(toString(create.uuid) + "." + name));
+        else
+            columns.setUUID(name, UUIDHelpers::generateV4());
+    }
+
+    StorageInMemoryMetadata updated_metadata = *metadata;
+    updated_metadata.setColumns(columns);
+    storage.setInMemoryMetadata(updated_metadata);
+
+    /// The stored definition is the query, so it has to carry the final identities too.
+    if (create.columns_list)
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(columns));
+}
+
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
-                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode)
+                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
+                                           bool generate_column_uuids, bool reset_column_uuids)
 {
     if (create.isTemporary())
     {
@@ -3651,6 +3973,35 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
+
+    /// The TimeSeries inner tables are created by internal CREATEs which replay the normalized
+    /// `INNER COLUMNS` declarations. Give every inner column a deterministic identity derived from
+    /// the shared outer-table UUID before those CREATEs run, so all hosts (including ON CLUSTER
+    /// workers) get the same nonzero UUIDs and the explicit declarations survive replay.
+    if (create.is_time_series_table && create.targets && !create.isTemporary()
+        && !expectsExistingState(mode)
+        && create.uuid != UUIDHelpers::Nil
+        && database->getUUID() != UUIDHelpers::Nil
+        && isColumnUUIDsEnabled())
+    {
+        for (auto & target : create.targets->targets)
+        {
+            if (!target.inner_columns)
+                continue;
+            auto * inner_columns = target.inner_columns->as<ASTColumns>();
+            if (!inner_columns || !inner_columns->columns)
+                continue;
+            const String kind_name = String(magic_enum::enum_name(target.kind));
+            for (auto & child : inner_columns->columns->children)
+            {
+                auto & column = child->as<ASTColumnDeclaration &>();
+                if (column.hasUUID())
+                    continue;
+                column.setUUID(UUIDHelpers::makeUUIDv4FromHash(
+                    toString(create.uuid) + "." + kind_name + "." + column.name));
+            }
+        }
+    }
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
     auto storage_already_exists_error_code = create.is_dictionary ? ErrorCodes::DICTIONARY_ALREADY_EXISTS : ErrorCodes::TABLE_ALREADY_EXISTS;
@@ -3823,7 +4174,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast,
+            table_function_context,
+            isReplayedTableDefinition(mode, create, getContext()) || properties.as_table_function_inherited
+                || is_restore_from_backup || internal || getContext()->isDDLOrOnClusterInternal(),
+            /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -3841,6 +4196,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// and because storage lifetime is bigger than query context lifetime.
         res = table_function->execute(table_function_ast, table_function_context, create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
+
+        /// A table function rebuilds its columns from its arguments; the definition is authoritative for
+        /// the identities, so publish them for every mode, including `ATTACH` and DDL replays. It may also
+        /// clear an identity the table function parsed from its structure (e.g. in a database without UUIDs).
+        publishColumnUUIDs(*res, properties.columns, getContext());
 
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
         /// while a table function does not receive it at all, so apply it here: otherwise the comment
@@ -3893,9 +4253,65 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             /// If schema was inferred while storage creation, add columns description to create query.
             auto & create_query = query_ptr->as<ASTCreateQuery &>();
             addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
+
+            /// The engine may infer the columns while it is constructed (`File`, `URL`, `Distributed`) or copy
+            /// them from another table (`Merge`), so the column UUID policy has to cover the inferred list too.
+            /// For a freshly created table, inferred identities are derived from the shared table UUID and column
+            /// name instead of keeping identities copied from a local source schema: every host of an
+            /// `ON CLUSTER` statement then gets the same UUID for the logical table's column.
+            if (properties.columns.empty() && !create.is_dictionary && res->getName() != "Alias")
+            {
+                /// A replica whose column list was omitted obtains the definition from the shared Keeper
+                /// schema, and `StorageReplicatedMergeTree` has already aligned its identities with it.
+                /// Hashing the local table UUID here would give this replica different identities from its
+                /// peers and let a later metadata alter overwrite the shared ones.
+                const bool has_shared_replicated_schema
+                    = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip) != nullptr;
+                const bool deterministic_inferred_uuids
+                    = !has_shared_replicated_schema
+                    && !create.isTemporary()
+                    && !reset_column_uuids
+                    && create.uuid != UUIDHelpers::Nil
+                    && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
+                    && !is_restore_from_backup
+                    && isColumnUUIDsEnabled();
+                applyColumnUUIDPolicyToInferredColumns(
+                    *res,
+                    create_query,
+                    generate_column_uuids && !has_shared_replicated_schema,
+                    reset_column_uuids,
+                    deterministic_inferred_uuids);
+            }
+
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
                 res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+        }
+    }
+
+    /// The storage has the final identities: a replicated replica joining an existing schema adopts the
+    /// identities from ZooKeeper, and an engine may rebuild its columns while it is constructed. Persist
+    /// those identities in the stored definition as well, so a reload sees the same schema.
+    auto storage_metadata = res->getInMemoryMetadataPtr(getContext(), false);
+    /// A table function or engine may rebuild its columns after the declarations were validated (e.g. a
+    /// static table function ignoring the explicit column list). Check the identities at the storage
+    /// boundary too, so no fresh table persists a duplicate identity.
+    if (!create.isTemporary() && !isReplayedTableDefinition(mode, create, getContext())
+        && !is_restore_from_backup && !internal)
+        storage_metadata->getColumns().validateColumnUUIDsUnique();
+
+    if (create.columns_list && create.columns_list->columns)
+    {
+        const auto & storage_columns = storage_metadata->getColumns();
+        for (auto & child : create.columns_list->columns->children)
+        {
+            auto & column = child->as<ASTColumnDeclaration &>();
+            if (!storage_columns.has(column.name))
+                continue;
+
+            const UUID storage_uuid = storage_columns.getUUID(column.name);
+            if (column.getUUID() != storage_uuid)
+                column.setUUID(storage_uuid);
         }
     }
 
@@ -4012,8 +4428,9 @@ void InterpreterCreateQuery::throwIfTooManyEntities(ASTCreateQuery & create) con
 }
 
 
-BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
-                                                       const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode)
+BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(
+    ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode,
+    bool generate_column_uuids, bool reset_column_uuids)
 {
     /// This function creates the table under a temporary name, populates it, and then atomically publishes it
     /// under the final name. It serves both REPLACE / CREATE OR REPLACE (publish via EXCHANGE / rename) and a
@@ -4244,7 +4661,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
-        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode);
+        create_interpreter.setInitiatorEnableColumnUUIDs(initiator_enable_uuids_for_columns);
+        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids, reset_column_uuids);
         ddl_guard.reset();
         chassert(done);
         created = true;
@@ -4964,6 +5382,9 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
     /// For CREATE query generate UUID on initiator, so it will be the same on all hosts.
     /// It will be ignored if database does not support UUIDs.
     generateRandomUUIDs(create);
+
+    if (local_context->getServerSettings()[ServerSetting::enable_uuids_for_columns])
+        create.generateColumnRandomUUIDs();
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.

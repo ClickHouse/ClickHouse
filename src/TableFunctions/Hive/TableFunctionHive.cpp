@@ -90,7 +90,7 @@ void TableFunctionHive::parseArguments(const ASTPtr & ast_function_, ContextPtr 
     table_structure = checkAndGetLiteralArgument<String>(args[3], "structure");
     partition_by_def = checkAndGetLiteralArgument<String>(args[4], "partition_by_keys");
 
-    actual_columns = parseColumnsListFromString(table_structure, context_);
+    actual_columns = parseColumnsListFromString(table_structure, context_, shouldValidateColumnUUIDClauses());
 }
 
 ColumnsDescription TableFunctionHive::getActualTableStructure(ContextPtr /*context_*/, bool /*is_insert_query*/) const { return actual_columns; }

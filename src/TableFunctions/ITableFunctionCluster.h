@@ -75,7 +75,10 @@ protected:
             throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
 
         /// Just cut the first arg (cluster_name) and try to parse other table function arguments as is
-        args.erase(args.begin());
+        if constexpr (requires { this->eraseParseArgument(args, 0); })
+            this->eraseParseArgument(args, 0);
+        else
+            args.erase(args.begin());
 
         Base::parseArgumentsImpl(args, context);
     }

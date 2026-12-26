@@ -2811,6 +2811,8 @@ static BlockIO executeQueryImpl(
         context->getClientInfo().is_internal = true;
     if (flags.parse_server_owned_query_without_limits)
         context->setParseServerOwnedQueryWithoutLimits(true);
+    if (flags.initiator_enable_uuids_for_columns)
+        context->setInitiatorEnableColumnUUIDs(*flags.initiator_enable_uuids_for_columns);
     /// A context that already carries the flag re-executes the same server-owned text: `executeQueryInBackground`
     /// hands a copy of the invoking query context to the background pool and re-parses the stored text there
     /// (with `QueryFlags{ .background = true }` only), so the parse mode has to be taken from the context as well.
@@ -3998,6 +4000,8 @@ static BlockIO executeQueryImpl(
                     if (auto * create_interpreter = typeid_cast<InterpreterCreateQuery *>(interpreter.get()))
                     {
                         create_interpreter->setIsRestoreFromBackup(flags.distributed_backup_restore);
+                        if (flags.initiator_enable_uuids_for_columns)
+                            create_interpreter->setInitiatorEnableColumnUUIDs(*flags.initiator_enable_uuids_for_columns);
                         /// `InterpreterCreateQuery` uses `internal` to mean "initiated by the server itself, so all
                         /// the restrictions for user queries (access checks among them) can be skipped". A query
                         /// written by the user is never that, even when it is executed as a nested `internal` query.

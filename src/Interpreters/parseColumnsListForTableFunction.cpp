@@ -1,5 +1,11 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
+#include <Core/Defines.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -14,20 +20,29 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/misc.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 namespace DB
 {
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_uuids_for_columns;
+}
+
 namespace Setting
 {
     extern const SettingsBool enable_time_time64_type;
@@ -103,6 +118,32 @@ ContextPtr getStructureContext(const ContextPtr & context)
     auto structure_context = Context::createCopy(context);
     structure_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
     return structure_context;
+}
+
+/// A structure string of a fresh table definition is user-written declarations, so its `COLUMN_UUID`
+/// clauses follow the same rules as an outer column list: reject them when the feature is disabled and
+/// reject an explicit nil UUID.
+void validateColumnUUIDClauses(const ASTExpressionList & declarations, const ContextPtr & context, bool validate)
+{
+    if (!validate)
+        return;
+
+    const bool enable_column_uuids = context->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+    for (const auto & child : declarations.children)
+    {
+        const auto & column = child->as<const ASTColumnDeclaration &>();
+        if (!enable_column_uuids && column.hasUUID())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
+                "cannot specify `COLUMN_UUID` for column {}",
+                backQuote(column.name));
+        if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "COLUMN_UUID cannot be the nil UUID for column {}",
+                backQuote(column.name));
+    }
 }
 
 }
@@ -248,7 +289,7 @@ ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
     return stored_context;
 }
 
-ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
+ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context, bool validate_column_uuid_clauses)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
@@ -261,8 +302,11 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    const auto * declarations = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!declarations)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
+
+    validateColumnUUIDClauses(*declarations, context, validate_column_uuid_clauses);
 
     auto columns_list = make_intrusive<ASTColumns>();
     columns_list->set(columns_list->columns, columns_list_raw);
@@ -279,25 +323,403 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     return columns;
 }
 
-bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error)
+void validateColumnUUIDClausesInStructure(const std::string & structure, const ContextPtr & context)
+{
+    ParserColumnDeclarationList parser(true, true);
+    const Settings & settings = context->getSettingsRef();
+
+    ASTPtr columns_list_raw = parseQuery(
+        parser,
+        structure,
+        "columns declaration list",
+        settings[Setting::max_query_size],
+        settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks]);
+
+    const auto * declarations = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!declarations)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
+
+    validateColumnUUIDClauses(*declarations, context, /*validate=*/ true);
+}
+
+namespace
+{
+
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
+{
+    auto it = std::search(
+        haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+        [](char lhs, char rhs) { return toLowerASCII(lhs) == toLowerASCII(rhs); });
+    return it != haystack.end();
+}
+
+/// Parses a structure string and removes `COLUMN_UUID` clauses from it. Returns false if the string
+/// is not a column declaration list or has no such clauses.
+bool tryResetColumnUUIDsInStructureString(const String & structure, String & result)
+{
+    ParserColumnDeclarationList parser(/*require_type=*/true, /*allow_null_modifiers=*/true);
+    String error;
+    const char * start = structure.data();
+    const char * end = start + structure.size();
+    ASTPtr declarations_ast;
+    try
+    {
+        declarations_ast = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            /*hilite=*/false,
+            "column declaration list",
+            /*allow_multi_statements=*/false,
+            /*max_query_size=*/0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/true);
+    }
+    catch (const Exception &)
+    {
+        return false;
+    }
+    if (!declarations_ast)
+        return false;
+
+    auto * declarations = declarations_ast->as<ASTExpressionList>();
+    if (!declarations)
+        return false;
+
+    bool changed = false;
+    for (auto & child : declarations->children)
+    {
+        auto * column = child->as<ASTColumnDeclaration>();
+        if (column && column->hasUUID())
+        {
+            column->resetUUID();
+            changed = true;
+        }
+    }
+    if (!changed)
+        return false;
+
+    result = declarations->formatWithSecretsOneLine();
+    return true;
+}
+
+bool tryGetStringArgumentValue(ASTPtr & argument, const ContextPtr & context, String & structure)
+{
+    if (!argument)
+        return false;
+
+    try
+    {
+        if (const auto * literal = argument->as<ASTLiteral>())
+        {
+            if (!literal->value.tryGet(structure))
+                return false;
+        }
+        else
+        {
+            ASTPtr evaluated = evaluateConstantExpressionOrIdentifierAsLiteral(argument, context);
+            const auto * evaluated_literal = evaluated->as<ASTLiteral>();
+            if (!evaluated_literal || !evaluated_literal->value.tryGet(structure))
+                return false;
+        }
+    }
+    catch (...) // Ok: stored definitions may not be evaluable in the current query context
+    {
+        /// Rendering a stored definition must not reevaluate its expressions in the current query
+        /// context: settings may have changed since the definition was accepted. Leave it untouched.
+        return false;
+    }
+
+    return true;
+}
+
+bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr & context)
+{
+    String structure;
+    if (!tryGetStringArgumentValue(argument, context, structure))
+        return false;
+
+    if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
+        return false;
+
+    String stripped;
+    if (!tryResetColumnUUIDsInStructureString(structure, stripped))
+        return false;
+
+    argument = make_intrusive<ASTLiteral>(stripped);
+    return true;
+}
+
+ASTPtr * getStructureKeyValueArgument(IAST * argument, const ContextPtr & context)
+{
+    auto * function = argument ? argument->as<ASTFunction>() : nullptr;
+    if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
+        return nullptr;
+
+    /// Named collection arguments accept both an identifier and a constant-expression key, so match the
+    /// same key representations as the consumer instead of only an `ASTIdentifier`.
+    ASTPtr evaluated_key;
+    try
+    {
+        evaluated_key = evaluateConstantExpressionOrIdentifierAsLiteral(function->arguments->children[0], context);
+    }
+    catch (...) // Ok: a non-constant key expression is not a named-collection override.
+    {
+        return nullptr;
+    }
+
+    const auto * key_literal = evaluated_key ? evaluated_key->as<ASTLiteral>() : nullptr;
+    if (!key_literal || key_literal->value.getType() != Field::Types::String
+        || key_literal->value.safeGet<String>() != "structure")
+        return nullptr;
+
+    return &function->arguments->children[1];
+}
+
+bool isObjectStorageTableFunction(std::string_view name)
+{
+    return name == "s3" || name == "gcs" || name == "cosn" || name == "oss"
+        || name == "azureblobstorage" || name == "hdfs" || name == "sftp"
+        || name == "iceberg" || name == "icebergs3" || name == "icebergazure"
+        || name == "iceberglocal" || name == "iceberghdfs"
+        || name == "deltalake" || name == "deltalakes3" || name == "deltalakeazure"
+        || name == "deltalakelocal" || name == "hudi"
+        || name == "paimon" || name == "paimons3" || name == "paimonazure"
+        || name == "paimonhdfs" || name == "paimonlocal";
+}
+
+}
+
+void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context)
+{
+    if (!context || !ast_function)
+        return;
+
+    auto * function = ast_function->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    ASTs & args = function->arguments->children;
+    if (args.empty())
+        return;
+
+    auto reset_at = [&](size_t index)
+    {
+        if (index < args.size())
+            tryResetColumnUUIDsInStructureArgument(args[index], context);
+    };
+
+    const String name = toLowerCopyASCII(function->name);
+
+    if (name == "null" || name == "input")
+    {
+        reset_at(0);
+        return;
+    }
+
+    if (name == "generaterandom")
+    {
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>())
+                continue;
+            if (const auto * literal = arg->as<ASTLiteral>();
+                literal && literal->value.getType() != Field::Types::String)
+                return;
+            tryResetColumnUUIDsInStructureArgument(arg, context);
+            return;
+        }
+        return;
+    }
+
+    if (name == "format")
+    {
+        if (args.size() == 3)
+            reset_at(1);
+        return;
+    }
+
+    if (name == "file")
+    {
+        if (args.size() > 2)
+            reset_at(2);
+        return;
+    }
+
+    if (name == "url")
+    {
+        bool has_structure_key_value = false;
+        VectorWithMemoryTracking<ASTPtr *> positional_args;
+        for (auto & arg : args)
+        {
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                has_structure_key_value = true;
+                continue;
+            }
+
+            if (const auto * arg_function = arg->as<ASTFunction>())
+            {
+                if (arg_function->name == "headers" || arg_function->name == "equals")
+                    continue;
+            }
+
+            positional_args.push_back(&arg);
+        }
+
+        if (!has_structure_key_value && positional_args.size() > 2)
+            tryResetColumnUUIDsInStructureArgument(*positional_args[2], context);
+        return;
+    }
+
+    if (name == "redis" || name == "executable")
+    {
+        if (args.size() > 2)
+            reset_at(2);
+        return;
+    }
+
+    if (name == "hive")
+    {
+        if (args.size() > 3)
+            reset_at(3);
+        return;
+    }
+
+    if (name == "mongodb")
+    {
+        bool handled_key_value = false;
+        for (auto & arg : args)
+        {
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                handled_key_value = true;
+            }
+        }
+        if (!handled_key_value && !args[0]->as<ASTIdentifier>())
+        {
+            const size_t structure_position = args.size() <= 4 ? 2 : 5;
+            reset_at(structure_position);
+        }
+        return;
+    }
+
+    if (name == "ytsaurus")
+    {
+        size_t argument_count = 0;
+        ASTPtr * last_argument = nullptr;
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>())
+                continue;
+            ++argument_count;
+            last_argument = &arg;
+        }
+        if ((argument_count == 2 || argument_count == 4) && last_argument)
+            tryResetColumnUUIDsInStructureArgument(*last_argument, context);
+        return;
+    }
+
+    if (name == "elasticsearch")
+    {
+        for (auto & arg : args)
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+        return;
+    }
+
+    if (isObjectStorageTableFunction(name))
+    {
+        bool has_structure_key_value = false;
+        for (auto & arg : args)
+        {
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                has_structure_key_value = true;
+            }
+        }
+        if (has_structure_key_value)
+            return;
+
+        /// Let the object-storage parser resolve which positional argument is the structure. Its
+        /// grammar depends on the function, argument count and discriminator values, so scanning
+        /// argument values can rewrite paths or other data. The parser records the original
+        /// argument position, including through header rotation and key-value stripping.
+        ITableFunction::StructureForColumnUUIDReset resolved_structure;
+        try
+        {
+            ASTPtr ast_copy = ast_function->clone();
+            auto table_function = TableFunctionFactory::instance().get(
+                ast_copy, context, /*is_replayed_definition=*/ true, /*creates_table=*/ true);
+            auto structure = table_function->getStructureForColumnUUIDReset();
+            if (!structure)
+                return;
+            resolved_structure = std::move(*structure);
+        }
+        catch (...) // Ok: stored definitions that cannot be parsed in the current context are kept as is
+        {
+            /// A stored definition that cannot be parsed in the current context is kept as is.
+            return;
+        }
+
+        if (!resolved_structure.argument_index || *resolved_structure.argument_index >= args.size())
+            return;
+        if (!containsCaseInsensitive(resolved_structure.structure, "COLUMN_UUID"))
+            return;
+
+        tryResetColumnUUIDsInStructureArgument(args[*resolved_structure.argument_index], context);
+    }
+}
+
+void resetColumnUUIDsInTableFunctionStructureArgument(
+    IAST * ast_function, const ContextPtr & context, size_t argument_index)
+{
+    if (!context || !ast_function)
+        return;
+
+    auto * function = ast_function->as<ASTFunction>();
+    if (!function || !function->arguments || argument_index >= function->arguments->children.size())
+        return;
+
+    tryResetColumnUUIDsInStructureArgument(function->arguments->children[argument_index], context);
+}
+
+bool tryParseColumnsListFromString(
+    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
+    bool validate_column_uuid_clauses)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
 
     const char * start = structure.data();
     const char * end = structure.data() + structure.size();
-    ASTPtr columns_list_raw = tryParseQuery(
-        parser,
-        start,
-        end,
-        error,
-        false,
-        "columns declaration list",
-        false,
-        settings[Setting::max_query_size],
-        settings[Setting::max_parser_depth],
-        settings[Setting::max_parser_backtracks],
-        true);
+    ASTPtr columns_list_raw;
+    try
+    {
+        columns_list_raw = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            false,
+            "columns declaration list",
+            false,
+            settings[Setting::max_query_size],
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks],
+            true);
+    }
+    catch (const Exception &)
+    {
+        error = getCurrentExceptionMessage(false);
+        return false;
+    }
     if (!columns_list_raw)
         return false;
 
@@ -307,26 +729,35 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         return false;
     }
 
+    ColumnsDescription parsed_columns;
     try
     {
         auto columns_list = make_intrusive<ASTColumns>();
         columns_list->set(columns_list->columns, columns_list_raw);
         auto structure_context = getStructureContext(context);
-        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+        parsed_columns = InterpreterCreateQuery::getColumnsDescription(
+            *columns_list, structure_context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
-        for (const auto & [name, type] : columns.getAll())
+        for (const auto & [name, type] : parsed_columns.getAll())
         {
             validateDataType(type, validation_settings);
             if (context->shouldCheckAggregateFunctionsAgainstSettings())
                 validateAggregateFunctionTypes(type, context->getSettingsRef());
         }
-        return true;
     }
     catch (...)
     {
         error = getCurrentExceptionMessage(false);
         return false;
     }
+
+    /// Validate UUID clauses only after the string is known to be a valid column declaration
+    /// list. Otherwise a data row that merely parses like declarations would be rejected.
+    validateColumnUUIDClauses(
+        columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
+
+    columns = std::move(parsed_columns);
+    return true;
 }
 
 namespace

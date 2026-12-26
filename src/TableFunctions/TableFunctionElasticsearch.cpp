@@ -138,7 +138,7 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
             continue;
 
         auto structure = checkAndGetLiteralArgument<String>(func_ast->arguments->children[1], "structure");
-        structure_columns = parseColumnsListFromString(structure, context);
+        structure_columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
         StorageElasticsearch::checkColumns(structure_columns);
         args.erase(it);
         break;

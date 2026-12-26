@@ -10,6 +10,8 @@ namespace DB
 {
 
 class Context;
+class IAST;
+class ASTColumns;
 struct Settings;
 
 struct DataTypeValidationSettings
@@ -41,10 +43,28 @@ void markContextForStoredDefinition(const ContextMutablePtr & context);
 /// A copy of `context` with `markContextForStoredDefinition` applied.
 ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
-/// Parses a common argument for table functions such as table structure given in string
-[[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);
+/// Parses a common argument for table functions such as table structure given in string.
+/// `validate_column_uuid_clauses` is set when this is a fresh table definition, so its user-written
+/// `COLUMN_UUID` clauses are validated like outer column declarations; stored definitions skip it.
+[[nodiscard]] ColumnsDescription parseColumnsListFromString(
+    const std::string & structure, const ContextPtr & context, bool validate_column_uuid_clauses = false);
 
-bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error);
+/// Parses only the declarations of a table-function structure string to validate its `COLUMN_UUID`
+/// clauses, without resolving or validating column types.
+void validateColumnUUIDClausesInStructure(const std::string & structure, const ContextPtr & context);
+
+/// Removes `COLUMN_UUID` clauses from the structure argument of a table-function definition, evaluating
+/// a constant-expression structure first. Other arguments, such as the data of `format`, are not modified.
+void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context);
+
+/// Removes `COLUMN_UUID` clauses from a specific positional structure argument of a fresh table-function
+/// definition whose schema interpretation is already known from parsing. The argument is not reclassified.
+void resetColumnUUIDsInTableFunctionStructureArgument(
+    IAST * ast_function, const ContextPtr & context, size_t argument_index);
+
+bool tryParseColumnsListFromString(
+    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
+    bool validate_column_uuid_clauses = false);
 
 /// Storage columns of `columns` read by the `DEFAULT` of `column`; a subcolumn read is a read of its storage column. The first
 /// argument of `dictGet`/`joinGet` and the right operand of `IN` name a dictionary, table or set unless they are a column.

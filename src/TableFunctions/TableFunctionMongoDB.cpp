@@ -39,6 +39,12 @@ public:
 
     std::string getName() const override { return name; }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (!structure.empty())
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
+
 private:
     StoragePtr executeImpl(
             const ASTPtr & ast_function, ContextPtr context,
@@ -69,7 +75,7 @@ StoragePtr TableFunctionMongoDB::executeImpl(const ASTPtr & /*ast_function*/,
 
 ColumnsDescription TableFunctionMongoDB::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPtr context)
