@@ -44,7 +44,7 @@ SELECT count() FROM deltaLakeLocal('$DATA/char_varchar/basic');
 
 echo "-- types that cannot be read are refused"
 for t in geography geometry interval_day_time interval_year_month user_defined; do
-    echo "$t: $($CLICKHOUSE_LOCAL -q "SELECT * FROM deltaLakeLocal('$DATA/unsupported_types/$t')" 2>&1 | grep -oE -m1 'DELTA_KERNEL_ERROR|NOT_IMPLEMENTED')"
+    echo "$t: $($CLICKHOUSE_LOCAL -q "SELECT * FROM deltaLakeLocal('$DATA/unsupported_types/$t')" 2>&1 | grep -o -m1 'DELTA_KERNEL_ERROR')"
 done
 
 # A catalog-managed table must be read through its catalog, not by path.

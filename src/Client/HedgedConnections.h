@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <functional>
-#include <limits>
 #include <queue>
 #include <optional>
 
@@ -42,7 +41,6 @@ public:
         PacketReceiverPtr packet_receiver;
         TimerDescriptor change_replica_timeout;
         bool is_change_replica_timeout_expired = false;
-        bool sent_columns = false;
     };
 
     struct OffsetState
@@ -100,10 +98,6 @@ public:
 
     bool supportsQueryPlanSerializationVersion(UInt64 version) const override;
 
-    UInt64 getServerRevisionOfLastPacket() const override { return server_revision_of_last_packet; }
-
-    bool hasColumnsFromSenderOfLastPacket() const override { return columns_from_sender_of_last_packet; }
-
     void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "sendReadTaskResponse in not supported with HedgedConnections");
@@ -127,7 +121,7 @@ public:
 
     void disconnect() override;
 
-    void sendCancel(bool no_wait) override;
+    void sendCancel() override;
 
     Packet drain() override;
 
@@ -231,8 +225,6 @@ private:
     ThrottlerPtr throttler;
     bool sent_query = false;
     bool cancelled = false;
-    UInt64 server_revision_of_last_packet = std::numeric_limits<UInt64>::max();
-    bool columns_from_sender_of_last_packet = false;
 
     ReplicaInfo replica_info;
 

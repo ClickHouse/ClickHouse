@@ -83,21 +83,6 @@ elseif (ARCH_PPC64LE)
         list(APPEND RUSTFLAGS_CPU "-C" "target_feature=+power8-altivec")
     endif ()
 
-elseif (ARCH_S390X)
-    # s390x architecture levels. z10 is the default -march value for clang and rust.
-    # Currently supported distros that have s390x support use at least z13 as the default.
-    set (S390X_ARCH_LEVEL "13" CACHE STRING "s390x architecture level (10, 13, 14, 15, 16, 17)")
-    set_property (CACHE S390X_ARCH_LEVEL PROPERTY STRINGS "10" "13" "14" "15" "16" "17")
-
-    if (NOT S390X_ARCH_LEVEL MATCHES "^(10|13|14|15|16|17)$")
-        message (FATAL_ERROR "S390X_ARCH_LEVEL must be one of: 10, 13, 14, 15, 16, 17 (got '${S390X_ARCH_LEVEL}')")
-    endif ()
-
-    if (S390X_ARCH_LEVEL VERSION_GREATER_EQUAL 13)
-        set (COMPILER_FLAGS "${COMPILER_FLAGS} -march=z${S390X_ARCH_LEVEL}")
-        list (APPEND RUSTFLAGS_CPU "-C" "target-cpu=z${S390X_ARCH_LEVEL}")
-    endif ()
-
 elseif (ARCH_AMD64)
     # x86-64 microarchitecture levels (https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels):
     #   1 - SSE2 baseline, maximum compatibility with older/embedded hardware
@@ -145,7 +130,7 @@ elseif (ARCH_AMD64)
         list (APPEND RUSTFLAGS_CPU "-C" "target-cpu=x86-64-v${X86_ARCH_LEVEL}")
 
         # PCLMULQDQ is not formally part of any psABI microarchitecture level but ClickHouse's baseline has always included it and
-        # the checksums in `src/IO/Deflate` and third-party dependencies (RocksDB) rely on it. All CPUs that support x86-64-v2 also support PCLMULQDQ.
+        # third-party dependencies (zlib-ng, RocksDB) rely on it. All CPUs that support x86-64-v2 also support PCLMULQDQ.
         set (COMPILER_FLAGS "${COMPILER_FLAGS} -mpclmul")
         list (APPEND RUSTFLAGS_CPU "-C" "target-feature=+pclmulqdq")
     endif ()

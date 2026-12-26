@@ -69,7 +69,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="BYOC はオートスケーリングをサポートしていますか？">
-  サービスレベルの水平および垂直オートスケーリングは、機能フラグによって制限されています。自動水平スケーリングは、オートスケーリングが有効になっているデプロイメントでのみ利用でき、各レプリカのサイズを固定したまま、設定された制限の範囲内でレプリカ数を調整します。垂直オートスケーリングは、組織で有効化されている場合にのみ利用できます。ご利用のデプロイメントでの利用可否については、サポートにお問い合わせください。現在利用可能な機能は、コンソールでの手動の垂直・水平スケーリング、予測可能な負荷パターン向けのスケジュールスケーリング、断続的なワークロード向けの自動アイドル化と復帰、インフラストラクチャレベルでのノードグループの自動スケーリングです。ノードを自分で管理する必要はありません。ClickHouse Keeper は ClickHouse によって監視およびスケーリングされます。
+  サービスレベルの (垂直) オートスケーリングはロードマップに含まれています。現在利用可能な機能は、コンソールでの手動の垂直・水平スケーリング、予測可能な負荷パターン向けのスケジュールスケーリング、断続的なワークロード向けの自動アイドル化と復帰、インフラストラクチャレベルでのノードグループの自動スケーリングです。ノードを自分で管理する必要はありません。ClickHouse Keeper は ClickHouse によって監視およびスケーリングされます。
 </Accordion>
 
 <Accordion title="BYOC はどのインスタンスタイプで実行されますか？インスタンスファミリーを変更できますか？">
@@ -89,11 +89,11 @@ doc_type: 'reference'
 <Accordion title="インストール時に付与される権限を制限または取り消すことはできますか？">
   AWS と GCP では、最初から付与する権限を減らせます。オンボーディングアーティファクトはパラメーター化されているため、自身の VPC を使用する場合、VPC のネットワークトポロジーを管理する権限を付与しないようにできます (CloudFormation では `IncludeVPCWritePermissions`、Terraform モジュールでは `include_vpc_write_permissions`) 。GCP では、制限されるのはトポロジー管理のみです。ClickHouse は、Private Service Connect のサービスアタッチメントやイングレスアドレスなど、VPC 内で所有するネットワーキングリソースへの書き込みアクセスを維持します。Private Service Connect NAT サブネットはこれに含まれません。BYO-VPC では、プライベートリンクを有効化する前に[お客様自身で作成](/ja/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)します。AWS ではさらに、サポートを通じて有効化されるプライベートプレビューで、IAM ロールを自身で管理できます (`IncludeIAMWritePermissions=false`、[顧客管理 IAM ロール](/ja/products/bring-your-own-cloud/onboarding/customization-aws)を参照) 。また、クロスアカウントロールは、混乱した代理人問題によるアクセスを防ぐため、外部 ID で保護されています。Azure では、オンボーディングモジュールは現時点で、スコープ設定パラメーターのない固定のサブスクリプションスコープのロールを付与します。すべてのクラウドにおいて、一部の権限は特定の機能でのみ必要であり、その機能を使用しない場合は削除できます。アーティファクトで指定可能な範囲を超えて権限を制限する必要がある場合は、サポートにお問い合わせください。
 
-  プロビジョニング後は、管理アイデンティティから一方的に権限を削除しないでください。ClickHouse はインフラストラクチャを継続的にリコンサイルしているため、権限が不足するとプロビジョニング、アップグレード、サポートに支障が生じます。付与済みの権限を変更する場合や完全にオフボードする場合は、サポートと調整してください (下記の廃止に関する質問を参照) 。
+  プロビジョニング後は、管理アイデンティティから一方的に権限を削除しないでください。ClickHouse はインフラストラクチャを継続的に整合させているため、権限が不足するとプロビジョニング、アップグレード、サポートに支障が生じます。付与済みの権限を変更する場合や完全にオフボードする場合は、サポートと調整してください (下記の廃止に関する質問を参照) 。
 </Accordion>
 
 <Accordion title="ClickHouse は当社のクラウドアカウントで具体的に何ができますか？セキュリティチームは権限を確認できますか？">
-  [権限リファレンス](/ja/products/bring-your-own-cloud/reference/privilege)では、AWS、GCP、Azure におけるすべてのロールとアイデンティティ、およびその目的の概要を確認できます。オンボーディング (ブートストラップ) アイデンティティについては、正確なポリシー範囲が公開アーティファクト、すなわち [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) と [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding)、[GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding)、[Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding) 向けの Terraform モジュールによって定義されており、セキュリティチームが直接監査できます。オンボーディング後に ClickHouse が作成する追加のアイデンティティ (コントローラーロール、サービスアカウント、マネージドアイデンティティ) は、権限リファレンスでクラウドプロバイダーごとに説明されています。これらはお客様のアカウント内に存在するため、クラウドコンソールで実際のポリシーを確認し、CloudTrail または GCP/Azure の同等のサービスで作成および使用状況を確認できます。AWS では、管理ロールの書き込み権限の大半は、`clickhouse-cloud-*` などのリソースタグと名前プレフィックスでスコープ設定されているため、通常は自身が作成していないリソースを変更できません (一部の EC2 アクションはタグでスコープ設定できません) 。また、**お客様のデータバケットに対するオブジェクトレベルのアクセス権はありません**。オブジェクトへのアクセスは、ClickHouse ワークロードにスコープ設定されたクラスター内アイデンティティに限定されます。GCP と Azure では、オンボーディング用のIDが代わりにプロジェクトまたはサブスクリプションスコープの権限を保持します。このため、専用のプロジェクトまたはサブスクリプションを強く推奨しています。継続的なリコンサイルに必要なため、読み取り権限の範囲はより広くなります。
+  [権限リファレンス](/ja/products/bring-your-own-cloud/reference/privilege)では、AWS、GCP、Azure におけるすべてのロールとアイデンティティ、およびその目的の概要を確認できます。オンボーディング (ブートストラップ) アイデンティティについては、正確なポリシー範囲が公開アーティファクト、すなわち [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) と [Terraform modules](https://github.com/ClickHouse/terraform-byoc-onboarding)によって定義されており、セキュリティチームが直接監査できます。オンボーディング後に ClickHouse が作成する追加のアイデンティティ (コントローラーロール、サービスアカウント、マネージドアイデンティティ) は、権限リファレンスでクラウドプロバイダーごとに説明されています。これらはお客様のアカウント内に存在するため、クラウドコンソールで実際のポリシーを確認し、CloudTrail または GCP/Azure の同等のサービスで作成および使用状況を確認できます。AWS では、管理ロールの書き込み権限の大半は、`clickhouse-cloud-*` などのリソースタグと名前プレフィックスでスコープ設定されているため、通常は自身が作成していないリソースを変更できません (一部の EC2 アクションはタグでスコープ設定できません) 。また、**お客様のデータバケットに対するオブジェクトレベルのアクセス権はありません**。オブジェクトへのアクセスは、ClickHouse ワークロードにスコープ設定されたクラスター内アイデンティティに限定されます。GCP と Azure では、オンボーディングアイデンティティが代わりにプロジェクトまたはサブスクリプションスコープの権限を保持します。このため、専用のプロジェクトまたはサブスクリプションを強く推奨しています。継続的な整合性維持に必要なため、読み取り権限の範囲はより広くなります。
 </Accordion>
 
 <Accordion title="ClickHouse の従業員は当社の環境とデータにどのようなアクセス権を持ちますか？">
@@ -104,12 +104,12 @@ doc_type: 'reference'
   はい。お客様がエンジニアによるクラスターへのアクセスを承認できる、お客様管理の仕組みの実装はロードマップに含まれています。現在、エンジニアはクラスターへのジャストインタイムアクセスを取得するために、内部エスカレーションプロセスを経る必要があります。これはログに記録され、セキュリティチームによって監査されます。
 </Accordion>
 
-<Accordion title="当社アカウントから外部に送信されるデータは何ですか？">
-  運用メタデータのみです。具体的には、サービスとバックアップの状態イベント、課金用の使用量メトリクス、およびアラート通知です。お客様のデータ、バックアップ、ログ、監視データはお客様のアカウント内に留まります。アウトバウンドフローの完全な一覧については、[ネットワークセキュリティ](/ja/products/bring-your-own-cloud/reference/network-security) を参照してください。
+<Accordion title="どのデータが当社のアカウント外に送信されますか？">
+  送信されるのは運用メタデータのみです。サービスおよびバックアップの状態イベント、請求用の使用量メトリクス、アラート通知が該当します。お客様のデータ、バックアップ、ログ、監視データは、お客様のアカウント内に保持されます。送信フローの完全な一覧については、[ネットワークセキュリティ](/ja/products/bring-your-own-cloud/reference/network-security)を参照してください。
 </Accordion>
 
 <Accordion title="ClickHouse コントロールプレーンは、当社アカウント内の Kubernetes API にどのように接続しますか？Tailscale は必要ですか？">
-  デフォルトでは、Kubernetes API エンドポイントはパブリックであり、そのアクセスを制限する仕組みはクラウドごとに異なります。AWS では ClickHouse の NAT IP アドレスのみを含む IP 許可リストで制限されます (このデフォルト設定を使用している間は、コントロールプレーンによるクラスター管理に必要なため、ClickHouse の許可リストエントリを削除しないでください)。GCP と Azure では IP 許可リストではなくクラウド IAM で制限されます ([Kubernetes API server exposure](/ja/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) を参照)。代わりに、ClickHouse チームと調整のうえ、エンドポイントをプライベートアクセス専用に切り替えることもできます。AWS では VPC Lattice を使用し (プライベート EKS アクセス用の Tailscale は非推奨)、Azure では プライベートリンク を使用します。GCP では、管理サービスとデプロイツールはデフォルトで DNS ベースのエンドポイントを使用し、IP 許可リストではなく IAM (`container.clusters.connect`) によって認可されます。パブリック IP エンドポイントは有効なままですが、ClickHouse の管理用エグレス範囲に制限されます。プライベートモードに切り替えるとパブリック IP エンドポイントが無効になり、Tailscale に移行するのは監視とエンジニアによるトラブルシューティングのみです。詳細は [設定](/ja/products/bring-your-own-cloud/configuration/configurations) を参照してください。これは Kubernetes API にのみ適用される点に注意してください。クラウドプロバイダー API 呼び出し (たとえば AWS の EKS や EC2) は、クロスアカウントでのロール引き受けを通じて ClickHouse Cloud のネットワークから発信されるため、Tailscale 経由でルーティングすることはできません。詳細は [cloud provider APIs vs the Kubernetes API](/ja/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api) を参照してください。
+  デフォルトでは、Kubernetes API エンドポイントはパブリックであり、そのアクセスを制限する仕組みはクラウドごとに異なります。AWS では ClickHouse の NAT IP アドレスのみを含む IP 許可リストで制限されます (このデフォルト設定を使用している間は、コントロールプレーンによるクラスター管理に必要なため、ClickHouse の許可リストエントリを削除しないでください)。GCP と Azure では IP 許可リストではなくクラウド IAM で制限されます ([Kubernetes API server exposure](/ja/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) を参照)。代わりに、ClickHouse チームと調整のうえ、エンドポイントをプライベートアクセス専用に切り替えることもできます。AWS では VPC Lattice を使用し (プライベート EKS アクセス用の Tailscale は非推奨)、Azure では プライベートリンク を使用します。GCP では、パブリック IP エンドポイントを無効にすると、管理アクセスは IAM で認可された DNS ベースのエンドポイント (お客様の VPC ネットワーク外に配置) に移行し、デプロイツール、モニタリング、トラブルシューティングには Tailscale が使用されます。詳細は [configuration](/ja/products/bring-your-own-cloud/configuration/configurations) を参照してください。これは Kubernetes API にのみ適用される点に注意してください。クラウドプロバイダー API 呼び出し (たとえば AWS の EKS や EC2) は、クロスアカウントでのロール引き受けを通じて ClickHouse Cloud のネットワークから発信されるため、Tailscale 経由でルーティングすることはできません。詳細は [cloud provider APIs vs the Kubernetes API](/ja/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api) を参照してください。
 </Accordion>
 
 <Accordion title="BYOC ネットワークとオブジェクトストレージ間のネットワーク通信はどのように行われますか？">
@@ -126,12 +126,12 @@ doc_type: 'reference'
   ネットワーク内では、クラスター内通信にポート 9000 のネイティブプロトコル、ポート 8123 の HTTP、レプリケーションおよび分散クエリ用のポート 9009 のサーバー間通信を使用します。これらの内部ポートおよび ClickHouse Keeper のポートがロードバランサーで公開されることはありません。
 </Accordion>
 
-<Accordion title="サービスエンドポイントはパブリックインターネットに公開されていますか？プライベート専用にできますか？">
-  ClickHouse 管理の VPC では、各サービスにはデフォルトで IP アクセスリストで保護されたパブリックロードバランサーが割り当てられます。さらに、お客様のネットワークおよびピアリングされたネットワークから到達可能なプライベートロードバランサーを ClickHouse Cloud コンソールで追加で有効化できます ([Load Balancers](/ja/products/bring-your-own-cloud/configuration/configurations#load-balancers) を参照)。顧客管理のVPC ではデフォルトが逆になり、プライベートロードバランサーのみが有効になります。IP フィルタリングは イングレス プロキシ層で適用されるため、スキャンではロードバランサーのポートが開いているように見える場合がありますが、リストにない送信元からの接続は拒否されます。パブリックエンドポイントは、依存するものがなくなった時点で完全に無効化できます。コンソールの[「Connection via」セレクター](/ja/products/bring-your-own-cloud/configuration/connect#connection-via)には、サービスで有効になっている各接続経路のエンドポイントが表示されます。詳細は、[接続](/ja/products/bring-your-own-cloud/configuration/connect)を参照してください。
+<Accordion title="サービスエンドポイントはパブリックインターネットに公開されますか？プライベート専用にできますか？">
+  ClickHouse 管理 VPC では、各サービスに IP アクセスリストで保護されたパブリックロードバランサーがデフォルトで割り当てられます。お客様のネットワークおよびピアリングされたネットワークから到達可能なプライベートロードバランサーは、ClickHouse Cloud コンソールで追加で有効にできます ([Load Balancers](/ja/products/bring-your-own-cloud/configuration/configurations#load-balancers) を参照) 。顧客管理 VPC ではデフォルトが逆になり、プライベートロードバランサーのみが有効になります。IP フィルタリングはイングレスプロキシ層で適用されるため、スキャンではロードバランサーのポートが開いているように見える場合がありますが、リストにない送信元からの接続は拒否されます。依存先がなくなれば、パブリックエンドポイントを完全に無効にできます。コンソールの [「Connection via」セレクター](/ja/products/bring-your-own-cloud/configuration/connect#connection-via) には、サービスで有効な各接続経路のエンドポイントが表示されます。[connectivity](/ja/products/bring-your-own-cloud/configuration/connect) を参照してください。
 </Accordion>
 
 <Accordion title="独自の DNS ドメインを使用したり、独自の TLS 証明書を持ち込んだりできますか？">
-  現時点ではできません。サービスエンドポイントは `clickhouse-byoc.com` 配下にプロビジョニングされ、ClickHouse が管理する証明書が使用されます。
+  現時点ではできません。サービスエンドポイントは、ClickHouse 管理の証明書とともに `clickhouse-byoc.com` 配下にプロビジョニングされます。
 </Accordion>
 
 <Accordion title="AWS PrivateLink、GCP Private Service Connect、Azure プライベートリンクを設定するにはどうすればよいですか？">
@@ -139,10 +139,10 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="別の AWS リージョンから PrivateLink 経由で接続できますか？">
-  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse コンソール では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
+  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse console では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
 </Accordion>
 
-<Accordion title="ファイアウォールまたは エグレス ルールで許可する必要があるエンドポイントのリストはありますか？">
+<Accordion title="ファイアウォールまたは egress ルールで許可する必要があるエンドポイントのリストはありますか？">
   公開された単一のエンドポイントリストはありません。クラスターには、クラウドプロバイダー API へのプライベートアクセスに加え、正常に機能するアウトバウンドインターネットアクセス (直接または NAT 経由) が必要です。詳細は、[ネットワーク接続要件](/ja/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity)を参照してください。ネットワークポリシーで明示的な一覧が必要な場合は、サポートに連絡して設定を確認してください。
 </Accordion>
 
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="顧客管理の暗号化キー（CMEK）はサポートされていますか？">
-  はい。BYOC は AWS、GCP、Azure で透過的データ暗号化 (TDE) をサポートしており、TDE のデフォルトキーをお客様が管理するキー (CMEK) に置き換えることができます。すべてのキーはお客様のクラウドアカウント内に保持されます。TDE はサービスの作成時に有効化されます。TDE を使用しない場合、保存データはクラウドプロバイダー管理のキーで暗号化されます。詳細は、[データ暗号化](/ja/products/bring-your-own-cloud/reference/encryption)を参照してください。
+  現在、BYOC ではサポートされていません。保存データはクラウドプロバイダー管理のキーで暗号化されます。現在予定されている機能の一覧については、[概要](/ja/products/cloud/guides/infrastructure/deployment-options/byoc/overview)を参照してください。
 </Accordion>
 
 ### アップグレードとメンテナンス {#upgrades-and-maintenance}
@@ -161,7 +161,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="Kubernetesのアップグレードは誰が担当し、どのような影響が予想されますか？">
-  ClickHouseは、プロバイダーのサポート終了日より前にKubernetesのアップグレードを先行して実施します。コントロールプレーンのアップグレードは透過的に行われます。ノードグループのアップグレードでは、make-before-break方式でノードを1台ずつローリング更新するため、ポッドの再起動に伴い短時間の接続リセットが発生する場合がありますが、データ損失はありません。[操作](/ja/products/bring-your-own-cloud/configuration/operations)を参照してください。
+  ClickHouseは、プロバイダーのサポート終了日より前にKubernetesのアップグレードを先行して実施し、サポートを通じてお客様と実施時間帯を調整します。コントロールプレーンのアップグレードは透過的に行われます。ノードグループのアップグレードでは、make-before-break方式でノードを1台ずつローリング更新するため、ポッドの再起動に伴い短時間の接続リセットが発生する場合がありますが、データ損失はありません。[操作](/ja/products/bring-your-own-cloud/configuration/operations)を参照してください。
 </Accordion>
 
 ### バックアップと災害復旧 {#backups-and-disaster-recovery}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# The Arrow and ORC readers parse a `String` read into a `JSON` column with the format settings of the query, as the
-# text formats and `CAST` do: https://github.com/ClickHouse/ClickHouse/issues/143499
+# The Arrow readers parse a `String` read into a `JSON` column with the format settings of the query, as the text
+# formats and `CAST` do: https://github.com/ClickHouse/ClickHouse/issues/143499
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -10,7 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DATA_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 trap 'rm -f "${DATA_FILE}".*' EXIT
 
-for format in Arrow ArrowStream ORC
+for format in Arrow ArrowStream
 do
     echo "-- $format"
     $CLICKHOUSE_LOCAL -q "
@@ -37,7 +37,7 @@ do
 done
 
 # A value the reader writes as text, converting a struct to `JSON` or to `String`, does not depend on the output settings
-# of the query. ORC stores a timestamp without its time zone, so the struct is read only from the Arrow formats.
+# of the query.
 for format in Arrow ArrowStream
 do
     echo "-- $format, struct"

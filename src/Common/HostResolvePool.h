@@ -3,6 +3,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Silk/FiberMutex.h>
 #include <Common/logger_useful.h>
 
 #include <base/defines.h>
@@ -84,8 +85,7 @@ public:
         const String & operator*() const & { return resolved_host; }
 
         /// Mark the address as failed in the pool. Also suppresses the destructor's success callback.
-        /// With `refresh`, the host is resolved again right away.
-        void setFail(bool refresh = true);
+        void setFail();
         /// Suppress the destructor's success callback without reporting a failure to the pool.
         /// Use when the address was selected via `resolve` but never actually attempted
         void setUnused();
@@ -94,7 +94,7 @@ public:
     private:
         friend class HostResolver;
 
-        Entry(HostResolver & pool_, const Poco::Net::IPAddress & address_)
+        Entry(HostResolver & pool_, Poco::Net::IPAddress address_)
             : pool(pool_.getWeakFromThis())
             , address(address_)
             , resolved_host(address.toString())
@@ -129,11 +129,11 @@ protected:
     WeakPtr getWeakFromThis();
 
     void setSuccess(const Poco::Net::IPAddress & address);
-    void setFail(const Poco::Net::IPAddress & address, bool refresh);
+    void setFail(const Poco::Net::IPAddress & address);
 
     struct Record
     {
-        Record(const Poco::Net::IPAddress & address_, Poco::Timestamp resolve_time_)
+        Record(Poco::Net::IPAddress address_, Poco::Timestamp resolve_time_)
             : address(address_)
             , resolve_time(resolve_time_)
         {}
@@ -262,7 +262,7 @@ public:
     /// deterministically.
     void injectResolverForTest(const String & host, HostResolver::Ptr resolver);
 private:
-    std::mutex mutex;
+    Silk::FiberMutex mutex;
     std::unordered_map<String, HostResolver::Ptr> host_pools TSA_GUARDED_BY(mutex);
     /// Incremented by `dropCache`, so that the resolutions which started before the drop are not cached.
     UInt64 generation TSA_GUARDED_BY(mutex) = 0;

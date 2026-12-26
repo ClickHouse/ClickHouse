@@ -48,10 +48,10 @@ if of Int64 and Float64 in a normal projection, INSERT with another value
 p	if(c, x, y)	Variant(Float64, Int64)
 2	2
 if of constant strings, INSERT with another value
-p	if(c, \'a\', \'b\')	LowCardinality(String)
+p	if(c, \'a\', \'b\')	String
 3	4
-a	LowCardinality(String)	5
-b	LowCardinality(String)	10
+a	String	5
+b	String	10
 tupleElement with a default, INSERT with another value
 p	tupleElement(tuple(x), \'x\', toString(x))	String
 1	2
