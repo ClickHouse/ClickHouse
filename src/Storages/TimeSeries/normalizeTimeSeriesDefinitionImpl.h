@@ -55,4 +55,8 @@ struct NormalizeTimeSeriesDefinitionParams
 /// and the query context, then calls this function.
 void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const NormalizeTimeSeriesDefinitionParams & params);
 
+/// Rewrites the types of a stored TimeSeries definition that are outside its columns list (the inner columns and the
+/// `id_type` setting) as loading the definition reads them, see `getStoredDataType`.
+void rewriteTimeSeriesStoredTypes(ASTCreateQuery & create_query);
+
 }
