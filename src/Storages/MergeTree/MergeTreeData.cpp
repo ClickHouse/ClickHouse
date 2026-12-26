@@ -648,14 +648,6 @@ static bool hasColumnsWithDynamicSubcolumns(const Block & block)
     return false;
 }
 
-static bool isLossyStream(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column)
-{
-    if (!ISerialization::isSpecialCompressionAllowed(substream_path))
-        return false;
-    auto codec = getSubstreamCodecDescription(substream_path, column);
-    return codec && CompressionCodecFactory::instance().get(codec, substream_path.back().data.type.get())->isLossyCompression();
-}
-
 /// A textual signature of the `Quantized(...)` codec of a column, or an empty string if the column has no such codec.
 /// Two columns with the same signature write the same companion codes stream.
 static String getQuantizedCodecSignature(const ASTPtr & codec)
@@ -664,28 +656,6 @@ static String getQuantizedCodecSignature(const ASTPtr & codec)
     if (!params)
         return {};
     return fmt::format("{}:{}:{}:{}", params->method, params->dimensions, params->bits, params->m);
-}
-
-/// The dictionary stream of `LowCardinality` also stores its version and sizes, which a lossy codec would corrupt.
-void MergeTreeData::checkLossyCodecOnLowCardinality(const ColumnsDescription & columns)
-{
-    for (const auto & column : columns)
-    {
-        if ((!column.codec && column.subcolumn_codecs.empty()) || !columns.hasPhysical(column.name))
-            continue;
-
-        bool is_lossy = false;
-        ISerialization::StreamCallback callback = [&](const auto & substream_path)
-        {
-            if (!is_lossy && ISerialization::isLowCardinalityDictionarySubcolumn(substream_path))
-                is_lossy = isLossyStream(substream_path, column);
-        };
-        column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
-
-        if (is_lossy)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Column {} contains a LowCardinality type, so it cannot be compressed with a lossy codec", backQuoteIfNeed(column.name));
-    }
 }
 
 void MergeTreeData::checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings)
@@ -1785,7 +1755,7 @@ void MergeTreeData::checkProperties(
             ISerialization::StreamCallback callback = [&](const auto & substream_path)
             {
                 if (!is_lossy)
-                    is_lossy = isLossyStream(substream_path, *column);
+                    is_lossy = isLossySubstreamCodec(substream_path, *column);
             };
             /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
             const auto & type_in_storage = written_column->getTypeInStorage();

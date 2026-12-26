@@ -1359,10 +1359,6 @@ public:
     /// it does not have already is refused.
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
-    /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
-    /// Only for a definition written now: an existing table with such a column must still load and replicate.
-    static void checkLossyCodecOnLowCardinality(const ColumnsDescription & columns);
-
     static void checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings);
 
     /// Throw exception if command is some kind of DROP command (drop column, drop index, etc) or rename command
