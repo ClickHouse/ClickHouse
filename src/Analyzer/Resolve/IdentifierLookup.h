@@ -1,5 +1,8 @@
 #pragma once
 
+#include <functional>
+#include <optional>
+
 #include <base/arithmeticOverflow.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -38,6 +41,8 @@ inline const char * toStringLowercase(IdentifierLookupContext identifier_lookup_
     }
 }
 
+struct IdentifierResolveScope;
+
 /** Structure that represent identifier lookup during query analysis.
   * Lookup can be in query expression, function, table context.
   */
@@ -53,6 +58,12 @@ struct IdentifierLookup
     /// The caller decides whether another resolution path (aliases) can take over.
     /// Participates in comparison and hashing because it changes the outcome of a lookup.
     bool allow_ambiguous_join_tree_identifier = false;
+
+    /// Set while a lookup that started in a nested scope searches an enclosing scope: the scope where it started.
+    /// The expression aliases of the enclosing scopes are resolved for such a lookup as if it was in that scope,
+    /// see `IdentifierResolveContext::scope_to_resolve_alias_expression` and `IdentifierResolver::tableNameIsHiddenByAlias`.
+    /// Does not participate in comparison and hashing: it does not change which name the lookup asks for.
+    const IdentifierResolveScope * initial_scope = nullptr;
 
     [[nodiscard]] bool isExpressionLookup() const
     {
@@ -129,7 +140,6 @@ inline const char * toString(IdentifierResolvePlace resolved_identifier_place)
     }
 }
 
-struct IdentifierResolveScope;
 
 struct IdentifierResolveResult
 {
@@ -211,6 +221,14 @@ struct IdentifierResolveState
 {
     size_t count = 1;
 };
+
+/** Resolves the expression alias `alias_name` of `alias_scope`, an enclosing scope of `lookup_scope`, the way a lookup
+  * that starts in `lookup_scope` does, and returns the type of the expression. Returns nullptr if the alias gives such
+  * a lookup no expression, and std::nullopt if the type cannot be determined.
+  * See `QueryAnalyzer::tryGetTypeOfOuterExpressionAlias`.
+  */
+using OuterExpressionAliasTypeResolver = std::function<std::optional<DataTypePtr>(
+    const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name)>;
 
 struct IdentifierResolveContext
 {

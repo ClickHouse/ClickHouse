@@ -1,0 +1,6 @@
+USING the key named as the qualifier
+(100)	100
+LEFT JOIN USING the key named as the qualifier
+(100)	100
+USING another key
+(100)	100
