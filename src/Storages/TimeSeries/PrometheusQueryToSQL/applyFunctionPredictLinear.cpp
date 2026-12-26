@@ -207,7 +207,7 @@ SQLQueryPiece applyFunctionPredictLinear(
     res.step = step;
 
     /// `predict_linear` always drops the metric name (PromQL: function outputs have no `__name__`).
-    return dropMetricName(std::move(res), context);
+    return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 }
 
 }

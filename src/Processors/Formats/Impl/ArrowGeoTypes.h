@@ -37,6 +37,7 @@ enum class GeoType : uint8_t
     /// Mixed means the column has multiple or unknown geometry types.
     /// It maps to the Geometry type (Variant of all geo types).
     Mixed,
+    GeometryCollection,
 };
 
 struct GeoColumnMetadata
