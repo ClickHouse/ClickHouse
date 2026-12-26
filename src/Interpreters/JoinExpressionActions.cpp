@@ -1,5 +1,6 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <ranges>
 #include <stack>
@@ -129,25 +130,27 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
     data = std::make_shared<Data>(std::move(actions_dag), std::move(expression_sources));
 }
 
-JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_)
+JoinExpressionActions::JoinExpressionActions(
+    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, int error_code)
 {
     const auto & input_nodes = actions_dag_.getInputs();
     if (input_nodes.size() != left_header.columns() + right_header.columns())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
+        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
                         actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
 
     auto left_column_names = std::ranges::to<std::unordered_set<std::string_view>>(left_header | std::views::transform(&ColumnWithTypeAndName::name));
     auto right_column_names = std::ranges::to<std::unordered_set<std::string_view>>(right_header | std::views::transform(&ColumnWithTypeAndName::name));
 
     if (std::ranges::any_of(left_column_names, [&right_column_names](const auto & name) { return right_column_names.contains(name); }))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Left and right columns have same names: [{}], [{}]", left_header.dumpNames(), right_header.dumpNames());
+        throw Exception(error_code, "Left and right columns have same names: [{}], [{}]",
+                        left_header.dumpNames(), right_header.dumpNames());
 
     VectorWithMemoryTracking<JoinTableSide> input_sides;
     input_sides.reserve(input_nodes.size());
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
         if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} is not INPUT in dag: {}",
+            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
                             i, actions_dag_.dumpDAG());
         const auto & column_name = input_nodes[i]->result_name;
         if (left_column_names.contains(column_name))
@@ -155,37 +158,51 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
         else if (right_column_names.contains(column_name))
             input_sides.push_back(JoinTableSide::Right);
         else
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} from is not in headers: [{}] [{}], dag: {}",
+            throw Exception(error_code, "Input node {} from is not in headers: [{}] [{}], dag: {}",
                             column_name, actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
     }
 
-    *this = JoinExpressionActions(left_header, right_header, std::move(actions_dag_), input_sides);
+    *this = JoinExpressionActions(left_header, right_header, std::move(actions_dag_), input_sides, error_code);
 }
 
 JoinExpressionActions::JoinExpressionActions(
-    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, const VectorWithMemoryTracking<JoinTableSide> & input_sides)
+    const Block & left_header,
+    const Block & right_header,
+    ActionsDAG && actions_dag_,
+    const VectorWithMemoryTracking<JoinTableSide> & input_sides,
+    int error_code)
 {
     Data::NodeToSourceMapping expression_sources;
 
     const auto & input_nodes = actions_dag_.getInputs();
     if (input_nodes.size() != left_header.columns() + right_header.columns())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
+        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
                         actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
 
     if (input_sides.size() != input_nodes.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Got {} input sides for {} input nodes in dag: {}",
+        throw Exception(error_code, "Got {} input sides for {} input nodes in dag: {}",
                         input_sides.size(), input_nodes.size(), actions_dag_.dumpDAG());
+
+    /// Each header column is read by exactly one input.
+    std::array<std::unordered_map<std::string_view, size_t>, 2> unread_columns;
+    for (const auto & column : left_header)
+        ++unread_columns[0][column.name];
+    for (const auto & column : right_header)
+        ++unread_columns[1][column.name];
 
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
         if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} is not INPUT in dag: {}",
+            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
                             i, actions_dag_.dumpDAG());
         const bool is_left = input_sides[i] == JoinTableSide::Left;
         const auto & column_name = input_nodes[i]->result_name;
-        if (!(is_left ? left_header : right_header).has(column_name))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} of the {} side is not in its header: [{}] [{}]",
+        auto & side_columns = unread_columns[is_left ? 0 : 1];
+        auto it = side_columns.find(column_name);
+        if (it == side_columns.end() || it->second == 0)
+            throw Exception(error_code, "Input node {} of the {} side has no unread column of that name in its header: [{}] [{}]",
                             column_name, toString(input_sides[i]), left_header.dumpNames(), right_header.dumpNames());
+        --it->second;
         expression_sources[input_nodes[i]].set(is_left ? 0 : 1);
     }
 
@@ -262,7 +279,7 @@ std::pair<ActionsDAG, JoinExpressionActions::NodeToSourceMapping> JoinExpression
 
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)
     : node_ptr(node_)
-    , data(data_)
+    , data(std::move(data_))
 {
 #ifndef NDEBUG
     /// TODO: once we have map with sources initialized in advance we may do lookup there instead
@@ -339,7 +356,7 @@ JoinActionRef JoinExpressionActions::addInput(const String & column_name, const 
     return JoinActionRef(actions_dag_node, data);
 }
 
-ActionsDAG JoinExpressionActions::getSubDAG(JoinActionRef action)
+ActionsDAG JoinExpressionActions::getSubDAG(const JoinActionRef & action)
 {
     return getSubDAG(std::views::single(action));
 }

@@ -4,16 +4,19 @@
 #include "delta_kernel_ffi.hpp"
 
 
+#include <Common/Hex.h>
 #include <Common/logger_useful.h>
 #include <Core/UUID.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Processors/Chunk.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteHelpers.h>
 
+#include <Poco/RandomStream.h>
 #include <Poco/String.h>
 #include <fmt/ranges.h>
 #include <filesystem>
@@ -131,6 +134,63 @@ bool isKernelErrorAllocation(uintptr_t error)
     return allocated_errors.contains(error);
 }
 
+constexpr std::string_view callback_exception_marker = "(ClickHouse exception ";
+constexpr size_t callback_exception_token_size = 32;
+
+struct CallbackException
+{
+    const void * owner;
+    std::exception_ptr exception;
+};
+
+std::mutex callback_exceptions_mutex;
+[[clang::no_destroy]] std::unordered_map<std::string, CallbackException> callback_exceptions;
+
+std::string generateCallbackExceptionToken()
+{
+    Poco::RandomInputStream random;
+    std::string token(callback_exception_token_size, '\0');
+    for (size_t i = 0; i < callback_exception_token_size / 2; ++i)
+        writeHexByteLowercase(static_cast<UInt8>(random.get()), &token[i * 2]);
+    return token;
+}
+
+std::exception_ptr takeCallbackException(std::string_view message)
+{
+    std::lock_guard guard(callback_exceptions_mutex);
+    for (size_t pos = message.find(callback_exception_marker); pos != std::string_view::npos;
+         pos = message.find(callback_exception_marker, pos + 1))
+    {
+        const auto token = message.substr(pos + callback_exception_marker.size());
+        if (token.size() <= callback_exception_token_size || token[callback_exception_token_size] != ')')
+            continue;
+        if (auto it = callback_exceptions.find(std::string(token.substr(0, callback_exception_token_size)));
+            it != callback_exceptions.end())
+        {
+            auto exception = std::move(it->second.exception);
+            callback_exceptions.erase(it);
+            return exception;
+        }
+    }
+    return {};
+}
+
+}
+
+std::string KernelUtils::rememberCallbackException(const void * owner, std::exception_ptr exception)
+{
+    auto token = generateCallbackExceptionToken();
+    std::lock_guard guard(callback_exceptions_mutex);
+    while (callback_exceptions.contains(token))
+        token = generateCallbackExceptionToken();
+    callback_exceptions.emplace(token, CallbackException{.owner = owner, .exception = std::move(exception)});
+    return fmt::format("{}{})", callback_exception_marker, token);
+}
+
+void KernelUtils::forgetCallbackExceptions(const void * owner)
+{
+    std::lock_guard guard(callback_exceptions_mutex);
+    std::erase_if(callback_exceptions, [owner](const auto & entry) { return entry.second.owner == owner; });
 }
 
 ::EngineError * KernelUtils::allocateError(::FFIKernelError etype, ::KernelStringSlice message)
@@ -167,6 +227,19 @@ bool isKernelErrorAllocation(uintptr_t error)
         delete error;
 
         std::string error_message = forgetKernelErrorAllocation(error_ptr);
+
+        if (auto exception = takeCallbackException(error_message))
+        {
+            try
+            {
+                std::rethrow_exception(exception);
+            }
+            catch (DB::Exception & e)
+            {
+                e.addMessage("in {}", from);
+                throw;
+            }
+        }
 
         throw DB::Exception(
             DB::ErrorCodes::DELTA_KERNEL_ERROR,
@@ -236,6 +309,13 @@ std::string getPhysicalName(const std::string & name, const DB::NameToNameMap & 
     return *physical_name;
 }
 
+std::string getPhysicalColumnName(const std::string & column_name, const DB::NameToNameMap & physical_names_map)
+{
+    if (physical_names_map.empty())
+        return column_name;
+    return getPhysicalName(appendToLogicalPath({}, column_name), physical_names_map);
+}
+
 DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
     const DB::DataTypePtr & type,
     const std::string & parent_logical_name,
@@ -261,6 +341,12 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
                 map_type->getKeyType(), appendToLogicalPath(parent_logical_name, "map_key"), "", physical_names_map),
             replaceTypeNamesToPhysicalRecursively(
                 map_type->getValueType(), appendToLogicalPath(parent_logical_name, "map_value"), "", physical_names_map));
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DB::DataTypeNullable *>(type.get()))
+    {
+        return make_intrusive<DB::DataTypeNullable>(replaceTypeNamesToPhysicalRecursively(
+            nullable_type->getNestedType(), parent_logical_name, parent_physical_name, physical_names_map));
     }
 
     const auto * tuple_type = typeid_cast<const DB::DataTypeTuple *>(type.get());

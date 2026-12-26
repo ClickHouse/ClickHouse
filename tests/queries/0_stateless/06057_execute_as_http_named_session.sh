@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the interserver `<secret>` requires SSL, which the fast test build does not have
 
 # After the session form of `EXECUTE AS` in an HTTP named session, the following requests of that session
 # must run as the target user: `currentUser`, row policies using it, the user the shards of a cluster with
