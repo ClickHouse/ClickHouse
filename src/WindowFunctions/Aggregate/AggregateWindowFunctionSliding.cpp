@@ -212,8 +212,7 @@ public:
             }
 
             state.insertResultInto(function, result);
-            for (Int64 row = from + 1; row < to; ++row)
-                result.insertRangeFrom(result, result.size() - 1, 1);
+            state.repeatLastResult(result, to - from - 1);
             from = to;
         }
 
