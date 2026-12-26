@@ -40,11 +40,9 @@ Expression (Project names)
    └──Aggregating
       └──Expression (Before GROUP BY)
          └──Expression (Change column names to column identifiers)
-            └──Expression (Project names)
-               └──Expression (Projection)
-                  └──Filter (WHERE)
-                     └──Expression (Change column names to column identifiers)
-                        └──ReadFromMergeTree (default.t_scalar_orders)
+            └──Expression
+               └──Filter
+                  └──ReadFromMergeTree (default.t_scalar_orders)
 -- the document of a plan has the value of the scalar, and not its plan. A column that is only the value has the id as its name
 {"version": 1, "result": "project_3", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_scalar_orders", "columns": ["o_id"], "filter": "o_id < _CAST(300, \'Nullable(UInt64)\')"},

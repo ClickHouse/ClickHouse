@@ -11,10 +11,8 @@ Output: s_id, s_value
 
 Offset
 └──Sorting (s)
-   └──Expression (Project names)
-      └──Expression (Projection)
-         └──Expression (Change column names to column identifiers)
-            └──ReadFromMergeTree (default.t_doc_steps)
+   └──Expression
+      └──ReadFromMergeTree (default.t_doc_steps)
 -- the document of a query with `OFFSET` and no `LIMIT`
 {"version": 1, "result": "project_4", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_steps", "columns": ["s_id", "s_value"]},

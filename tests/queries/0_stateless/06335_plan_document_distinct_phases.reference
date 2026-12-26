@@ -3,19 +3,15 @@ Output: e_kind
 
 Distinct (DISTINCT)
 └──Distinct (Preliminary DISTINCT)
-   └──Expression (Project names)
-      └──Expression (Projection)
-         └──Expression (Change column names to column identifiers)
-            └──ReadFromMergeTree (default.t_doc_events)
+   └──Expression
+      └──ReadFromMergeTree (default.t_doc_events)
 -- a final node is one step
 Output: e_kind
 
 Distinct (DISTINCT)
 └──Distinct (Preliminary DISTINCT)
-   └──Expression (Project names)
-      └──Expression (Projection)
-         └──Expression (Change column names to column identifiers)
-            └──ReadFromMergeTree (default.t_doc_events)
+   └──Expression
+      └──ReadFromMergeTree (default.t_doc_events)
 k0
 k1
 k2

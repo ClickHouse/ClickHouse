@@ -771,27 +771,26 @@ private:
             select += fmt::format(" WHERE {}", checkedExpression(node.condition, node, "the filter"));
 
         auto plan = planSelect(index, select, {}, Context::createCopy(context));
-        if (is_distributed)
-        {
-            optimizeReadForCluster(plan);
-            if (node.read_mode != PlanDocument::ReadMode::Single)
-                splitReadBetweenTasks(plan, index);
-        }
+        optimizeRead(plan);
+        if (node.read_mode != PlanDocument::ReadMode::Single)
+            splitReadBetweenTasks(plan, index);
         return plan;
     }
 
-    void optimizeReadForCluster(QueryPlan & plan) const
+    void optimizeRead(QueryPlan & plan) const
     {
         QueryPlanOptimizationSettings settings(context);
         settings.make_distributed_plan = false;
         /// The sets of the plan are filled after the whole plan is made.
         settings.build_sets = false;
-        /// These make steps or reads that cannot be sent to another server.
+        /// These make other operators than the ones of the document, or steps that cannot be sent to another server.
         settings.optimize_projection = false;
-        settings.direct_read_from_text_index = false;
         settings.optimize_lazy_materialization = false;
         settings.optimize_lazy_final = false;
         settings.enable_parallel_replicas = false;
+        /// A direct read from a text index cannot be sent to another server.
+        if (is_distributed)
+            settings.direct_read_from_text_index = false;
         plan.optimize(settings);
     }
 

@@ -1,14 +1,11 @@
 -- a document with an algorithm, and its document
 4
-{"version": 1, "result": "project_8", "nodes": [
+{"version": 1, "result": "project_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.algorithm_left", "columns": ["x"]},
   {"id": "read_2", "op": "read", "table": "default.algorithm_right", "columns": ["y"]},
-  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["y AS y_2"]},
-  {"id": "join_4", "op": "join", "inputs": ["read_1", "project_3"], "algorithm": "full_sorting_merge", "on": "x = y_2"},
-  {"id": "project_5", "op": "project", "input": "join_4", "columns": ["x", "y_2 AS y"]},
-  {"id": "project_6", "op": "project", "input": "project_5", "columns": ["x"]},
-  {"id": "aggregate_7", "op": "aggregate", "input": "project_6", "aggregates": ["count() AS count_1"]},
-  {"id": "project_8", "op": "project", "input": "aggregate_7", "columns": ["count_1 AS c"]}]}
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "algorithm": "full_sorting_merge", "on": "x = y", "columns": ["x"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "join_3", "aggregates": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS c"]}]}
 -- the algorithm comes from the setting of the query
 {"version": 1, "result": "project_6", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.algorithm_left", "columns": ["x"]},

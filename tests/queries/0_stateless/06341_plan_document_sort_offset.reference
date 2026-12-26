@@ -10,10 +10,8 @@ Output: s_id, s_score
 
 Limit
 └──Sorting (s)
-   └──Expression (Project names)
-      └──Expression (Projection)
-         └──Expression (Change column names to column identifiers)
-            └──ReadFromMergeTree (default.t_doc_scores)
+   └──Expression
+      └──ReadFromMergeTree (default.t_doc_scores)
 -- the document of a query with an offset
 {"version": 1, "result": "project_3", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_scores", "columns": ["s_id", "s_score"]},

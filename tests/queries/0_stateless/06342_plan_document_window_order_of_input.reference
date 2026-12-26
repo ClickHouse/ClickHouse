@@ -12,10 +12,8 @@ Expression (Project names)
                      └──Expression (Before WINDOW)
                         └──Expression (Change column names to column identifiers)
                            └──Sorting (o)
-                              └──Expression (Project names)
-                                 └──Expression (Projection)
-                                    └──Expression (Change column names to column identifiers)
-                                       └──ReadFromMergeTree (default.t_doc_visits)
+                              └──Expression
+                                 └──ReadFromMergeTree (default.t_doc_visits)
 -- its rows, then the same query
 c0	0	0	0	1
 c0	0	150	150	2

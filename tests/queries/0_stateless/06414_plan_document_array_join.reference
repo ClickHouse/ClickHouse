@@ -48,10 +48,8 @@ Expression (Project names)
       └──Expression (DROP unused columns before ARRAY JOIN)
          └──Expression (ARRAY JOIN actions)
             └──Expression (Change column names to column identifiers)
-               └──Expression (Project names)
-                  └──Expression (Projection)
-                     └──Expression (Change column names to column identifiers)
-                        └──ReadFromMergeTree (default.t_doc_articles)
+               └──Expression
+                  └──ReadFromMergeTree (default.t_doc_articles)
 -- the document of a query with `ARRAY JOIN` and a condition on the elements
 {"version": 1, "result": "project_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_articles", "columns": ["a_id", "a_tags"]},

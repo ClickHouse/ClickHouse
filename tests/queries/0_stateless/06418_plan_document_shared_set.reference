@@ -20,18 +20,14 @@ CreatingSets (Create sets before main query execution)
 │        └──Join (JOIN FillRightFirst)
 │           ├──Expression (Left Pre Join Actions)
 │           │  └──Expression (Change column names to column identifiers)
-│           │     └──Expression (Project names)
-│           │        └──Expression (Projection)
-│           │           └──Filter (WHERE)
-│           │              └──Expression (Change column names to column identifiers)
-│           │                 └──ReadFromMergeTree (default.t_set_orders)
+│           │     └──Expression
+│           │        └──Filter
+│           │           └──ReadFromMergeTree (default.t_set_orders)
 │           └──Expression (Right Pre Join Actions)
 │              └──Expression (Change column names to column identifiers)
-│                 └──Expression (Project names)
-│                    └──Expression (Projection)
-│                       └──Filter (WHERE)
-│                          └──Expression (Change column names to column identifiers)
-│                             └──ReadFromMergeTree (default.t_set_lines)
+│                 └──Expression
+│                    └──Filter
+│                       └──ReadFromMergeTree (default.t_set_lines)
 └──CreatingSet (Create set for subquery)
    └──Expression (Project names)
       └──Expression (Projection)
@@ -49,10 +45,8 @@ CreatingSets (Create sets before main query execution)
                                           └──Aggregating
                                              └──Expression (Before GROUP BY)
                                                 └──Expression (Change column names to column identifiers)
-                                                   └──Expression (Project names)
-                                                      └──Expression (Projection)
-                                                         └──Expression (Change column names to column identifiers)
-                                                            └──ReadFromMergeTree (default.t_set_lines)
+                                                   └──Expression
+                                                      └──ReadFromMergeTree (default.t_set_lines)
 -- the document of that plan
 {"version": 1, "result": "project_10", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN (project_6)", "sets": ["project_6"]},

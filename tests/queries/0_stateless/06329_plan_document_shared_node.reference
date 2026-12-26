@@ -31,10 +31,8 @@ Expression (Project names)
          │                          └──Join (JOIN FillRightFirst)
          │                             ├──Expression (Left Pre Join Actions)
          │                             │  └──Expression (Change column names to column identifiers)
-         │                             │     └──Expression (Project names)
-         │                             │        └──Expression (Projection)
-         │                             │           └──Expression (Change column names to column identifiers)
-         │                             │              └──ReadFromMergeTree (default.t_doc_customers)
+         │                             │     └──Expression
+         │                             │        └──ReadFromMergeTree (default.t_doc_customers)
          │                             └──Expression (Right Pre Join Actions)
          │                                └──Expression (Change column names to column identifiers)
          │                                   └──Distinct (DISTINCT)
@@ -47,11 +45,8 @@ Expression (Project names)
          └──Expression (Right Pre Join Actions)
             └──Expression (Change column names to column identifiers)
                └──SaveSubqueryResultToBuffer
-                  └──Expression (Project names)
-                     └──Expression (Projection)
-                        └──Filter (WHERE)
-                           └──Expression (Change column names to column identifiers)
-                              └──ReadFromMergeTree (default.t_doc_orders)
+                  └──Expression
+                     └──ReadFromMergeTree (default.t_doc_orders)
 -- the document of that plan
 {"version": 1, "result": "project_9", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},

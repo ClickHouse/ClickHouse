@@ -30,10 +30,8 @@ Expression (Project names)
                      └──Expression (Before WINDOW)
                         └──Expression (Change column names to column identifiers)
                            └──Sorting (o)
-                              └──Expression (Project names)
-                                 └──Expression (Projection)
-                                    └──Expression (Change column names to column identifiers)
-                                       └──ReadFromMergeTree (default.t_doc_sales)
+                              └──Expression
+                                 └──ReadFromMergeTree (default.t_doc_sales)
 -- the document of a query with a window function
 {"version": 1, "result": "project_4", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_city", "s_day", "s_total"]},
