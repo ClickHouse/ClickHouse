@@ -1322,7 +1322,14 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
-            insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr);
+            insert_dependencies,
+            context,
+            table,
+            max_threads,
+            no_squash,
+            async_insert,
+            query.returning ? &returning_output : nullptr,
+            skip_write_accounting);
 
     if (query.hasInlinedData() && !async_insert)
     {
@@ -1359,7 +1366,8 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
     size_t max_threads_,
     bool no_squash_,
     bool async_insert_,
-    ProcessorPtr * returning_output)
+    ProcessorPtr * returning_output,
+    bool skip_write_accounting_)
 {
     const Settings & settings = context_->getSettingsRef();
 
@@ -1404,13 +1412,19 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
+        /// Added even when accounting is skipped: `pipeline_input` comes from the first head transform.
         auto counting = std::make_shared<CountingTransform>(
             insert_header,
             context_->getInsertSource().value_or(InsertSource::Direct),
-            context_->getQuota(),
+            skip_write_accounting_ ? nullptr : context_->getQuota(),
             context_->getNormalizedQueryHash());
-        counting->setProcessListElement(context_->getProcessListElement());
-        counting->setProgressCallback(context_->getProgressCallback());
+        if (skip_write_accounting_)
+            counting->disableProfileEventsCounting();
+        else
+        {
+            counting->setProcessListElement(context_->getProcessListElement());
+            counting->setProgressCallback(context_->getProgressCallback());
+        }
         add_head_transform(std::move(counting));
     }
 
