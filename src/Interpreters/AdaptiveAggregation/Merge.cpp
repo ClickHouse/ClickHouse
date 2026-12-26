@@ -1731,9 +1731,10 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     }
 
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
-    /// A merge collecting statistics needs every group.
+    /// A merge collecting statistics needs every group. The selection of a count-first unit takes any
+    /// `bucket_top_k` best groups, so a top-K that keeps the ties merges its units as usual, and the conversion selects.
     std::optional<typename Unit::CountFirst> count_first;
-    if (MapAggregationMethod<Method> && final && ranksByCountState() && !updater)
+    if (MapAggregationMethod<Method> && final && ranksByCountState() && !params.bucket_top_k_keeps_ties && !updater)
     {
         /// The counting table takes the retained buffer because it holds all groups. Integer counts
         /// stay outside `AggregatedDataVariants`, whose destructor treats mapped values as state pointers.
