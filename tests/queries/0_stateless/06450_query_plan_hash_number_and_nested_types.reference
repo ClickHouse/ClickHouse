@@ -1,0 +1,6 @@
+different_number_family	2	2	0
+different_state_function	2	2	0
+same_float_width	2	1	0
+same_int_width	2	1	0
+same_state_argument_width	2	1	0
+same_tuple_element_parameters	2	1	0

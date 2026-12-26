@@ -150,7 +150,7 @@ void History::add(const Text & line)
     {
         Entry & entry = entries.back();
         entry.timestamp = currentTimestamp();
-        entry.scratch = entry.text;
+        entry.resetScratch();
         return;
     }
 
@@ -261,18 +261,19 @@ bool History::isLast() const
     return current_entry == (entries.empty() ? entries.end() : std::prev(entries.end()));
 }
 
-void History::setCurrentScratch(const Text & line)
+void History::setCurrentScratch(const Text & line, int cursor)
 {
     if (current_entry == entries.end())
         return;
     current_entry->scratch = line;
+    current_entry->cursor = cursor;
     scratches_modified = true;
 }
 
 void History::resetCurrentScratch()
 {
     if (current_entry != entries.end())
-        current_entry->scratch = current_entry->text;
+        current_entry->resetScratch();
 }
 
 void History::resetScratches()
@@ -280,11 +281,11 @@ void History::resetScratches()
     if (!scratches_modified)
         return;
     for (Entry & entry : entries)
-        entry.scratch = entry.text;
+        entry.resetScratch();
     scratches_modified = false;
 }
 
-void History::updateLast(const Text & line)
+void History::updateLast(const Text & line, int cursor)
 {
     if (entries.empty())
         return;
@@ -295,6 +296,7 @@ void History::updateLast(const Text & line)
     entry.timestamp = currentTimestamp();
     entry.text = line;
     entry.scratch = line;
+    entry.cursor = cursor;
 }
 
 void History::dropLast()
@@ -314,11 +316,14 @@ bool History::move(bool up)
     return recall || moveIterator(current_entry, up ? -1 : 1);
 }
 
-void History::jump(bool to_first, bool reset_recall)
+bool History::jump(bool to_first, bool reset_recall)
 {
-    current_entry = to_first ? entries.begin() : last();
+    const Iterator target = to_first ? entries.begin() : last();
+    const bool moved = target != current_entry;
+    current_entry = target;
     if (reset_recall)
         recall_most_recent = false;
+    return moved;
 }
 
 bool History::commonPrefixSearch(const Text & line, size_t prefix_size, bool backward, bool ignore_case)
