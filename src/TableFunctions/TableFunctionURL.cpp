@@ -347,7 +347,7 @@ void TableFunctionURL::checkCallerGrantAppliesOnWorkers(const ContextPtr & conte
 
 StoragePtr TableFunctionURL::getStorage(
     const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const
+    const std::string & table_name, const String & compression_method_, bool is_insert_query, const ColumnsDescription & cached_columns) const
 {
     const auto & settings = context->getSettingsRef();
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
@@ -411,6 +411,10 @@ StoragePtr TableFunctionURL::getStorage(
             /* lazy_init */ false);
     }
 
+    /// On the last condition `ITableFunction::execute` builds the storage now, else `StorageTableFunctionProxy` builds it on first use.
+    const bool may_keep_format_unresolved = arguments_from_stored_definition && !replays_new_definition
+        && (!isTableDefinition(cached_columns) || (hasStaticStructure() && cached_columns == columns));
+
     /// Note: distributed_processing is always false for the plain url() table function.
     /// Cluster table functions (urlCluster) handle distributed processing in their own getStorage() method.
     return std::make_shared<StorageURL>(
@@ -429,7 +433,8 @@ StoragePtr TableFunctionURL::getStorage(
         /*distributed_processing=*/ false,
         globCaller(),
         /*is_replayed_definition=*/ arguments_from_stored_definition,
-        /*check_redirect_access=*/ !is_table_definition);
+        /*check_redirect_access=*/ !isTableDefinition(cached_columns),
+        may_keep_format_unresolved);
 }
 
 ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context, bool is_insert_query) const

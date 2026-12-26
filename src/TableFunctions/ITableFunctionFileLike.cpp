@@ -94,7 +94,7 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
         columns = structure_hint;
 
     StoragePtr storage = getStorage(
-        filename, format, columns, context, table_name, compression_method, is_insert_query, isTableDefinition(cached_columns));
+        filename, format, columns, context, table_name, compression_method, is_insert_query, cached_columns);
     storage->startup();
     return storage;
 }
