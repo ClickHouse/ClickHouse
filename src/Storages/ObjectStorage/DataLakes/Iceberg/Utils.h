@@ -96,6 +96,10 @@ void removeRejectedMetadataFile(
     const DB::GeneratedMetadataFileWithInfo & metadata_file_info,
     DB::ObjectStoragePtr object_storage);
 
+/// Removes the object from the storage under the cache layers and then from the cache of each layer:
+/// `CachedObjectStorage::removeObjectIfExists` only drops the cached copy.
+void removeObjectThroughCacheLayers(const DB::ObjectStoragePtr & object_storage, const DB::StoredObject & object);
+
 /// Whether `metadata` has the snapshot `snapshot_id`.
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
 
