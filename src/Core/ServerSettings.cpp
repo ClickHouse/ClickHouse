@@ -18,6 +18,8 @@
 #include <IO/UncompressedCache.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/S3Defines.h>
+#include <Common/AsyncLoader.h>
+#include <Common/PoolId.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -4133,6 +4135,13 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     const auto query_result_cache = context->getQueryResultCache();
     const auto ai_call_result_cache = context->getAICallResultCache();
 
+    auto tables_loader_max_threads = [&](size_t pool) -> std::optional<String>
+    {
+        if (context->getApplicationType() != Context::ApplicationType::SERVER)
+            return std::nullopt;
+        return std::to_string(context->getAsyncLoader().getMaxThreads(pool));
+    };
+
     ChangeableSettingsMap changeable_settings
         = {
             {"max_server_memory_usage", {std::to_string(total_memory_tracker.getHardLimit()), ChangeableWithoutRestart::Yes}},
@@ -4204,6 +4213,11 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
                 {std::to_string(CurrentMetrics::get(CurrentMetrics::BackgroundDistributedSchedulePoolSize)), ChangeableWithoutRestart::IncreaseOnly}},
             {"background_streaming_schedule_pool_size",
                 {std::to_string(CurrentMetrics::get(CurrentMetrics::BackgroundStreamingSchedulePoolSize)), ChangeableWithoutRestart::IncreaseOnly}},
+
+            {"tables_loader_foreground_pool_size",
+                {tables_loader_max_threads(TablesLoaderForegroundPoolId), ChangeableWithoutRestart::Yes}},
+            {"tables_loader_background_pool_size",
+                {tables_loader_max_threads(TablesLoaderBackgroundLoadPoolId), ChangeableWithoutRestart::Yes}},
 
             {"mark_cache_size", {cache_max_size(context->getMarkCache()), ChangeableWithoutRestart::Yes}},
             {"uncompressed_cache_size", {cache_max_size(context->getUncompressedCache()), ChangeableWithoutRestart::Yes}},
