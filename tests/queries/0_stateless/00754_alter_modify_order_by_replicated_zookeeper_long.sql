@@ -20,8 +20,8 @@ CREATE TABLE summing_r2(x UInt32, y UInt32, val UInt32) ENGINE ReplicatedSumming
 /* Can't add an expression with existing column to ORDER BY. */
 ALTER TABLE summing_r1 MODIFY ORDER BY (x, y, -val); -- { serverError BAD_ARGUMENTS }
 
-/* Can't add an expression with existing column to ORDER BY. */
-ALTER TABLE summing_r1 ADD COLUMN z UInt32 DEFAULT x + 1, MODIFY ORDER BY (x, y, -z); -- { serverError BAD_ARGUMENTS }
+/* Can't add a column whose default reads a column outside of ORDER BY to ORDER BY. */
+ALTER TABLE summing_r1 ADD COLUMN z UInt32 DEFAULT val + 1, MODIFY ORDER BY (x, y, -z); -- { serverError BAD_ARGUMENTS }
 
 /* Can't add nonexistent column to ORDER BY. */
 ALTER TABLE summing_r1 MODIFY ORDER BY (x, y, nonexistent); -- { serverError UNKNOWN_IDENTIFIER }

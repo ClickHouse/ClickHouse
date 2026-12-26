@@ -53,6 +53,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
@@ -141,6 +142,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryIdHolder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -1855,7 +1857,7 @@ void MergeTreeData::checkProperties(
 
         for (const String & col : used_columns)
         {
-            /// A subcolumn (for example, an element of a Tuple) is as new as its storage column, and has its default expression.
+            /// A subcolumn (for example, an element of a Tuple) is as new as its storage column.
             const auto resolved_column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col);
             const String name_in_storage = resolved_column ? resolved_column->getNameInStorage() : col;
 
@@ -1864,11 +1866,6 @@ void MergeTreeData::checkProperties(
                                 "Existing column {} is used in the expression that was added to the sorting key. "
                                 "You can add expressions that use only the newly added columns",
                                 backQuoteIfNeed(name_in_storage));
-
-            if (const auto column_default = new_metadata.columns.getDefault(name_in_storage))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                "Newly added column {} has a {} expression, so adding expressions that use "
-                                "it to the sorting key is forbidden", backQuoteIfNeed(name_in_storage), toString(column_default->kind));
         }
     }
 
@@ -7219,13 +7216,17 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
     }
 }
 
-/// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. keep_alias_columns=false expands ALIAS chains to their base columns.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+struct ResolvedExpression
 {
-    if (!ast)
-        return {};
+    QueryTreeNodePtr expression;
+    QueryTreeNodePtr table_node;
+    /// Has the source columns of the expression. The ALIAS columns are inlined.
+    PlannerContextPtr planner_context;
+};
 
+/// Resolves an expression against `columns` via the query analyzer over a fake table.
+ResolvedExpression resolveExpressionOverColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
@@ -7242,10 +7243,164 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
     collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
 
-    /// ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
-    if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node))
+    return {std::move(expression), std::move(table_node), std::move(planner_context)};
+}
+
+/// Source columns an expression reads, with ALIAS chains expanded to their base columns.
+Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    if (!ast)
+        return {};
+
+    const auto resolved = resolveExpressionOverColumns(ast, columns, context);
+    if (const auto * table_expression_data = resolved.planner_context->getTableExpressionDataOrNull(resolved.table_node))
         return table_expression_data->getColumnNames();
     return {};
+}
+
+/// The name of the column that `name` is or, for a subcolumn, belongs to.
+String getColumnNameInStorage(const String & name, const ColumnsDescription & columns)
+{
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    return column ? column->getNameInStorage() : name;
+}
+
+/// The readers of a part that does not store a column of the sorting key compute it from its DEFAULT or MATERIALIZED
+/// expression. The part is sorted by the other elements of the key, so it is sorted by the whole key if the column is a
+/// function of the elements before it, which is constant where they are equal, or a non-decreasing function of the next one.
+bool isSortedWithoutStoredColumn(
+    const String & column_name, const ColumnsDescription & columns, const KeyDescription & sorting_key, const ContextPtr & context)
+{
+    const auto column_default = columns.getDefault(column_name);
+    if (!column_default
+        || (column_default->kind != ColumnDefaultKind::Default && column_default->kind != ColumnDefaultKind::Materialized))
+        return true;
+
+    const auto expression = makeASTFunction(
+        "_CAST", column_default->expression->clone(), make_intrusive<ASTLiteral>(columns.get(column_name).type->getName()));
+    const auto resolved = resolveExpressionOverColumns(expression, columns, context);
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+    const auto [actions, _] = buildActionsDAGFromExpressionNode(
+        resolved.expression, {}, resolved.planner_context, empty_correlated_columns_set);
+    if (actions.hasNonDeterministic())
+        return false;
+
+    const auto & key_elements = sorting_key.expression_list_ast->children;
+    auto key_nodes = sorting_key.expression->getActionsDAG().findInOutputs(sorting_key.column_names);
+    for (const auto *& node : key_nodes)
+        node = skipAliases(node);
+
+    const size_t position = std::ranges::find_if(key_elements, [&](const ASTPtr & element)
+    {
+        IdentifierNameSet names;
+        element->collectIdentifierNames(names);
+        return std::ranges::any_of(names, [&](const String & name) { return getColumnNameInStorage(name, columns) == column_name; });
+    }) - key_elements.begin();
+
+    /// Equal values of such an element are identical, so a function has the same result for them.
+    auto has_identical_equal_values = [&](size_t i)
+    {
+        return !comparisonCanMergeDistinctValues(*key_nodes[i]->result_type) && !hasTypeThatCanContainNulls(key_nodes[i]->result_type);
+    };
+
+    NodeSet elements_before;
+    for (size_t i = 0; i < position; ++i)
+        if (has_identical_equal_values(i))
+            elements_before.insert(key_nodes[i]);
+
+    const auto matches = matchTrees(key_nodes, actions);
+    if (allOutputsDependsOnlyOnAllowedNodes(actions.getOutputs(), elements_before, matches))
+        return true;
+
+    const size_t next = position + 1;
+    if (next >= key_elements.size() || !has_identical_equal_values(next))
+        return false;
+
+    const auto * identifier = key_elements[position]->as<ASTIdentifier>();
+    if (!identifier || identifier->name() != column_name)
+        return false;
+
+    if (!sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[position] != sorting_key.reverse_flags[next])
+        return false;
+
+    const auto * match = &matches.at(actions.getOutputs().front());
+    if (match->node != key_nodes[next])
+        return false;
+
+    /// No step can be decreasing: `negate` is considered monotonic, but maps the minimum of a signed type to itself.
+    for (; match->monotonicity; match = match->monotonicity->child_match)
+        if (match->monotonicity->direction < 0)
+            return false;
+    return true;
+}
+
+/// Forbids an ALTER that gives a sorting key column an expression that can leave the parts that do not store it unsorted.
+void checkDefaultsOfSortingKeyColumns(
+    const AlterCommands & commands,
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    const ContextPtr & context)
+{
+    const auto & old_columns = old_metadata.columns;
+    const auto & new_columns = new_metadata.columns;
+
+    NameSet changed;
+    for (const auto & command : commands)
+    {
+        if (command.type != AlterCommand::MODIFY_COLUMN)
+            continue;
+
+        const auto * old_column = old_columns.tryGet(command.column_name);
+        const auto * new_column = new_columns.tryGet(command.column_name);
+        if (old_column && new_column
+            && (old_column->default_desc != new_column->default_desc || !old_column->type->equals(*new_column->type)))
+            changed.insert(command.column_name);
+    }
+
+    /// Every part stores these columns: no ALTER adds them, and ATTACH PARTITION FROM requires the same keys.
+    NameSet stored_in_every_part;
+    for (const auto & names : {new_metadata.getColumnsRequiredForPrimaryKey(), new_metadata.getColumnsRequiredForPartitionKey()})
+        for (const auto & name : names)
+            stored_in_every_part.insert(getColumnNameInStorage(name, new_columns));
+
+    NameSet checked;
+    for (const auto & key_column : new_metadata.getColumnsRequiredForSortingKey())
+    {
+        const String column_name = getColumnNameInStorage(key_column, new_columns);
+        if (stored_in_every_part.contains(column_name) || !checked.insert(column_name).second)
+            continue;
+
+        const auto * old_column = old_columns.tryGet(column_name);
+        if (old_column && changed.empty())
+            continue;
+
+        if (isSortedWithoutStoredColumn(column_name, new_columns, new_metadata.sorting_key, context))
+            continue;
+
+        const auto column_default = new_columns.getDefault(column_name);
+
+        /// An expression that this ALTER does not change can still be affected by a new type or ALIAS of a column.
+        const bool is_expression_changed = !old_column || (changed.contains(column_name) && old_column->default_desc != *column_default);
+        if (!is_expression_changed && !isSortedWithoutStoredColumn(column_name, old_columns, new_metadata.sorting_key, context))
+            continue;
+
+        const String reason = fmt::format(
+            "the expression {} can leave the parts that do not store the column unsorted. It must be a constant, a deterministic function "
+            "of the sorting key elements before the column, or a monotonic non-decreasing function of the element right after the column. "
+            "Elements of a Float or Nullable type cannot be used",
+            column_default->expression->formatForErrorMessage());
+
+        if (!old_column)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Newly added column {} has a {} expression, so adding expressions that use it to the sorting key is forbidden: {}",
+                backQuoteIfNeed(column_name), toString(column_default->kind), reason);
+
+        throw Exception(
+            ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+            "Cannot change the values of the {} expression of column {}, which is in the sorting key but not in the primary key: {}",
+            toString(column_default->kind), backQuoteIfNeed(column_name), reason);
+    }
 }
 
 /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
@@ -9072,6 +9227,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         backQuoteIfNeed(command.column_name), backQuoteIfNeed(command.rename_to));
             }
         }
+
+        checkDefaultsOfSortingKeyColumns(commands, old_metadata, new_metadata, local_context);
     }
 
     checkProperties(new_metadata, old_metadata, false, false, allow_nullable_key, local_context, alter_effective_settings.get());
