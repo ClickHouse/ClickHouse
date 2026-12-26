@@ -243,7 +243,7 @@ public:
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
+    bool skipAnalysisForArgumentAtPosition(size_t position) const override;
 
     void checkSourceObjectAccess(const ContextPtr & context, bool for_structure) const override
     {
@@ -283,13 +283,10 @@ private:
     OptionalVectorSearchParameters vector_search_parameters;
 };
 
-VectorWithMemoryTracking<size_t> TableFunctionMergeTreeAnalyzeIndexes::skipAnalysisForArguments(const QueryTreeNodePtr & /* query_node_table_function */, ContextPtr /* context */) const
+bool TableFunctionMergeTreeAnalyzeIndexes::skipAnalysisForArgumentAtPosition(size_t position) const
 {
     /// Filter should not be analyzed
-    if (resolve_by_uuid)
-        return {1};
-    else
-        return {2};
+    return position == (resolve_by_uuid ? 1 : 2);
 }
 
 void TableFunctionMergeTreeAnalyzeIndexes::parseArguments(const ASTPtr & ast_function, ContextPtr context)

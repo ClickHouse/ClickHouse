@@ -1,5 +1,4 @@
 
-#include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -63,7 +62,8 @@ private:
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
+    /// The arguments after the script name, the format and the structure are input queries.
+    bool skipAnalysisForArgumentAtPosition(size_t position) const override { return position >= 3; }
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
@@ -75,23 +75,6 @@ private:
     ASTPtr settings_query = nullptr;
 };
 
-
-VectorWithMemoryTracking<size_t> TableFunctionExecutable::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
-{
-    const auto & table_function_node = query_node_table_function->as<TableFunctionNode &>();
-    const auto & table_function_node_arguments = table_function_node.getArguments().getNodes();
-    size_t table_function_node_arguments_size = table_function_node_arguments.size();
-
-    if (table_function_node_arguments_size <= 3)
-        return {};
-
-    VectorWithMemoryTracking<size_t> result_indexes;
-    result_indexes.reserve(table_function_node_arguments_size - 3);
-    for (size_t i = 3; i < table_function_node_arguments_size; ++i)
-        result_indexes.push_back(i);
-
-    return result_indexes;
-}
 
 void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
