@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/ComparisonParams.h>
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -47,9 +48,11 @@ public:
         , fun_array(FunctionFactory::instance().get("array", context_))
         , fun_transform(FunctionFactory::instance().get("transform", context_))
         , fun_multi_if(FunctionFactory::instance().get("multiIf", context_))
+        , comparison_params(context_)
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
     {
     }
+    void updateHash(SipHash & hash) const override { comparison_params.updateHash(hash); }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -315,6 +318,7 @@ private:
     FunctionOverloadResolverPtr fun_array;
     FunctionOverloadResolverPtr fun_transform;
     FunctionOverloadResolverPtr fun_multi_if;
+    const ComparisonParams comparison_params;
     bool use_variant_as_common_type;
 };
 
