@@ -9,7 +9,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
@@ -307,9 +309,66 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
     return true;
 }
 
+namespace
+{
+
+/// `Bool` and `SimpleAggregateFunction(any, Bool)` are both a `UInt8` with a custom name, and the
+/// cast to either maps every non-zero value to `true`.
+bool isBoolLike(const IDataType & type)
+{
+    return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type);
+}
+
+/// For `from` and `to` that are `equals`, whether no non-`Bool` value is cast to a `Bool` anywhere
+/// inside them. `equals` ignores custom names and the wrappers' `equals` only compare their nested
+/// types (a `JSON` its typed paths), so both sides have the same shape and are walked in parallel.
+/// A `Variant` is not walked: its cast matches the variants by name and throws on a mismatch rather
+/// than relabeling values.
+bool keepsBoolValues(const IDataType & from, const IDataType & to)
+{
+    if (isBoolLike(to))
+        return isBoolLike(from);
+    if (const auto * to_nullable = typeid_cast<const DataTypeNullable *>(&to))
+        return keepsBoolValues(*assert_cast<const DataTypeNullable &>(from).getNestedType(), *to_nullable->getNestedType());
+    if (const auto * to_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&to))
+        return keepsBoolValues(
+            *assert_cast<const DataTypeLowCardinality &>(from).getDictionaryType(), *to_low_cardinality->getDictionaryType());
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(&to))
+        return keepsBoolValues(*assert_cast<const DataTypeArray &>(from).getNestedType(), *to_array->getNestedType());
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(&to))
+    {
+        const auto & from_map = assert_cast<const DataTypeMap &>(from);
+        return keepsBoolValues(*from_map.getKeyType(), *to_map->getKeyType())
+            && keepsBoolValues(*from_map.getValueType(), *to_map->getValueType());
+    }
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(&to))
+    {
+        const auto & from_elements = assert_cast<const DataTypeTuple &>(from).getElements();
+        const auto & to_elements = to_tuple->getElements();
+        for (size_t i = 0; i < to_elements.size(); ++i)
+            if (!keepsBoolValues(*from_elements[i], *to_elements[i]))
+                return false;
+    }
+    if (const auto * to_object = typeid_cast<const DataTypeObject *>(&to))
+    {
+        /// `equals` matches the typed paths by name, so `from` has every path of `to`.
+        const auto & from_typed_paths = assert_cast<const DataTypeObject &>(from).getTypedPaths();
+        for (const auto & [path, to_path_type] : to_object->getTypedPaths())
+            if (!keepsBoolValues(*from_typed_paths.at(path), *to_path_type))
+                return false;
+    }
+    return true;
+}
+
+}
+
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
 {
-    if (from.equals(to))
+    /// `Bool` is a `UInt8` with a custom name, so `equals` does not tell them apart, but casting to
+    /// `Bool` maps every non-zero value to `true`. When such a cast hides somewhere inside the pair,
+    /// the shortcut is skipped and the pair falls through to the unwrapping below, which reaches the
+    /// `UInt8` to `Bool` leaf and refuses it.
+    if (from.equals(to) && keepsBoolValues(from, to))
         return true;
 
     const WhichDataType which_from(from);
@@ -333,7 +392,7 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
             if (which_to.isInt())
                 return true;
 
-            if (which_to.isUInt() && to.getName() != "Bool")
+            if (which_to.isUInt() && !isBoolLike(to))
             {
                 auto has_negative = [](const auto & values)
                 {

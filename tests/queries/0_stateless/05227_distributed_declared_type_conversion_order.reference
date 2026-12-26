@@ -69,3 +69,4 @@
 -- an Enum without negative values converts to an unsigned integer as is
 2
 1
+4
