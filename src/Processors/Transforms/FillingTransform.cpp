@@ -475,8 +475,10 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         || is_incompatible(descr.fill_staleness))
         return false;
 
+    /// FROM is compared with the values of a Float32 or BFloat16 column, so it is rounded to the column type.
+    const IDataType & from_type = which.isFloat32() || which.isBFloat16() ? *type : *to_type;
     if (!descr.fill_from.isNull())
-        descr.fill_from = convertFieldToTypeOrThrow(descr.fill_from, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
+        descr.fill_from = convertFieldToTypeOrThrow(descr.fill_from, from_type, nullptr, {}, /*convert_inexact_floats=*/true);
     if (!descr.fill_to.isNull())
         descr.fill_to = convertFieldToTypeOrThrow(descr.fill_to, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
     if (!descr.fill_step.isNull())
