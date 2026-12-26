@@ -980,6 +980,7 @@
           "group": "Protobuf",
           "pages": [
             "reference/formats/Protobuf/Protobuf",
+            "reference/formats/Protobuf/ProtobufConfluent",
             "reference/formats/Protobuf/ProtobufList",
             "reference/formats/Protobuf/ProtobufSingle"
           ]
