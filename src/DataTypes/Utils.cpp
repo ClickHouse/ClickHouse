@@ -11,20 +11,28 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
 #include <Common/DateLUTImpl.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteBufferFromString.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
 
@@ -481,6 +489,21 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
     return result;
 }
 
+
+/// Whether the aggregate function states in row `n` of `lhs` and in row `m` of `rhs` are the same. `compareAt` cannot compare them,
+/// but the same serialized state is the same state. The same state can also be serialized in other ways, e.g. a hash table in
+/// another order, so other serialized states are not known to be other states.
+std::optional<bool> isSameAggregateState(const ColumnAggregateFunction & lhs, size_t n, const ColumnAggregateFunction & rhs, size_t m)
+{
+    WriteBufferFromOwnString lhs_state;
+    lhs.getAggregateFunction()->serialize(lhs.getData()[n], lhs_state);
+    WriteBufferFromOwnString rhs_state;
+    rhs.getAggregateFunction()->serialize(rhs.getData()[m], rhs_state);
+    if (lhs_state.str() == rhs_state.str())
+        return true;
+    return std::nullopt;
+}
+
 }
 
 namespace
@@ -516,30 +539,151 @@ bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
     return isSameType(lhs, rhs) && haveSameImplicitTimeZones(lhs, rhs);
 }
 
-bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+namespace
+{
+
+std::optional<bool> tryIsSameValueImpl(
+    const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m, bool decoded);
+
+/// A value of `Dynamic` or of a path of `JSON` with its type.
+struct DynamicValue
+{
+    DataTypePtr type;
+    /// Holds the column of a decoded value.
+    ColumnPtr holder;
+    const IColumn * column = nullptr;
+    size_t row = 0;
+    /// The value is decoded from the binary form, with its type.
+    bool decoded = false;
+};
+
+/// Decodes a value from the binary form of the shared variant of `Dynamic` and of the shared data of `JSON`: the type, then the value.
+DynamicValue decodeDynamicValue(std::string_view data)
+{
+    ReadBufferFromMemory buf(data);
+    DynamicValue result;
+    result.type = decodeDataType(buf);
+    auto column = result.type->createColumn();
+    result.type->getDefaultSerialization()->deserializeBinary(*column, buf, getDefaultFormatSettings());
+    result.column = column.get();
+    result.holder = std::move(column);
+    result.decoded = true;
+    return result;
+}
+
+/// The value in row `n` of a `Dynamic` column, empty for NULL.
+std::optional<DynamicValue> getDynamicValue(const ColumnDynamic & column, size_t n)
+{
+    const auto & variant = column.getVariantColumn();
+    const auto discriminator = variant.globalDiscriminatorAt(n);
+    if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+        return std::nullopt;
+    if (discriminator == column.getSharedVariantDiscriminator())
+        return decodeDynamicValue(column.getSharedVariant().getDataAt(variant.offsetAt(n)));
+
+    DynamicValue result;
+    result.type = assert_cast<const DataTypeVariant &>(*column.getVariantInfo().variant_type).getVariant(discriminator);
+    result.column = &variant.getVariantByGlobalDiscriminator(discriminator);
+    result.row = variant.offsetAt(n);
+    return result;
+}
+
+/// The type of a value is a part of the value, so the caller cannot compare its time zone. The binary form has no time zone of a
+/// `DateTime` type without an explicit time zone: a decoded type has the time zone of the decoding, so the time zone of the value
+/// is not known, e.g. for `CAST(toDateTime(0), 'Dynamic(max_types=0)')`. So are the types of the values inside a decoded value.
+/// Then the values are still compared without the time zones: other values, e.g. `0.` and `-0.` in `Tuple(DateTime, Float64)`,
+/// are other values in all time zones, but the same values are not known to be the same.
+std::optional<bool> isSameDynamicValue(const DynamicValue & lhs, const DynamicValue & rhs, bool decoded)
+{
+    decoded = decoded || lhs.decoded || rhs.decoded;
+    if (decoded && (!getImplicitTimeZones(*lhs.type).empty() || !getImplicitTimeZones(*rhs.type).empty()))
+    {
+        if (!isSameType(*lhs.type, *rhs.type))
+            return false;
+        if (tryIsSameValueImpl(*lhs.column, *lhs.type, lhs.row, *rhs.column, *rhs.type, rhs.row, decoded) == false)
+            return false;
+        return std::nullopt;
+    }
+    if (!isSameTypeWithTimeZones(*lhs.type, *rhs.type))
+        return false;
+    return tryIsSameValueImpl(*lhs.column, *lhs.type, lhs.row, *rhs.column, *rhs.type, rhs.row, decoded);
+}
+
+/// Combines the results for the parts of a value: other parts give other values even if some parts are not known to be the same.
+void combineResults(std::optional<bool> & result, std::optional<bool> part_result)
+{
+    if (part_result == false)
+        result = false;
+    else if (!part_result && result == true)
+        result.reset();
+}
+
+/// Row `n` of `lhs` and row `m` of `rhs`, which have the same `JSON` type `type`. `SortedPathsIterator` gives the paths of a row in
+/// sorted order, wherever they are stored: in the typed paths, in the dynamic paths, or in the shared data. A NULL in a dynamic
+/// path is the same as no path. Unlike `ColumnObject::compareAt`, the values are compared with `tryIsSameValue`.
+std::optional<bool> isSameObject(const ColumnObject & lhs, const DataTypeObject & type, size_t n, const ColumnObject & rhs, size_t m, bool decoded)
+{
+    const auto dynamic_type = type.getDynamicType();
+    ColumnObject::SortedPathsIterator lhs_it(lhs, n);
+    ColumnObject::SortedPathsIterator rhs_it(rhs, m);
+    std::optional<bool> result = true;
+    for (; !lhs_it.end() && !rhs_it.end(); lhs_it.next(), rhs_it.next())
+    {
+        const auto lhs_path = lhs_it.getCurrentPathInfo();
+        const auto rhs_path = rhs_it.getCurrentPathInfo();
+        if (lhs_path.path != rhs_path.path)
+            return false;
+
+        using PathType = ColumnObject::SortedPathsIterator::PathType;
+        /// The same type has the same typed paths, and the other paths have other names.
+        chassert((lhs_path.type == PathType::TYPED) == (rhs_path.type == PathType::TYPED));
+        if (lhs_path.type == PathType::TYPED)
+        {
+            const auto & path_type = *type.getTypedPaths().at(String(lhs_path.path));
+            combineResults(result, tryIsSameValueImpl(*lhs_path.column, path_type, lhs_path.row, *rhs_path.column, path_type, rhs_path.row, decoded));
+        }
+        else
+        {
+            /// A value in the shared data is decoded into a temporary `Dynamic` column, with the type from its binary form.
+            const bool path_decoded = decoded || lhs_path.type == PathType::SHARED_DATA || rhs_path.type == PathType::SHARED_DATA;
+            combineResults(result, tryIsSameValueImpl(
+                *lhs_path.column, *dynamic_type, lhs_path.row, *rhs_path.column, *dynamic_type, rhs_path.row, path_decoded));
+        }
+
+        if (result == false)
+            return false;
+    }
+
+    if (!lhs_it.end() || !rhs_it.end())
+        return false;
+    return result;
+}
+
+std::optional<bool> tryIsSameValueImpl(
+    const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m, bool decoded)
 {
     /// The wrappers of the columns. A constant has the value in row 0 of its data.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&lhs))
-        return isSameValue(column_const->getDataColumn(), lhs_type, 0, rhs, rhs_type, m);
+        return tryIsSameValueImpl(column_const->getDataColumn(), lhs_type, 0, rhs, rhs_type, m, decoded);
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&rhs))
-        return isSameValue(lhs, lhs_type, n, column_const->getDataColumn(), rhs_type, 0);
+        return tryIsSameValueImpl(lhs, lhs_type, n, column_const->getDataColumn(), rhs_type, 0, decoded);
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&lhs))
-        return isSameValue(column_sparse->getValuesColumn(), lhs_type, column_sparse->getValueIndex(n), rhs, rhs_type, m);
+        return tryIsSameValueImpl(column_sparse->getValuesColumn(), lhs_type, column_sparse->getValueIndex(n), rhs, rhs_type, m, decoded);
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&rhs))
-        return isSameValue(lhs, lhs_type, n, column_sparse->getValuesColumn(), rhs_type, column_sparse->getValueIndex(m));
+        return tryIsSameValueImpl(lhs, lhs_type, n, column_sparse->getValuesColumn(), rhs_type, column_sparse->getValueIndex(m), decoded);
 
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&lhs))
-        return isSameValue(
+        return tryIsSameValueImpl(
             *low_cardinality->getDictionary().getNestedColumn(),
             *assert_cast<const DataTypeLowCardinality &>(lhs_type).getDictionaryType(),
             low_cardinality->getIndexAt(n),
-            rhs, rhs_type, m);
+            rhs, rhs_type, m, decoded);
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&rhs))
-        return isSameValue(
+        return tryIsSameValueImpl(
             lhs, lhs_type, n,
             *low_cardinality->getDictionary().getNestedColumn(),
             *assert_cast<const DataTypeLowCardinality &>(rhs_type).getDictionaryType(),
-            low_cardinality->getIndexAt(m));
+            low_cardinality->getIndexAt(m), decoded);
 
     const auto * lhs_nullable = typeid_cast<const ColumnNullable *>(&lhs);
     const auto * rhs_nullable = typeid_cast<const ColumnNullable *>(&rhs);
@@ -550,13 +694,13 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (lhs_is_null || rhs_is_null)
             return lhs_is_null && rhs_is_null;
 
-        return isSameValue(
+        return tryIsSameValueImpl(
             lhs_nullable ? lhs_nullable->getNestedColumn() : lhs,
             lhs_nullable ? *assert_cast<const DataTypeNullable &>(lhs_type).getNestedType() : lhs_type,
             n,
             rhs_nullable ? rhs_nullable->getNestedColumn() : rhs,
             rhs_nullable ? *assert_cast<const DataTypeNullable &>(rhs_type).getNestedType() : rhs_type,
-            m);
+            m, decoded);
     }
 
     if (auto result = isSameInteger(lhs, lhs_type, n, rhs, rhs_type, m))
@@ -577,12 +721,19 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (size != rhs_array.getSize(m))
             return false;
 
+        /// Other elements give other values even if some elements are not known to be the same.
+        std::optional<bool> result = true;
         for (size_t i = 0; i < size; ++i)
-            if (!isSameValue(
-                    lhs_array.getData(), lhs_nested_type, lhs_array.getOffset(n) + i,
-                    rhs_array.getData(), rhs_nested_type, rhs_array.getOffset(m) + i))
+        {
+            const auto element_result = tryIsSameValueImpl(
+                lhs_array.getData(), lhs_nested_type, lhs_array.getOffset(n) + i,
+                rhs_array.getData(), rhs_nested_type, rhs_array.getOffset(m) + i, decoded);
+            if (element_result == false)
                 return false;
-        return true;
+            if (!element_result)
+                result.reset();
+        }
+        return result;
     }
 
     if (lhs_which.isTuple() && rhs_which.isTuple())
@@ -594,16 +745,22 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (lhs_element_types.size() != rhs_element_types.size())
             return false;
 
+        std::optional<bool> result = true;
         for (size_t i = 0; i < lhs_element_types.size(); ++i)
-            if (!isSameValue(lhs_tuple.getColumn(i), *lhs_element_types[i], n, rhs_tuple.getColumn(i), *rhs_element_types[i], m))
+        {
+            const auto element_result = tryIsSameValueImpl(lhs_tuple.getColumn(i), *lhs_element_types[i], n, rhs_tuple.getColumn(i), *rhs_element_types[i], m, decoded);
+            if (element_result == false)
                 return false;
-        return true;
+            if (!element_result)
+                result.reset();
+        }
+        return result;
     }
 
     if (lhs_which.isMap() && rhs_which.isMap())
-        return isSameValue(
+        return tryIsSameValueImpl(
             assert_cast<const ColumnMap &>(lhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(lhs_type).getNestedType(), n,
-            assert_cast<const ColumnMap &>(rhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(rhs_type).getNestedType(), m);
+            assert_cast<const ColumnMap &>(rhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(rhs_type).getNestedType(), m, decoded);
 
     /// The discriminator of a `Variant` is the position of the type in the sorted list of its types, so it is the same value only
     /// in the same `Variant` type.
@@ -621,46 +778,63 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
             return true;
 
         const auto & variant_type = *assert_cast<const DataTypeVariant &>(lhs_type).getVariant(discriminator);
-        return isSameValue(
+        return tryIsSameValueImpl(
             lhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, lhs_variant.offsetAt(n),
-            rhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, rhs_variant.offsetAt(m));
+            rhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, rhs_variant.offsetAt(m), decoded);
     }
 
     /// A value of `Dynamic` has its own type, and the values of other types are other values.
     if (lhs_which.isDynamic() && rhs_which.isDynamic())
     {
-        const auto & lhs_dynamic = assert_cast<const ColumnDynamic &>(lhs);
-        const auto & rhs_dynamic = assert_cast<const ColumnDynamic &>(rhs);
-        const auto & lhs_variant = lhs_dynamic.getVariantColumn();
-        const auto & rhs_variant = rhs_dynamic.getVariantColumn();
-        const auto lhs_discriminator = lhs_variant.globalDiscriminatorAt(n);
-        const auto rhs_discriminator = rhs_variant.globalDiscriminatorAt(m);
-        if (lhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR || rhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR)
-            return lhs_discriminator == rhs_discriminator;
-
-        /// A value in the shared variant is serialized with its type. It is not decoded here.
-        if (lhs_discriminator == lhs_dynamic.getSharedVariantDiscriminator() || rhs_discriminator == rhs_dynamic.getSharedVariantDiscriminator())
-            return false;
-
-        const auto & lhs_value_type = *assert_cast<const DataTypeVariant &>(*lhs_dynamic.getVariantInfo().variant_type).getVariant(lhs_discriminator);
-        const auto & rhs_value_type = *assert_cast<const DataTypeVariant &>(*rhs_dynamic.getVariantInfo().variant_type).getVariant(rhs_discriminator);
-        /// The type of a value is a part of the value, so the caller cannot compare its time zone.
-        if (!isSameTypeWithTimeZones(lhs_value_type, rhs_value_type))
-            return false;
-
-        return isSameValue(
-            lhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator), lhs_value_type, lhs_variant.offsetAt(n),
-            rhs_variant.getVariantByGlobalDiscriminator(rhs_discriminator), rhs_value_type, rhs_variant.offsetAt(m));
+        const auto lhs_value = getDynamicValue(assert_cast<const ColumnDynamic &>(lhs), n);
+        const auto rhs_value = getDynamicValue(assert_cast<const ColumnDynamic &>(rhs), m);
+        if (!lhs_value || !rhs_value)
+            return !lhs_value && !rhs_value;
+        return isSameDynamicValue(*lhs_value, *rhs_value, decoded);
     }
 
-    /// The types that have no floating point values, and in which `compareAt` finds only the same values equal.
-    const bool is_scalar_without_floats = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+    /// `compareAt` finds `0.` and `-0.` equal in a `JSON`, and the paths of a `JSON` can be stored in other ways: in typed paths,
+    /// in dynamic paths, in the shared data, and the nested objects in other orders. So the paths are compared one by one.
+    if (lhs_which.isObject() && rhs_which.isObject())
+    {
+        if (!isSameTypeWithTimeZones(lhs_type, rhs_type))
+            return std::nullopt;
+        return isSameObject(
+            assert_cast<const ColumnObject &>(lhs), assert_cast<const DataTypeObject &>(lhs_type), n,
+            assert_cast<const ColumnObject &>(rhs), m, decoded);
+    }
+
+    /// The argument of an aggregate function can be `DateTime`, so the types are compared with their time zones.
+    if (lhs_which.isAggregateFunction() && rhs_which.isAggregateFunction())
+    {
+        if (!isSameTypeWithTimeZones(lhs_type, rhs_type))
+            return std::nullopt;
+        return isSameAggregateState(assert_cast<const ColumnAggregateFunction &>(lhs), n, assert_cast<const ColumnAggregateFunction &>(rhs), m);
+    }
+
+    /// The types in which `compareAt` finds only the same values equal: the types without floating point values, and `QBit`, which
+    /// compares the bit planes of its floating point values as `FixedString`, so `0.` and `-0.` differ.
+    const bool is_compared_exactly = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || lhs_which.isDecimal() || lhs_which.isEnum() || lhs_which.isUUID() || lhs_which.isIPv4() || lhs_which.isIPv6()
-        || lhs_which.isInterval();
-    if (!is_scalar_without_floats || !lhs_type.equals(rhs_type))
+        || lhs_which.isInterval() || lhs_which.isQBit();
+    if (!is_compared_exactly)
+        return std::nullopt;
+    if (!lhs_type.equals(rhs_type))
         return false;
 
     return lhs.compareAt(n, m, rhs, /*nan_direction_hint=*/1) == 0;
+}
+
+}
+
+std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    return tryIsSameValueImpl(lhs, lhs_type, n, rhs, rhs_type, m, /*decoded=*/ false);
+}
+
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    return tryIsSameValue(lhs, lhs_type, n, rhs, rhs_type, m).value_or(false);
 }
 
 }
