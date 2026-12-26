@@ -1,21 +1,21 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 
 namespace DB
 {
 
-/// A clock that starts at the given time and then runs by a monotonic clock, so it never goes back.
+/// The system clock that never goes back: when the system time is set back, it stands still until the system time catches up.
 class MonotonicClock
 {
 public:
-    explicit MonotonicClock(std::chrono::system_clock::time_point start_time_);
+    explicit MonotonicClock(std::chrono::system_clock::time_point start_time = std::chrono::system_clock::now());
 
     [[nodiscard]] std::chrono::system_clock::time_point now() const;
 
 private:
-    const std::chrono::system_clock::time_point start_time;
-    const std::chrono::steady_clock::time_point steady_start_time;
+    mutable std::atomic<std::chrono::system_clock::time_point> last_time;
 };
 
 }

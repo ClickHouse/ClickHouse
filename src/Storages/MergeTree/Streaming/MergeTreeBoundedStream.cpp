@@ -53,7 +53,6 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , subscription(std::move(subscription_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
-    , clock(std::chrono::system_clock::now())
     , query_snapshot_participant(std::move(query_snapshot_participant_))
     , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))

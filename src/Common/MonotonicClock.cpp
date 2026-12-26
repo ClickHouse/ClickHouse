@@ -3,16 +3,23 @@
 namespace DB
 {
 
-MonotonicClock::MonotonicClock(std::chrono::system_clock::time_point start_time_)
-    : start_time(start_time_)
-    , steady_start_time(std::chrono::steady_clock::now())
+MonotonicClock::MonotonicClock(std::chrono::system_clock::time_point start_time)
+    : last_time(start_time)
 {
 }
 
 std::chrono::system_clock::time_point MonotonicClock::now() const
 {
-    const auto elapsed = std::chrono::steady_clock::now() - steady_start_time;
-    return start_time + std::chrono::duration_cast<std::chrono::system_clock::duration>(elapsed);
+    const auto system_time = std::chrono::system_clock::now();
+
+    auto last = last_time.load();
+    while (last < system_time)
+    {
+        if (last_time.compare_exchange_weak(last, system_time))
+            return system_time;
+    }
+
+    return last;
 }
 
 }
