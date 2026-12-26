@@ -482,6 +482,7 @@ void SettingsConstraints::clampResetToDefault(
     const Settings & current_settings,
     std::vector<String> & names,
     SettingsChanges & clamped_changes,
+    std::vector<String> & unchanged_names,
     SettingSource source) const
 {
     std::vector<String> allowed_resets;
@@ -499,7 +500,17 @@ void SettingsConstraints::clampResetToDefault(
             checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source);
 
             if (reset_as_change.empty())
+            {
+                /// The reset was either refused or does not change the value. The reset of an explicitly assigned
+                /// setting is not performed here, so it is not reported as unchanged either.
+                if (!(Settings::hasBuiltin(name) && current_settings.isChanged(name)))
+                {
+                    SettingChange unchanged{name, default_value};
+                    if (checkImpl(current_settings, unchanged, CLAMP_ON_VIOLATION, source, /*ignore_unchanged_settings=*/ true))
+                        unchanged_names.push_back(name);
+                }
                 continue;
+            }
 
             if (reset_as_change.front().value == default_value)
                 allowed_resets.push_back(name);

@@ -114,14 +114,16 @@ namespace
                 size_t count_elements_with_diff_columns = sorted.countElementsWithDifferenceInColumnOnly(i);
                 if (count_elements_with_diff_columns == 1)
                 {
-                    const auto & element = sorted[i];
+                    auto element = sorted[i];
+                    /// Not written: deprecated source privileges parse back as `READ, WRITE`, and `READ, WRITE ON *` implies them.
+                    const AccessFlags deprecated_source_flags = AccessFlags::allDeprecatedSourceFlags();
+                    element.access_flags -= deprecated_source_flags;
                     if (element.access_flags)
                     {
                         /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
-                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
-                        if (all_granted)
+                        if (element.access_flags.contains(AccessFlags::allFlags() - deprecated_source_flags))
                         {
-                            /// Easy case: one Element is converted to one AccessRightsElement.
+                            element.access_flags = AccessFlags::allFlags();
                             res.emplace_back(element.getResult());
                         }
                         else
@@ -544,6 +546,25 @@ public:
                 return false;
         }
         return true;
+    }
+
+    /// Like `isGranted`, but for the last name returns what that name inherits from its enclosing level, ignoring
+    /// a grant or revoke made on this exact name. A grant or revoke on a name changes only its leaf, while the parent
+    /// node of the leaf keeps the inherited flags.
+    template <typename... Args>
+    bool isGrantedInherited(const AccessFlags & flags_, std::string_view name, const Args &... subnames) const
+    {
+        const auto next_level = static_cast<Level>(level + 1);
+        if constexpr (sizeof...(Args) == 0)
+        {
+            const auto node = tryGetLeaf(name, next_level, /* return_parent_node= */ true);
+            return node.flags.contains(flags_);
+        }
+        else
+        {
+            const auto node = tryGetLeaf(name, next_level);
+            return node.isGrantedInherited(flags_, subnames...);
+        }
     }
 
     friend bool operator ==(const Node & left, const Node & right)
@@ -1659,6 +1680,13 @@ bool AccessRights::isGranted(const AccessFlags & flags, std::string_view databas
 bool AccessRights::isGranted(const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return isGrantedImpl<false, false>(flags, database, table, columns); }
 bool AccessRights::isGranted(const AccessRightsElement & element) const { return isGrantedImpl<false, false>(element); }
 bool AccessRights::isGranted(const AccessRightsElements & elements) const { return isGrantedImpl<false, false>(elements); }
+
+bool AccessRights::isGrantedInherited(const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const
+{
+    if (!root)
+        return flags.isEmpty();
+    return root->isGrantedInherited(flags, database, table, column);
+}
 
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags) const { return isGrantedImpl<false, true>(flags); }
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags, std::string_view database) const { return isGrantedImpl<false, true>(flags, database); }

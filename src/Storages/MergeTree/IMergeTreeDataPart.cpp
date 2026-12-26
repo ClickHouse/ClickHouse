@@ -114,6 +114,8 @@ namespace ProfileEvents
     extern const Event LoadedPrimaryIndexRows;
     extern const Event LoadedPrimaryIndexBytes;
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event LoadedPartStatistics;
+    extern const Event LoadedPartStatisticsMicroseconds;
 }
 
 namespace DimensionalMetrics
@@ -1378,6 +1380,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> part_watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
     auto read_settings = storage.getContext()->getReadSettings();
 
     std::unique_ptr<ReadBufferFromFileBase> file_buf;
@@ -4207,6 +4211,18 @@ void IMergeTreeDataPart::setBrokenReason(const String & message, int code) const
     is_broken = true;
     exception = message;
     exception_code = code;
+}
+
+int IMergeTreeDataPart::getBrokenExceptionCode() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception_code;
+}
+
+String IMergeTreeDataPart::getBrokenReason() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception;
 }
 
 ColumnPtr IMergeTreeDataPart::getColumnSample(const NameAndTypePair & column) const

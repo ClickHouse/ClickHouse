@@ -114,7 +114,7 @@ public:
 
     bool hasNameOrAlias(const String & name) const
     {
-        return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
+        return getMap().contains(name) || isAlias(name) || isCaseInsensitive(name);
     }
 
     /// Return the canonical name (the name used in registration) if it's different from `name`.

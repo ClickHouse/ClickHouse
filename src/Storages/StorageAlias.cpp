@@ -37,6 +37,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace
@@ -81,7 +82,21 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
             access_check->context->checkAccess(access_check->access_type, target_database, target_table, access_check->column_names);
     }
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    auto target = DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+
+    /// The `SELECT` check classifies the names with the target's columns, which are known only once it is resolved.
+    if (access_check && access_check->access_type == AccessType::SELECT && !access_check->column_names.empty())
+    {
+        const auto target_metadata = target->getInMemoryMetadataPtr(access_check->context, false);
+        access_check->context->checkAccess(
+            AccessType::SELECT,
+            target_database,
+            target_table,
+            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                access_check->column_names, access_check->context, StorageID(target_database, target_table)));
+    }
+
+    return target;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -93,7 +108,33 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
     if (column_name.empty())
         return access->isGranted(access_type, target_database, target_table);
 
-    return access->isGranted(access_type, target_database, target_table, column_name);
+    if (!access->isGranted(access_type, target_database, target_table, column_name))
+        return false;
+
+    if (access_type != AccessType::SELECT)
+        return true;
+
+    /// Classify the name with the target's columns, see `getTargetTable`. A missing target fails the read itself.
+    auto target = tryGetTargetTable();
+    if (!target)
+        return true;
+
+    const auto target_metadata = target->getInMemoryMetadataPtr(query_context, false);
+    return access->isGranted(
+        AccessType::SELECT,
+        target_database,
+        target_table,
+        target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            {column_name}, query_context, StorageID(target_database, target_table)).front());
+}
+
+void StorageAlias::checkTargetGrantedIfAlias(
+    const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id)
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(query_context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 NameSet StorageAlias::filterColumnsGrantedThroughChain(
