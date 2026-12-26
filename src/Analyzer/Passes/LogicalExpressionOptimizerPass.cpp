@@ -46,6 +46,8 @@ namespace Setting
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
+    extern const SettingsBool optimize_push_down_not;
+    extern const SettingsBool transform_null_in;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -480,6 +482,52 @@ static std::optional<ComparisonFunction> toComparisonFunction(const String & nam
     return it->second;
 }
 
+/// The function that returns the negation of `name` for the same arguments, also where the result is NULL: `notEquals`
+/// for `equals`, for example. The order comparisons are the negation of each other only for values that are all ordered,
+/// see `isTotallyOrderedType`: both `x < y` and `x >= y` are false for a NaN.
+static std::string_view tryGetOppositeFunctionName(std::string_view name)
+{
+    static const std::unordered_map<std::string_view, std::string_view> opposite_functions =
+    {
+        {"equals", "notEquals"},
+        {"notEquals", "equals"},
+        {"less", "greaterOrEquals"},
+        {"greaterOrEquals", "less"},
+        {"greater", "lessOrEquals"},
+        {"lessOrEquals", "greater"},
+        {"in", "notIn"},
+        {"notIn", "in"},
+        {"globalIn", "globalNotIn"},
+        {"globalNotIn", "globalIn"},
+        {"nullIn", "notNullIn"},
+        {"notNullIn", "nullIn"},
+        {"globalNullIn", "globalNotNullIn"},
+        {"globalNotNullIn", "globalNullIn"},
+        {"isNull", "isNotNull"},
+        {"isNotNull", "isNull"},
+        {"like", "notLike"},
+        {"notLike", "like"},
+        {"ilike", "notILike"},
+        {"notILike", "ilike"},
+        {"empty", "notEmpty"},
+        {"notEmpty", "empty"},
+    };
+
+    auto it = opposite_functions.find(name);
+    return it == opposite_functions.end() ? std::string_view{} : it->second;
+}
+
+/// Whether `NOT f(...)` is written as the opposite function. It is for a function with a negation in its name, which
+/// becomes the function without it, and for an order comparison, which becomes the other one. The other way round is
+/// not done: `NOT (x = 1)` and `NOT (x IN (1, 2))` stay. Whatever takes a filter (an index, an external database,
+/// a data lake) knows `equals` and `in` best, and can do less with `notEquals` or `notIn` than with their negation.
+static bool isNegationPushedIntoFunction(std::string_view name)
+{
+    return name == "notEquals" || name == "less" || name == "lessOrEquals" || name == "greater" || name == "greaterOrEquals"
+        || name == "notIn" || name == "globalNotIn" || name == "notNullIn" || name == "globalNotNullIn"
+        || name == "isNull" || name == "isNotNull" || name == "notLike" || name == "notILike" || name == "notEmpty";
+}
+
 static bool isLessThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::LESS || f == ComparisonFunction::LESS_OR_EQUALS;
@@ -488,6 +536,15 @@ static bool isLessThanCompare(ComparisonFunction f)
 static bool isGreaterThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
+}
+
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
@@ -649,6 +706,11 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
 
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
+
+    /// A `String` compared with a `FixedString` is padded with zero bytes, so `s = toFixedString('a', 2)` holds for both
+    /// `'a'` and `'a\0'`: no converted value stands for the comparison (issue #116850).
+    if (!isConstantComparedInTypeOfExpression(expr_type, from_type))
+        return std::nullopt;
 
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
@@ -2296,6 +2358,9 @@ public:
 
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
+            /// Before the children are visited, so that every later rewrite sees the conditions without `not`.
+            tryPushDownNot(node);
+
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
@@ -2408,6 +2473,120 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Pushes the negation of `NOT x` down where the result is better for what reads the expression:
+      *   `NOT (a OR b)` -> `NOT a AND NOT b` (De Morgan's law): the operands of a conjunction are moved to PREWHERE,
+      *       pushed down to the sides of a join and analyzed by the comparison rewrites one by one;
+      *   `NOT f(...)` -> `g(...)` for a function `f` with a negation in its name or an order comparison:
+      *       `NOT (a != b)` -> `a = b`, `NOT (a NOT IN s)` -> `a IN s`, `NOT (a < b)` -> `a >= b`;
+      *   `NOT NOT a` -> `a` for `a` that is 0 or 1.
+      * It is not pushed down where the result is not better: `NOT (a AND b)` stays, as a disjunction gives nothing,
+      * and so do `NOT (a = b)` and `NOT (a IN s)`, see `isNegationPushedIntoFunction`.
+      * The result has the type and the value of the original function, so it applies outside of filters too.
+      */
+    void tryPushDownNot(QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || function_node->getFunctionName() != "not" || function_node->getArguments().getNodes().size() != 1
+            || !getSettings()[Setting::optimize_push_down_not])
+            return;
+
+        /// After aggregation an expression equal to a key is read from the key, so it is neither taken apart nor created:
+        /// with filled-in keys a new expression equal to a key would read the filled-in value instead of computing its own.
+        if (readsGroupByKey(node) || isKeptAsWritten(node))
+            return;
+
+        auto negation = tryNegate(function_node->getArguments().getNodes().front());
+        if (negation && negation->getResultType()->equals(*node->getResultType()))
+            node = std::move(negation);
+    }
+
+    /// Returns an expression that has the value of `NOT node` with the negation pushed down, or nullptr if it is not
+    /// pushed into `node`. Only the type of the outermost one is checked by the caller: inside `and` only the truth value matters.
+    QueryTreeNodePtr tryNegate(const QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        /// The arguments of a key are gone after aggregation, so an expression that is read from a key is not taken apart.
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isOrdinaryCall() || !function_node->getParameters().getNodes().empty()
+            || readsGroupByKey(node))
+            return nullptr;
+
+        const auto & function_name = function_node->getFunctionName();
+        const auto & arguments = function_node->getArguments().getNodes();
+
+        if (function_name == "not" && arguments.size() == 1)
+        {
+            /// `not` returns 0 or 1 for any number, so its argument replaces `NOT NOT` only if it is 0 or 1 itself.
+            const auto * argument_function = arguments.front()->as<FunctionNode>();
+            const auto argument_function_base = argument_function ? argument_function->getFunction() : nullptr;
+            return argument_function_base && argument_function_base->isBooleanValued() ? arguments.front() : nullptr;
+        }
+
+        QueryTreeNodes negated_arguments;
+        String negated_function_name;
+        if (function_name == "or")
+        {
+            negated_function_name = "and";
+            negated_arguments.reserve(arguments.size());
+            for (const auto & argument : arguments)
+            {
+                auto negated_argument = tryNegate(argument);
+                if (!negated_argument)
+                {
+                    /// The negation stays in front of the operand.
+                    auto not_node = std::make_shared<FunctionNode>("not");
+                    not_node->markAsOperator();
+                    not_node->getArguments().getNodes().push_back(argument);
+                    resolveOrdinaryFunctionNodeByName(*not_node, "not", getContext());
+                    negated_argument = std::move(not_node);
+                }
+                negated_arguments.push_back(std::move(negated_argument));
+            }
+        }
+        else
+        {
+            if (!isNegationPushedIntoFunction(function_name))
+                return nullptr;
+            negated_function_name = tryGetOppositeFunctionName(function_name);
+            if (negated_function_name.empty())
+                return nullptr;
+
+            const bool is_order_comparison = toComparisonFunction(function_name) && function_name != "equals" && function_name != "notEquals";
+            /// The set of the `in` functions is a constant, a table or a subquery, which has no type of its own.
+            const size_t arguments_with_type = function_name == "in" || function_name.ends_with("In") ? 1 : arguments.size();
+            for (size_t i = 0; i < arguments_with_type; ++i)
+            {
+                /// A `Variant` or `Dynamic` value is compared within its own alternative, which the two functions need not do alike.
+                const auto & argument = arguments[i];
+                const auto & type = argument->getResultType();
+                if (type->hasDynamicStructure() || anyInTypeTree(*type, [](const IDataType & nested) { return isVariant(nested); }))
+                    return nullptr;
+
+                if (!is_order_comparison || isTotallyOrderedType(removeNullable(removeLowCardinality(type))))
+                    continue;
+
+                /// A float constant is ordered with every other value unless it is a NaN.
+                const auto * constant = argument->as<ConstantNode>();
+                if (!constant || constant->getValue().getType() != Field::Types::Float64 || isNaN(constant->getValue().safeGet<Float64>()))
+                    return nullptr;
+            }
+
+            /// `transform_null_in` renames the `in` family during resolution, which every pass runs after:
+            /// a shard that analyzes the query again must find the name it would produce itself.
+            if (getSettings()[Setting::transform_null_in] && getNullInFunctionName(negated_function_name) != negated_function_name)
+                return nullptr;
+
+            negated_arguments = arguments;
+        }
+
+        auto negation = std::make_shared<FunctionNode>(negated_function_name);
+        negation->markAsOperator(function_node->isOperator());
+        negation->getArguments().getNodes() = std::move(negated_arguments);
+        resolveOrdinaryFunctionNodeByName(*negation, negated_function_name, getContext());
+        return negation;
     }
 
     /** Factors the disjuncts that several conjuncts of a filter share out of them, if what is left of the conjuncts

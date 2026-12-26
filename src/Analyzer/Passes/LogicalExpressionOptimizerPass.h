@@ -8,6 +8,22 @@ namespace DB
 /**
  * This pass tries to do optimizations on logical expression:
  *
+ * 0. Pushes NOT down, before everything else, where the result is better for the optimizations below and for
+ * whatever reads the filter. Controlled by `optimize_push_down_not`.
+ * NOT of a disjunction is a conjunction of negations (De Morgan's law), whose operands are handled one by one.
+ * NOT of a function with a negation in its name is the function without it, and NOT of an order comparison is the other
+ * order comparison, but only for types whose values are all ordered (both `a < b` and `a >= b` are false for a NaN).
+ * NOT of a conjunction, and of `equals`, `in` and the like, stays as it is.
+ * -------------------------------
+ * SELECT * FROM table WHERE NOT (a = 1 OR b NOT IN (2, 3) OR c < 5);
+ * SELECT * FROM table WHERE NOT (a <= 5 OR NOT (a < 3));
+ *
+ * will be transformed into
+ *
+ * SELECT * FROM table WHERE NOT (a = 1) AND b IN (2, 3) AND c >= 5;
+ * SELECT * FROM table WHERE a > 5 AND a < 3; -- which is `false` by the optimization 8
+ * -------------------------------
+ *
  * 1. Replaces chains of equality functions inside an OR with a single IN operator.
  * The replacement is done if:
  *  - one of the operands  of the equality function is a constant
