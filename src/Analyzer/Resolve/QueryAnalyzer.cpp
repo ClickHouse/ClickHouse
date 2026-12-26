@@ -1234,13 +1234,15 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
 
                 if (stream_settings->time)
                 {
-                    if (stream_settings->unordered)
-                        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK and PROCTIME are not supported for UNORDERED streams");
-
                     validateStreamColumnNamesOfTable(storage_snapshot);
 
                     if (isEventTimeStream(*stream_settings))
+                    {
+                        if (stream_settings->unordered)
+                            throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
+
                         validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
+                    }
                 }
 
                 if (stream_settings->window)
