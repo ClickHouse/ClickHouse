@@ -71,7 +71,7 @@ WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetc
 ORDER BY modification_time DESC;
 ```
 
-Two asynchronous metrics give a rougher number without a query: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is not the same as the result of the alert query: it includes the directories of operations in progress, and it leaves out directories whose name is not a valid part name.
+Two asynchronous metrics give a rougher number without a query: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is not the same as the result of the alert query: it includes the directories of operations in progress.
 
 ## What the reasons mean {#what-the-reasons-mean}
 

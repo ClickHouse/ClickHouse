@@ -5550,7 +5550,6 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("apply_mutations_on_fly", false);
     /// Skip using large sets in KeyCondition
     context_for_reading->setSetting("use_index_for_in_with_subqueries_max_values", 100000);
-    context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.

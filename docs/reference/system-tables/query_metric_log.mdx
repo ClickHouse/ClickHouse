@@ -256,6 +256,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_EncryptionHeaderCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times encryption header bytes were not found in the encryption header cache, so they were read from the source.
 - `ProfileEvent_QueryCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of times a query result has been found in the query cache (and query computation was avoided). Counts the query cache as a whole: a miss in memory followed by a hit in the query cache on disk is one hit. Only updated for SELECT queries with SETTING use_query_cache = 1.
 - `ProfileEvent_QueryCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times a query result has not been found in the query cache (and required query computation). Counts the query cache as a whole: a query is a miss only if it was found in neither the in-memory nor the on-disk backend. Only updated for SELECT queries with SETTING use_query_cache = 1.
+- `ProfileEvent_QueryCacheWaits` ([UInt64](/reference/data-types/int-uint)) — Number of waits for a concurrent query to populate the query result cache, including retries after failures.
 - `ProfileEvent_QueryCacheOnDiskHits` ([UInt64](/reference/data-types/int-uint)) — Number of times a query result has been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheHits. Only updated for SELECT queries with SETTING use_query_cache = 1.
 - `ProfileEvent_QueryCacheOnDiskMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times a query result has not been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheMisses. Only updated for SELECT queries with SETTING use_query_cache = 1.
 - `ProfileEvent_QueryCacheOnDiskReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of serialized (compressed) bytes read from the query cache on disk.
@@ -699,6 +700,10 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ColumnsCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times a deserialized column was not found in the columns cache.
 - `ProfileEvent_ColumnsCacheEvictedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes evicted from the columns cache.
 - `ProfileEvent_ColumnsCacheEvictedEntries` ([UInt64](/reference/data-types/int-uint)) — Number of entries evicted from the columns cache.
+- `ProfileEvent_ColumnsCacheFillWaits` ([UInt64](/reference/data-types/int-uint)) — Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.
+- `ProfileEvent_ColumnsCacheFillWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent waiting for another read to write stripes to the columns cache.
+- `ProfileEvent_ColumnsCacheFillWaitTimeouts` ([UInt64](/reference/data-types/int-uint)) — Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.
+- `ProfileEvent_ColumnsCacheRedundantWrites` ([UInt64](/reference/data-types/int-uint)) — Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.
 - `ProfileEvent_LoadedPrimaryIndexFiles` ([UInt64](/reference/data-types/int-uint)) — Number of primary index files loaded.
 - `ProfileEvent_LoadedPrimaryIndexRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows of primary key loaded.
 - `ProfileEvent_LoadedPrimaryIndexBytes` ([UInt64](/reference/data-types/int-uint)) — Number of rows of primary key loaded.
@@ -1374,6 +1379,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_KeeperCreateRequest` ([UInt64](/reference/data-types/int-uint)) — Number of create requests
 - `ProfileEvent_KeeperRemoveRequest` ([UInt64](/reference/data-types/int-uint)) — Number of remove requests
 - `ProfileEvent_KeeperSetRequest` ([UInt64](/reference/data-types/int-uint)) — Number of set requests
+- `ProfileEvent_KeeperIncrementRequest` ([UInt64](/reference/data-types/int-uint)) — Number of increment requests
 - `ProfileEvent_KeeperReconfigRequest` ([UInt64](/reference/data-types/int-uint)) — Number of reconfig requests
 - `ProfileEvent_KeeperCheckRequest` ([UInt64](/reference/data-types/int-uint)) — Number of check requests
 - `ProfileEvent_KeeperMultiRequest` ([UInt64](/reference/data-types/int-uint)) — Number of multi requests
