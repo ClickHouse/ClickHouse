@@ -1045,6 +1045,7 @@ MutableASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_na
         /// A stored TimeSeries definition without `version` is version 0; a CREATE query without it gets the latest version.
         if (ast_create_query.is_time_series_table && !hasExplicitTimeSeriesVersion(ast_create_query))
             setTimeSeriesVersion(ast_create_query, 0);
+        rewriteStoredDataTypes(ast_create_query);
         ast_create_query.setDatabase(getDatabaseName());
     }
 

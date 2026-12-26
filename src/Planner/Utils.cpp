@@ -3,6 +3,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -30,6 +31,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -72,6 +74,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsSeconds max_estimated_execution_time;
@@ -403,6 +406,84 @@ void deduplicateProjectionAliasesRecursive(IAST & ast)
             deduplicateProjectionAliasesRecursive(ast.mutableChild(i));
 }
 
+/// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
+/// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
+/// The scope is made of the given nodes, which are taken for modification (copy-on-write) on the way down.
+NameSet stripAliasesOfLambdasNamedLikeFunctions(std::vector<IAST *> nodes_to_visit, const ContextPtr & context)
+{
+    NameSet called_functions;
+    std::vector<ASTFunction *> aliased_lambdas;
+
+    auto mutable_children = [](IAST & node)
+    {
+        std::vector<IAST *> result;
+        result.reserve(node.children.size());
+        for (size_t i = 0; i < node.children.size(); ++i)
+            if (node.children[i])
+                result.push_back(&node.mutableChild(i));
+        return result;
+    };
+
+    while (!nodes_to_visit.empty())
+    {
+        IAST * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (auto * table_expression = node->as<ASTTableExpression>())
+        {
+            /// The text inside a table function can be unresolved, e.g. a query in `view` that calls its own lambda.
+            if (table_expression->subquery)
+                nodes_to_visit.push_back(&table_expression->mutableChild(table_expression->subquery));
+            continue;
+        }
+
+        if (auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
+        {
+            auto operands_context = ApplyWithSubqueryVisitor::getSetOperationContext(
+                select_with_union->list_of_selects->children, select_with_union->settings_ast, context);
+            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(mutable_children(*select_with_union), operands_context));
+            continue;
+        }
+
+        if (auto * select = node->as<ASTSelectQuery>())
+        {
+            auto select_context = ApplyWithSubqueryVisitor::getSubqueryContext(select->settings(), context);
+            auto functions_called_in_select = stripAliasesOfLambdasNamedLikeFunctions(mutable_children(*select), select_context);
+            if (select_context->getSettingsRef()[Setting::enable_global_with_statement])
+                called_functions.merge(functions_called_in_select);
+            continue;
+        }
+
+        if (auto * function = node->as<ASTFunction>())
+        {
+            if (function->isLambdaFunction())
+            {
+                if (!function->alias.empty())
+                    aliased_lambdas.push_back(function);
+
+                /// The first argument is the list of parameters in the form `tuple(x)`, it is not a call.
+                auto & arguments = function->mutableChild(function->arguments);
+                IAST & body = arguments.mutableChild(arguments.children.size() - 1);
+                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({&body}, context));
+                continue;
+            }
+
+            /// Window functions are not looked up among lambdas.
+            if (!function->isWindowFunction())
+                called_functions.insert(function->name);
+        }
+
+        auto children = mutable_children(*node);
+        nodes_to_visit.insert(nodes_to_visit.end(), children.begin(), children.end());
+    }
+
+    for (auto * lambda : aliased_lambdas)
+        if (called_functions.contains(lambda->alias))
+            lambda->setAlias({});
+
+    return called_functions;
+}
+
 }
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
@@ -414,6 +495,11 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
     deduplicateProjectionAliasesRecursive(*ast);
+    std::vector<IAST *> top_level_nodes;
+    for (size_t i = 0; i < ast->children.size(); ++i)
+        if (ast->children[i])
+            top_level_nodes.push_back(&ast->mutableChild(i));
+    stripAliasesOfLambdasNamedLikeFunctions(std::move(top_level_nodes), query_node->as<QueryNode &>().getContext());
 
     return ast;
 }

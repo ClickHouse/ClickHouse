@@ -145,6 +145,8 @@ namespace FailPoints
     extern const char database_replicated_startup_pause[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
+    extern const char database_replicated_drop_pause_before_marking_replica[];
+    extern const char database_replicated_drop_pause_before_removing_replica[];
     extern const char database_replicated_force_metadata_digest_check[];
     extern const char database_replicated_pause_after_reading_log_pointer[];
     extern const char database_replicated_pause_after_snapshot_identity_check[];
@@ -182,6 +184,19 @@ static inline std::tuple<String, UInt16, UUID> parseHostID(const String & conten
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid host ID '{}'", content);
 
     return {address, port, db_uuid};
+}
+
+/// Nil for a value that is not a host ID, such as `DROPPED`
+static UUID getDatabaseUUIDFromHostID(const String & host_id)
+{
+    try
+    {
+        return std::get<2>(parseHostID(host_id));
+    }
+    catch (const Exception &)
+    {
+        return UUIDHelpers::Nil;
+    }
 }
 
 static inline UInt64 getMetadataHash(const String & table_name, const String & metadata)
@@ -2804,12 +2819,43 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then
-    if (current_zookeeper->trySet(replica_path, DROPPED_MARK, -1) == Coordination::Error::ZNONODE)
+    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then.
+    /// A node created again at the same path has another `czxid`, so with `CheckStat` only the node that was read is changed.
+    const bool check_stat = current_zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT);
+    Coordination::Stat replica_stat;
+    auto add_check_replica_node = [&](Coordination::Requests & ops)
     {
-        LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper, dropping the database only locally", replica_path, getDatabaseName());
-        DatabaseAtomic::drop(context_);
-        return;
+        if (check_stat)
+            ops.emplace_back(zkutil::makeCheckRequest(replica_path, /*version=*/ -1, /*not_exists=*/ false, Coordination::Stat{
+                .czxid = replica_stat.czxid, .mzxid = -1, .ctime = -1, .mtime = -1, .version = -1, .cversion = -1,
+                .aversion = -1, .ephemeralOwner = -1, .dataLength = -1, .numChildren = -1, .pzxid = -1}));
+    };
+
+    while (true)
+    {
+        String replica_host_id;
+        /// `DROPPED` is final: only a drop writes it before removing the node, and no database can use such a node again
+        if (!current_zookeeper->tryGet(replica_path, replica_host_id, &replica_stat)
+            || (replica_host_id != DROPPED_MARK && getDatabaseUUIDFromHostID(replica_host_id) != db_uuid))
+        {
+            LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper or belongs to another database, dropping the database only locally",
+                replica_path, getDatabaseName());
+            DatabaseAtomic::drop(context_);
+            return;
+        }
+
+        FailPointInjection::pauseFailPoint(FailPoints::database_replicated_drop_pause_before_marking_replica);
+
+        Coordination::Requests ops;
+        add_check_replica_node(ops);
+        ops.emplace_back(zkutil::makeSetRequest(replica_path, DROPPED_MARK, replica_stat.version));
+        Coordination::Responses responses;
+        auto code = current_zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+            break;
+        /// The node was changed or removed after it was read
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperMultiException(code, ops, responses);
     }
     createEmptyLogEntry(current_zookeeper);
 
@@ -2820,9 +2866,39 @@ void DatabaseReplicated::drop(ContextPtr context_)
         throw Exception(ErrorCodes::KEEPER_EXCEPTION, "Injecting fault when before removing keeper path from '{}'", replica_path);
     });
 
-    current_zookeeper->tryRemoveRecursive(replica_path);
+    /// The replica node has only leaf children, and our mark gave it the version `replica_stat.version + 1`
+    bool replica_removed = false;
+    while (true)
+    {
+        Strings replica_children;
+        if (current_zookeeper->tryGetChildren(replica_path, replica_children) != Coordination::Error::ZOK)
+            break;
+
+        FailPointInjection::pauseFailPoint(FailPoints::database_replicated_drop_pause_before_removing_replica);
+
+        Coordination::Requests ops;
+        add_check_replica_node(ops);
+        const size_t first_child_op = ops.size();
+        for (const auto & child : replica_children)
+            ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replica_path, child), -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(replica_path, replica_stat.version + 1));
+        Coordination::Responses responses;
+        auto code = current_zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+        {
+            replica_removed = true;
+            break;
+        }
+        /// A listed child can disappear before the removal: the ephemeral `active` node of an expired session
+        size_t failed_op = zkutil::getFailedOpIndex(code, responses);
+        if (code != Coordination::Error::ZNONODE || failed_op < first_child_op || failed_op + 1 >= ops.size())
+            break;
+    }
+    if (!replica_removed)
+        LOG_WARNING(log, "Replica {} of database {} was removed or changed in Keeper after it was marked dropped, not removing it",
+            replica_path, getDatabaseName());
     /// TODO it may leave garbage in ZooKeeper if the last node lost connection here
-    if (current_zookeeper->tryRemove(zookeeper_path + "/replicas") == Coordination::Error::ZOK)
+    if (replica_removed && current_zookeeper->tryRemove(zookeeper_path + "/replicas") == Coordination::Error::ZOK)
     {
         /// It was the last replica, remove all metadata
         current_zookeeper->tryRemoveRecursive(zookeeper_path);

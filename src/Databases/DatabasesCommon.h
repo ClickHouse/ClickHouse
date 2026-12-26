@@ -25,6 +25,10 @@ class IDisk;
 /// The query is modified in place, so the caller has to own it (see `IAST::mutate`).
 void applyMetadataChangesToCreateQuery(IAST & query, const StorageInMemoryMetadata & metadata, ContextPtr context, bool validate_new_create_query = true);
 
+/// Spells the column and dictionary attribute types of a stored definition as `getStoredDataType` reads them,
+/// so that a `CREATE` from it gets the same types.
+void rewriteStoredDataTypes(ASTCreateQuery & create);
+
 /// Throws QUERY_IS_TOO_LARGE if the resulting CREATE query for `metadata` exceeds max_query_size.
 /// `table_id` is used to fetch the current CREATE query AST and for the error message.
 void checkMetadataDoesNotExceedMaxQuerySize(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);

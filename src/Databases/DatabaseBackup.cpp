@@ -616,6 +616,7 @@ MutableASTPtr DatabaseBackup::getCreateQueryFromMetadata(const String & table_na
 
     auto & create_query_typed = create_query->as<ASTCreateQuery &>();
     create_query_typed.attach = false;
+    rewriteStoredDataTypes(create_query_typed);
     create_query_typed.setDatabase(getDatabaseName());
 
     return create_query;

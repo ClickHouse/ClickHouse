@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -14,6 +15,8 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -23,6 +26,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
@@ -324,6 +328,63 @@ void applyMetadataChangesToCreateQuery(IAST & query, const StorageInMemoryMetada
         for (const auto & definition_ast : unavailable_definitions)
             projections.children.push_back(definition_ast->clone());
     }
+}
+
+void rewriteStoredDataTypes(ASTCreateQuery & create)
+{
+    if (create.columns_list && create.columns_list->columns)
+    {
+        const auto & columns = create.columns_list->columns->children;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto * declaration = columns[i]->as<ASTColumnDeclaration>();
+            if (!declaration || !declaration->getType())
+                continue;
+            const ASTPtr type = declaration->getType();
+
+            auto mutable_declaration = [&]() -> ASTColumnDeclaration &
+            {
+                auto & columns_list = create.mutableChild(create.columns_list);
+                auto & columns_ast = columns_list.mutableChild(columns_list.columns);
+                return columns_ast.mutableChild(i).as<ASTColumnDeclaration &>();
+            };
+
+            /// A stored `T NULL` is read as a stored `Nullable(T)`, see `InterpreterCreateQuery::getColumnType`.
+            if (declaration->null_modifier && *declaration->null_modifier)
+            {
+                ASTPtr nullable = getStoredDataTypeAST(makeASTDataType("Nullable", type));
+                if (const auto * top = nullable->as<ASTDataType>(); top && top->name != "Nullable")
+                {
+                    auto & mutable_column = mutable_declaration();
+                    mutable_column.setType(std::move(nullable));
+                    mutable_column.null_modifier.reset();
+                    continue;
+                }
+            }
+
+            if (ASTPtr stored = getStoredDataTypeAST(type); stored != type)
+                mutable_declaration().setType(std::move(stored));
+        }
+    }
+
+    if (create.dictionary_attributes_list)
+    {
+        for (size_t i = 0; i < create.dictionary_attributes_list->children.size(); ++i)
+        {
+            const auto * declaration = create.dictionary_attributes_list->children[i]->as<ASTDictionaryAttributeDeclaration>();
+            if (!declaration || !declaration->type)
+                continue;
+            ASTPtr stored = getStoredDataTypeAST(declaration->type);
+            if (stored == declaration->type)
+                continue;
+            auto & attributes = create.mutableChild(create.dictionary_attributes_list);
+            auto & mutable_attribute = attributes.mutableChild(i).as<ASTDictionaryAttributeDeclaration &>();
+            mutable_attribute.replace(mutable_attribute.type, std::move(stored));
+        }
+    }
+
+    if (create.is_time_series_table)
+        rewriteTimeSeriesStoredTypes(create);
 }
 
 
