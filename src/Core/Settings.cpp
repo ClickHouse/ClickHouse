@@ -3354,8 +3354,8 @@ The ratio of available memory that is allowed for `GROUP BY`. Once reached,
 external memory is used for aggregation.
 
 For example, if set to `0.6`, `GROUP BY` will allow using 60% of the available memory
-(to server/user/merges) at the beginning of the execution, after that, it will
-start using external aggregation.
+(under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will
+start using external aggregation. The userspace page cache above `page_cache_min_size` counts as available memory.
 )", 0) \
     \
     DECLARE(UInt64, max_rows_to_sort, 0, R"(
@@ -3393,7 +3393,7 @@ Possible values:
     DECLARE(Double, max_bytes_ratio_before_external_sort, 0.5, R"(
 The ratio of available memory that is allowed for `ORDER BY`. Once reached, external sort is used.
 
-For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (to server/user/merges) at the beginning of the execution, after that, it will start using external sort.
+For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory.
 
 Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`.
 )", 0) \
@@ -4710,6 +4710,32 @@ Possible values:
 
 - 0 — the query shows a check status for every individual data part of a table.
 - 1 — the query shows the general table check status.
+)", 0) \
+    DECLARE(Bool, check_query_verify_projection_deleted_rows, false, R"(
+Makes the [CHECK TABLE](/reference/statements/check-table) query verify the projections of `MergeTree` parts with a lightweight delete mask against the rows of the part.
+
+Every projection of a part with a lightweight delete mask is calculated again from the part, once from its existing rows and once from all of its rows, and compared with the projection part. A projection part which matches the calculation from all rows instead of the existing rows holds lightweight-deleted rows. The check fails for such a part and marks the projection part as broken, so queries read the parent part instead, and the next mutation of the part, for example `ALTER TABLE ... MATERIALIZE PROJECTION`, or a merge rebuilds it. Until then, every `CHECK TABLE` reports it. The broken mark is not persistent: a restart of the server clears it, and the check finds the projection part again.
+
+A normal projection part which matches neither calculation fails the check too. An aggregate projection part which matches neither calculation is reported in the message of a passed check, because aggregate states can legitimately differ (for example, floating-point sums added in a different order, or functions which sample their input). Such projections can be rebuilt with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
+
+The check reads the columns required by the projections from every checked part with a lightweight delete mask.
+
+Projections whose queries contain functions that are nondeterministic depending on their arguments, such as `arrayReduce` with an unseeded `groupArraySample`, are not reliably verifiable: the check can report false failures for them and mark healthy normal or aggregate projection parts as broken. Functions which are nondeterministic by themselves (for example `rand`, `now`, `dictGet`), subqueries and tables on the right side of `IN` are recognized, and such projections are reported as not verified.
+
+Possible values:
+
+- 0 — the projections are not verified against the rows of the part.
+- 1 — the projections of the parts with a lightweight delete mask are verified against the rows of the part.
+)", 0) \
+    DECLARE(UInt64, check_query_verify_projection_max_aggregate_groups, 1'000'000, R"(
+The maximum number of groups of an aggregate projection part which the [CHECK TABLE](/reference/statements/check-table) query verifies with the setting `check_query_verify_projection_deleted_rows`.
+
+To verify an aggregate projection, the check keeps every group of the projection in memory: for the projection part and for both calculations of the projection from the part. An aggregate projection part with more rows (groups) than this limit is not verified, and it is reported as not verified in the message of the check instead.
+
+Possible values:
+
+- Positive integer — the maximum number of groups.
+- 0 — no limit.
 )", 0) \
     DECLARE(Bool, allow_drop_detached, false, R"(
 Allow ALTER TABLE ... DROP DETACHED PART[ITION] ... queries
@@ -7547,6 +7573,9 @@ Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NON
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
+In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
+This includes the query that such a materialized view runs on an `INSERT` into its source.
+A `DEFINER` view uses the value from the settings of its definer.
 
 **Example**
 
@@ -8800,7 +8829,7 @@ If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `def
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
 The ratio of available memory that is allowed for `JOIN`. Once reached, the hash join will be converted to grace hash join to spill the right-side data to disk.
 
-For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (to server/user/merges) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk.
+For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory.
 
 If both `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` are set, the smaller resulting threshold is used. If the ratio is `0`, only the absolute setting applies.
 

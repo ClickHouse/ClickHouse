@@ -41,6 +41,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -72,6 +73,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -108,6 +110,7 @@
 #include <Compression/CompressionFactory.h>
 
 #include <Interpreters/InterpreterDropQuery.h>
+#include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -844,11 +847,120 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
     return ConstraintsDescription{constraints_data};
 }
 
+namespace
+{
+
+/// A table function that cannot be persisted because of whose access rights it would be executed with (see
+/// `ITableFunction::dependsOnCurrentUserGrants`) cannot be persisted at any nesting depth: the outermost one is refused
+/// through `canBeUsedToCreateTable`, but the same function nested in an argument of another table function, e.g.
+/// `remote(..., viewExplain(...))`, would be persisted along with it. The same carrier exists in a table engine definition:
+/// the `Remote` and `RemoteSecure` engines store a table function target, so the veto is applied to the engine arguments
+/// as well.
+void throwIfTableFunctionsDependOnCurrentUserGrants(const IAST & ast, const ContextPtr & context, bool is_table_function_position);
+
+/// The arguments of a table function or of a table engine, where another table function may stand, e.g. `remote(..., f(...))`,
+/// also as the value of a named argument.
+void throwIfTableFunctionArgumentsDependOnCurrentUserGrants(const ASTFunction & function, const ContextPtr & context)
+{
+    if (!function.arguments)
+    {
+        return;
+    }
+    for (const auto & argument : function.arguments->children)
+    {
+        /// A named argument may hold a table function as well, e.g. `remote(named_collection, database = f(...))`.
+        const auto * named_argument = argument->as<ASTFunction>();
+        if (named_argument && named_argument->name == "equals" && named_argument->arguments
+            && named_argument->arguments->children.size() == 2)
+        {
+            throwIfTableFunctionsDependOnCurrentUserGrants(*named_argument->arguments->children[0], context, /* is_table_function_position = */ false);
+            throwIfTableFunctionsDependOnCurrentUserGrants(*named_argument->arguments->children[1], context, /* is_table_function_position = */ true);
+            continue;
+        }
+        throwIfTableFunctionsDependOnCurrentUserGrants(*argument, context, /* is_table_function_position = */ true);
+    }
+}
+
+/// Only a function at a position of a table function is one: in a `FROM` clause or as a table function argument of a table
+/// function. Elsewhere, e.g. in the projection of the query of `view`, a function of the same name is an ordinary function,
+/// such as a SQL UDF.
+void throwIfTableFunctionsDependOnCurrentUserGrants(const IAST & ast, const ContextPtr & context, bool is_table_function_position)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && is_table_function_position)
+    {
+        if (const auto nested_table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+        {
+            if (nested_table_function->dependsOnCurrentUserGrants())
+            {
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Table function '{}' cannot be used to create a table, neither directly nor nested in another table "
+                    "function or in a table engine argument",
+                    function->name);
+            }
+            throwIfTableFunctionArgumentsDependOnCurrentUserGrants(*function, context);
+            return;
+        }
+    }
+
+    const auto * table_expression = ast.as<ASTTableExpression>();
+    for (const auto & child : ast.children)
+    {
+        const bool is_table_function = table_expression && child.get() == table_expression->table_function.get();
+        throwIfTableFunctionsDependOnCurrentUserGrants(*child, context, is_table_function);
+    }
+}
+
+void throwIfNestedTableFunctionDependsOnCurrentUserGrants(const ASTPtr & ast, const ContextPtr & context)
+{
+    /// The outermost function, a table function or a table engine, is checked by the caller.
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        throwIfTableFunctionArgumentsDependOnCurrentUserGrants(*function, context);
+        return;
+    }
+    throwIfTableFunctionsDependOnCurrentUserGrants(*ast, context, /* is_table_function_position = */ false);
+}
+
+}
+
+namespace
+{
+
+/// An `Alias` reports the metadata of its target, so copying the masked parts of that metadata requires
+/// on the target the same privilege that `checkAccessToCopyMaskedDefinition` requires on the `Alias`.
+void checkAccessToCopyMaskedDefinitionOfAliasTarget(
+    const ContextPtr & query_context, const StorageAlias & alias, const StorageID & alias_id)
+{
+    AccessType required_access = AccessType::SELECT;
+    if (query_context->getAccessControl().doesInheritTableSecretsRequireGrant())
+    {
+        if (canDisplaySecrets(query_context))
+            return;
+        required_access = AccessType::INHERIT_TABLE_SECRETS;
+    }
+
+    if (!alias.isTargetTableGranted(query_context, required_access, /* column_name = */ {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges to copy credentials exposed by {}: it requires the grant {} on its target",
+            alias_id.getNameForLogs(), toString(required_access));
+}
+
+}
 
 void InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(
     const ContextPtr & query_context, const String & database, const String & table,
     const std::vector<StoragePtr> & storages_read_through_source)
 {
+    if (query_context->getAccessControl().doesInheritTableSecretsRequireGrant())
+    {
+        /// A user who can see the secrets is allowed to use them too.
+        if (!canDisplaySecrets(query_context))
+            query_context->checkAccess(AccessType::INHERIT_TABLE_SECRETS, database, table);
+        return;
+    }
+
     query_context->checkAccess(AccessType::SELECT, database, table);
 
     auto check_no_row_policy = [&](const String & policy_database, const String & policy_table)
@@ -1008,6 +1120,16 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
 
+        /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
+        auto check_access_to_copied_definition = [&](const IAST & definition)
+        {
+            if (!definition.hasSecretParts())
+                return;
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, {as_storage});
+            if (const auto * alias = as_storage->as<StorageAlias>())
+                checkAccessToCopyMaskedDefinitionOfAliasTarget(getContext(), *alias, StorageID{as_database_name, create.as_table});
+        };
+
         if (!create.comment && !as_storage_metadata->comment.empty())
             create.set(create.comment, make_intrusive<ASTLiteral>(as_storage_metadata->comment));
 
@@ -1032,16 +1154,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
                     if (!create.storage->primary_key && as_storage_metadata->isPrimaryKeyDefined() && as_storage_metadata->hasPrimaryKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getPrimaryKeyAST());
                         create.storage->set(create.storage->primary_key, as_storage_metadata->getPrimaryKeyAST()->clone());
+                    }
 
                     if (!create.storage->partition_by && as_storage_metadata->isPartitionKeyDefined() && as_storage_metadata->hasPartitionKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getPartitionKeyAST());
                         create.storage->set(create.storage->partition_by, as_storage_metadata->getPartitionKeyAST()->clone());
+                    }
 
                     if (!create.storage->order_by && as_storage_metadata->isSortingKeyDefined() && as_storage_metadata->hasSortingKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getSortingKeyAST());
                         create.storage->set(create.storage->order_by, as_storage_metadata->getSortingKeyAST()->clone());
+                    }
 
                     if (!create.storage->sample_by && as_storage_metadata->isSamplingKeyDefined() && as_storage_metadata->hasSamplingKey())
+                    {
+                        check_access_to_copied_definition(*as_storage_metadata->getSamplingKeyAST());
                         create.storage->set(create.storage->sample_by, as_storage_metadata->getSamplingKeyAST()->clone());
+                    }
                 }
             }
         }
@@ -1052,6 +1186,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
 
         properties.constraints = as_storage_metadata->getConstraints();
+
+        for (const auto & copied :
+             {formatColumns(properties.columns),
+              formatIndices(properties.indices),
+              formatProjections(properties.projections),
+              formatConstraints(properties.constraints)})
+            check_access_to_copied_definition(*copied);
 
         if (create.is_clone_as)
         {
@@ -2073,6 +2214,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         getContext()->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
     }
 
+    /// Both a definition supplied to this interpreter directly (RESTORE re-parses one from a backup)
+    /// and one the branch above re-parsed from stored metadata arrive un-normalized: parsing fills
+    /// only `list_of_modes`, and the analyzer rejects `union_mode == UNION_DEFAULT`.
+    normalizeSetOperations(query_ptr, getContext());
+
     /// TODO throw exception if !create.attach_short_syntax && !create.attach_from_path && !internal
     if (!create.attach_short_syntax && create.attach_as_replicated.has_value())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -2701,6 +2847,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
         if (!table_function->canBeUsedToCreateTable())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", table_function->getName());
+        throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, getContext());
 
         /// In case of CREATE AS table_function() query we should use global context
         /// in storage creation because there will be no query context on server startup
@@ -2715,6 +2862,12 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
     else
     {
+        /// A table engine can carry a table function target of its own: `ENGINE = Remote(..., f(...))` stores `f` and
+        /// resolves it later, so the same veto that the `AS <table function>` path applies must hold here. Definitions
+        /// loaded back from metadata are not checked again, so a table that predates this check still attaches.
+        if (create.storage && create.storage->engine && !isLoadingFromExistingMetadata(mode) && !create.attach_short_syntax)
+            throwIfNestedTableFunctionDependsOnCurrentUserGrants(create.storage->engine->ptr(), getContext());
+
         res = StorageFactory::instance().get(create,
             data_path,
             getContext(),
@@ -2733,6 +2886,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
 
     validateStorage(*res, mode, getContext(), create.isTemporary());
+    if (auto parent_table = getContext()->getParentTable())
+        res->parent_table_uuid = *parent_table;
 
     if (!create.attach && getContext()->getSettingsRef()[Setting::database_replicated_allow_only_replicated_engine])
     {
@@ -2845,6 +3000,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    if (auto parent_table = current_context->getParentTable())
+        create_context->setParentTable(*parent_table);
 
     /// Before actually creating/replacing the table, check if it will lead to cyclic dependencies.
     /// For a plain create this check runs later, after the existence fast path below: a
@@ -2871,8 +3028,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
     /// failure are internal operations that must not require the user to hold RENAME/DROP privileges on it.
     /// A plain `CREATE TABLE ... AS SELECT` only requires CREATE + INSERT (+ SELECT on the sources, still
     /// checked by the populating INSERT SELECT below, which runs as the user), so those internal steps run
-    /// with a full-access context derived from the global context -- mirroring how inner tables of a
-    /// materialized view are dropped (see `InterpreterDropQuery::executeDropQuery`). Settings and any
+    /// with a full-access context derived from the global context. Settings and any
     /// Replicated-database ZooKeeper transaction are propagated so the operations behave and replicate
     /// correctly. This is used only for the plain-create case; REPLACE keeps running as the user (its
     /// required access already includes DROP).
@@ -3129,6 +3285,10 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// running as the user.
         ContextPtr rename_context = is_plain_create ? ContextPtr{make_internal_context(/*bypass_size_guard=*/false)} : current_context;
         InterpreterRenameQuery interpreter_rename{ast_rename, rename_context};
+        /// The rename publishes the new table under the final name, with the row policies of this name, and moves
+        /// the replaced table to the temporary name only to drop it: no table gets a name without its row policies
+        /// for the user.
+        interpreter_rename.setSkipRowPolicyCheck(true);
         interpreter_rename.setPreSwapCheck(
             [&current_context](const StorageID & to_drop_id)
             {
@@ -3526,7 +3686,6 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomically(co
         {
             InterpreterDropQuery::executeDropQuery(
                 ASTDropQuery::Kind::Drop,
-                getContext()->getGlobalContext(),
                 getContext(),
                 StorageID{create.getDatabase(), create.getTable(), create.uuid},
                 /* sync */ false,
@@ -3784,10 +3943,10 @@ BlockIO InterpreterCreateQuery::execute()
         if (is_create_database || on_cluster_version < DDLLogEntry::NORMALIZE_CREATE_ON_INITIATOR_VERSION)
         {
             /// Authorize here: this is the last point that still runs as the real user, and worker legs
-            /// run with no user by default.
+            /// run with no user by default. The hosts get the authorized chain in the query and read only it.
             if (is_create_database && create.storage && create.storage->engine
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
-                DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, getContext());
+                DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
 
             if (!is_create_database)
                 checkDictionaryEngineAccess(create);
@@ -3971,7 +4130,14 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         {
             const auto & target_id = target.table_id;
             if (target_id)
+            {
+                /// A target can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
+                /// The UUID of a temporary table is not a secret (it is in the name of the table), and every privilege
+                /// on the database of temporary tables is granted to everyone, so a temporary table of another session
+                /// must not become a target: the view would read from it and write to it.
+                DatabaseCatalog::assertNotTemporaryDatabase(target_id.database_name);
                 required_access.emplace_back(AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
+            }
         }
     }
 

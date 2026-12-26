@@ -15,18 +15,22 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -34,6 +38,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -41,6 +46,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
@@ -77,6 +83,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 distributed_ddl_entry_format_version;
+    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ServerSetting
@@ -101,6 +108,59 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
+/// the user to what the query reads: the view is going to read it without the user. But the statement may
+/// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
+/// of `ON CLUSTER` that does not run as the initiating user), and the analysis there checks nothing.
+/// So the query is analyzed here as the submitting user, before the statement is handed over.
+void checkModifiedQueryPermissions(
+    const ASTAlterQuery & alter, const StoragePtr & table, const String & database_name, const ContextPtr & context)
+{
+    /// The steps are the ones of `AlterCommands::apply`, so that a query gets the same answer here and there.
+    bool refreshable = false;
+    if (table)
+    {
+        auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        refreshable = metadata->refresh != nullptr;
+    }
+
+    /// The names that are left without a database, such as the name of a parameterized view,
+    /// are looked up in the database of the view (see `StorageMaterializedView::alter`).
+    ContextMutablePtr view_database_context;
+
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_REFRESH)
+            refreshable = true;
+        if (command.type != ASTAlterCommand::MODIFY_QUERY || !command.select)
+            continue;
+
+        if (!view_database_context)
+        {
+            view_database_context = Context::createCopy(context);
+            view_database_context->setCurrentDatabase(database_name);
+        }
+
+        /// The query gets to the storage with its CTEs expanded, and after that with the database
+        /// of the view added to the names of the tables that have none. The order matters:
+        /// the name of a CTE inside its own body is the name of a table.
+        auto select = command.select->clone();
+        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+            ApplyWithSubqueryVisitor::visit(*select_with_union);
+
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(select);
+
+        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
+            InterpreterSelectQueryAnalyzer::getSampleBlock(select, view_database_context);
+        else
+            InterpreterSelectWithUnionQuery::getSampleBlock(
+                select, view_database_context, /*is_subquery=*/ false, /*is_create_parameterized_view=*/ refreshable);
+    }
+}
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
@@ -436,6 +496,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
+            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             table->alter(*alter_commands, context, alter_lock);
         }
         else if (auto * mutation_commands = std::get_if<MutationCommands>(&segment))
@@ -608,6 +669,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
                     rejectTextIndexTransformWithoutInitiatorUser(*declaration);
             }
+
+            /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
+            checkModifiedQueryPermissions(
+                alter, table, alter.getDatabase().empty() ? getContext()->getCurrentDatabase() : alter.getDatabase(), getContext());
         }
 
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -621,9 +686,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     checkAddedIndexPermissions(alter, table, getContext());
+    checkModifiedQueryPermissions(alter, table, table_id.database_name, getContext());
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
@@ -808,6 +876,73 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+    const ASTs & assignments, const ASTPtr & predicate, bool row_exists_is_lightweight_marker)
+{
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing, so skip it, but only if `_row_exists` is
+    /// really the hidden delete marker. The predicate is always checked.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments)
+    {
+        const auto & assignment = assignment_ast->as<const ASTAssignment &>();
+        if (row_exists_is_lightweight_marker && isLightweightDeleteAssignment(assignment))
+            continue;
+        expressions.push_back(assignment.expression());
+    }
+    if (predicate)
+        expressions.push_back(predicate);
+    return expressions;
+}
+
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, bool row_exists_is_lightweight_marker)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return {};
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            return {declaration.getDefaultExpression(), declaration.getTTL()};
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            return getExpressionsEvaluatedByUpdate(
+                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr, row_exists_is_lightweight_marker);
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (!command.predicate)
+                return {};
+            return {command.predicate->ptr()};
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            ASTs expressions;
+            if (!command.ttl)
+                return expressions;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            return expressions;
+        }
+        default:
+            return {};
+    }
+}
+
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
@@ -820,6 +955,14 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
+    const StorageMetadataHandle metadata = storage && alter.cluster.empty()
+        ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+        : StorageMetadataHandle{};
+    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -829,6 +972,17 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_is_marker); !expressions.empty())
+        {
+            const Names columns_read = getColumnsReadByExpressionsOverTable(
+                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+            if (!columns_read.empty())
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+        }
+
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
+            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
     }
 
     return required_access;

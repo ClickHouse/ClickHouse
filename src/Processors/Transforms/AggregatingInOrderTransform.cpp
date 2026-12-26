@@ -18,6 +18,12 @@ namespace DB
 namespace FailPoints
 {
 extern const char aggregating_in_order_transform_mid_loop_pause[];
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
 }
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
@@ -151,9 +157,16 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
         if (group_by_key)
+        {
             params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
         else
+        {
             params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
