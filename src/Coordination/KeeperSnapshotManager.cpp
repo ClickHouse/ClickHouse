@@ -27,6 +27,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdContext.h>
 #include <IO/copyData.h>
+#include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
 #include <base/unit.h>
@@ -42,6 +43,8 @@
 #include <Common/thread_local_rng.h>
 
 #include <city.h>
+/// For `ZSTD_getCParams`.
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 namespace ProfileEvents
@@ -69,6 +72,7 @@ namespace CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 snapshot_load_read_ahead_chunks;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
+    extern const CoordinationSettingsUInt64 snapshot_zstd_window_log;
 }
 
 namespace
@@ -392,12 +396,22 @@ namespace
     constexpr size_t CHUNKED_SNAPSHOT_TRAILER_SIZE = sizeof(UInt64) + sizeof(UInt32);
     constexpr size_t CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES = 32_MiB;
 
+    /// The hash table of level 1 (2^14 entries) is too small to index a wide window.
+    constexpr unsigned SNAPSHOT_ZSTD_MIN_HASH_LOG = 16;
+
+    /// `ZSTD_CONTENTSIZE_UNKNOWN` is defined as `(0ULL - 1)`, which wraps around on purpose.
+    NO_SANITIZE_UNSIGNED_OVERFLOW
+    unsigned zstdLevelHashLog(int compression_level)
+    {
+        return ZSTD_getCParams(compression_level, ZSTD_CONTENTSIZE_UNKNOWN, /*dictSize=*/ 0).hashLog;
+    }
+
     /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
     /// data between two calls is an independent ZSTD frame. Does not own, finalize or sync `out`.
     class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
     {
     public:
-        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level)
+        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level, int window_log)
             : out(out_)
         {
             cctx.reset(ZSTD_createCCtx());
@@ -405,6 +419,12 @@ namespace
                 throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot create a ZSTD compression context");
             setParameter(ZSTD_c_compressionLevel, compression_level);
             setParameter(ZSTD_c_checksumFlag, 1);
+            if (window_log != 0)
+            {
+                const unsigned level_hash_log = zstdLevelHashLog(compression_level);
+                setParameter(ZSTD_c_windowLog, window_log);
+                setParameter(ZSTD_c_hashLog, static_cast<int>(std::max(level_hash_log, SNAPSHOT_ZSTD_MIN_HASH_LOG)));
+            }
         }
 
         /// Does nothing if nothing was written since the previous frame.
@@ -521,7 +541,8 @@ size_t KeeperStorageSnapshot::serializeChunked(
 {
     chassert(nodes_per_chunk > 0);
     const size_t out_begin = out.count();
-    ZstdFramesWriteBuffer frames(out, zstd_level);
+    const auto window_log = static_cast<int>(keeper_context->getCoordinationSettings()[CoordinationSetting::snapshot_zstd_window_log]);
+    ZstdFramesWriteBuffer frames(out, zstd_level, window_log);
 
     serializeSnapshotHeader(snapshot, frames, keeper_context);
     frames.endFrame();
