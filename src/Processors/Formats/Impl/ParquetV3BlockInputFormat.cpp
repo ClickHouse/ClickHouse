@@ -169,7 +169,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(header_, &buf)
+    : IInputFormat(std::move(header_), &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -494,6 +494,25 @@ void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_group
     }
 }
 
+/// The rows that the reader reads: those of the row groups left after pruning by statistics, or with lazy materialization,
+/// the requested rows in them. Row groups and pages that are skipped only while reading (by Bloom filters, dictionaries,
+/// the page index or TopN) are included, so this is an upper bound.
+static size_t approxRowsToRead(const Parquet::Reader & reader)
+{
+    const bool lazy_materialization = reader.format_filter_info && reader.format_filter_info->rows_to_read;
+    size_t rows = 0;
+    for (const auto & row_group : reader.row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (lazy_materialization)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    return rows;
+}
+
 Chunk ParquetV3BlockInputFormat::read()
 {
     if (need_only_count)
@@ -564,10 +583,14 @@ Chunk ParquetV3BlockInputFormat::read()
             chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(first_row));
 
         reported_count = true;
+        approx_total_rows_to_read = num_rows;
         return chunk;
     }
 
     initializeIfNeeded();
+    /// Not with min / max from statistics, which reads no rows.
+    if (!approx_total_rows_to_read && !min_max_from_statistics && !reader->reader.min_max_chunk.has_value())
+        approx_total_rows_to_read = approxRowsToRead(reader->reader);
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -735,6 +758,7 @@ void ParquetV3BlockInputFormat::resetParser()
     previous_block_missing_values.clear();
     previous_approx_rows_read_for_chunk = 0;
     approx_rows_and_bytes_read_after_last_chunk = {};
+    approx_total_rows_to_read.reset();
     IInputFormat::resetParser();
 }
 
@@ -849,6 +873,11 @@ Chunk ParquetFullyCachedInputFormat::read()
     return {};
 }
 
+std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
+{
+    return approxRowsToRead(reader);
+}
+
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
     return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
@@ -956,6 +985,16 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(const RowGroupIndices & row_group_i
 ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
     : byte_range(std::make_pair(offset, length))
 {
+}
+
+std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
+{
+    if (!file_footer)
+        return std::nullopt;
+    size_t rows = 0;
+    for (size_t row_group : row_group_ids)
+        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
+    return rows;
 }
 
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
@@ -1281,8 +1320,9 @@ The table below shows how Parquet data types match ClickHouse [data types](/refe
 | `Polygon` (GeoParquet) | [Polygon](/reference/data-types/geo#polygon) |
 | `MultiLineString` (GeoParquet) | [MultiLineString](/reference/data-types/geo#multilinestring) |
 | `MultiPolygon` (GeoParquet) | [MultiPolygon](/reference/data-types/geo#multipolygon) |
+| `GeometryCollection` (GeoParquet) | [GeometryCollection](/reference/data-types/geo#geometrycollection) |
 | mixed/unknown geometry (GeoParquet) | [Geometry](/reference/data-types/geo#geometry) |
-| `GEOMETRY`, `GEOGRAPHY` | [Point](/reference/data-types/geo#point), [MultiPoint](/reference/data-types/geo#multipoint), [LineString](/reference/data-types/geo#linestring), [Polygon](/reference/data-types/geo#polygon), [MultiLineString](/reference/data-types/geo#multilinestring), [MultiPolygon](/reference/data-types/geo#multipolygon) or [Geometry](/reference/data-types/geo#geometry), see [Geo types](#geo-types) |
+| `GEOMETRY`, `GEOGRAPHY` | [Point](/reference/data-types/geo#point), [MultiPoint](/reference/data-types/geo#multipoint), [LineString](/reference/data-types/geo#linestring), [Polygon](/reference/data-types/geo#polygon), [MultiLineString](/reference/data-types/geo#multilinestring), [MultiPolygon](/reference/data-types/geo#multipolygon), [GeometryCollection](/reference/data-types/geo#geometrycollection) or [Geometry](/reference/data-types/geo#geometry), see [Geo types](#geo-types) |
 | `VARIANT` | [Dynamic](/reference/data-types/dynamic) |
 | `FILE` | [Tuple](/reference/data-types/tuple) of `Nullable` fields, see [below](#file-type) |
 
@@ -1302,6 +1342,7 @@ When writing Parquet file, data types that don't have a matching Parquet type ar
 | [Polygon](/reference/data-types/geo#polygon) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiLineString](/reference/data-types/geo#multilinestring) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiPolygon](/reference/data-types/geo#multipolygon) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
+| [GeometryCollection](/reference/data-types/geo#geometrycollection) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [Geometry](/reference/data-types/geo#geometry) | `BYTE_ARRAY` (WKB), or `GEOMETRY` + GeoParquet metadata with `output_format_parquet_geometry_logical_type` |
 
 Arrays can be nested and can have a value of `Nullable` type as an argument. `Tuple` and `Map` types can also be nested.
@@ -1356,9 +1397,10 @@ ClickHouse supports reading and writing geometry columns according to the [GeoPa
 ### Read behavior {#read}
 
 On read, geometry columns are mapped to the corresponding ClickHouse [geo data types](/reference/data-types/geo):
-* A column declared as `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString` or `MultiPolygon` is read into the matching ClickHouse geo type.
+* A column declared as `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `GeometryCollection` is read into the matching ClickHouse geo type.
 * A column with a native (GeoArrow) encoding is read into the geo type that matches the encoding, e.g. `polygon` into `Polygon`. A NULL geometry is read as the default value of the type (an empty array or the point `(0, 0)`), the same as for WKB.
 * A column with multiple or unknown geometry types is read into the [`Geometry`](/reference/data-types/geo#geometry) type, which is a `Variant` over all supported geo types.
+* A geometry collection is read into the [`GeometryCollection`](/reference/data-types/geo#geometrycollection) type, or into the `GeometryCollection` alternative of `Geometry`. Its members keep their order, and the members of a collection nested in it are read as the members of the outer collection, because a `GeometryCollection` cannot contain another one.
 * For a column with the `GEOMETRY` or `GEOGRAPHY` logical type, the geometry type is taken from the GeoParquet metadata if the file has it. Otherwise, if the `GeospatialStatistics` of all column chunks list the same single 2D geometry type, the column is read into the matching geo type, and into `Geometry` otherwise. If a geo type is requested explicitly, the values are decoded directly into that type.
 * ClickHouse has no separate type for geography, so `GEOGRAPHY` columns are read into the same geo types as `GEOMETRY` (the coordinates are longitude and latitude), and the edge interpolation algorithm (the `algorithm` parameter) is not represented. The CRS (the `crs` parameter, `OGC:CRS84` by default) is not represented either. Geometries with Z or M coordinates are not supported.
 * The sort order of the `GEOMETRY` and `GEOGRAPHY` logical types is undefined, so min/max statistics and the column index of such columns are ignored. With [`input_format_parquet_spatial_filter_push_down`](/reference/settings/formats/input-format#input_format_parquet_spatial_filter_push_down), the bounding box from `GeospatialStatistics` is used to skip row groups.
@@ -1366,7 +1408,7 @@ On read, geometry columns are mapped to the corresponding ClickHouse [geo data t
 
 ### Write behavior {#write}
 
-On write, top-level columns of type `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString` or `MultiPolygon` are encoded as `BYTE_ARRAY` (WKB) and the appropriate `geo` JSON metadata is appended to the Parquet file footer. A top-level [`Geometry`](/reference/data-types/geo#geometry) `Variant` is also encoded as a WKB `BYTE_ARRAY` payload (its sub-values are converted to WKB and stored as a `Nullable(String)` column), but by default no `geo` metadata is emitted for it, so it is read back as `String`. These columns are written as `BYTE_ARRAY` with min/max statistics by default. With the setting [`output_format_parquet_geometry_logical_type`](/reference/settings/formats/output-format#output_format_parquet_geometry_logical_type) enabled, all these columns are annotated with the `GEOMETRY` logical type with the default CRS (`OGC:CRS84`), their column chunk metadata contains `GeospatialStatistics` (the bounding box and the geometry types) but no min/max statistics and no column index, as required by the specification, and a `Geometry` column is described in the `geo` metadata with an empty list of geometry types, so it is read back as `Geometry`. The setting is disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file. Other geo-related types, such as [`Ring`](/reference/data-types/geo#ring), are written using their native underlying representation with no GeoParquet metadata. This behavior can be disabled entirely by setting [`output_format_parquet_geometadata`](/reference/settings/formats/output-format#output_format_parquet_geometadata) to `0`, in which case even the supported geo types are written using their native underlying representation (`Point` as `Tuple(Float64, Float64)`, `LineString` as `Array(Point)`, `Polygon` as `Array(Array(Point))`, etc.) and no GeoParquet metadata is emitted.
+On write, top-level columns of type `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `GeometryCollection` are encoded as `BYTE_ARRAY` (WKB) and the appropriate `geo` JSON metadata is appended to the Parquet file footer. A top-level [`Geometry`](/reference/data-types/geo#geometry) `Variant` is also encoded as a WKB `BYTE_ARRAY` payload (its sub-values are converted to WKB and stored as a `Nullable(String)` column), but by default no `geo` metadata is emitted for it, so it is read back as `String`. These columns are written as `BYTE_ARRAY` with min/max statistics by default. With the setting [`output_format_parquet_geometry_logical_type`](/reference/settings/formats/output-format#output_format_parquet_geometry_logical_type) enabled, all these columns are annotated with the `GEOMETRY` logical type with the default CRS (`OGC:CRS84`), their column chunk metadata contains `GeospatialStatistics` (the bounding box and the geometry types) but no min/max statistics and no column index, as required by the specification, and a `Geometry` column is described in the `geo` metadata with an empty list of geometry types, so it is read back as `Geometry`. The setting is disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file. Other geo-related types, such as [`Ring`](/reference/data-types/geo#ring), are written using their native underlying representation with no GeoParquet metadata. This behavior can be disabled entirely by setting [`output_format_parquet_geometadata`](/reference/settings/formats/output-format#output_format_parquet_geometadata) to `0`, in which case even the supported geo types are written using their native underlying representation (`Point` as `Tuple(Float64, Float64)`, `LineString` as `Array(Point)`, `Polygon` as `Array(Array(Point))`, etc.) and no GeoParquet metadata is emitted.
 
 Geometry columns must appear at the root of the schema or nested inside `Tuple` (`struct`); nesting them inside `Array` or `Map` is not supported. `Nullable` is not supported for geo columns either.
 

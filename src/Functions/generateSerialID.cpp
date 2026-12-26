@@ -1,6 +1,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -19,6 +20,7 @@
 #include <base/arithmeticOverflow.h>
 
 #include <filesystem>
+#include <limits>
 
 
 namespace DB
@@ -27,6 +29,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int LIMIT_EXCEEDED;
 }
 
@@ -110,6 +113,38 @@ public:
                 throw Exception(ErrorCodes::LIMIT_EXCEEDED,
                     "Too many series created by {} function, maximum: {}. This is controlled by the `max_autoincrement_series` setting.",
                     name, max_series);
+        }
+
+        /// Keeper increments the counter itself if it can: it is one request, and there is nothing to repeat
+        /// when other queries generate the values of the series at the same time.
+        ///
+        /// The `Increment` request has the range of `Int64`, and the counter has the range of `UInt64`. If the counter or its new value
+        /// is outside of `Int64`, the request is refused with `ZBADARGUMENTS` and changes nothing. It is not a failure:
+        /// the counter is in the other half of its range, where it is updated as it is without the request, see below.
+        const bool has_increment_request = keeper->isFeatureEnabled(KeeperFeatureFlag::INCREMENT);
+
+        /// No values are generated for an empty block, so there is nothing to ask.
+        if (has_increment_request && increment == 0)
+            return 0;
+
+        if (has_increment_request && increment <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        {
+            const auto delta = static_cast<Int64>(increment);
+            Int64 new_counter = 0;
+            const auto code = keeper->tryIncrement(serial_path, delta, new_counter);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                /// The counter is written only by this function, as a number that is not negative.
+                if (new_counter < delta)
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The counter of the series '{}' in Keeper was negative: {}", series_name, new_counter - delta);
+
+                return static_cast<UInt64>(new_counter - delta);
+            }
+
+            if (code != Coordination::Error::ZBADARGUMENTS)
+                throw zkutil::KeeperException::fromPath(code, serial_path);
         }
 
         UInt64 counter = 0;

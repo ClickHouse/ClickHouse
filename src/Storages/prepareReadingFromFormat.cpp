@@ -635,6 +635,16 @@ bool ReadFromFormatInfo::formatReadsHivePartitionColumns() const
     return false;
 }
 
+bool ReadFromFormatInfo::formatReturnsColumnsUnchanged(const Block & header) const
+{
+    /// Virtual columns are appended after the read, and a `DEFAULT` column is recomputed for the values the format
+    /// reports as missing.
+    for (const auto & column : header)
+        if (!formatReturnsColumnUnchanged(column.name, column.type))
+            return false;
+    return true;
+}
+
 bool ReadFromFormatInfo::formatReturnsColumnUnchanged(const String & name, const DataTypePtr & type) const
 {
     if (formatReadsHivePartitionColumns())
@@ -902,7 +912,7 @@ bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypeP
     if (boost::iequals(format_name, "Parquet"))
         return true;
     return boost::iequals(format_name, "Vortex") && format_settings.vortex.filter_push_down
-        && (isNativeInteger(sort_column_type) || isDateOrDate32OrDateTimeOrDateTime64(sort_column_type));
+        && (isNativeInteger(sort_column_type) || isDateOrDate32OrDateTimeOrDateTime64(sort_column_type) || isString(sort_column_type));
 }
 
 void prepareEagerKeyConditionSets(
