@@ -28,6 +28,8 @@ struct KeyDescription;
 
 class ASTProjectionSelectQuery;
 
+class IMergeTreeDataPart;
+
 struct MergeTreeSettings;
 
 /// Description of projections for Storage
@@ -137,6 +139,10 @@ struct ProjectionDescription
     bool operator!=(const ProjectionDescription & other) const { return !(*this == other); }
 
     [[nodiscard]] bool isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const;
+
+    /// Does the part of this projection inside @parent_part record a column the sorting key reads in a type the key
+    /// does not decode identically now (for an expression key: any other type)? Then its row order and primary index are stale.
+    [[nodiscard]] bool isSortingKeyStaleInPart(const IMergeTreeDataPart & parent_part) const;
 
     /// Whether the projection provides the column `column_name` of the table with columns `table_columns`, either stored
     /// or as a virtual column. A name that the table declares as a column in its own right (such as `a.size0` next
