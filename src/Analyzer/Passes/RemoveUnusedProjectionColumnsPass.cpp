@@ -4,6 +4,7 @@
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
@@ -18,9 +19,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageSnapshot.h>
 
 namespace DB
 {
@@ -114,40 +113,34 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
-bool isStoredColumn(const QueryTreeNodePtr & query_or_union_node, size_t index)
+/// `ARRAY JOIN` and other storages can return different rows for different columns, `INTERPOLATE` needs its column
+bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
-    if (const auto * union_node = query_or_union_node->as<UnionNode>())
-        return std::ranges::all_of(union_node->getQueries().getNodes(), [index](const auto & query) { return isStoredColumn(query, index); });
-
-    /// the kept column must not be a column of an outer query
-    const auto & query_node = query_or_union_node->as<const QueryNode &>();
-    const auto * column_node = query_node.getProjection().getNodes().at(index)->as<ColumnNode>();
-    if (!column_node || query_node.isCorrelated())
-        return false;
-
-    const auto source = column_node->getColumnSource();
-    const auto * table_node = source->as<TableNode>();
-    if (!table_node || !table_node->getStorage()->isMergeTree())
-        return false;
-
-    /// a default can be computed on read from other columns
-    const auto & columns = table_node->getStorageSnapshot()->metadata->getColumns();
-    return columns.has(column_node->getColumnName()) && !columns.hasDefault(column_node->getColumnName());
+    const auto sources = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_or_union_node), /*add_array_join=*/ true, /*recursive=*/ true);
+    return std::ranges::all_of(sources, [](const auto & source)
+    {
+        if (const auto * table_node = source->template as<TableNode>())
+            return table_node->getStorage()->isMergeTree();
+        if (const auto * query_node = source->template as<QueryNode>())
+            return !query_node->hasInterpolate();
+        return source->getNodeType() == QueryTreeNodeType::UNION;
+    });
 }
 
-/// a computed column with a small type can need a wide one, so only stored columns replace the first column
-size_t getProjectionIndexToKeep(const QueryTreeNodePtr & query_or_union_node)
+void replaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
-    const auto * query_node = query_or_union_node->as<QueryNode>();
-    const auto projection_columns = query_node ? query_node->getProjectionColumns() : query_or_union_node->as<UnionNode &>().computeProjectionColumns();
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
+    {
+        std::ranges::for_each(union_node->getQueries().getNodes(), replaceUnusedColumnWithConstant);
+        return;
+    }
 
-    size_t result = 0;
-    for (size_t i = 1; i < projection_columns.size(); ++i)
-        if (isStoredColumn(query_or_union_node, i)
-            && ExpressionActions::getSmallestColumn({projection_columns[result], projection_columns[i]}, /*skip_subcolumns=*/ false) != projection_columns[result])
-            result = i;
-
-    return result;
+    auto & query_node = query_or_union_node->as<QueryNode &>();
+    auto constant = std::make_shared<ConstantNode>(UInt64(1));
+    /// the aliases are already in the projection names
+    query_node.setProjectionAliasesToOverride({});
+    query_node.resolveProjectionColumns({{query_node.getProjectionColumns().front().name, constant->getResultType()}});
+    query_node.getProjection().getNodes().front() = std::move(constant);
 }
 
 void setIsRemovalOfUnusedColumnsDeferred(IQueryTreeNode & query_or_union_node, bool value)
@@ -293,13 +286,18 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
             updateUsedProjectionIndexes(query_or_union_node, used_projection_indexes);
 
             /// Keep at least 1 column if used projection columns are empty
-            if (used_projection_indexes.empty())
-                used_projection_indexes.insert(getProjectionIndexToKeep(query_or_union_node));
+            const bool no_column_is_used = used_projection_indexes.empty();
+            if (no_column_is_used)
+                used_projection_indexes.insert(0);
 
             if (auto * union_node = query_or_union_node->as<UnionNode>())
                 union_node->removeUnusedProjectionColumns(used_projection_indexes);
             else if (auto * query_node = query_or_union_node->as<QueryNode>())
                 query_node->removeUnusedProjectionColumns(used_projection_indexes);
+
+            /// then the planner reads the cheapest column, as for `count()`
+            if (no_column_is_used && canReplaceUnusedColumnWithConstant(query_or_union_node))
+                replaceUnusedColumnWithConstant(query_or_union_node);
         }
 
         /// The queries of the outermost union give the names to its columns as well.
