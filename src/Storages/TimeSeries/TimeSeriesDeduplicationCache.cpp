@@ -4,10 +4,17 @@
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Block.h>
 
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <mutex>
 #include <random>
+
+#include <boost/intrusive/list.hpp>
 
 
 namespace DB
@@ -35,6 +42,121 @@ namespace
     }
 }
 
+/// Each shard has its own mutex and the two queues of `SLRU`. Keep the row and links in the
+/// hash table node. Copying a fixed-size `WrittenRow` while locked lets a reader release the lock
+/// without retaining a reference to a node which another writer might immediately reuse.
+struct TimeSeriesDeduplicationCache::Shard
+{
+private:
+    struct Entry : boost::intrusive::list_base_hook<>
+    {
+        KeyHash key{};
+        WrittenRow row;
+        bool is_protected = false;
+    };
+
+public:
+    Shard(size_t capacity_, CurrentMetrics::Metric entries_metric_, CurrentMetrics::Metric bytes_metric_)
+        : capacity(capacity_), entries_metric(entries_metric_, 0), bytes_metric(bytes_metric_, 0)
+    {
+    }
+
+    void getMany(const HashedRows & rows, std::span<const size_t> positions, WrittenRows & result)
+    {
+        std::lock_guard lock(mutex);
+        for (size_t i : positions)
+        {
+            auto it = entries.find(rows[i].key_hash);
+            if (it == entries.end())
+                continue;
+
+            touch(it->second);
+            result[i] = it->second.row;
+        }
+    }
+
+    using Batch = VectorWithMemoryTracking<std::pair<KeyHash, WrittenRow>>;
+
+    void setMany(const Batch & batch)
+    {
+        if (!capacity)
+            return;
+
+        std::lock_guard lock(mutex);
+        for (const auto & [key, row] : batch)
+        {
+            auto it = entries.find(key);
+            if (it != entries.end())
+            {
+                it->second.row = row;
+                touch(it->second);
+                continue;
+            }
+
+            if (entries.size() == capacity)
+            {
+                /// At most half the entries are protected. Recycle the oldest probationary node
+                /// without freeing and allocating a node for every miss in a full cache.
+                auto victim = std::as_const(entries).find(probationary.front().key);
+                probationary.pop_front();
+                auto node = entries.extract(victim);
+                node.key() = key;
+                it = entries.insert(std::move(node)).position;
+            }
+            else
+            {
+                it = entries.try_emplace(key).first;
+                entries_metric.add();
+                bytes_metric.add(APPROXIMATE_ENTRY_SIZE);
+            }
+
+            it->second.key = key;
+            it->second.row = row;
+            probationary.push_back(it->second);
+        }
+    }
+
+    void remove(KeyHash key)
+    {
+        std::lock_guard lock(mutex);
+        auto it = entries.find(key);
+        if (it == entries.end())
+            return;
+
+        auto & entry = it->second;
+        auto & queue = entry.is_protected ? protected_queue : probationary;
+        queue.erase(queue.iterator_to(entry));
+        entries.erase(it);
+        entries_metric.sub();
+        bytes_metric.sub(APPROXIMATE_ENTRY_SIZE);
+    }
+
+private:
+    const size_t capacity;
+    std::mutex mutex;
+    CurrentMetrics::Increment entries_metric TSA_GUARDED_BY(mutex);
+    CurrentMetrics::Increment bytes_metric TSA_GUARDED_BY(mutex);
+
+    /// Node addresses survive a rehash. Destroy the lists before their nodes.
+    UnorderedMapWithMemoryTracking<KeyHash, Entry, UInt128TrivialHash> entries TSA_GUARDED_BY(mutex);
+    boost::intrusive::list<Entry> probationary TSA_GUARDED_BY(mutex);
+    boost::intrusive::list<Entry> protected_queue TSA_GUARDED_BY(mutex);
+
+    void touch(Entry & entry) TSA_REQUIRES(mutex)
+    {
+        auto & queue = entry.is_protected ? protected_queue : probationary;
+        protected_queue.splice(protected_queue.end(), queue, queue.iterator_to(entry));
+        entry.is_protected = true;
+        if (protected_queue.size() > capacity / 2)
+        {
+            protected_queue.front().is_protected = false;
+            probationary.splice(probationary.end(), protected_queue, protected_queue.begin());
+        }
+    }
+};
+
+TimeSeriesDeduplicationCache::~TimeSeriesDeduplicationCache() = default;
+
 TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
     size_t max_size_bytes_,
     UInt64 expiration_seconds_,
@@ -43,13 +165,23 @@ TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
     ProfileEvents::Event hits_event_,
     ProfileEvents::Event misses_event_,
     Clock clock_)
-    : cache(bytes_metric, entries_metric, max_size_bytes_)
-    , expiration_seconds(expiration_seconds_)
+    : expiration_seconds(expiration_seconds_)
     , max_pending_rows(max_size_bytes_ / APPROXIMATE_ENTRY_SIZE)
     , hits_event(hits_event_)
     , misses_event(misses_event_)
     , clock(std::move(clock_))
 {
+    /// Use powers of two for `shardIndex`. Keep at least a few thousand entries per shard
+    /// when splitting a cache so that uneven hash distribution wastes little capacity.
+    constexpr size_t min_entries_per_shard = 4096;
+    const size_t num_shards = std::bit_floor(std::clamp(max_pending_rows / min_entries_per_shard, 1uz, MAX_SHARDS));
+    shards.reserve(num_shards);
+    for (size_t i = 0; i != num_shards; ++i)
+    {
+        /// Divide in whole entries so the per-shard limits add up to the original capacity.
+        const size_t entries = max_pending_rows / num_shards + (i < max_pending_rows % num_shards);
+        shards.push_back(std::make_unique<Shard>(entries, entries_metric, bytes_metric));
+    }
 }
 
 TimeSeriesDeduplicationCache::TimePoint TimeSeriesDeduplicationCache::currentTime() const
@@ -93,12 +225,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
     const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
 {
     auto hashed_rows = hashRows(block, key_column_indices, filter);
-
-    std::vector<KeyHash> key_hashes;
-    key_hashes.reserve(hashed_rows.size());
-    for (const auto & hashed_row : hashed_rows)
-        key_hashes.push_back(hashed_row.key_hash);
-    auto written_rows = cache.getMany(key_hashes);
+    auto written_rows = getWrittenRows(hashed_rows);
 
     size_t num_hits = excludeDuplicateRowsFromFilter(hashed_rows, written_rows, filter, pending_rows);
     trimPendingRows(hashed_rows, written_rows, pending_rows, filter);
@@ -107,6 +234,25 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
     ProfileEvents::increment(hits_event, num_hits);
     ProfileEvents::increment(misses_event, num_misses);
     return num_misses;
+}
+
+TimeSeriesDeduplicationCache::WrittenRows TimeSeriesDeduplicationCache::getWrittenRows(const HashedRows & hashed_rows)
+{
+    /// Acquire one lock at a time. Write results at their original positions because a key
+    /// may change more than once in one block, and trimming also depends on row order.
+    std::array<VectorWithMemoryTracking<size_t>, MAX_SHARDS> positions;
+    for (size_t i = 0; i != shards.size(); ++i)
+        positions[i].reserve(hashed_rows.size() / shards.size());
+    for (size_t i = 0; i != hashed_rows.size(); ++i)
+        positions[shardIndex(hashed_rows[i].key_hash)].push_back(i);
+
+    WrittenRows result(hashed_rows.size());
+    for (size_t i = 0; i != shards.size(); ++i)
+    {
+        if (!positions[i].empty())
+            shards[i]->getMany(hashed_rows, positions[i], result);
+    }
+    return result;
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
@@ -192,7 +338,7 @@ void TimeSeriesDeduplicationCache::trimPendingRows(
             continue;
 
         if (pending_rows.erase(hashed_row.key_hash) && written_rows[i - 1])
-            cache.remove(hashed_row.key_hash);
+            shards[shardIndex(hashed_row.key_hash)]->remove(hashed_row.key_hash);
     }
 }
 
@@ -216,10 +362,9 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
 {
     PendingRows pending_rows = std::move(pending_rows_);
 
-    std::vector<KeyHash> key_hashes;
-    std::vector<Cache::MappedPtr> written_rows;
-    key_hashes.reserve(pending_rows.size());
-    written_rows.reserve(pending_rows.size());
+    std::array<Shard::Batch, MAX_SHARDS> batches;
+    for (size_t i = 0; i != shards.size(); ++i)
+        batches[i].reserve(pending_rows.size() / shards.size());
 
     /// A row already in the cache is replaced: either its values have changed, or a concurrent insert has just written the same
     /// row, and then the time of writing is correct anyway.
@@ -228,12 +373,15 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
     for (const auto & [key_hash, row_hash] : pending_rows)
     {
         Float64 lifetime_ratio = lifetime_ratio_distribution(thread_local_rng);
-        key_hashes.push_back(key_hash);
-        written_rows.push_back(std::make_shared<WrittenRow>(
-            WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)}));
+        batches[shardIndex(key_hash)].emplace_back(
+            key_hash, WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)});
     }
 
-    cache.setMany(key_hashes, written_rows);
+    for (size_t i = 0; i != shards.size(); ++i)
+    {
+        if (!batches[i].empty())
+            shards[i]->setMany(batches[i]);
+    }
 }
 
 }
