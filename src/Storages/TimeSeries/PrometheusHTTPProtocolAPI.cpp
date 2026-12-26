@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusAPIException.h>
 
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
@@ -60,6 +61,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace Setting
@@ -251,37 +253,48 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     }
 
     PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
-    auto sql_query = converter.getSQL();
-
-    chassert(sql_query);
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
-
-    /// Isolate the settings required by generated PromQL from the request context.
-    auto query_context = Context::createCopy(getContext());
-    StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
-
-    auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
-
+    ASTPtr sql_query;
     try
     {
-        PullingAsyncPipelineExecutor executor(io.pipeline);
+        sql_query = converter.getSQL();
 
-        /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
-        writeQueryResponse(response, executor, converter.getResultType());
+        chassert(sql_query);
+        LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
 
-        /// Store the buffered result in the query result cache now (no-op if no cache writers exist in the pipeline):
-        /// the executor's destructor cancels the pipeline processors, after which the pending write would be discarded.
-        io.pipeline.finalizeWriteInQueryResultCache();
+        /// Isolate the settings required by generated PromQL from the request context.
+        auto query_context = Context::createCopy(getContext());
+        StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
+
+        auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
+
+        try
+        {
+            PullingAsyncPipelineExecutor executor(io.pipeline);
+
+            /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
+            writeQueryResponse(response, executor, converter.getResultType());
+
+            /// Store the buffered result in the query result cache now (no-op if no cache writers exist in the pipeline):
+            /// the executor's destructor cancels the pipeline processors, after which the pending write would be discarded.
+            io.pipeline.finalizeWriteInQueryResultCache();
+        }
+        catch (...)
+        {
+            io.onException();
+            throw;
+        }
+
+        /// Release the query slot early so a slow client draining the response does not keep occupying it,
+        /// then flush the response (query_finish_callback) and record QueryFinish.
+        finishExecutedQuery(io, query_finish_callback);
     }
-    catch (...)
+    catch (const Exception & e)
     {
-        io.onException();
-        throw;
+        /// Unsupported evaluation modes can fail during conversion, before we have a SQL query.
+        if (!sql_query && e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+        throw PrometheusAPIException::fromException(e, PrometheusAPIErrorType::Execution);
     }
-
-    /// Release the query slot early so a slow client draining the response does not keep occupying it,
-    /// then flush the response (query_finish_callback) and record QueryFinish.
-    finishExecutedQuery(io, query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::writeQueryResponse(
