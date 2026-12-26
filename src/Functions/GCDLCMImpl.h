@@ -44,11 +44,10 @@ struct GCDLCMImpl
             Int a_s = static_cast<Int>(a);
             Int b_s = static_cast<Int>(b);
             Int min = std::numeric_limits<Int>::lowest();
-            Int max = std::numeric_limits<Int>::max();
-            if (unlikely((is_signed_v<A> && (a_s == min || a_s == max)) || (is_signed_v<B> && (b_s == min || b_s == max))))
+            if (unlikely((is_signed_v<A> && a_s == min) || (is_signed_v<B> && b_s == min)))
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW,
-                                "Intermediate result overflow (signed a = {}, signed b = {}, min = {}, max = {})",
-                                a_s, b_s, min, max);
+                                "Intermediate result overflow (signed a = {}, signed b = {}, min = {})",
+                                a_s, b_s, min);
         }
 
         return Impl::applyImpl(a, b);

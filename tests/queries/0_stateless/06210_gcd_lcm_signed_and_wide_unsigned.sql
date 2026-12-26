@@ -35,5 +35,4 @@ SELECT gcd(materialize(toInt64(3)), toUInt64(18446744073709551615)), gcd(toInt64
 
 SELECT 'unchanged';
 SELECT gcd(toInt64(-9223372036854775808), toUInt64(3)); -- { serverError DECIMAL_OVERFLOW }
-SELECT lcm(toUInt64(3), toInt64(9223372036854775807)); -- { serverError DECIMAL_OVERFLOW }
 SELECT gcd(toInt64(3), toUInt64(0)); -- { serverError ILLEGAL_DIVISION }

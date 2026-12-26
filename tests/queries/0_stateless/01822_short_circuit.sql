@@ -168,8 +168,8 @@ select gcd(number, 6) from numbers(3); -- { serverError ILLEGAL_DIVISION }
 set allow_suspicious_low_cardinality_types = 1;
 drop table if exists t_short_circuit_gcd;
 create table t_short_circuit_gcd (x UInt64, s Int64, lc LowCardinality(UInt64)) engine = MergeTree order by x;
-insert into t_short_circuit_gcd values (0, 9223372036854775807, 0), (1, -6, 1), (2, 4, 2);
-select x, if(s != 9223372036854775807, gcd(s, 3), 0), if(lc != 0, lcm(lc, 3), 0) from t_short_circuit_gcd order by x;
+insert into t_short_circuit_gcd values (0, -9223372036854775808, 0), (1, -6, 1), (2, 4, 2);
+select x, if(s != -9223372036854775808, gcd(s, 3), 0), if(lc != 0, lcm(lc, 3), 0) from t_short_circuit_gcd order by x;
 select count() from t_short_circuit_gcd prewhere x != 0 and gcd(x, 2) = 2 settings enable_multiple_prewhere_read_steps = 0;
 select count() from t_short_circuit_gcd prewhere x != 0 and gcd(x, 2) = 2 settings enable_multiple_prewhere_read_steps = 1;
 select count() from t_short_circuit_gcd prewhere x != 0 and gcd(x, 2) = 2 settings enable_multiple_prewhere_read_steps = 1, short_circuit_function_evaluation = 'disable';
