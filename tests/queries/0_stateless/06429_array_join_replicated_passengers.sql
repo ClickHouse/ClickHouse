@@ -18,6 +18,11 @@ SELECT sum(arraySort(x -> -toInt64(x), items)[1])
 FROM aj_sort_work ARRAY JOIN items AS item
 SETTINGS max_threads = 1;
 
+-- Sort once per source row even when the sum also uses the joined element.
+SELECT sum(arraySort(x -> -toInt64(x), items)[1] + item)
+FROM aj_sort_work ARRAY JOIN items AS item
+SETTINGS max_threads = 1;
+
 -- A joined element captured by the lambda still requires bounded windows.
 CREATE TEMPORARY TABLE aj_dependent (items Array(UInt64));
 INSERT INTO aj_dependent SELECT range(8000);
@@ -44,6 +49,16 @@ CREATE TEMPORARY TABLE aj_sort_empty (items Array(UInt64), keys Array(UInt64));
 INSERT INTO aj_sort_empty VALUES ([], [0, 1]), ([1, 2], [1, 2]);
 SELECT sum(arraySort(x -> intDiv(10, x), keys)[1])
 FROM aj_sort_empty ARRAY JOIN items AS item;
+
+-- Skip the discarded row before evaluating the independent sort in a mixed expression.
+SELECT sum(arraySort(x -> intDiv(10, x), keys)[1] + item)
+FROM aj_sort_empty ARRAY JOIN items AS item;
+
+-- A joined element can guard a throwing sort even on a nonempty row.
+INSERT INTO aj_sort_empty VALUES ([0], [0, 1]);
+SELECT sum(if(item = 0, 0, arraySort(x -> intDiv(10, x), keys)[1]))
+FROM aj_sort_empty ARRAY JOIN items AS item
+SETTINGS short_circuit_function_evaluation = 'force_enable';
 
 -- The inner lambda replicates s for all 1000 elements of the single subarray.
 CREATE TEMPORARY TABLE aj_nested_capture (items Array(Array(UInt64)), r Array(UInt64), s String);

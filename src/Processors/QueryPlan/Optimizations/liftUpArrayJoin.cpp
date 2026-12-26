@@ -9,12 +9,15 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ArrayJoinAction.h>
 
 namespace DB::QueryPlanOptimizations
 {
 
-static bool canLiftWholeProjection(const ArrayJoinStep & step, const ActionsDAG & dag, bool & filter_empty)
+using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
+
+static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
 {
     if (step.getElementFilter() || step.getColumns().size() != 1)
         return false;
@@ -38,12 +41,44 @@ static bool canLiftWholeProjection(const ArrayJoinStep & step, const ActionsDAG 
     if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dagContainsNonDeterministicFunction(dag))
         return false;
 
-    /// A joined element must not guard a throwing branch. Move the entire
-    /// independent projection, preserving short-circuit dependencies.
-    for (const auto & node : dag.getNodes())
-        for (const auto * child : node.children)
-            if (child->type == ActionsDAG::ActionType::INPUT && child->result_name == name)
-                return false;
+    /// Leave short-circuit dependencies intact when the whole projection can move.
+    const bool mixed = std::ranges::any_of(dag.getNodes(), [&](const auto & node)
+    {
+        return std::ranges::any_of(node.children, [&](const auto * child)
+            { return child->type == ActionsDAG::ActionType::INPUT && child->result_name == name; });
+    });
+    if (!mixed)
+    {
+        for (const auto & node : dag.getNodes())
+            if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != name)
+                split_nodes.insert(&node);
+        filter_empty = needs_filter;
+        return true;
+    }
+
+    /// In a mixed projection only lift eager paths. A joined element may guard
+    /// a throwing sort, and extracting a shared branch can force its evaluation.
+    NodeSet independent;
+    auto is_short_circuit = [](const ActionsDAG::Node * node)
+    {
+        IFunctionBase::ShortCircuitSettings settings;
+        return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->isShortCircuit(settings, node->children.size());
+    };
+    visitNodesPostOrder(dag.getOutputs(), [&](const ActionsDAG::Node * node)
+    {
+        if ((node->type == ActionsDAG::ActionType::INPUT && node->result_name == name)
+            || !std::ranges::all_of(node->children, [&](const auto * child) { return independent.contains(child); }))
+            return;
+
+        independent.insert(node);
+        /// Include scalar consumers like arraySort(...)[1] to avoid replicating the sorted array.
+        if ((node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "arraySort")
+            || std::ranges::any_of(node->children, [&](const auto * child) { return split_nodes.contains(child); }))
+            split_nodes.insert(node);
+    }, is_short_circuit);
+
+    if (split_nodes.empty())
+        return false;
     filter_empty = needs_filter;
     return true;
 }
@@ -75,13 +110,10 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     bool filter_empty = false;
     auto split_actions = [&]
     {
-        if (!expression_step || !canLiftWholeProjection(*array_join_step, expression, filter_empty))
+        NodeSet split_nodes;
+        if (!expression_step || !findProjectionToLift(*array_join_step, expression, split_nodes, filter_empty))
             return expression.splitActionsBeforeArrayJoin(pinned_columns);
 
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> split_nodes;
-        for (const auto & node : expression.getNodes())
-            if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != pinned_columns.front())
-                split_nodes.insert(&node);
         return expression.split(split_nodes, /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
     }();
 
