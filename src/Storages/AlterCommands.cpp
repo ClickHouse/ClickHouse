@@ -26,6 +26,7 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -49,6 +50,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -57,11 +59,16 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
+#include <map>
 #include <ranges>
+#include <set>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -95,6 +102,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace MergeTreeSetting
@@ -1990,6 +1998,355 @@ NameSet AlterCommands::getAddedIndexNames(const IndicesDescription & existing) c
     return added;
 }
 
+namespace
+{
+
+/// What an expression is stored for, as the message of the exception names it, and the name of that column, index, projection or constraint.
+using StoredExpressionID = std::pair<std::string_view, String>;
+
+constexpr std::string_view COLUMN_DEFAULT = "the default expression of column";
+constexpr std::string_view COLUMN_TTL = "the TTL of column";
+constexpr std::string_view TABLE_TTL = "the TTL of the table";
+constexpr std::string_view SKIP_INDEX = "skip index";
+constexpr std::string_view PROJECTION = "projection";
+constexpr std::string_view CONSTRAINT = "constraint";
+
+bool isTTL(const StoredExpressionID & id)
+{
+    return id.first == COLUMN_TTL || id.first == TABLE_TTL;
+}
+
+/// The columns that a name in a stored expression can mean. More than one if the analyses of the expression can differ.
+struct ColumnsOfName
+{
+    std::set<String> columns;
+    /// One of them has exactly this name.
+    bool is_exact = false;
+    /// All the columns `n.*` of the `Nested` that the last part of the name names.
+    bool is_nested = false;
+    /// The `ALIAS` and `EPHEMERAL` columns among them, only if the name can mean more than one thing. Then the kind decides which one is read:
+    /// an index and a projection read an `ALIAS` column, but not an `EPHEMERAL` one.
+    std::map<String, ColumnDefaultKind> not_stored;
+
+    bool empty() const { return columns.empty() && !is_nested; }
+    bool operator==(const ColumnsOfName &) const = default;
+};
+
+/// In the order of the traversal: a `RENAME` changes the names, but not their number and order.
+using NamesInExpression = std::vector<const ASTIdentifier *>;
+
+/// A parameter of a lambda is not a column. In a `TTL` neither is the name of a table (`t` of `x IN t`), nor a name in a subquery: a `TTL`
+/// executes its subqueries on their own, so it is a column of the tables that the subquery reads.
+void collectIdentifiers(const IAST & ast, const NameSet & lambda_parameters, bool is_ttl, NamesInExpression & names)
+{
+    checkStackSize();
+
+    if (is_ttl && ast.as<ASTSubquery>())
+        return;
+
+    /// Not `as`: the operand of `IN` can be an `ASTTableIdentifier` and still name a column.
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
+    {
+        if (!lambda_parameters.contains(identifier->name_parts.front()))
+            names.push_back(identifier);
+        return;
+    }
+
+    const auto * function = ast.as<ASTFunction>();
+    if (function && isASTLambdaFunction(*function))
+    {
+        NameSet inner_parameters = lambda_parameters;
+        for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            inner_parameters.insert(std::move(name));
+        collectIdentifiers(*function->arguments->children[1], inner_parameters, is_ttl, names);
+        return;
+    }
+
+    const auto * table_argument = is_ttl && function ? getTableArgumentOfFunctionInTTL(*function) : nullptr;
+    if (dynamic_cast<const ASTIdentifier *>(table_argument))
+    {
+        for (const auto & argument : function->arguments->children)
+            if (argument.get() != table_argument)
+                collectIdentifiers(*argument, lambda_parameters, is_ttl, names);
+        return;
+    }
+
+    for (const auto & child : ast.children)
+        collectIdentifiers(*child, lambda_parameters, is_ttl, names);
+}
+
+NamesInExpression getNamesInExpression(const StoredExpressionID & id, const IAST & expression)
+{
+    NamesInExpression names;
+    collectIdentifiers(expression, {}, isTTL(id), names);
+    return names;
+}
+
+NameSet getNestedNames(const ColumnsDescription & columns)
+{
+    NameSet nested_names;
+    for (const auto & column : columns)
+        if (isArray(column.type))
+            for (const auto & [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
+                nested_names.emplace(nested_name);
+    return nested_names;
+}
+
+/// `visible_columns`: the kinds of columns that every analysis of the expression finds by a name without dots.
+ColumnsOfName getColumnsOfName(
+    const Strings & name_parts, GetColumnsOptions::Kind visible_columns, const ColumnsDescription & columns, const NameSet & nested_names)
+{
+    ColumnsOfName result;
+    bool is_physical = false;
+    /// The first parts can be a name of the table (`dummy.n`). They are tried only if nothing has the longer name.
+    for (size_t qualifier = 0; qualifier < name_parts.size() && result.columns.empty(); ++qualifier)
+    {
+        const String name = fmt::format("{}", fmt::join(name_parts.begin() + qualifier, name_parts.end(), "."));
+
+        if (const auto * column = columns.tryGet(name))
+        {
+            result.columns.insert(name);
+            result.is_exact = qualifier == 0;
+            if (columns.tryGetColumn(name_parts.size() == 1 ? visible_columns : GetColumnsOptions::AllPhysical, name))
+                return result;
+            result.not_stored.emplace(name, column->default_desc.kind);
+        }
+
+        for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+        {
+            const auto * column = columns.tryGet(String(column_name));
+            if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+            {
+                result.columns.emplace(column_name);
+                if (columns.hasPhysical(column->name))
+                    is_physical = true;
+                else
+                    result.not_stored.emplace(column->name, column->default_desc.kind);
+            }
+        }
+    }
+    result.is_nested = !is_physical && nested_names.contains(name_parts.back());
+    if (result.columns.size() == 1 && !result.is_nested)
+        result.not_stored.clear();
+    return result;
+}
+
+/// Only the part that reads columns: the arguments of the type of an index can be identifiers too, but they are not columns.
+ASTPtr getExpressionOfDefinition(const IAST & definition)
+{
+    if (const auto * index = definition.as<ASTIndexDeclaration>())
+        return index->getExpression();
+
+    const auto & projection = definition.as<const ASTProjectionDeclaration &>();
+    return projection.query ? projection.query->ptr() : projection.index->ptr();
+}
+
+template <typename Callback>
+void forEachStoredExpression(const StorageInMemoryMetadata & metadata, Callback && callback)
+{
+    for (const auto & column : metadata.columns)
+    {
+        if (const auto & expression = column.default_desc.expression)
+            callback(
+                StoredExpressionID{COLUMN_DEFAULT, column.name},
+                *expression,
+                column.default_desc.kind == ColumnDefaultKind::Alias ? GetColumnsOptions::AllPhysicalAndAliases : GetColumnsOptions::All);
+        if (column.ttl)
+            callback(StoredExpressionID{COLUMN_TTL, column.name}, *column.ttl, GetColumnsOptions::AllPhysical);
+    }
+
+    if (metadata.table_ttl.definition_ast)
+        callback(StoredExpressionID{TABLE_TTL, ""}, *metadata.table_ttl.definition_ast, GetColumnsOptions::AllPhysical);
+
+    for (const auto & constraint : metadata.constraints.getConstraints())
+    {
+        const auto & declaration = constraint->as<const ASTConstraintDeclaration &>();
+        callback(StoredExpressionID{CONSTRAINT, declaration.name}, *declaration.expr, GetColumnsOptions::AllPhysical);
+    }
+
+    /// An implicit index is not a stored text, it is generated again for the columns that the table has.
+    for (const auto & index : metadata.secondary_indices)
+        if (!index.isImplicitlyCreated())
+            callback(
+                StoredExpressionID{SKIP_INDEX, index.name},
+                *getExpressionOfDefinition(*index.definition_ast),
+                GetColumnsOptions::AllPhysicalAndAliases);
+
+    auto visit_projection = [&](const IAST & definition)
+    {
+        const auto & name = definition.as<const ASTProjectionDeclaration &>().name;
+        callback(StoredExpressionID{PROJECTION, name}, *getExpressionOfDefinition(definition), GetColumnsOptions::AllPhysicalAndAliases);
+    };
+    for (const auto & projection : metadata.projections)
+        visit_projection(*projection.definition_ast);
+    for (const auto & definition : metadata.projections.getUnavailableDefinitions())
+        visit_projection(*definition);
+}
+
+template <typename Predicate>
+bool hasNode(const IAST & ast, const Predicate & predicate)
+{
+    checkStackSize();
+    return predicate(ast) || std::ranges::any_of(ast.children, [&](const auto & child) { return hasNode(*child, predicate); });
+}
+
+/// The name can start with an alias of the expression, then it reads the alias.
+bool startsWithAlias(const IAST & expression, const ASTIdentifier & name)
+{
+    return hasNode(expression, [&](const IAST & node) { return node.tryGetAlias() == name.name_parts.front(); });
+}
+
+/// The analysis of a TTL leaves out only the branch of a literal condition, and nothing can read that branch later.
+/// But it executes a scalar subquery, and the result can be another one later.
+bool isTTLWithoutSubquery(const StoredExpressionID & id, const IAST & expression)
+{
+    return isTTL(id) && !hasNode(expression, [](const IAST & node) { return node.as<ASTSubquery>() != nullptr; });
+}
+
+/// Whether a name in a stored expression may lose its column.
+bool mayMeanNothing(const StoredExpressionID & id, const IAST & expression, const ASTIdentifier & name)
+{
+    return startsWithAlias(expression, name) || isTTLWithoutSubquery(id, expression);
+}
+
+/// Whether a name in a stored expression that means no column may get one. Not a name that reads an alias: it reads the column instead
+/// with `prefer_column_name_to_alias`, or where it stands inside that alias.
+bool mayGetColumn(const StoredExpressionID & id, const IAST & expression, const ASTIdentifier & name)
+{
+    return isTTLWithoutSubquery(id, expression) && !startsWithAlias(expression, name);
+}
+
+/// A stored expression keeps its text. When a column that the text names goes away, the same text can start to read a field of another
+/// column (`a.b` of the `Tuple` `a`), or a whole `Nested` with the columns that are added to it later. The access check of the query does
+/// not see it, because such an `ALTER` contains no expression. So a name in the text must keep its columns until the end of the `ALTER`.
+class ColumnsOfStoredExpressions
+{
+public:
+    explicit ColumnsOfStoredExpressions(const StorageInMemoryMetadata & metadata)
+    {
+        const NameSet nested_names = getNestedNames(metadata.columns);
+        forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
+        {
+            columns_by_expression.emplace(id, StoredNames{getColumnsOfNames(id, expression, visible_columns, metadata.columns, nested_names)});
+        });
+    }
+
+    /// Must be called after each applied command, with the metadata that the command has produced.
+    void follow(const AlterCommand & command, const StorageInMemoryMetadata & metadata)
+    {
+        auto previous = std::exchange(columns_by_expression, {});
+
+        if (command.type == AlterCommand::RENAME_COLUMN)
+            for (const auto & kind : {COLUMN_DEFAULT, COLUMN_TTL})
+                if (auto entry = previous.extract({kind, command.column_name}))
+                    previous.emplace(StoredExpressionID{kind, command.rename_to}, std::move(entry.mapped()));
+
+        /// Old metadata can have several constraints with one name. A command changes the first of them.
+        if (command.type == AlterCommand::DROP_CONSTRAINT)
+            std::ignore = previous.extract({CONSTRAINT, command.constraint_name});
+
+        auto written_expressions = getExpressionsWrittenBy(command);
+        const NameSet nested_names = getNestedNames(metadata.columns);
+        forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
+        {
+            const bool is_written = written_expressions.erase(id) > 0;
+            if (auto entry = previous.extract(id); entry && !is_written)
+                columns_by_expression.insert(std::move(entry));
+            else
+                columns_by_expression.emplace(
+                    id, StoredNames{getColumnsOfNames(id, expression, visible_columns, metadata.columns, nested_names), /* is_new = */ true});
+        });
+    }
+
+    void check(const StorageInMemoryMetadata & metadata)
+    {
+        const NameSet nested_names = getNestedNames(metadata.columns);
+        forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
+        {
+            const auto entry = columns_by_expression.extract(id);
+            const auto names = getNamesInExpression(id, expression);
+            if (!entry || names.size() != entry.mapped().columns.size())
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR, "Cannot compare the names in {} {} before and after the ALTER", id.first, backQuote(id.second));
+
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                const auto & before = entry.mapped().columns[i];
+                const auto after = getColumnsOfName(names[i]->name_parts, visible_columns, metadata.columns, nested_names);
+
+                /// A `RENAME` changes the name in the text too.
+                const bool is_column_itself = before.is_exact && after.is_exact && after.columns.size() == 1 && !after.is_nested;
+                /// A later command of the same `ALTER` can add the column. Otherwise the name was an alias, or was hidden from the analysis.
+                const bool is_new_name = before.empty() && !after.is_nested
+                    && (entry.mapped().is_new || mayGetColumn(id, expression, *names[i]));
+                if (before == after || is_column_itself || is_new_name)
+                    continue;
+
+                /// A constant condition can hide the name from the analysis. Then it would read the next column that gets this name.
+                if (after.empty() && mayMeanNothing(id, expression, *names[i]))
+                    continue;
+
+                String consequence;
+                if (after.empty())
+                    consequence = "not be a column";
+                else if (after.is_nested)
+                    consequence = fmt::format("read the whole Nested {}", backQuote(names[i]->shortName()));
+                else
+                    consequence = fmt::format(
+                        "read column{} {}",
+                        after.columns.size() == 1 ? "" : "s",
+                        fmt::join(after.columns | std::views::transform([](const auto & column) { return backQuote(column); }), ", "));
+
+                throw Exception(
+                    after.empty() ? ErrorCodes::UNKNOWN_IDENTIFIER : ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot apply ALTER because {}{} names {}, which would then {}. "
+                    "If this is intended, drop it and add it again (or modify the expression) in the same ALTER, after the other changes",
+                    id.first, id.second.empty() ? "" : " " + backQuote(id.second), backQuote(names[i]->name()), consequence);
+            }
+        });
+    }
+
+private:
+    struct StoredNames
+    {
+        std::vector<ColumnsOfName> columns;
+        /// The text is a part of this `ALTER`. A later command of it can add the column that the text names.
+        bool is_new = false;
+    };
+
+    static std::vector<ColumnsOfName> getColumnsOfNames(
+        const StoredExpressionID & id,
+        const IAST & expression,
+        GetColumnsOptions::Kind visible_columns,
+        const ColumnsDescription & columns,
+        const NameSet & nested_names)
+    {
+        std::vector<ColumnsOfName> result;
+        for (const auto * identifier : getNamesInExpression(id, expression))
+            result.push_back(getColumnsOfName(identifier->name_parts, visible_columns, columns, nested_names));
+        return result;
+    }
+
+    /// Not `MODIFY PROJECTION`: it cannot change the query.
+    static std::set<StoredExpressionID> getExpressionsWrittenBy(const AlterCommand & command)
+    {
+        std::set<StoredExpressionID> result;
+        if (command.type == AlterCommand::MODIFY_COLUMN && command.default_expression)
+            result.emplace(COLUMN_DEFAULT, command.column_name);
+        if (command.type == AlterCommand::MODIFY_COLUMN && command.ttl)
+            result.emplace(COLUMN_TTL, command.column_name);
+        if (command.type == AlterCommand::MODIFY_TTL)
+            result.emplace(TABLE_TTL, "");
+        if (command.type == AlterCommand::MODIFY_CONSTRAINT)
+            result.emplace(CONSTRAINT, command.constraint_name);
+        return result;
+    }
+
+    std::multimap<StoredExpressionID, StoredNames> columns_by_expression;
+};
+
+}
+
 void AlterCommands::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
@@ -2000,11 +2357,15 @@ void AlterCommands::apply(
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Alter commands is not prepared. Cannot apply. It's a bug");
 
     auto metadata_copy = metadata;
+    ColumnsOfStoredExpressions columns_of_stored_expressions(metadata);
 
     for (const AlterCommand & command : *this)
     {
         if (!command.ignore)
+        {
             command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
+            columns_of_stored_expressions.follow(command, metadata_copy);
+        }
     }
 
     const bool columns_changed = metadata_copy.columns != metadata.columns;
@@ -2185,6 +2546,10 @@ void AlterCommands::apply(
             throw Exception(exception.code(), "Cannot apply ALTER because it breaks the TTL of the table: {}", exception.message());
         }
     }
+
+    /// Also if the columns are the same as before: they can have been different when a command wrote its expression.
+    if (!is_secondary_ddl_replay)
+        columns_of_stored_expressions.check(metadata_copy);
 
     metadata = std::move(metadata_copy);
 }

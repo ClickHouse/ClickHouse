@@ -31,7 +31,7 @@ ALTER TABLE test MATERIALIZE PROJECTION p2 SETTINGS mutations_sync = 2;
 SELECT sum(l._part_offset = r._parent_part_offset) FROM test l JOIN mergeTreeProjection(currentDatabase(), test, p2) r USING (a);
 30000
 -- Cannot add physical _part_offset, _part_index and _parent_part_offset when there exists projection that refers to its parent `_part_offset`.
-ALTER TABLE test ADD COLUMN _part_offset int; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE test ADD COLUMN _part_offset int; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE test ADD COLUMN _part_index int; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE test ADD COLUMN _parent_part_offset int; -- { serverError BAD_ARGUMENTS }
 DROP TABLE test;

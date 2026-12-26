@@ -1,0 +1,49 @@
+a column becomes a Nested
+i	length(concat(toString(zz), o2))
+the text of the same ALTER names another column
+a qualified name
+from_tuple
+the column stays, but does not hide the Nested any more
+a column becomes a field of another column
+a field becomes a plain column
+a field becomes a column of the same name
+a name in a subquery
+a condition that is constant now hides that the name loses its column
+a condition that is constant now hides that the name gets a column
+an alias does not let a column in
+publicpublic
+accepted: another type, or the definition is written again
+1	['a']	c
+accepted: a later command of the same ALTER adds the column
+1	x2	x3
+accepted: the definition already reads the whole Nested
+1	['a']	['c']
+i	length(toString(nw))
+bb	toString(nw)
+k.a	arrayMap(q -> (q.1), nw)
+m.a	nw
+z	toString(nw)
+n.b	arrayMap(q -> (q.1), nw)
+accepted: the name is not the Nested
+json_value
+ABC
+accepted: the expression reads the same field as before
+id	UInt64
+public	LowCardinality(String)
+tup	Tuple(p String)
+x	UInt8
+raw_a	raw_x
+default_a
+accepted: the name is a column again
+nw	DEFAULT
+accepted: the expression reads an alias
+p	SELECT toDate(ts) AS day, count() GROUP BY day
+publicpublic
+c
+d
+id
+accepted: the column keeps its name or is renamed
+i	length(public)
+i	length(public)
+i	length(tup.p)
+refused also in expressions that cannot read a whole Nested
