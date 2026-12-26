@@ -26,6 +26,8 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Common/quoteString.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
@@ -73,6 +75,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_time_series_table;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace TimeSeriesSetting
@@ -696,7 +703,7 @@ StorageTimeSeries::tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & ta
 }
 
 void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
-    const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context)
+    const StoragePtr & table, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context)
 {
     /// A replica must apply what its initiator has already committed.
     if (isSecondaryDDLReplay(local_context))
@@ -706,7 +713,7 @@ void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
     if (!id_column)
         return;
 
-    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table_id, local_context);
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table->getStorageID(), local_context);
     if (!identifying_columns)
         return;
 
@@ -739,15 +746,32 @@ void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
 
     const MaterializedColumnDependencies dependencies{columns, local_context};
 
+    bool share_nested_offsets = true;
+    if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
+        share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
     auto find_removed_identifying_column = [&](const AlterCommand & command) -> std::optional<String>
     {
-        if (command.type != AlterCommand::DROP_COLUMN && command.type != AlterCommand::RENAME_COLUMN)
+        if (command.type == AlterCommand::DROP_COLUMN)
+        {
+            NameSet removed_columns{command.column_name};
+            /// `n` also denotes the group of the columns `n.*`: `DROP COLUMN n` can remove their data even if there is a column `n`.
+            if (share_nested_offsets)
+            {
+                for (const auto & column : columns)
+                {
+                    if (column.name.starts_with(command.column_name + "."))
+                        removed_columns.insert(column.name);
+                }
+            }
+            return findChangedIdentifyingColumn(*identifying_columns, removed_columns, dependencies);
+        }
+
+        if (command.type != AlterCommand::RENAME_COLUMN)
             return std::nullopt;
-        if (command.type == AlterCommand::DROP_COLUMN && command.clear)
-            return findChangedIdentifyingColumn(*identifying_columns, {command.column_name}, dependencies);
         if (identifying_columns->contains(command.column_name))
             return command.column_name;
-        if (command.type != AlterCommand::RENAME_COLUMN || !id_default.expression)
+        if (!id_default.expression)
             return std::nullopt;
         /// The new name of the column is written to the `DEFAULT` expression of `id`.
         IdentifierNameSet names;

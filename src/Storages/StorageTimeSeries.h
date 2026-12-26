@@ -91,7 +91,7 @@ public:
     /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER would change how identifiers are calculated
     /// (the `DEFAULT` of `id`) or the columns which identify a time series.
     static void checkAlterOfInnerTableIsPossible(
-        const StorageID & table_id, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
+        const StoragePtr & table, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
 
     /// The same for mutations.
     static void checkMutationOfInnerTableIsPossible(

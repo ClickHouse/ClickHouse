@@ -55,6 +55,27 @@ MODIFY COLUMN id UInt32: refused, same
 MODIFY COLUMN id UInt32 DEFAULT sipHash64(tags): refused, same
 DROP INDEX tags_idx: accepted
 MODIFY COLUMN tags Map(LowCardinality(String), FixedString(16)): refused
+-- the column of a label is in a group
+CLEAR COLUMN labels: refused
+DROP COLUMN labels: refused
+DROP COLUMN IF EXISTS labels: refused
+CLEAR COLUMN labels: refused
+DROP COLUMN labels: refused
+DROP COLUMN IF EXISTS labels: refused
+ADD COLUMN `labels.x` UInt8 FIRST: accepted
+DROP COLUMN labels: refused
+ADD COLUMN `other.x` UInt8: accepted
+CLEAR COLUMN other: accepted
+DROP COLUMN other: accepted
+2
+share_nested_offsets = 1
+CLEAR COLUMN labels: refused
+DROP COLUMN labels: refused
+2
+share_nested_offsets = 0
+CLEAR COLUMN labels: accepted
+DROP COLUMN labels: accepted
+2
 -- a label is calculated from another column
 UPDATE extra = 'z' WHERE 1: refused
 CLEAR COLUMN extra: refused

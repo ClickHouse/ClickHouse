@@ -154,6 +154,37 @@ mutate "$db" "$tags" "DROP INDEX tags_idx"
 mutate "$db" "$tags" "MODIFY COLUMN tags Map(LowCardinality(String), FixedString(16))"
 query "DROP TABLE $db.ts SYNC"
 
+echo "-- the column of a label is in a group"
+query "CREATE TABLE $db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'b': 'labels.b'} TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))"
+query "INSERT INTO $db.ts (metric_name, tags, samples) SELECT 'm', map('b', '2'), [(toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), 1.)]"
+tags=$(inner_tags "$db")
+query "CREATE TABLE $db.tags_alias ENGINE = Alias('$db', '$tags')"
+for table in "$tags" tags_alias; do
+    mutate "$db" "$table" "CLEAR COLUMN labels"
+    mutate "$db" "$table" "DROP COLUMN labels"
+    mutate "$db" "$table" "DROP COLUMN IF EXISTS labels"
+done
+query "DROP TABLE $db.tags_alias"
+# The columns of the group are not adjacent.
+mutate "$db" "$tags" "ADD COLUMN \`labels.x\` UInt8 FIRST"
+mutate "$db" "$tags" "DROP COLUMN labels"
+mutate "$db" "$tags" "ADD COLUMN \`other.x\` UInt8"
+mutate "$db" "$tags" "CLEAR COLUMN other"
+mutate "$db" "$tags" "DROP COLUMN other"
+query "SELECT \`labels.b\` FROM $db.\`$tags\`"
+query "DROP TABLE $db.ts SYNC"
+
+for share_nested_offsets in 1 0; do
+    echo "share_nested_offsets = $share_nested_offsets"
+    query "CREATE TABLE $db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'b': 'labels.b'} TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags), labels String) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, bucket, id) SETTINGS share_nested_offsets = $share_nested_offsets"
+    query "INSERT INTO $db.ts (metric_name, tags, samples) SELECT 'm', map('b', '2'), [(toDateTime64('2026-01-01 00:00:00', 3, 'UTC'), 1.)]"
+    tags=$(inner_tags "$db")
+    mutate "$db" "$tags" "CLEAR COLUMN labels"
+    mutate "$db" "$tags" "DROP COLUMN labels"
+    query "SELECT \`labels.b\` FROM $db.\`$tags\`"
+    query "DROP TABLE $db.ts SYNC"
+done
+
 echo "-- a label is calculated from another column"
 query "CREATE TABLE $db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'b': 'b'} TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(b, tags), extra String, other UInt8, b String MATERIALIZED extra)"
 tags=$(inner_tags "$db")
