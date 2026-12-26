@@ -500,7 +500,7 @@ def main():
             label in info.pr_labels
             for label in (Labels.PR_BUGFIX, Labels.PR_CRITICAL_BUGFIX)
         ):
-            # Every variant: a bug can reproduce on one of them only, e.g. in `entrypoint.sh` of the Ubuntu image,
+            # Every variant: a bug can reproduce on one of them only, e.g. with the shell of the Ubuntu image,
             # which is not the default server variant.
             # Mapped to the variant, which selects the tests of the variants without a shell, e.g. the
             # `clickhouse-scratch-*` ones for `head` of the server.

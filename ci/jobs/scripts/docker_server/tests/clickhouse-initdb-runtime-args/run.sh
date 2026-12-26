@@ -1,5 +1,5 @@
 #!/bin/bash
-# Verify the user and database setup with the inputs entrypoint.sh supports:
+# Verify the user and database setup with the inputs the entrypoint supports:
 # - a user name that is a valid XML element name but not an SQL identifier (`service-account`),
 # - a password file with trailing newlines: the whole file without them is the password, as with `$(cat file)`,
 # - `CLICKHOUSE_DB` together with a `tcp_port` overridden by the server arguments: the database is

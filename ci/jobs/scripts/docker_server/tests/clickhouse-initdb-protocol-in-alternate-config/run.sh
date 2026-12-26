@@ -2,8 +2,7 @@
 # Verify that the temporary server of the initialization accepts only local connections on a protocol with its own
 # `host` when the server arguments select another configuration file: `-- --config-file=<path>`. The file named by
 # `CLICKHOUSE_CONFIG` (the default `config.xml`) has no such protocol, so `clickhouse docker-init` has to read
-# the protocols from the file the server loads. `entrypoint.sh` of the Ubuntu image does not do that, so the test
-# runs only on the `FROM scratch` image.
+# the protocols from the file the server loads.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

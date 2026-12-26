@@ -2,8 +2,7 @@
 # Verify that the container does not start the initialization when the configuration includes elements from ZooKeeper
 # (`from_zk`): `clickhouse docker-init` binds every protocol of the temporary server to localhost, but the protocols
 # from ZooKeeper are known only to the server, which could then accept remote connections before the initialization
-# (e.g. setting the password) is done. `entrypoint.sh` of the Ubuntu image does not check that, so the test runs only
-# on the `FROM scratch` image.
+# (e.g. setting the password) is done.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
