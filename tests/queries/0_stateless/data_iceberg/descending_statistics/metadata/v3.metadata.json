@@ -1,0 +1,128 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : 6773051076512327931,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 3,
+    "last-partition-id" : 999,
+    "last-sequence-number" : 2,
+    "last-updated-ms" : 1797500802586,
+    "location" : "/warehouse/descending_statistics/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/warehouse/descending_statistics/metadata/v2.metadata.json",
+            "timestamp-ms" : 1797500802573
+        },
+        {
+            "metadata-file" : "/warehouse/descending_statistics/metadata/v3.metadata.json",
+            "timestamp-ms" : 1797500802586
+        }
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 6773051076512327931,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "a",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 2,
+                    "name" : "b",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 3,
+                    "name" : "c",
+                    "required" : true,
+                    "type" : "long"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 2778125262703547973,
+            "timestamp-ms" : 1797500802573
+        },
+        {
+            "snapshot-id" : 6773051076512327931,
+            "timestamp-ms" : 1797500802586
+        }
+    ],
+    "snapshots" : [
+        {
+            "manifest-list" : "/warehouse/descending_statistics/metadata/snap-2778125262703547973-2-dd67181c-9344-466e-b074-2594e46b471a.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 2778125262703547973,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "1372",
+                "added-records" : "1",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "1",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "1372",
+                "total-position-deletes" : "0",
+                "total-records" : "1"
+            },
+            "timestamp-ms" : 1797500802573
+        },
+        {
+            "manifest-list" : "/warehouse/descending_statistics/metadata/snap-6773051076512327931-2-4015f464-453f-4c67-8ffd-53c1c88952aa.avro",
+            "parent-snapshot-id" : 2778125262703547973,
+            "schema-id" : 0,
+            "sequence-number" : 2,
+            "snapshot-id" : 6773051076512327931,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "1372",
+                "added-records" : "1",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "2",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "2744",
+                "total-position-deletes" : "0",
+                "total-records" : "2"
+            },
+            "timestamp-ms" : 1797500802586
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "8cd94716-5316-4a2e-8447-78778a1127bd"
+}

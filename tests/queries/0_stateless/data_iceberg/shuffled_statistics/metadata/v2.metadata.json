@@ -1,0 +1,99 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : 2370142683946545866,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 3,
+    "last-partition-id" : 999,
+    "last-sequence-number" : 1,
+    "last-updated-ms" : 1797528762008,
+    "location" : "/warehouse/shuffled_statistics/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/warehouse/shuffled_statistics/metadata/v2.metadata.json",
+            "timestamp-ms" : 1797528762008
+        }
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 2370142683946545866,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "a",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 2,
+                    "name" : "b",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 3,
+                    "name" : "c",
+                    "required" : true,
+                    "type" : "long"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 2370142683946545866,
+            "timestamp-ms" : 1797528762008
+        }
+    ],
+    "snapshots" : [
+        {
+            "manifest-list" : "/warehouse/shuffled_statistics/metadata/snap-2370142683946545866-2-e6899510-54fe-4fde-8d43-7e0d0607db85.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 2370142683946545866,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "1396",
+                "added-records" : "2",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "1",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "1396",
+                "total-position-deletes" : "0",
+                "total-records" : "2"
+            },
+            "timestamp-ms" : 1797528762008
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "5956535b-eea3-4001-a742-e76512d379de"
+}
