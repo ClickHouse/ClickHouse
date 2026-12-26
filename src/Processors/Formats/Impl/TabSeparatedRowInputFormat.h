@@ -35,7 +35,10 @@ private:
 
     bool allowSyncAfterError() const override { return true; }
     void syncAfterError() override;
-    bool isGarbageAfterField(size_t, ReadBuffer::Position pos) override { return *pos != '\n' && *pos != '\t'; }
+    bool isGarbageAfterField(size_t, ReadBuffer::Position pos) override
+    {
+        return *pos != '\n' && *pos != '\t' && !(format_settings.tsv.crlf_end_of_line_input && *pos == '\r');
+    }
 
     bool supportsCountRows() const override { return true; }
 
