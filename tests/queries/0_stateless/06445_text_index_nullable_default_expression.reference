@@ -1,28 +1,16 @@
-hasToken
-1
-4
-1
-4
-1
-4
-NOT hasToken
-3
-6
-3
-6
-3
-6
-LIKE
-1
-4
-1
-4
-1
-4
+hasToken, a part has no index
+20	590
+20	590
+20	590
+NOT hasToken, a part has no index
+20	610
+20	610
+20	610
+LIKE, the scan of the dictionary is abandoned
+10	445
+10	445
+10	445
 NOT LIKE
-3
-6
-3
-6
-3
-6
+10	455
+10	455
+10	455
