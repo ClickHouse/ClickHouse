@@ -101,7 +101,13 @@ DPJoinEntry::DPJoinEntry(DPJoinEntryPtr lhs,
     if (cardinality_)
     {
         for (auto & [_, stats] : column_stats)
-            stats.num_distinct_values = std::min(stats.num_distinct_values, *cardinality_);
+        {
+            if (stats.num_distinct_values > *cardinality_)
+            {
+                stats.num_distinct_values = *cardinality_;
+                stats.ndv_capped_at_estimated_rows = true;
+            }
+        }
     }
 }
 
@@ -448,7 +454,13 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     /// Carry the conflict-detector setting on the graph so DPsub (which only receives the
     /// `QueryGraph`) can decide whether to build its reordering constraints from CD-A/CD-C.
     query_graph.conflict_detector = optimization_settings.query_plan_optimize_join_order_conflict_detector;
-    query_graph.join_swap_table = optimization_settings.join_swap_table;
+    query_graph.use_interesting_orders = query_graph.use_interesting_orders && optimization_settings.enable_join_transitive_predicates;
+    query_graph.reuse_join_output_order = optimization_settings.optimize_sorting_by_input_stream_properties;
+    /// The runtime filter skips granules at read time only with `use_skip_indexes_on_data_read`, taken as the query runs it.
+    query_graph.runtime_filter_prunes_probe = optimization_settings.enable_join_runtime_filters
+        && optimization_settings.enable_join_runtime_filters_index_analysis
+        && optimization_settings.use_skip_indexes_on_data_read_at_execution;
+    query_graph.shard_merge_by_pk_ranges = optimization_settings.query_plan_join_shard_by_pk_ranges;
 
     JoinOrderOptimizer reorderer(
         std::move(query_graph),

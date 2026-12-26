@@ -209,7 +209,9 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 {
     auto storage_id = getStorageID();
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, storage_id, metadata_snapshot->getColumns().getNamesOfPhysical());
+    const auto & columns = metadata_snapshot->getColumns();
+    context->checkAccess(
+        AccessType::SELECT, storage_id, columns.getColumnNamesForSelectAccessCheck(columns.getNamesOfPhysical(), context, storage_id));
 
     auto row_policy_filter
         = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
@@ -345,7 +347,12 @@ void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
     ContextPtr ctx = nullptr;
     auto backup_buf = disk->readFile(file_path, getReadSettings());
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
-    NativeReader backup_stream(compressed_backup_buf, 0);
+
+    /// The blocks of the file carry their own types. Read them with the structure of the table as the header, so that
+    /// a block with a column of another type is rejected: a set and a join choose how to read the keys by the types
+    /// of the table, and do not check the columns they are given.
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    NativeReader backup_stream(compressed_backup_buf, metadata_snapshot->getSampleBlock(), 0);
 
     ProfileInfo info;
     for (Block block = backup_stream.read(); !block.empty(); block = backup_stream.read())

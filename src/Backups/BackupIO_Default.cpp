@@ -8,6 +8,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Poco/Exception.h>
 
@@ -31,6 +32,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char backup_pause_before_reading_file_contents[];
+}
 
 namespace ErrorCodes
 {
@@ -163,6 +169,9 @@ try
 {
     if (!fileExists(file_name))
         return false;
+
+    /// The window a caller has to survive: a file removed after the check above fails the read below.
+    FailPointInjection::pauseFailPoint(FailPoints::backup_pause_before_reading_file_contents);
 
     auto in = readFile(file_name, expected_file_contents.size());
     actual_file_contents = String(expected_file_contents.size(), ' ');

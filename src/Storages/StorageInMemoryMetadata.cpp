@@ -29,6 +29,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
 namespace ErrorCodes
@@ -174,6 +175,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     else
         new_context->setClientInfo(context->getClientInfo());
     new_context->makeQueryContext();
+    new_context->setSQLSecurityOverriddenBody(true);
 
     const auto & database = context->getCurrentDatabase();
     if (!database.empty() && database != new_context->getCurrentDatabase())
@@ -182,6 +184,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setInsertionTable(context->getInsertionTable(), context->getInsertionTableColumnNames(), context->getInsertionTableColumnsDescription());
     new_context->setProgressCallback(context->getProgressCallback());
     new_context->setProcessListElement(context->getProcessListElement());
+    if (context->isBackgroundContext())
+        new_context->setBackgroundOperation();
     /// Carry the outer query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas keep bucketing
     /// per query pattern when the pipeline runs under a fresh SQL-security-overridden context (the
     /// `DEFINER`/`NONE` branch starts from the global context, where the hash would otherwise be 0).
@@ -190,6 +194,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -213,6 +218,12 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("additional_result_filter");
+    changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
+    /// Only the definer decides how much a view shows about the rows it hides.
+    changed_settings.removeSetting("sql_security_view_isolation");
+    /// Nor may the invoker make a write through the view replace the data of its target.
+    changed_settings.removeSettings({"engine_file_truncate_on_insert", "s3_truncate_on_insert", "azure_truncate_on_insert", "hdfs_truncate_on_insert"});
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
@@ -227,6 +238,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     if (sql_security_type == SQLSecurityType::NONE)
     {
+        /// The profile of a `NONE` view decides how it is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
@@ -272,6 +285,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             }
         }
 
+        /// The definer decides how the view is read, before the invoker's settings (and `compatibility`) are applied.
+        new_context->setSQLSecurityViewIsolationOfBody(new_context->getSettingsRef()[Setting::sql_security_view_isolation]);
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
         new_context->setSetting("allow_ddl", 1);
@@ -279,6 +294,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
     }
+
+    /// After the definer's profile has been applied: it can enable parallel replicas on its own.
+    new_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
 
     /// The obsolete `allow_experimental_analyzer` is normalized in `executeQuery`, which this context
     /// does not go through: it starts from the global context and then takes the definer's profile,
@@ -1101,7 +1119,12 @@ void StorageInMemoryMetadata::addImplicitIndicesForVirtualColumns(ContextPtr con
             if (!index.column_names.empty() && index.column_names.front() == column_name && index.type == "minmax")
                 return;
 
-        const auto columns_to_analyze = virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        /// A projection has these only when its query selects them.
+        if (!columns.has(column_name) && !virtuals.has(column_name))
+            return;
+
+        const auto columns_to_analyze = columns.has(column_name) ? columns : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All);
+
         auto index = createImplicitMinMaxIndexDescription(column_name, columns_to_analyze, escape_index_filenames, context);
         static const MergeTreeSettings default_settings;
         MergeTreeIndexFactory::instance().validate(index, false, default_settings);

@@ -1,0 +1,28 @@
+--- a database without UUIDs: the inner table would be renamed along with the view
+1
+(ACCESS_DENIED)
+.inner.mv
+mv
+src
+--- a table that the row policy is not about
+.inner.mv
+mv
+src_renamed
+--- a table that the server does not have: the row policy is for the inner table of another view, so it is not about this table
+(UNKNOWN_TABLE)
+--- the grant to alter the row policies of the view is not one for its inner table
+(ACCESS_DENIED)
+.inner.mv_renamed
+mv_renamed
+src_renamed
+--- a database with UUIDs: the inner table keeps its name, and the row policy with it
+1
+.inner_id.<uuid>
+mv_renamed
+src
+1
+--- the view moves to the database without UUIDs: the inner table would get a name made of the name of the view
+(ACCESS_DENIED)
+.inner_id.<uuid>
+mv_renamed
+src

@@ -24,6 +24,10 @@ protected:
 
     bool useDefaultImplementationForNulls() const final { return function->useDefaultImplementationForNulls(); }
     bool isNullPropagating(const DataTypePtr & result_type) const final { return function->isNullPropagating(result_type); }
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const final
+    {
+        return function->isResultIndependentOfNullability(arguments, result_type);
+    }
     bool useDefaultImplementationForNothing() const final { return function->useDefaultImplementationForNothing(); }
     bool useDefaultImplementationForConstants() const final { return function->useDefaultImplementationForConstants(); }
     bool useDefaultImplementationForLowCardinalityColumns() const final { return function->useDefaultImplementationForLowCardinalityColumns(); }
@@ -32,6 +36,7 @@ protected:
 
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return function->getArgumentsThatAreAlwaysConstant(); }
     bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }
+    bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override { return function->canBeExecutedOnDefaultArguments(arguments); }
     /// TODO: most functions still answer this through `isSuitableForShortCircuitArgumentsExecution`
     /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
     /// should become the conservative `true` instead of that approximation.
@@ -47,8 +52,14 @@ private:
 class FunctionToFunctionBaseAdaptor final : public IFunctionBase
 {
 public:
-    FunctionToFunctionBaseAdaptor(std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_)
-            : function(std::move(function_)), arguments(std::move(arguments_)), result_type(std::move(result_type_)) {}
+    FunctionToFunctionBaseAdaptor(
+        std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_, bool built_by_generic_resolver_ = false)
+        : function(std::move(function_))
+        , arguments(std::move(arguments_))
+        , result_type(std::move(result_type_))
+        , built_by_generic_resolver(built_by_generic_resolver_)
+    {
+    }
 
     String getName() const override { return function->getName(); }
 
@@ -115,7 +126,7 @@ public:
 
     bool isExpensive() const override { return function->isExpensive(); }
 
-    bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override { return function->isInjective(sample_columns); }
+    bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
     ComparisonOrderDomain getComparisonOrderDomain() const override
     {
@@ -152,16 +163,21 @@ public:
     {
         return function->getPreimage(type, point);
     }
+
+    FunctionOverloadResolverPtr recreateOverloadResolver() const override;
+
 private:
     std::shared_ptr<IFunction> function;
     DataTypes arguments;
     DataTypePtr result_type;
+    /// The factory created `function` for any argument types, unlike the resolvers that create a function for given argument types.
+    bool built_by_generic_resolver;
 };
 
 
 /// Following class implement IFunctionOverloadResolver via IFunction.
 
-class FunctionToOverloadResolverAdaptor final : public IFunctionOverloadResolver
+class FunctionToOverloadResolverAdaptor : public IFunctionOverloadResolver
 {
 public:
     explicit FunctionToOverloadResolverAdaptor(std::shared_ptr<IFunction> function_) : function(std::move(function_)) {}
@@ -209,7 +225,7 @@ public:
         for (size_t i = 0; i < arguments.size(); ++i)
             data_types[i] = arguments[i].type;
 
-        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, result_type);
+        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, result_type, /*built_by_generic_resolver=*/ true);
     }
 
     void getLambdaArgumentTypesImpl(DataTypes & arguments) const override { function->getLambdaArgumentTypes(arguments); }
@@ -219,6 +235,13 @@ public:
 private:
     std::shared_ptr<IFunction> function;
 };
+
+inline FunctionOverloadResolverPtr FunctionToFunctionBaseAdaptor::recreateOverloadResolver() const
+{
+    if (built_by_generic_resolver)
+        return std::make_shared<FunctionToOverloadResolverAdaptor>(function);
+    return function->recreateOverloadResolver();
+}
 
 
 }

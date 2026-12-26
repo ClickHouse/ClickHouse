@@ -8,6 +8,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
@@ -25,6 +26,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 
 namespace DB
 {
@@ -65,6 +67,26 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "client_id",
     "tenant_id",
 };
+
+String StorageAzureConfiguration::getRawURI() const
+{
+    /// A disk adds a key prefix that the URL does not name.
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
+
+SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
+{
+    return azureTableEngineSecretArguments();
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
@@ -178,7 +200,8 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
     /// Added for Unity Catalog on top of AzureBlobStorage
     // Sample abfss url : abfss://mycontainer@mydatalakestorage.dfs.core.windows.net/subdirectory/file.txt
-    if (connection_url.starts_with("abfss"))
+    /// `abfs` and `abfss` name the same ADLS Gen2 storage; both carry `://` so a near-prefix scheme like `abfsx://` is not matched.
+    if (connection_url.starts_with("abfss://") || connection_url.starts_with("abfs://"))
     {
         auto pos_slash = connection_url.find("://");
         auto pos_at = connection_url.find('@');
@@ -188,7 +211,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
         if (pos_slash == std::string::npos || pos_at == std::string::npos|| pos_dot == std::string::npos || pos_net == std::string::npos
             || pos_at <= pos_slash + 3 || pos_dot <= pos_at + 1)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect url format for a abfss url {}", connection_url);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect url format for an abfs/abfss url {}", connection_url);
         }
         auto container_name_abfss = connection_url.substr(pos_slash+3, pos_at-pos_slash-3);
         auto name = connection_url.substr(pos_at+1, pos_dot-pos_at-1);
@@ -749,7 +772,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
     bool with_structure,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureTableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

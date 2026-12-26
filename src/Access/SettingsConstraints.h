@@ -103,9 +103,9 @@ public:
     /// from one that was escalated via SQL before constraints were enforced, so we tolerate both
     /// rather than break the former. It is NOT a trust guarantee. Defaults to false (full enforcement).
     ///
-    /// `actor_is_config_defined` is set when the identity managing settings/profiles (DDL, `SET profile`)
-    /// is defined in the server config and is therefore a trusted admin: its own min/max/const/disallowed/
-    /// writability constraints are not enforced against the change (it may create looser configurations).
+    /// `actor_is_config_defined` is set when the identity managing settings/profiles (access entity DDL) is defined
+    /// in the server config, or when there is no user (an internal context): such an actor is trusted, so its own
+    /// min/max/const/disallowed/writability constraints are not enforced against the change (looser configs allowed).
     /// Structural rules still apply to everyone: the readonly mode, source restrictions (e.g.
     /// `max_sessions_for_user` is profile-only) and the server-wide `allow_feature_tier` policy.
     ///
@@ -134,10 +134,12 @@ public:
     /// `SETTINGS name = DEFAULT`), where a violation must not throw. `names` is reduced to the resets that
     /// may be performed as written; a reset clamped by a `MIN` / `MAX` constraint is moved to
     /// `clamped_changes` as an assignment of the clamped value; a forbidden one is dropped altogether.
+    /// `unchanged_names` gets the resets dropped from `names` because they keep the current value, not because they are forbidden.
     void clampResetToDefault(
         const Settings & current_settings,
         std::vector<String> & names,
         SettingsChanges & clamped_changes,
+        std::vector<String> & unchanged_names,
         SettingSource source) const;
 
     /// Checks whether `change` violates these constraints and throws an exception if so. (setting short name is expected inside `changes`)

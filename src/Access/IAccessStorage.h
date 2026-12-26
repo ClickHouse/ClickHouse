@@ -265,7 +265,7 @@ protected:
     /// the given (already removed) IDs. Failures for individual entities are logged
     /// and swallowed so a single broken or read-only entity cannot block the cascade.
     /// Called automatically after a successful `remove`.
-    void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids);
+    virtual void removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids);
     static String formatEntityTypeWithName(AccessEntityType type, const String & name) { return AccessEntityTypeInfo::get(type).formatEntityNameWithType(name); }
     static void clearConflictsInEntitiesList(std::vector<std::pair<UUID, AccessEntityPtr>> & entities, LoggerPtr log_);
     virtual bool acquireReplicatedRestore(RestorerFromBackup &) const { return false; }

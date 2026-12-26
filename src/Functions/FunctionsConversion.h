@@ -78,6 +78,7 @@
 #include <Common/IPv6ToBinary.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/digits10.h>
 #include <Common/quoteString.h>
 #include <base/wide_integer_to_string.h>
 
@@ -141,9 +142,15 @@ struct FunctionConvertSettings
     /// `format_settings` has too many members to hash one by one; this hashes the session settings it
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
+    /// Without a context, the format settings of the input format reader the cast converts a read column for. Only a
+    /// `String` is parsed with them: a value the cast writes as text, into a `String` or for the round trip of a `Tuple`
+    /// or `Map` to `JSON`, keeps the defaults in `format_settings`, because the output settings of the query are for its
+    /// output, not for a read column.
+    std::optional<FormatSettings> reader_format_settings;
 
     /// Note: context may be nullptr (i.e. via castColumn())
-    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_)
+    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
+        const FormatSettings * reader_format_settings_ = nullptr)
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -159,6 +166,14 @@ struct FunctionConvertSettings
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
         , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
     {
+        if (!context && reader_format_settings_)
+            reader_format_settings = *reader_format_settings_;
+    }
+
+    /// The format settings to parse a `String` with.
+    [[nodiscard]] const FormatSettings & getFormatSettingsForParsing() const
+    {
+        return reader_format_settings ? *reader_format_settings : format_settings;
     }
 
     /** The settings a conversion captured decide the values it produces, while its name and the
@@ -184,6 +199,7 @@ struct FunctionConvertSettings
         hash.update(cast_keep_nullable);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
+        hash.update(reader_format_settings.has_value());
     }
 };
 
@@ -3453,7 +3469,7 @@ struct ConvertImplGenericFromString
             ReadBufferFromMemory read_buffer(val);
             try
             {
-                serialization_from.deserializeWholeText(column_to, read_buffer, settings.format_settings);
+                serialization_from.deserializeWholeText(column_to, read_buffer, settings.getFormatSettingsForParsing());
             }
             catch (const Exception &)
             {
@@ -3619,10 +3635,12 @@ llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWith
 ///
 /// - a date-time in a time zone with a UTC offset transition: in a fall-back hour two distinct
 ///   instants have the same local wall-clock representation;
-/// - a floating-point number, because every `NaN` payload is rendered as the same `nan`, while hash
-///   tables compare floating-point keys bitwise and keep distinct payloads apart;
+/// - a floating-point number, also as a `QBit` element, because every `NaN` payload is rendered as the
+///   same `nan`, while hash tables compare floating-point keys bitwise and keep distinct payloads apart;
 /// - a `Date32`, because day numbers out of the type range are saturated to `0000-01-01` and
 ///   `9999-12-31` when formatted (see `ToStringMonotonicity`);
+/// - a `Time` or `Time64`, saturated to `-999:59:59`..`999:59:59` when formatted;
+/// - a `DateTime64`, saturated to `0000-01-01`..`9999-12-31` when formatted;
 /// - a type-erased type such as `Variant`, `Dynamic` or `Object`, whose alternatives render into a
 ///   common text space: `toString(1::Variant(Int64, String))` equals `toString('1'::Variant(Int64, String))`;
 /// - a `Bool` when `bool_true_representation` and `bool_false_representation` coincide in `format_settings`.
@@ -3638,10 +3656,11 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
     {
         if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&nested))
             collapses = collapses || !date_time->getTimeZone().hasFixedOffset();
-        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&nested))
-            collapses = collapses || !date_time64->getTimeZone().hasFixedOffset();
-        else if (isFloat(nested) || isDate32(nested) || isVariant(nested) || isDynamic(nested) || isObject(nested))
+        else if (isFloat(nested) || isDate32(nested) || isDateTime64(nested) || isTime(nested) || isTime64(nested)
+                 || isVariant(nested) || isDynamic(nested) || isObject(nested))
             collapses = true;
+        else if (const auto * qbit = typeid_cast<const DataTypeQBit *>(&nested))
+            collapses = collapses || isFloat(qbit->getElementType());
         else if (isUInt8(nested) && nested.getName() == "Bool")
             collapses = collapses || format_settings.bool_true_representation == format_settings.bool_false_representation;
     };
@@ -3651,7 +3670,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -3685,6 +3704,8 @@ public:
     {
         return name;
     }
+
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
@@ -3844,6 +3865,15 @@ public:
     bool useDefaultImplementationForNulls() const override { return false; }
     /// A NULL input converts to NULL only when the target is Nullable.
     bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    /// For a Nullable result, the nested columns of the arguments are converted, so `toDate(toNullable(d))` is
+    /// `toNullable(toDate(d))`. Except:
+    /// - from a string, where a value that does not parse becomes NULL: `toInt64(toNullable('abc'))` is NULL, but `toInt64('abc')` throws;
+    /// - in `toString`, which does not convert the nested columns: it handles Nullable arguments in its own code.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return !std::is_same_v<ToDataType, DataTypeString> && isNullableOrLowCardinalityNullable(result_type)
+            && !arguments.empty() && !isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
     bool useDefaultImplementationForConstants() const override { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
@@ -5228,7 +5258,11 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Order on enum values (which is the order on integers) is completely arbitrary in respect to the order on strings.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
+        /// Their string labels need not have the same order.
         if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 
@@ -5276,16 +5310,22 @@ struct ToStringMonotonicity
         if (left.getType() == Field::Types::UInt64
             && right.getType() == Field::Types::UInt64)
         {
-            return (left.safeGet<Int64>() == 0 && right.safeGet<Int64>() == 0)
-                || (floor(log10(left.safeGet<UInt64>())) == floor(log10(right.safeGet<UInt64>())))
+            /// 0 stays apart from 1..9: a `Bool` renders 0 and 1 as configurable strings.
+            const UInt64 left_value = left.safeGet<UInt64>();
+            const UInt64 right_value = right.safeGet<UInt64>();
+            return (left_value == 0 && right_value == 0)
+                || (left_value > 0 && right_value > 0 && common::digits10(left_value) == common::digits10(right_value))
                 ? positive : not_monotonic;
         }
 
         if (left.getType() == Field::Types::Int64
             && right.getType() == Field::Types::Int64)
         {
-            return (left.safeGet<Int64>() == 0 && right.safeGet<Int64>() == 0)
-                || (left.safeGet<Int64>() > 0 && right.safeGet<Int64>() > 0 && floor(log10(left.safeGet<Int64>())) == floor(log10(right.safeGet<Int64>())))
+            const Int64 left_value = left.safeGet<Int64>();
+            const Int64 right_value = right.safeGet<Int64>();
+            return (left_value == 0 && right_value == 0)
+                || (left_value > 0 && right_value > 0
+                    && common::digits10(static_cast<UInt64>(left_value)) == common::digits10(static_cast<UInt64>(right_value)))
                 ? positive : not_monotonic;
         }
 
@@ -5977,7 +6017,8 @@ private:
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    const FormatSettings * reader_format_settings);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,

@@ -1006,15 +1006,26 @@ private:
             params->aggregator.mergeWithoutKeyDataImpl(*data, shared_data->is_cancelled);
             if (updater)
                 updater->recordAggregationStateSizes(*first, /*bucket=*/-1);
-            auto agg_chunk = params->aggregator.prepareChunkAndFillWithoutKey(
-                *first, params->final, first->type != AggregatedDataVariants::Type::without_key);
-            if (updater)
-                updater->recordAggregationKeySizes(
-                    agg_chunk.chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());
 
-            if (agg_chunk.chunk.getNumRows() > 0)
-                single_level_chunks.emplace_back(convertToChunk(std::move(agg_chunk)));
+            /// The merge of single-level tables under `group_by_overflow_mode = 'any'` folds the keys that do not
+            /// fit into `max_rows_to_group_by` into the overflow row, so for them the overflow row is emitted only
+            /// after that merge, in `mergeSingleLevel`.
+            if (first->type == AggregatedDataVariants::Type::without_key || first->isTwoLevel())
+                emitWithoutKeyChunk();
         }
+    }
+
+    void emitWithoutKeyChunk()
+    {
+        AggregatedDataVariantsPtr & first = data->at(0);
+        auto agg_chunk = params->aggregator.prepareChunkAndFillWithoutKey(
+            *first, params->final, first->type != AggregatedDataVariants::Type::without_key);
+        if (updater)
+            updater->recordAggregationKeySizes(
+                agg_chunk.chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());
+
+        if (agg_chunk.chunk.getNumRows() > 0)
+            single_level_chunks.emplace_back(convertToChunk(std::move(agg_chunk)));
     }
 
     void mergeSingleLevel()
@@ -1059,6 +1070,10 @@ private:
             else
                 throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
         }
+
+        /// The overflow row of single-level data, deferred by `initialize` until the merge has folded the refused keys into it.
+        if (params->params.overflow_row)
+            emitWithoutKeyChunk();
 
         const size_t max_rows_per_block = Aggregator::singleLevelChunkRowsForFanOut(first->sizeWithoutOverflowRow(), output_streams);
         if (max_rows_per_block)
@@ -1517,9 +1532,13 @@ void AggregatingTransform::capturePerStreamKeptKeysSeed()
 {
     const auto & aggregator_params = params->params;
 
-    /// Only for the cutoff of the trivial `GROUP BY ... LIMIT` optimization, and only when the
-    /// table can actually be flushed to disk: the seed is needed to re-fill it after the flush.
-    /// Scheduler spills are possible even with `max_bytes_before_external_group_by` disabled.
+    /// Only for the cutoff of the trivial `GROUP BY ... LIMIT` optimization, which caps the
+    /// stream at exactly `max_rows_to_group_by` keys and only lets a table already restricted to
+    /// them spill, and only when the table can actually be flushed to disk: the seed is needed to
+    /// re-fill it after the flush. Scheduler spills are possible even with
+    /// `max_bytes_before_external_group_by` disabled.
+    /// A plain `max_rows_to_group_by` cap keeps whatever the crossing block brought in and needs
+    /// no rebuild, so there the `Aggregator` snapshots the keys during the flush itself.
     if (!aggregator_params.shared_kept_keys_for_overflow_any || !aggregator_params.tmp_data_scope)
         return;
 

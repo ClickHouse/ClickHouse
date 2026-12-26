@@ -2314,6 +2314,30 @@ namespace
             column_lc.insertFromFullColumn(*default_value_column, 0);
         }
 
+        /// The value of an empty Google wrapper, see `ProtobufSerializerNullable::insertNestedDefaults`.
+        void insertNestedDefaults(size_t row_num)
+        {
+            auto & column_lc = assert_cast<ColumnLowCardinality &>(column->assumeMutableRef());
+            if (row_num < column_lc.size())
+            {
+                /// NULL here means an earlier occurrence of the parent message did not have the wrapper.
+                if (row_num != column_lc.size() - 1 || !column_lc.isNullAt(row_num))
+                    return;
+                column_lc.popBack(1);
+            }
+
+            if (!empty_wrapper_value_column)
+            {
+                auto value_column = column_lc.getDictionary().getNestedColumn()->cloneEmpty();
+                read_value_column_set = false;
+                nested_serializer->setColumns(&value_column, 1);
+                assert_cast<ProtobufSerializerNullable &>(*nested_serializer).insertNestedDefaults(0);
+                empty_wrapper_value_column = std::move(value_column);
+            }
+
+            column_lc.insertFromFullColumn(*empty_wrapper_value_column, 0);
+        }
+
         void resetState() override
         {
             nested_serializer->resetState();
@@ -2331,6 +2355,7 @@ namespace
         MutableColumnPtr read_value_column;
         bool read_value_column_set = false;
         MutableColumnPtr default_value_column;
+        MutableColumnPtr empty_wrapper_value_column;
     };
 
 
@@ -2707,10 +2732,14 @@ namespace
                             info.field_read = false;
                         else
                         {
-                            if (google_wrappers_special_treatment && isNullableGoogleWrapper())
+                            if (google_wrappers_special_treatment && isNullableGoogleWrapper(*info.field_descriptor, info.column_indices))
                             {
-                                auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable*>(info.field_serializer.get());
-                                nullable_ser->insertNestedDefaults(row_num);
+                                if (auto * low_cardinality_ser = dynamic_cast<ProtobufSerializerLowCardinality *>(info.field_serializer.get()))
+                                    low_cardinality_ser->insertNestedDefaults(row_num);
+                                else if (auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get()))
+                                    nullable_ser->insertNestedDefaults(row_num);
+                                else
+                                    info.field_serializer->insertDefaults(row_num);
                             }
                             else
                             {
@@ -2831,9 +2860,10 @@ namespace
             return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
         }
 
-        bool isNullableGoogleWrapper()
+        bool isNullableGoogleWrapper(const FieldDescriptor & field_descriptor, const std::vector<size_t> & column_indices)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullable();
+            return isGoogleWrapperField(parent_field_descriptor) && &field_descriptor == parent_field_descriptor->message_type()->field(0)
+                && column_indices.size() == 1 && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
         }
 
         struct FieldInfo

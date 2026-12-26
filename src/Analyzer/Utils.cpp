@@ -9,9 +9,12 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <IO/WriteHelpers.h>
 
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -36,6 +39,7 @@
 #include <Columns/validateColumnType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
@@ -45,6 +49,8 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
@@ -68,15 +74,18 @@
 
 #include <Poco/String.h>
 
+#include <algorithm>
 #include <ranges>
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsBool extremes;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
+    extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool transform_null_in;
 }
 
@@ -327,6 +336,56 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
     }
 
     return false;
+}
+
+namespace
+{
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
+    while (!nodes_to_process.empty())
+    {
+        const auto & node = *nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!nodes.insert(node.get()).second)
+            continue;
+        if (isQueryOrUnionNode(node))
+        {
+            if (subqueries)
+                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
+            continue;
+        }
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(&child);
+    }
+    return nodes;
+}
+
+}
+
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries)
+{
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> roots;
+    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            roots.push_back(&child);
+    auto nodes = collectNodes(std::move(roots));
+
+    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+    {
+        if (!*filter)
+            continue;
+        IQueryTreeNode::ReplacementMap subqueries;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
+        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->cloneAndReplace(subqueries);
+    }
+    return nodes;
 }
 
 bool checkCorrelatedColumn(
@@ -900,6 +959,14 @@ TableExpressionNodes buildTableExpressionsStack(const QueryTreeNodePtr & join_tr
     return result;
 }
 
+bool isGlobalJoin(const JoinNode & join_node, const Settings & settings)
+{
+    const auto distributed_product_mode = settings[Setting::distributed_product_mode];
+    return join_node.getLocality() == JoinLocality::Global
+        || distributed_product_mode == DistributedProductMode::GLOBAL
+        || (distributed_product_mode != DistributedProductMode::LOCAL && settings[Setting::prefer_global_in_and_join]);
+}
+
 namespace
 {
 
@@ -1050,7 +1117,30 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function)
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->isAggregateFunction())
@@ -1767,6 +1857,53 @@ String decimalFieldToText(const Field & field)
     return wb.str();
 }
 
+template <typename T>
+bool decimalFitsPrecision(const Field & field, const IDataType & type)
+{
+    using NativeType = typename T::NativeType;
+    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
+    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
+    return raw > -bound && raw < bound;
+}
+
+bool decimalFieldFitsPrecision(const Field & field, const IDataType & type)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Decimal32: return decimalFitsPrecision<Decimal32>(field, type);
+        case Field::Types::Decimal64: return decimalFitsPrecision<Decimal64>(field, type);
+        case Field::Types::Decimal128: return decimalFitsPrecision<Decimal128>(field, type);
+        case Field::Types::Decimal256: return decimalFitsPrecision<Decimal256>(field, type);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
+    }
+}
+
+/// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
+/// its native integer, so a value beyond the precision is sent as that integer.
+template <typename T>
+ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
+{
+    using NativeType = typename T::NativeType;
+    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
+    if (decimalFitsPrecision<T>(field, type))
+        return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(decimalFieldToText(field)), make_intrusive<ASTLiteral>(type.getName()));
+
+    auto native = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(toString(raw)), make_intrusive<ASTLiteral>(String(TypeName<NativeType>)));
+    return makeASTFunction("reinterpret", std::move(native), make_intrusive<ASTLiteral>(type.getName()));
+}
+
+ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Decimal32: return makeDecimalLiteralASTImpl<Decimal32>(field, type);
+        case Field::Types::Decimal64: return makeDecimalLiteralASTImpl<Decimal64>(field, type);
+        case Field::Types::Decimal128: return makeDecimalLiteralASTImpl<Decimal128>(field, type);
+        case Field::Types::Decimal256: return makeDecimalLiteralASTImpl<Decimal256>(field, type);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
+    }
+}
+
 ASTPtr makeASTFunctionFromList(std::string_view name, ASTs children)
 {
     auto function = make_intrusive<ASTFunction>();
@@ -1836,9 +1973,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
             /// Reconstruct with the value's exact decimal type so it stays a valid Variant member.
-            return makeASTFunction(
-                "_CAST", make_intrusive<ASTLiteral>(decimalFieldToText((*column)[row])),
-                make_intrusive<ASTLiteral>(type->getName()));
+            return makeDecimalLiteralAST((*column)[row], *type);
         case TypeIndex::QBit:
         {
             /// A QBit `Field` is its tuple of bit planes, which does not cast back to QBit. The bit patterns of its elements do,
@@ -1999,6 +2134,91 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
 
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+{
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
+    if (!typeNeedsExactLiteralSerialization(*type))
+    {
+        result = getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers);
+        return true;
+    }
+
+    if (isColumnConst(*column))
+        return tryGetFieldWithDecimalsAsText(
+            assert_cast<const ColumnConst &>(*column).getDataColumnPtr(), 0, type, date_time_as_numbers, result);
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nullable:
+        {
+            /// Older servers, such as 26.10, cannot cast a literal that mixes tuples with NULL to `Array(Nullable(Tuple(...)))`.
+            const auto & nested_type = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+            if (!isDecimal(nested_type))
+                return false;
+
+            const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
+            if (nullable_column.isNullAt(row))
+            {
+                result = Field();
+                return true;
+            }
+            return tryGetFieldWithDecimalsAsText(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
+        }
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        {
+            const Field value = (*column)[row];
+            if (!decimalFieldFitsPrecision(value, *type))
+                return false;
+            result = Field(decimalFieldToText(value));
+            return true;
+        }
+        case TypeIndex::Array:
+        {
+            const auto & array_column = assert_cast<const ColumnArray &>(*column);
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            const auto & offsets = array_column.getOffsets();
+            const auto & nested_column = array_column.getDataPtr();
+            size_t start = offsets[static_cast<ssize_t>(row) - 1];
+            size_t end = offsets[row];
+            Array array;
+            array.reserve(end - start);
+            for (size_t i = start; i != end; ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsText(nested_column, i, nested_type, date_time_as_numbers, array.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(array));
+            return true;
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*type).getElements();
+            const auto & element_columns = assert_cast<const ColumnTuple &>(*column).getColumns();
+            Tuple tuple;
+            tuple.reserve(element_types.size());
+            for (size_t i = 0; i != element_types.size(); ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsText(element_columns[i], row, element_types[i], date_time_as_numbers, tuple.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(tuple));
+            return true;
+        }
+        case TypeIndex::Map:
+            /// The literal of a `Map` is the array of its key-value tuples, as in `getFieldFromColumnForASTLiteral`.
+            return tryGetFieldWithDecimalsAsText(
+                assert_cast<const ColumnMap &>(*column).getNestedColumnPtr(), row, assert_cast<const DataTypeMap &>(*type).getNestedType(),
+                date_time_as_numbers, result);
+        default:
+            return false;
+    }
+}
+
 ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name)
 {
     if (const auto * func = value->as<ASTFunction>();
@@ -2075,6 +2295,142 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     }
 
     return true;
+}
+
+namespace
+{
+
+bool findPathInAST(const IAST & node, const IAST * target, std::vector<size_t> & path)
+{
+    if (&node == target)
+        return true;
+    for (size_t i = 0; i < node.children.size(); ++i)
+    {
+        path.push_back(i);
+        if (findPathInAST(*node.children[i], target, path))
+            return true;
+        path.pop_back();
+    }
+    return false;
+}
+
+/// The `SELECT` a query node was built from, if there is one with a `FROM`.
+const ASTSelectQuery * getScopeSelect(const IAST * scope_ast)
+{
+    /// A subquery's node keeps the union around its `SELECT`, which is the scope when it is the only one.
+    if (const auto * select_with_union = scope_ast ? scope_ast->as<ASTSelectWithUnionQuery>() : nullptr;
+        select_with_union && select_with_union->list_of_selects && select_with_union->list_of_selects->children.size() == 1)
+        scope_ast = select_with_union->list_of_selects->children.front().get();
+
+    const auto * select = scope_ast ? scope_ast->as<ASTSelectQuery>() : nullptr;
+    if (!select || !select->tables())
+        return nullptr;
+    return select;
+}
+
+/// The whole `SELECT` is hashed, with the role of each clause and its flags, so `WHERE` and `PREWHERE` over the
+/// same condition differ. A shallow copy without the `SETTINGS` clause leaves the query itself untouched.
+SipHash hashScopeSelect(const ASTSelectQuery & select)
+{
+    SipHash hash;
+    ASTSelectQuery scope_without_settings(select);
+    scope_without_settings.setExpression(ASTSelectQuery::Expression::SETTINGS, {});
+    scope_without_settings.updateTreeHash(hash, /*ignore_aliases=*/false);
+    return hash;
+}
+
+}
+
+TableOccurrences collectTableOccurrences(const QueryTreeNodePtr & tree)
+{
+    TableOccurrences result;
+    std::unordered_map<UInt128, size_t> counts;
+    std::vector<const IQueryTreeNode *> stack{tree.get()};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!node)
+            continue;
+
+        /// Walked by hand rather than with `extractTableExpressions`: an unresolved query, such as the argument
+        /// of a `view` table function, has an identifier for its join tree, and that is not an error here.
+        /// A scope without a `SELECT` to identify its tables by records none of them, and its subqueries are its children.
+        const auto * query_node = node->as<QueryNode>();
+        if (const auto * scope_select = query_node ? getScopeSelect(query_node->getOriginalAST().get()) : nullptr)
+        {
+            /// Taken at the first table found in this scope, and then for all of them.
+            std::optional<SipHash> scope_hash;
+            std::vector<const IQueryTreeNode *> join_tree{query_node->getJoinTreeNode().get()};
+            while (!join_tree.empty())
+            {
+                const auto * table_expression = join_tree.back();
+                join_tree.pop_back();
+                if (!table_expression)
+                    continue;
+
+                if (const auto * join_node = table_expression->as<JoinNode>())
+                {
+                    join_tree.push_back(join_node->getLeftTableExpressionNode().get());
+                    join_tree.push_back(join_node->getRightTableExpressionNode().get());
+                }
+                else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
+                {
+                    for (const auto & cross_joined : cross_join_node->getTableExpressions())
+                        join_tree.push_back(cross_joined.get());
+                }
+                else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
+                {
+                    join_tree.push_back(array_join_node->getTableExpressionNode().get());
+                }
+                else if (table_expression->getNodeType() == QueryTreeNodeType::TABLE)
+                {
+                    const auto & table_expression_ast = table_expression->getOriginalAST();
+                    std::vector<size_t> path;
+                    if (!table_expression_ast || !findPathInAST(*scope_select->tables(), table_expression_ast.get(), path))
+                        continue;
+
+                    if (!scope_hash)
+                        scope_hash = hashScopeSelect(*scope_select);
+                    /// Every table of one scope shares its hash: in `FROM d, t AS a, t AS b` both reads of `t` would get one
+                    /// identity, be counted twice and never be paired. The path to the table under `FROM` tells them
+                    /// apart, and it is the same in both builds: it is taken in the AST, which passes reordering the
+                    /// join tree do not touch.
+                    SipHash hash = *scope_hash;
+                    hash.update(path.size());
+                    for (size_t index : path)
+                        hash.update(index);
+                    const auto identity = hash.get128();
+
+                    ++counts[identity];
+                    result.identity_by_ast.emplace(table_expression_ast, identity);
+                }
+            }
+        }
+
+        for (const auto & child : node->getChildren())
+            stack.push_back(child.get());
+    }
+
+    std::erase_if(result.identity_by_ast, [&](const auto & table) { return counts.at(table.second) != 1; });
+    return result;
+}
+
+void removeAliasesRecursive(QueryTreeNodePtr & node)
+{
+    if (!node)
+        return;
+
+    node->removeAlias();
+
+    auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::QUERY
+        || node_type == QueryTreeNodeType::UNION
+        || node_type == QueryTreeNodeType::LAMBDA)
+        return;
+
+    for (auto & child : node->getChildren())
+        removeAliasesRecursive(child);
 }
 
 }

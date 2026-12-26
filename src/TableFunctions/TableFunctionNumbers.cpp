@@ -56,6 +56,12 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Empty for `numbers()`, which is unbounded.
+    std::optional<UInt64> length;
+    UInt64 offset = 0;
+    UInt64 step = 1;
 };
 
 template <bool multithreaded>
@@ -66,40 +72,45 @@ ColumnsDescription TableFunctionNumbers<multithreaded>::getActualTableStructure(
 }
 
 template <bool multithreaded>
+void TableFunctionNumbers<multithreaded>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+
+    auto arguments = function->arguments->children;
+
+    if (arguments.size() >= 4)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
+
+    if (arguments.empty())
+        return;
+
+    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
+
+    if (!step)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
+}
+
+template <bool multithreaded>
 StoragePtr TableFunctionNumbers<multithreaded>::executeImpl(
-    const ASTPtr & ast_function,
-    ContextPtr context,
+    const ASTPtr & /*ast_function*/,
+    ContextPtr /*context*/,
     const std::string & table_name,
     ColumnsDescription /*cached_columns*/,
     bool /*is_insert_query*/) const
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
+    std::optional<UInt128> limit;
+    if (length)
+        limit = UInt128(*length);
 
-        if (arguments.size() >= 4)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
-        if (!arguments.empty())
-        {
-            UInt64 offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
-            UInt64 length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
-            UInt64 step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
-
-            if (!step)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
-
-            auto res = std::make_shared<StorageSystemNumbers>(
-                StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"}, UInt128(length), offset, step);
-            res->startup();
-            return res;
-        }
-
-        auto res = std::make_shared<StorageSystemNumbers>(StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"});
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+    auto res = std::make_shared<StorageSystemNumbers>(
+        StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"}, limit, offset, step);
+    res->startup();
+    return res;
 }
 
 template <bool multithreaded>

@@ -29,6 +29,9 @@ struct RelationStats
     /// Diagnostic annotation of where `estimated_rows` came from; see `RowEstimateSource`.
     /// `NoSource` means the producer of the estimate did not track it; set it wherever it is known.
     RowEstimateSource source = RowEstimateSource::NoSource;
+
+    /// `estimated_rows` rests on a join key assumed unique for lack of NDV, see `joinEstimateAssumesUniqueKey`.
+    bool estimate_assumes_unique_key = false;
 };
 
 namespace QueryPlanOptimizations

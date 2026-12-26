@@ -38,6 +38,10 @@ namespace
             if (left.full_name.size() != right.full_name.size())
                 return left.full_name.size() < right.full_name.size();
 
+            /// Wildcards before exact names: `db*` covers `db`, so its element must be applied first.
+            if (left.wildcard != right.wildcard)
+                return left.wildcard;
+
             /// Grants before partial revokes.
             if (left.is_partial_revoke != right.is_partial_revoke)
                 return right.is_partial_revoke; /// if left is grant, right is partial revoke, we assume left < right
@@ -110,13 +114,16 @@ namespace
                 size_t count_elements_with_diff_columns = sorted.countElementsWithDifferenceInColumnOnly(i);
                 if (count_elements_with_diff_columns == 1)
                 {
-                    const auto & element = sorted[i];
+                    auto element = sorted[i];
+                    /// Not written: deprecated source privileges parse back as `READ, WRITE`, and `READ, WRITE ON *` implies them.
+                    const AccessFlags deprecated_source_flags = AccessFlags::allDeprecatedSourceFlags();
+                    element.access_flags -= deprecated_source_flags;
                     if (element.access_flags)
                     {
-                        const bool all_granted = sorted.size() == 1 && element.access_flags.contains(AccessFlags::allFlags());
-                        if (all_granted)
+                        /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
+                        if (element.access_flags.contains(AccessFlags::allFlags() - deprecated_source_flags))
                         {
-                            /// Easy case: one Element is converted to one AccessRightsElement.
+                            element.access_flags = AccessFlags::allFlags();
                             res.emplace_back(element.getResult());
                         }
                         else
@@ -539,6 +546,25 @@ public:
                 return false;
         }
         return true;
+    }
+
+    /// Like `isGranted`, but for the last name returns what that name inherits from its enclosing level, ignoring
+    /// a grant or revoke made on this exact name. A grant or revoke on a name changes only its leaf, while the parent
+    /// node of the leaf keeps the inherited flags.
+    template <typename... Args>
+    bool isGrantedInherited(const AccessFlags & flags_, std::string_view name, const Args &... subnames) const
+    {
+        const auto next_level = static_cast<Level>(level + 1);
+        if constexpr (sizeof...(Args) == 0)
+        {
+            const auto node = tryGetLeaf(name, next_level, /* return_parent_node= */ true);
+            return node.flags.contains(flags_);
+        }
+        else
+        {
+            const auto node = tryGetLeaf(name, next_level);
+            return node.isGrantedInherited(flags_, subnames...);
+        }
     }
 
     friend bool operator ==(const Node & left, const Node & right)
@@ -1166,12 +1192,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeUnionRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)
@@ -1192,12 +1215,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeIntersectionRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)
@@ -1219,12 +1239,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeDifferenceRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)
@@ -1563,7 +1580,11 @@ AccessRights AccessRights::getGrantableRights() const
             continue;
 
         if (element.is_partial_revoke)
+        {
+            /// A right with a revoked grant option is not grantable, so remove the right itself.
+            element.grant_option = false;
             result.revoke(element);
+        }
         else
             result.grant(element);
     }
@@ -1659,6 +1680,13 @@ bool AccessRights::isGranted(const AccessFlags & flags, std::string_view databas
 bool AccessRights::isGranted(const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return isGrantedImpl<false, false>(flags, database, table, columns); }
 bool AccessRights::isGranted(const AccessRightsElement & element) const { return isGrantedImpl<false, false>(element); }
 bool AccessRights::isGranted(const AccessRightsElements & elements) const { return isGrantedImpl<false, false>(elements); }
+
+bool AccessRights::isGrantedInherited(const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const
+{
+    if (!root)
+        return flags.isEmpty();
+    return root->isGrantedInherited(flags, database, table, column);
+}
 
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags) const { return isGrantedImpl<false, true>(flags); }
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags, std::string_view database) const { return isGrantedImpl<false, true>(flags, database); }

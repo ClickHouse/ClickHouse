@@ -104,6 +104,31 @@ NameSet IMergeTreeIndex::getColumnsShadowingMapSubcolumns() const
     return result;
 }
 
+IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
+{
+    /// A column or its regular subcolumn wins over a dynamic path, which belongs to the shortest `JSON` column.
+    return [metadata = metadata_snapshot](std::string_view name, std::string_view json_column)
+    {
+        const auto & columns = metadata->getColumns();
+        auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
+
+        if (auto column = columns.tryGetColumn(options, String(name)))
+        {
+            auto json = columns.tryGetColumn(options, String(json_column));
+            if (!json || column->getNameInStorage() != json->getNameInStorage())
+                return true;
+        }
+
+        for (size_t end = json_column.find('.'); end != std::string_view::npos; end = json_column.find('.', end + 1))
+        {
+            auto prefix = columns.tryGetColumn(options, String(json_column.substr(0, end)));
+            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type))))
+                return true;
+        }
+        return false;
+    };
+}
+
 namespace
 {
 
@@ -452,6 +477,11 @@ MergeTreeIndexFormat IMergeTreeIndex::getPhysicalFormat(
     return getPhysicalFormat(part_info.getChecksums(), *part_info.getDataPartStorage(), relative_path_prefix);
 }
 
+MergeTreeIndexSubstreams IMergeTreeIndex::getPotentialSubstreams() const
+{
+    return MergeTreeIndexFactory::instance().getPotentialSubstreams(index.type);
+}
+
 MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     const MergeTreeDataPartChecksums & checksums,
     const std::string & relative_path_prefix,
@@ -494,6 +524,21 @@ void MergeTreeIndexFactory::registerValidator(const std::string & index_type, Va
 {
     if (!validators.emplace(index_type, std::move(validator)).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the Index validator name '{}' is not unique", index_type);
+}
+
+void MergeTreeIndexFactory::registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams)
+{
+    if (!potential_substreams.emplace(index_type, std::move(substreams)).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the potential substreams of Index '{}' are not unique", index_type);
+}
+
+MergeTreeIndexSubstreams MergeTreeIndexFactory::getPotentialSubstreams(const std::string & index_type) const
+{
+    auto it = potential_substreams.find(index_type);
+    if (it != potential_substreams.end())
+        return it->second;
+
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 std::vector<String> MergeTreeIndexFactory::getAllRegisteredNames() const
@@ -592,6 +637,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE minmax GRANULARITY n",
         .related = {"set"}});
     registerValidator("minmax", minmaxIndexValidator);
+    registerPotentialSubstreams("minmax", minmaxIndexPotentialSubstreams());
 
     registerCreator("set", setIndexCreator, Documentation{
         .description = "Stores up to `max_rows` distinct values of the index expression per granule (0 means unlimited), allowing granules to be skipped for equality and IN conditions.",
@@ -636,6 +682,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE text(tokenizer = splitByNonAlpha) GRANULARITY g",
         .related = {"tokenbf_v1"}});
     registerValidator("text", textIndexValidator);
+    registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but

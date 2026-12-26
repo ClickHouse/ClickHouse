@@ -364,6 +364,11 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
      {"INVOKER", SQLSecurityType::INVOKER},
      {"NONE", SQLSecurityType::NONE}})
 
+IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
+    {{"opaque", SQLSecurityViewIsolation::OPAQUE},
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP},
+     {"transparent", SQLSecurityViewIsolation::UNSEALED}})
+
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,
     ErrorCodes::BAD_ARGUMENTS,

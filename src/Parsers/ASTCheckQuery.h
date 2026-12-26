@@ -50,6 +50,9 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    /// `partition` is not in `children`, so it is checked here.
+    bool hasSecretParts() const override { return (partition && partition->hasSecretParts()) || childrenHaveSecretParts(); }
+
     std::variant<std::monostate, ASTPtr, String> getPartitionOrPartitionID() const
     {
         if (partition)

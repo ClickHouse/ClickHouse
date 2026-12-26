@@ -572,7 +572,7 @@
         }
 
         /// Build a query URL with authentication and CORS parameters
-        function buildUrl(query, format = 'TabSeparated') {
+        function buildUrl(query, format = 'TabSeparated', params = {}) {
             let url = `${host}?default_format=${format}&enable_http_compression=1&query=${encodeURIComponent(query)}`;
             if (add_http_cors_header) {
                 url += '&add_http_cors_header=1';
@@ -582,6 +582,12 @@
             }
             if (password) {
                 url += `&password=${encodeURIComponent(password)}`;
+            }
+            for (const name of Object.keys(params)) {
+                /// The server reads a query parameter value in the escaped (`TabSeparated`) form.
+                const value = String(params[name]).replace(/[\\\n\t\r]/g,
+                    (c) => ({ '\\': '\\\\', '\n': '\\n', '\t': '\\t', '\r': '\\r' })[c]);
+                url += `&param_${encodeURIComponent(name)}=${encodeURIComponent(value)}`;
             }
             return url;
         }
@@ -1023,7 +1029,7 @@
             }
         }
 
-        function saveProfileOutput(resultDivId, filenamePrefix) {
+        function saveProfileOutput(resultDivId) {
             const resultDiv = document.getElementById(resultDivId);
             const pre = resultDiv ? resultDiv.querySelector('pre') : null;
             const text = getFullProfileText(resultDivId);
@@ -1048,7 +1054,7 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${filenamePrefix}-${new Date().toISOString().replace(/[:.]/g, '-')}${extension}`;
+            a.download = `${resultDiv.dataset.filenamePrefix}-${new Date().toISOString().replace(/[:.]/g, '-')}${extension}`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -1137,7 +1143,7 @@
                         <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
                             ${visualizeButton}
                             <button class="btn btn-secondary" onclick="copyProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">Copy All</button>
-                            <button class="btn btn-secondary" onclick="saveProfileOutput('${resultDivId}', '${filenamePrefix}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">💾 Save</button>
+                            <button class="btn btn-secondary" onclick="saveProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">💾 Save</button>
                             <button class="btn btn-secondary" onclick="closeProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">✕ Close</button>
                         </div>
                     </div>
@@ -1165,6 +1171,7 @@
             preElement.textContent = displayText || 'No profile data';
 
             resultDiv.dataset.allLines = JSON.stringify(lines);
+            resultDiv.dataset.filenamePrefix = filenamePrefix;
             if (hasMore) {
                 resultDiv.dataset.currentLine = initialLines.toString();
             }
@@ -2440,9 +2447,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 }
 
                 // Query to get min and max event_time_microseconds for JemallocSample events
-                const query = `SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) AS min_time, toUnixTimestamp64Micro(max(event_time_microseconds)) AS max_time FROM system.trace_log WHERE query_id = '${queryId}' AND trace_type = 'JemallocSample'`;
+                const query = `SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) AS min_time, toUnixTimestamp64Micro(max(event_time_microseconds)) AS max_time FROM system.trace_log WHERE query_id = {query_id:String} AND trace_type = 'JemallocSample'`;
 
-                const response = await fetch(buildUrl(query), fetchOptions);
+                const response = await fetch(buildUrl(query, 'TabSeparated', { query_id: queryId }), fetchOptions);
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                 }
@@ -2466,9 +2473,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 // Use Math.ceil to round up, ensuring we don't exceed maxPoints
                 const bucketSize = timeRange > BigInt(0) ? Math.max(1, Math.ceil(Number(timeRange) / maxPoints)) : 1;
 
-                const cumulativeQuery = `WITH per_bucket AS (SELECT intDiv(toUnixTimestamp64Micro(event_time_microseconds) - ${minTime}, ${bucketSize}) * ${bucketSize} + ${minTime} AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size FROM per_bucket ORDER BY bucket_time`;
+                const cumulativeQuery = `WITH per_bucket AS (SELECT intDiv(toUnixTimestamp64Micro(event_time_microseconds) - ${minTime}, ${bucketSize}) * ${bucketSize} + ${minTime} AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size FROM per_bucket ORDER BY bucket_time`;
 
-                const cumulativeResponse = await fetch(buildUrl(cumulativeQuery), fetchOptions);
+                const cumulativeResponse = await fetch(buildUrl(cumulativeQuery, 'TabSeparated', { query_id: queryId }), fetchOptions);
                 if (!cumulativeResponse.ok) {
                     throw new Error(`HTTP ${cumulativeResponse.status}: ${cumulativeResponse.statusText}`);
                 }
@@ -2483,9 +2490,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 });
 
                 // Get max memory usage and its timepoint
-                const maxMemQuery = `SELECT argMax(bucket_time, cumulative_size), max(cumulative_size) FROM (WITH per_bucket AS (SELECT event_time_microseconds AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size, formatReadableSize(cumulative_size) AS cumulative_size_readable FROM per_bucket ORDER BY bucket_time)`;
+                const maxMemQuery = `SELECT argMax(bucket_time, cumulative_size), max(cumulative_size) FROM (WITH per_bucket AS (SELECT event_time_microseconds AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size, formatReadableSize(cumulative_size) AS cumulative_size_readable FROM per_bucket ORDER BY bucket_time)`;
 
-                const maxMemResponse = await fetch(buildUrl(maxMemQuery), fetchOptions);
+                const maxMemResponse = await fetch(buildUrl(maxMemQuery, 'TabSeparated', { query_id: queryId }), fetchOptions);
                 if (!maxMemResponse.ok) {
                     throw new Error(`HTTP ${maxMemResponse.status}: ${maxMemResponse.statusText}`);
                 }
@@ -2633,9 +2640,9 @@ SETTINGS jemalloc_enable_profiler = 1,
 
             try {
                 // Query to get collapsed flame graph data
-                const query = `SELECT arrayJoin(flameGraph(arrayReverse(trace), size, ptr)) FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' AND event_time_microseconds <= '${time}' SETTINGS allow_introspection_functions = 1`;
+                const query = `SELECT arrayJoin(flameGraph(arrayReverse(trace), size, ptr)) FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} AND event_time_microseconds <= {time:String} SETTINGS allow_introspection_functions = 1`;
 
-                const response = await fetch(buildUrl(query), fetchOptions);
+                const response = await fetch(buildUrl(query, 'TabSeparated', { query_id: queryId, time }), fetchOptions);
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                 }

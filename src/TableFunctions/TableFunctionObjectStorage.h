@@ -76,11 +76,6 @@ public:
             Configuration().addStructureAndFormatToArgsIfNeeded(args, structure, format, context, /*with_structure=*/true);
     }
 
-    void setPartitionBy(const ASTPtr & partition_by_) override
-    {
-        partition_by = partition_by_;
-    }
-
 protected:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -90,7 +85,7 @@ protected:
         bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return Definition::storage_engine_name; }
-    const String & getFunctionURI() const override { return configuration->getRawURI(); }
+    String getFunctionURI() const override { return configuration->getRawURI(); }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
@@ -98,13 +93,16 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
+    void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;
+    /// Whether `checkPathsIfSourceGrantFiltered` decided for an insert, once it decided.
+    mutable std::optional<bool> paths_checked_for_insert;
     mutable ObjectStoragePtr object_storage;
     ColumnsDescription structure_hint;
     std::shared_ptr<Settings> settings;
-    ASTPtr partition_by;
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 };

@@ -318,6 +318,10 @@ private:
 
     std::optional<S3::URI> getURIForBucket(const std::string & bucket) const;
 
+    /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
+    template <typename RequestType>
+    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
+
     bool checkIfWrongRegionDefined(const std::string & bucket, const Aws::S3::S3Error & error, std::string & region) const;
     void insertRegionOverride(const std::string & bucket, const std::string & region) const;
 
@@ -392,6 +396,20 @@ public:
         std::optional<std::string> opt_disk_name,
         const HTTPRequestThrottler & request_throttler,
         const String & protocol = "https");
+
+    /// The configuration keeps a reference to the filter, so the filter must not be a temporary.
+    PocoHTTPClientConfiguration createClientConfiguration(
+        const String & force_region,
+        const RemoteHostFilter && remote_host_filter,
+        unsigned int s3_max_redirects,
+        const PocoHTTPClientConfiguration::RetryStrategy & retry_strategy,
+        bool s3_slow_all_threads_after_network_error,
+        bool s3_slow_all_threads_after_retryable_error,
+        bool enable_s3_requests_logging,
+        bool for_disk_s3,
+        std::optional<std::string> opt_disk_name,
+        const HTTPRequestThrottler & request_throttler,
+        const String & protocol = "https") = delete;
 
 private:
     ClientFactory();
