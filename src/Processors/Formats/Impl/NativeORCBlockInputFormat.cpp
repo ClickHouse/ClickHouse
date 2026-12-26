@@ -4,6 +4,7 @@
 #if USE_ORC
 
 #include <Common/checkStackSize.h>
+#include <Common/UTF8Helpers.h>
 #include <base/demangle.h>
 #include <Core/Defines.h>
 #include <Columns/ColumnDecimal.h>
@@ -61,6 +62,7 @@
 #include <Common/AllocationInterceptors.h>
 
 
+#include <algorithm>
 #include <boost/algorithm/string.hpp>
 
 
@@ -321,7 +323,8 @@ static DataTypePtr parseORCType(
     const ORC::Proto::StripeFooter * stripe_info,
     bool & skipped,
     size_t max_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH,
-    size_t depth = 0)
+    size_t depth = 0,
+    bool union_branch = false)
 {
     chassert(orc_type != nullptr);
 
@@ -391,7 +394,8 @@ static DataTypePtr parseORCType(
             }
 
             auto parsed_type = parseORCType(
-                subtype, skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                subtype, skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1,
+                /*union_branch=*/true);
             if (skipped)
                 return {};
 
@@ -446,7 +450,9 @@ static DataTypePtr parseORCType(
                 return make_intrusive<DataTypeUUID>();
 
             DataTypePtr type;
-            if (orc_type->getKind() == ORC::TypeKind::CHAR)
+            /// ORC `CHAR` counts characters. Keep the legacy byte width throughout union branches
+            /// so even `array<char(3)>` and `array<string>` remain distinct `Variant` alternatives.
+            if (union_branch && orc_type->getKind() == ORC::TypeKind::CHAR)
                 type = make_intrusive<DataTypeFixedString>(orc_type->getMaximumLength());
             else
                 type = make_intrusive<DataTypeString>();
@@ -472,7 +478,8 @@ static DataTypePtr parseORCType(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid Orc List type {}", orc_type->toString());
 
             DataTypePtr nested_type = parseORCType(
-                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
@@ -483,12 +490,14 @@ static DataTypePtr parseORCType(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid Orc Map type {}", orc_type->toString());
 
             DataTypePtr key_type = parseORCType(
-                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
             DataTypePtr value_type = parseORCType(
-                orc_type->getSubtype(1), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(1), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
@@ -503,7 +512,8 @@ static DataTypePtr parseORCType(
             for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
             {
                 auto parsed_type = parseORCType(
-                    orc_type->getSubtype(i), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                    orc_type->getSubtype(i), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                    max_depth, depth + 1, union_branch);
                 if (skipped)
                     return {};
 
@@ -2384,9 +2394,24 @@ readColumnWithNumericData(const ORC::ColumnVectorBatch * orc_column, const Strin
 }
 
 
-template <bool fixed_string>
+static void validateCharLengths(const ColumnString & strings, UInt64 max_length)
+{
+    for (size_t i = 0; i < strings.size(); ++i)
+    {
+        auto value = strings.getDataAt(i);
+        if (value.size() <= max_length)
+            continue;
+
+        const auto characters = static_cast<size_t>(
+            std::count_if(value.begin(), value.end(), [](char c) { return !UTF8::isContinuationOctet(c); }));
+        if (characters > max_length)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "ORC CHAR({}) value has {} characters", max_length, characters);
+    }
+}
+
 static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
-    const ORC::ColumnVectorBatch * orc_column, const ORC::Type * orc_type, const String & column_name, bool nullable)
+    const ORC::ColumnVectorBatch * orc_column, const ORC::Type * orc_type, const String & column_name, bool nullable,
+    const DataTypeFixedString * fixed_type = nullptr)
 {
     const auto & orc_str_column = dynamic_cast<const ORC::EncodedStringVectorBatch &>(*orc_column);
     /// NULL rows stay NULL: the conversion to the requested type gives them its default.
@@ -2395,8 +2420,8 @@ static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
     /// Fill CH holder_column with ORC dictionary
     /// Note that holder_column is always a ColumnString or ColumnFixedstring whether nullable is true or false, because ORC dictionary doesn't contain null values.
     DataTypePtr holder_type;
-    if constexpr (fixed_string)
-        holder_type = make_intrusive<DataTypeFixedString>(orc_type->getMaximumLength());
+    if (fixed_type)
+        holder_type = make_intrusive<DataTypeFixedString>(fixed_type->getN());
     else
         holder_type = make_intrusive<DataTypeString>();
 
@@ -2424,9 +2449,11 @@ static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
 
     /// The dictionary of ORC is already a `ColumnString`, which is the holder for `String`.
     ColumnPtr holder_column = orc_str_column.dictionary->column;
-    if constexpr (fixed_string)
+    if (orc_type->getKind() == ORC::CHAR)
+        validateCharLengths(orc_dict, orc_type->getMaximumLength());
+    if (fixed_type)
     {
-        const size_t n = orc_type->getMaximumLength();
+        const size_t n = fixed_type->getN();
         auto fixed_holder_column = ColumnFixedString::create(n);
         PaddedPODArray<UInt8> & column_chars = fixed_holder_column->getChars();
         column_chars.resize_fill(dict_size * n);
@@ -2517,17 +2544,24 @@ readColumnWithStringData(const ORC::ColumnVectorBatch * orc_column, const String
     return {column, make_intrusive<DataTypeString>(), column_name};
 }
 
-static ColumnWithTypeAndName
-readColumnWithFixedStringData(const ORC::ColumnVectorBatch * orc_column, const ORC::Type * orc_type, const String & column_name)
+static ColumnWithTypeAndName readCharColumn(
+    const ORC::ColumnVectorBatch * orc_column,
+    const ORC::Type * orc_type,
+    const String & column_name,
+    const DataTypeFixedString * fixed_type)
 {
-    size_t fixed_len = orc_type->getMaximumLength();
+    ColumnPtr holder;
+    const auto & strings = getStringColumnFromBatch(orc_column, holder);
+    validateCharLengths(strings, orc_type->getMaximumLength());
+    if (!fixed_type)
+        return {std::move(holder), make_intrusive<DataTypeString>(), column_name};
+
+    const size_t fixed_len = fixed_type->getN();
     auto internal_type = make_intrusive<DataTypeFixedString>(fixed_len);
     auto internal_column = internal_type->createColumn();
     PaddedPODArray<UInt8> & column_chars = assert_cast<ColumnFixedString &>(*internal_column).getChars();
     column_chars.reserve(orc_column->numElements * fixed_len);
 
-    ColumnPtr holder;
-    const auto & strings = getStringColumnFromBatch(orc_column, holder);
     for (size_t i = 0; i < orc_column->numElements; ++i)
     {
         /// The null values are empty strings.
@@ -3056,7 +3090,7 @@ static bool orcUnionBranchMatchesType(
 }
 
 /// The natural inference pairing of the string-like ORC kinds, used to tie-break their union-branch
-/// matching: CHAR is inferred as FixedString of the same length and STRING/VARCHAR as String, but
+/// matching: `CHAR` branches infer `FixedString` of the same length and `STRING`/`VARCHAR` infer `String`, but
 /// all of them can be *read* as either (see orcUnionBranchMatchesType), so e.g.
 /// uniontype<char(1),string> with the inferred Variant(FixedString(1), String) leaves both branches
 /// with two candidates. Without a hint each branch would materialize per the current stripe's
@@ -3532,7 +3566,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             if (orc_column->isEncoded && dictionary_as_low_cardinality)
             {
                 bool nullable = type_hint ? isNullableOrLowCardinalityNullable(type_hint) : true;
-                return readColumnWithEncodedStringOrFixedStringData<false>(orc_column, orc_type, column_name, nullable);
+                return readColumnWithEncodedStringOrFixedStringData(orc_column, orc_type, column_name, nullable);
             }
             else
                 return readColumnWithStringData(orc_column, column_name);
@@ -3561,13 +3595,14 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 }
             }
 
+            const auto nested_hint = type_hint ? removeLowCardinalityAndNullable(type_hint) : nullptr;
+            const auto * fixed_type = nested_hint ? typeid_cast<const DataTypeFixedString *>(nested_hint.get()) : nullptr;
             if (orc_column->isEncoded && dictionary_as_low_cardinality)
             {
                 bool nullable = type_hint ? isNullableOrLowCardinalityNullable(type_hint) : true;
-                return readColumnWithEncodedStringOrFixedStringData<true>(orc_column, orc_type, column_name, nullable);
+                return readColumnWithEncodedStringOrFixedStringData(orc_column, orc_type, column_name, nullable, fixed_type);
             }
-            else
-                return readColumnWithFixedStringData(orc_column, orc_type, column_name);
+            return readCharColumn(orc_column, orc_type, column_name, fixed_type);
         }
         case ORC::BOOLEAN:
             return readColumnWithBooleanData(orc_column, column_name);
@@ -4155,7 +4190,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Date`                                | [Date32](/reference/data-types/date32)                                                             | `Date`                   |
 | `Timestamp`                           | [DateTime64](/reference/data-types/datetime64)                                                     | `Timestamp`              |
 | `String`, `Varchar`, `Binary`         | [String](/reference/data-types/string)                                                             | `String`                 |
-| `Char`                                | [FixedString](/reference/data-types/fixedstring)                                                   | `String`                 |
+| `Char`                                | [String](/reference/data-types/string)                                                             | `String`                 |
 | `List`                                | [Array](/reference/data-types/array)                                                               | `List`                   |
 | `Struct`                              | [Tuple](/reference/data-types/tuple)                                                               | `Struct`                 |
 | `Map`                                 | [Map](/reference/data-types/map)                                                                   | `Map`                    |
@@ -4166,6 +4201,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.
+- ORC `Char(n)` counts characters, while ClickHouse [FixedString](/reference/data-types/fixedstring) counts bytes. For compatibility, schema inference keeps `FixedString(n)` anywhere inside a union branch, including nested fields, to distinguish `Char(n)` from `String`. Values longer than `n` bytes cannot be read into that type.
 - An ORC `Union` column is read as a [Variant](/reference/data-types/variant) over the union's branch types, and a `Variant` column is written as an ORC `Union` over its branch types. Note that `Variant` sorts its branch types, so the branch order may differ from the ORC file. Unions with duplicate branch types (e.g. `uniontype<int,int>`) are not supported.
 - An ORC `Struct` of two `Binary` fields named `metadata` and `value`, which is how Iceberg v3 stores a `variant`, is read into a [Dynamic](/reference/data-types/dynamic) or [JSON](/reference/data-types/newjson) column with the [variant binary encoding](https://github.com/apache/parquet-format/blob/master/VariantEncoding.md), the same way as a variant column of the `Parquet` format.
 - An ORC `Binary` column with the attribute `iceberg.binary-type=UUID` (how Apache Iceberg writes `uuid`) is read as [UUID](/reference/data-types/uuid) from 16 big-endian bytes. `UUID` is not supported for output.

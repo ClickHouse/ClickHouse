@@ -1,0 +1,20 @@
+0	String	abc
+1	String	éàü
+2	String	日本語
+0	abc
+1	éàü
+2	日本語
+0	616263000000000000
+1	C3A9C3A0C3BC000000
+2	E697A5E69CACE8AA9E
+0	LowCardinality(String)	abc
+1	LowCardinality(String)	éàü
+2	LowCardinality(String)	日本語
+0	abc
+1	éàü
+2	日本語
+0	616263000000000000
+1	C3A9C3A0C3BC000000
+2	E697A5E69CACE8AA9E
+Array(FixedString(3))	['abc']
+Array(String)	['hello']
