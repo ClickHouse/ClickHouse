@@ -4,10 +4,15 @@
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>
 #include <Core/Joins.h>
+#include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
+#include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+
+#include <algorithm>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -37,6 +42,45 @@ bool outputsPreservedRowsOnce(const JoinStepLogical & join, const QueryPlan::Nod
         default:
             return false;
     }
+}
+
+/// Whether the types of the operands of a key equality are rejected when the join is built,
+/// see `predicateOperandsToCommonType`.
+bool hasIncomparableKeys(const JoinStepLogical & join)
+{
+    const bool allow_dynamic = join.getJoinSettings().allow_dynamic_type_in_join_keys;
+
+    const auto is_incomparable = [&](const JoinActionRef & condition)
+    {
+        const auto [op, lhs, rhs] = condition.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+            return false;
+        if (!(lhs.fromLeft() && rhs.fromRight()) && !(lhs.fromRight() && rhs.fromLeft()))
+            return false;
+
+        const auto lhs_type = lhs.getType();
+        const auto rhs_type = rhs.getType();
+        if (!allow_dynamic && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
+            return true;
+        if (lhs_type->equals(*rhs_type) || tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}))
+            return false;
+        return op == JoinConditionOperator::NullSafeEquals || !JoinCommon::tryGetCommonSubtypeForJoinKeys(lhs_type, rhs_type);
+    };
+
+    const auto & conditions = join.getJoinOperator().expression;
+    if (std::ranges::any_of(conditions, is_incomparable))
+        return true;
+
+    /// Each disjunct has keys of its own.
+    if (conditions.size() != 1 || !conditions.front().isFunction(JoinConditionOperator::Or))
+        return false;
+
+    return std::ranges::any_of(conditions.front().getArguments(), [&](const JoinActionRef & disjunct)
+    {
+        return disjunct.isFunction(JoinConditionOperator::And)
+            ? std::ranges::any_of(disjunct.getArguments(), is_incomparable)
+            : is_incomparable(disjunct);
+    });
 }
 
 }
@@ -72,6 +116,10 @@ size_t tryRemoveUnusedJoin(QueryPlan::Node * node, QueryPlan::Nodes & /*nodes*/,
     /// against the kind and strictness of the join only when the join is built.
     /// The producers of an exchange wait for the other side to read it.
     if (canProduceTotals(other_node) || isPreparedJoinStorage(*node->children.back()) || readsExchange(other_node))
+        return 0;
+
+    /// Building the join reports the error.
+    if (hasIncomparableKeys(*join))
         return 0;
 
     /// What the join outputs is computed from the preserved side alone, so an expression over it does the same.

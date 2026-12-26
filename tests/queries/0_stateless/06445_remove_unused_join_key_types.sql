@@ -1,0 +1,37 @@
+-- A join whose key types cannot be compared is an error even if no column of its other side is read.
+
+SET enable_analyzer = 1;
+SET query_plan_remove_unused_joins = 1;
+SET query_plan_remove_unused_columns = 1; -- the columns of the other side that only a removed join read are pruned by it
+SET explain_query_plan_default = 'legacy'; -- one line per step
+SET enable_parallel_replicas = 0; -- the joins of the plan are counted
+
+DROP TABLE IF EXISTS t0;
+DROP TABLE IF EXISTS t1;
+
+CREATE TABLE t0 (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t1 (k UInt64, x UInt64, s String, i Int64, d Dynamic) ENGINE = MergeTree ORDER BY k;
+
+INSERT INTO t0 VALUES (1, 1), (2, 2);
+INSERT INTO t1 VALUES (1, 1, '1', 1, 1);
+
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.s; -- { serverError NO_COMMON_TYPE }
+SELECT t0.k FROM t1 RIGHT ANY JOIN t0 ON t0.k = t1.s; -- { serverError NO_COMMON_TYPE }
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.d; -- { serverError ILLEGAL_COLUMN }
+
+-- `ALL` with a unique other side.
+SELECT 1 FROM (SELECT count() AS k FROM numbers(1)) AS a RIGHT JOIN (SELECT toInt64(1) AS k) AS b ON a.k <=> b.k; -- { serverError NO_COMMON_TYPE }
+SELECT t0.k FROM t0 LEFT JOIN (SELECT k, any(s) AS s FROM t1 GROUP BY k) AS d ON t0.k = d.k AND t0.k = d.s; -- { serverError NO_COMMON_TYPE }
+
+-- Each disjunct has keys of its own.
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR t0.k = t1.s; -- { serverError NO_COMMON_TYPE }
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR (t0.k = t1.k AND t0.k <=> t1.i); -- { serverError NO_COMMON_TYPE }
+
+-- Keys that can be compared do not keep the join.
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.i) WHERE explain LIKE '%Join (%';
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k <=> t1.k) WHERE explain LIKE '%Join (%';
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR t0.k = t1.i) WHERE explain LIKE '%Join (%';
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.d SETTINGS allow_dynamic_type_in_join_keys = 1) WHERE explain LIKE '%Join (%';
+
+DROP TABLE t0;
+DROP TABLE t1;
