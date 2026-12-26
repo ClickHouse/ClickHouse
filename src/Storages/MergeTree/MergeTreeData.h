@@ -84,6 +84,10 @@ using BackupEntries = std::vector<std::pair<String, std::shared_ptr<const IBacku
 class MergeTreeTransaction;
 using MergeTreeTransactionPtr = std::shared_ptr<MergeTreeTransaction>;
 
+class TemporaryDataOnDiskScope;
+using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
+struct TemporaryDataOnDiskSettings;
+
 struct MergeTreeSettings;
 struct WriteSettings;
 enum class MergeTreePartMinMaxIndexColumns : uint64_t;
@@ -684,6 +688,8 @@ public:
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
             bool has_lightweight_delete_parts = false;
+            /// `max_mutation_versions` are the block numbers that the query (a lightweight update) holds locked while it runs.
+            bool max_mutation_versions_are_locked_by_query = false;
         };
 
         static Int64 getMinPartDataVersionForPartition(const Params & params, const String & partition_id);
@@ -1929,6 +1935,11 @@ public:
     /// (e.g. from a Keeper-allocated block number) pass `may_have_leftover = false` to skip the probe.
     scope_guard claimTemporaryPartDirectory(const DiskPtr & disk, const String & part_dir_name, bool may_have_leftover = true) const;
 
+    /// A root scope of temporary data of a part write on `disk`, in a directory of its own in the table's data directory,
+    /// beside the parts rather than inside one. The directory is claimed as a temporary one, so that the cleanup of old
+    /// temporary directories skips it while it is in use, and the scope removes it when destroyed.
+    TemporaryDataOnDiskScopePtr createPartDiskTemporaryDataScope(const DiskPtr & disk, const TemporaryDataOnDiskSettings & settings) const;
+
     /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForOutdatedPartsToBeLoaded() const;
     void waitForUnexpectedPartsToBeLoaded() const;
@@ -2796,6 +2807,8 @@ private:
         size_t backoff_ms,
         size_t max_backoff_ms,
         size_t max_tries);
+
+    void loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception);
 
     /// Create zero-copy exclusive lock for part and disk. Useful for coordination of
     /// distributed operations which can lead to data duplication. Implemented only in ReplicatedMergeTree.

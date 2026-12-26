@@ -4,6 +4,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -91,7 +92,7 @@ ColumnPtr makeColumn(UInt64 from, UInt64 to)
 String serializeToString(AdaptiveSetRuntimeFilter & filter)
 {
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision());
     return out.str();
 }
 
@@ -99,7 +100,7 @@ std::unique_ptr<AdaptiveSetRuntimeFilter> deserializeFromString(const String & d
 {
     ReadBufferFromString in(data);
     return std::make_unique<AdaptiveSetRuntimeFilter>(
-        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
+        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes), DistributedExecutionFormatsVersion{}.nativeRevision()));
 }
 
 std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
@@ -314,7 +315,7 @@ TEST(RuntimeFilterSerialization, LongTypeNameFitsTheExactStateBound)
     EXPECT_FALSE(isBloomState(state));
 
     ReadBufferFromString in(state);
-    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, enum_type, makeGeometry(bytes_limit)));
+    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, enum_type, makeGeometry(bytes_limit), DistributedExecutionFormatsVersion{}.nativeRevision()));
 }
 
 TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
@@ -337,7 +338,7 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
     /// A receiver whose plan carries the relaxed budget accepts the state.
     {
         ReadBufferFromString in(state);
-        EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, stringType(), relaxed_geometry));
+        EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, stringType(), relaxed_geometry, DistributedExecutionFormatsVersion{}.nativeRevision()));
     }
 
     /// A receiver with the standard budget rejects it, rows notwithstanding.
@@ -345,7 +346,7 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
         ReadBufferFromString in(state);
         try
         {
-            AdaptiveSetRuntimeFilter::deserialize(in, stringType(), makeGeometry());
+            AdaptiveSetRuntimeFilter::deserialize(in, stringType(), makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
             FAIL() << "expected an exception";
         }
         catch (const Exception & e)
@@ -368,7 +369,7 @@ TEST(RuntimeFilterSerialization, TransportedPartialOfUInt16KeysSwitchesToBloomFi
 
     const String state = serializeToString(filter);
     ReadBufferFromString in(state);
-    auto received = AdaptiveSetRuntimeFilter::deserialize(in, type, makeGeometry());
+    auto received = AdaptiveSetRuntimeFilter::deserialize(in, type, makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
     finishInsert(received);
     auto probe = ColumnUInt16::create();
     probe->insertValue(1);
@@ -434,9 +435,9 @@ TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
     EXPECT_FALSE(isBloomState(state2));
 
     ReadBufferFromString in1(state1);
-    auto merged = AdaptiveSetRuntimeFilter::deserialize(in1, stringType(), geometry);
+    auto merged = AdaptiveSetRuntimeFilter::deserialize(in1, stringType(), geometry, DistributedExecutionFormatsVersion{}.nativeRevision());
     ReadBufferFromString in2(state2);
-    merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in2, stringType(), geometry));
+    merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in2, stringType(), geometry, DistributedExecutionFormatsVersion{}.nativeRevision()));
 
     /// The complete 20000-key union still fits both caps, so it forwards exact as well.
     EXPECT_FALSE(isBloomState(serializeToString(merged)));
@@ -492,13 +493,13 @@ TEST(RuntimeFilterSerialization, DegradedBloomIsSizedByGeometryNotTheExactByteBo
     /// `deserialize` accepts a bloom state only if the width it declares is exactly
     /// `geometry.bloom_filter_bytes`, so a successful round trip pins the allocation.
     ReadBufferFromString in(state);
-    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, type, geometry));
+    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, type, geometry, DistributedExecutionFormatsVersion{}.nativeRevision()));
 
     /// Had the bloom been sized from the exact byte bound, this is the geometry that would take it.
     auto sized_from_exact_bound = geometry;
     sized_from_exact_bound.bloom_filter_bytes = geometry.exact_bytes_limit;
     ReadBufferFromString sized_from_exact_bound_in(state);
-    EXPECT_THROW(AdaptiveSetRuntimeFilter::deserialize(sized_from_exact_bound_in, type, sized_from_exact_bound), Exception);
+    EXPECT_THROW(AdaptiveSetRuntimeFilter::deserialize(sized_from_exact_bound_in, type, sized_from_exact_bound, DistributedExecutionFormatsVersion{}.nativeRevision()), Exception);
 }
 
 namespace
@@ -557,9 +558,9 @@ TEST(RuntimeFilterSerialization, TransportedPartialsOfNullableKeysSkipNulls)
         for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
         {
             ReadBufferFromString first_in(first);
-            auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
+            auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
             ReadBufferFromString second_in(second);
-            merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
+            merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision()));
             finishInsert(merged);
 
             /// A key of each partial, a NULL whose nested value is a key, and the default nested value.
@@ -593,9 +594,9 @@ TEST(RuntimeFilterSerialization, TransportedPartialsOfLowCardinalityNullableKeys
     for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
     {
         ReadBufferFromString first_in(first);
-        auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
+        auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
         ReadBufferFromString second_in(second);
-        merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
+        merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision()));
         finishInsert(merged);
 
         /// A key of each partial, a NULL, and the default nested value.
