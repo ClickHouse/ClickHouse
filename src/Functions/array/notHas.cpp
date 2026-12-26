@@ -1,9 +1,15 @@
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/array/has.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace
 {
@@ -17,6 +23,14 @@ class FunctionNotHas : public IFunction
 {
 public:
     static constexpr auto name = "notHas";
+
+    /// The internal `has` uses a fixed policy for null `JSON` paths and compares dates in the session time zone.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting &, const DataTypes & arguments, const DataTypePtr &) const override
+    {
+        return arrayIndexDependsOnTimeZone(arguments);
+    }
 
     static FunctionPtr create(ContextPtr context)
     {

@@ -10,6 +10,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
+#include <Functions/array/has.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeMap.h>
@@ -642,11 +643,8 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() == 2)
-        {
-            const auto * array = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(arguments[0]).get());
-            return comparisonResultDependsOnSetting(setting, array ? array->getNestedType() : arguments[0], arguments[1]);
-        }
+        if (setting == FunctionResultSetting(Setting::session_timezone))
+            return arrayIndexDependsOnTimeZone(arguments);
         return std::ranges::any_of(
             arguments, [&](const DataTypePtr & type) { return conversionResultDependsOnSetting(setting, type, result_type); });
     }

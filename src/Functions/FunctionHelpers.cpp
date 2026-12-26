@@ -11,6 +11,7 @@
 #include <Core/AccurateComparison.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/TimezoneMixin.h>
@@ -789,10 +790,28 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     auto either_has = [&](auto && predicate) { return anyInTypeTree(*left, predicate) || anyInTypeTree(*right, predicate); };
     const auto left_type = removeLowCardinalityAndNullable(left);
     const auto right_type = removeLowCardinalityAndNullable(right);
-    /// A `DateTime64` is a decimal too, scaled to the other scale, e.g. `DateTime64(0)` compared with `DateTime64(9)`.
+    /// Compare corresponding fields before considering either direction of conversion. For example, two
+    /// `Tuple(Date, DateTime)` values compare dates with dates and timestamps with timestamps.
+    if ((setting == FunctionResultSetting(Setting::session_timezone) || setting == FunctionResultSetting(Setting::decimal_check_overflow))
+        && haveCorrespondingElements(left_type, right_type))
+    {
+        checkStackSize();
+        for (size_t i = 0; i < left_type->getNumberOfChildren(); ++i)
+            if (comparisonResultDependsOnSetting(setting, left_type->getChild(i), right_type->getChild(i)))
+                return true;
+        return false;
+    }
     if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
-        return either_has([&](const IDataType & type) { return isDecimal(type) || mayHoldAnyType(type); })
-            || (either_has([](const IDataType & type) { return isDateTime64(type) || isTime64(type); }) && !left_type->equals(*right_type));
+    {
+        /// `compareDecimalColumns` widens both decimals to the larger integer type. Only rescaling can overflow.
+        /// This includes `DateTime64` and `Time64`. An integer operand can also overflow during conversion.
+        const auto left_scale = tryGetDecimalScale(*left_type);
+        const auto right_scale = tryGetDecimalScale(*right_type);
+        if (left_scale && right_scale)
+            return *left_scale != *right_scale;
+        return either_has([](const IDataType & type)
+            { return isDecimal(type) || isDateTime64(type) || isTime64(type) || mayHoldAnyType(type); });
+    }
     /// Times are compared as they are, without a conversion that can overflow.
     if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
         && (left_type->equals(*right_type) || ((isDateTime(left_type) || isDateTime64(left_type)) && (isDateTime(right_type) || isDateTime64(right_type))))
@@ -813,17 +832,6 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     /// `DateTime64` of a `Date32` and a `DateTime('UTC')`.
     if (setting == FunctionResultSetting(Setting::session_timezone))
     {
-        /// Compare corresponding fields before considering either direction of conversion. For example, two
-        /// `Tuple(Date, DateTime)` values compare dates with dates and timestamps with timestamps.
-        if (haveCorrespondingElements(left_type, right_type))
-        {
-            checkStackSize();
-            for (size_t i = 0; i < left_type->getNumberOfChildren(); ++i)
-                if (comparisonResultDependsOnSetting(setting, left_type->getChild(i), right_type->getChild(i)))
-                    return true;
-            return false;
-        }
-
         auto has_date = [](const IDataType & type) { return isDateOrDate32(type); };
         auto has_time = [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); };
         if ((anyInTypeTree(*left, has_date) && anyInTypeTree(*right, has_time)) || (anyInTypeTree(*right, has_date) && anyInTypeTree(*left, has_time)))
