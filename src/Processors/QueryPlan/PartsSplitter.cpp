@@ -25,6 +25,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <list>
@@ -800,7 +801,7 @@ size_t skipLeadingGranulesForOffset(RangesInDataParts & ranges_in_data_parts, si
     /// A min-heap by front value of the cursors of the other parts than the current one: O(log parts) per step.
     auto front_greater = [&](size_t lhs, size_t rhs) { return compareValues(cursors[lhs].front, cursors[rhs].front, in_reverse_order) > 0; };
     VectorWithMemoryTracking<size_t> indices(cursors.size());
-    std::iota(indices.begin(), indices.end(), 0);
+    iota(indices.data(), indices.size(), size_t{0});
     std::priority_queue<size_t, VectorWithMemoryTracking<size_t>, decltype(front_greater)> heap(front_greater, std::move(indices));
 
     auto pop_min = [&]

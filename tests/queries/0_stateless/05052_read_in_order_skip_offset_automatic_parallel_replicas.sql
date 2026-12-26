@@ -43,7 +43,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment AS query, read_rows < 100000 AS trimmed_read, ProfileEvents['ParallelReplicasUsedCount'] > 0 AS pr_used
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND current_database = currentDatabase()
     AND log_comment LIKE '05052_read_in_order_skip_offset_automatic_parallel_replicas_query_%' AND type = 'QueryFinish'
 ORDER BY log_comment
 FORMAT TSVWithNames;
