@@ -17,6 +17,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 
 namespace DB
 {
@@ -108,6 +109,34 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
         if ((keep_aggregates && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
             used_projection_columns_indexes.insert(i);
     }
+}
+
+bool isTableColumn(const QueryTreeNodePtr & query_or_union_node, size_t index)
+{
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
+        return std::ranges::all_of(union_node->getQueries().getNodes(), [index](const auto & query) { return isTableColumn(query, index); });
+
+    /// the kept column must not be a column of an outer query
+    const auto & query_node = query_or_union_node->as<const QueryNode &>();
+    const auto * column_node = query_node.getProjection().getNodes().at(index)->as<ColumnNode>();
+    return column_node && !query_node.isCorrelated() && !column_node->hasExpression() && !isQueryOrUnionNode(column_node->getColumnSource());
+}
+
+/// a computed column with a small type can need a wide one, so only table columns replace the first column
+size_t getProjectionIndexToKeep(const QueryTreeNodePtr & query_or_union_node)
+{
+    const auto * query_node = query_or_union_node->as<QueryNode>();
+    const auto projection_columns = query_node ? query_node->getProjectionColumns() : query_or_union_node->as<UnionNode &>().computeProjectionColumns();
+    if (projection_columns.empty())
+        return 0;
+
+    NamesAndTypesList candidates{projection_columns.front()};
+    for (size_t i = 1; i < projection_columns.size(); ++i)
+        if (isTableColumn(query_or_union_node, i))
+            candidates.push_back(projection_columns[i]);
+
+    const auto smallest = ExpressionActions::getSmallestColumn(candidates, /*skip_subcolumns=*/ false);
+    return std::ranges::find(projection_columns, smallest) - projection_columns.begin();
 }
 
 void setIsRemovalOfUnusedColumnsDeferred(IQueryTreeNode & query_or_union_node, bool value)
@@ -254,7 +283,7 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
 
             /// Keep at least 1 column if used projection columns are empty
             if (used_projection_indexes.empty())
-                used_projection_indexes.insert(0);
+                used_projection_indexes.insert(getProjectionIndexToKeep(query_or_union_node));
 
             if (auto * union_node = query_or_union_node->as<UnionNode>())
                 union_node->removeUnusedProjectionColumns(used_projection_indexes);
