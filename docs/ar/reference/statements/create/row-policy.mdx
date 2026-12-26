@@ -11,7 +11,7 @@ doc_type: 'reference'
 ينشئ [سياسة الصفوف](/ar/concepts/features/security/access-rights#row-policy-management)، أي عامل تصفية يُستخدم لتحديد الصفوف التي يمكن للمستخدم قراءتها من جدول.
 
 <Tip>
-  لا ينبغي الاعتماد على سياسات الصفوف إلا مع المستخدمين الذين يملكون وصولًا للقراءة فقط على مستوى الخادم بأكمله، إذ إن امتيازات الكتابة أو DDL، ولو على جداول أخرى، قد تتيح طرقًا لتجاوز سياسات الصفوف.
+  لا تكون سياسات الصفوف مجدية إلا للمستخدمين الذين لديهم وصول readonly. إذا كان بإمكان المستخدم تعديل جدول أو نسخ partition بين الجداول، فإن ذلك يُلغي قيود سياسات الصفوف.
 </Tip>
 
 الصياغة:
@@ -55,7 +55,7 @@ CREATE [ROW] POLICY [IF NOT EXISTS | OR REPLACE]
 
 ينطبق `ON CLUSTER` الاختياري على العبارة بأكملها (اسم عنقود واحد). لا يقبل ClickHouse `ON CLUSTER` مختلفًا لكل اسم سياسة مُجمّع ضمن عملية إنشاء واحدة — نفّذ عبارات `CREATE ROW POLICY` منفصلة عندما يلزم إنشاء سياسات على عناقيد مختلفة.
 
-تتطلب `CREATE ROW POLICY` امتياز [CREATE ROW POLICY](/ar/reference/statements/grant#access-management) على الجدول الذي تُنشأ عليه السياسة. أما `OR REPLACE` فتتخلص من سياسة قائمة تحمل الاسم نفسه، بما في ذلك الأدوار التي تنطبق عليها، ولذلك تتطلب أيضًا امتياز [DROP ROW POLICY](/ar/reference/statements/grant#access-management) على ذلك الجدول. وامتياز `DROP ROW POLICY` مطلوب سواء أكانت السياسة موجودة مسبقًا أم لا، لذا لا يمكن استخدام العبارة لمعرفة السياسات الموجودة.
+تتطلب `CREATE ROW POLICY` صلاحية [CREATE ROW POLICY](/ar/reference/statements/grant#access-management) على الجدول الذي تُنشأ عليه السياسة. أما `OR REPLACE` فتتخلص من سياسة قائمة تحمل الاسم نفسه، بما في ذلك الأدوار التي تنطبق عليها، ولذلك تتطلب أيضًا صلاحية [DROP ROW POLICY](/ar/reference/statements/grant#access-management) على ذلك الجدول. وصلاحية `DROP ROW POLICY` مطلوبة سواء أكانت السياسة موجودة مسبقًا أم لا، لذا لا يمكن استخدام العبارة لمعرفة السياسات الموجودة.
 
 ## أسماء وجداول متعددة {#multiple-names-and-tables}
 

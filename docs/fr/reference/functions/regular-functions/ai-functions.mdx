@@ -6,7 +6,7 @@ title: 'Fonctions d''IA'
 doc_type: 'reference'
 ---
 
-Les fonctions d’IA sont des fonctions intégrées de ClickHouse que vous pouvez utiliser pour faire appel à l’IA ou générer des plongements vectoriels afin de travailler avec vos données, d’en extraire des informations, de classer des données, etc.
+Les fonctions d’IA sont des fonctions intégrées de ClickHouse que vous pouvez utiliser pour faire appel à l’IA ou générer des embeddings afin de travailler avec vos données, d’en extraire des informations, de classer des données, etc.
 
 <Note>
   Les fonctions d’IA sont en bêta.
@@ -21,7 +21,7 @@ Les fonctions d’IA sont des fonctions intégrées de ClickHouse que vous pouve
 <Warning>
   **Injection de prompt**
 
-  Le texte d’entrée est envoyé au modèle et peut orienter sa sortie (injection de prompt). Le texte provenant de sources externes, non vérifiées ou non nettoyées peut contenir des instructions qui amènent le modèle à renvoyer du contenu contrôlé par un attaquant, à ignorer le format demandé ou à émettre des charges utiles malveillantes. Considérez la sortie des fonctions d’IA comme non fiable : validez-la ou nettoyez-la avant de l’utiliser dans des étapes ultérieures, telles que la construction de SQL, de commandes shell, de requêtes supplémentaires ou de décisions de contrôle d’accès.
+  Le texte d’entrée est envoyé au modèle et peut orienter sa sortie (injection de prompt). Le texte provenant de sources externes, non vérifiées ou non nettoyées peut contenir des instructions qui amènent le modèle à renvoyer du contenu contrôlé par un attaquant, à ignorer le format demandé ou à émettre des payloads malveillants. Considérez la sortie des fonctions d’IA comme non fiable : validez-la ou nettoyez-la avant de l’utiliser dans des étapes ultérieures, telles que la construction de SQL, de commandes shell, de requêtes supplémentaires ou de décisions de contrôle d’accès.
 </Warning>
 
 Toutes les fonctions partagent une infrastructure commune qui fournit :
@@ -29,14 +29,12 @@ Toutes les fonctions partagent une infrastructure commune qui fournit :
 * **Application des quotas** : limites par requête sur les jetons ([`ai_function_max_input_tokens_per_query`](/fr/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/fr/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) et sur les appels d’API ([`ai_function_max_api_calls_per_query`](/fr/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **Nouvelle tentative avec backoff** : les échecs temporaires sont réessayés ([`ai_function_max_retries`](/fr/reference/settings/session-settings/ai-function#ai_function_max_retries)) avec un backoff exponentiel ([`ai_function_retry_initial_delay_ms`](/fr/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **Requêtes concurrentes** : les requêtes sont émises par lots de plusieurs à la fois depuis un thread pool partagé à l’échelle du serveur (paramètre [`ai_function_max_concurrent_requests_per_thread`](/fr/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
-* **Suppression des caractères d’espacement** : `aiClassify`, `aiExtract` et `aiFilter` demandent une sortie structurée et suppriment les caractères d’espacement en début et en fin de réponse du modèle ; ainsi, une réponse comme `\n\nbug` devient `bug`.
-* **Cache des résultats** : lorsqu’une requête a déjà été envoyée par le serveur, la réponse reçue est réutilisée au lieu de renvoyer la requête (voir [Cache des résultats des appels d’IA](#ai-call-result-cache)).
 
 ## Configuration {#configuration}
 
-Les fonctions d’IA nécessitent le grant `AI FUNCTIONS` (voir [Contrôle d’accès](#access-control)) et s’appuient sur une **collection nommée** qui stocke les identifiants du fournisseur et la configuration. Différentes collections nommées peuvent être créées et utilisées pour différentes fonctions ou différents appels de fonction. Par exemple, vous pouvez définir une collection nommée distincte pour les fonctions de texte (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`), et une autre pour les fonctions d’embedding (`aiEmbed`, `aiSimilarity`), qui nécessitent des endpoints différents et utilisent généralement des modèles différents.
+Les fonctions d’IA s’appuient sur une **collection nommée** qui stocke les identifiants du fournisseur et la configuration. Différentes collections nommées peuvent être créées et utilisées pour différentes fonctions ou différents appels de fonction. Par exemple, vous pouvez définir une collection nommée distincte pour les fonctions de texte (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`), et une autre pour les fonctions d’embedding (`aiEmbed`, `aiSimilarity`), qui nécessitent des points de terminaison différents et utilisent généralement des modèles différents.
 
-Exemple de statement pour créer une collection nommée avec les identifiants du fournisseur, l’une avec un endpoint de chat et l’autre avec un endpoint d’embedding :
+Exemple d’instruction pour créer une collection nommée avec les identifiants du fournisseur, l’une avec un point de terminaison de chat et l’autre avec un point de terminaison d’embedding :
 
 ```sql
 CREATE NAMED COLLECTION ai_text_credentials AS
@@ -52,41 +50,6 @@ CREATE NAMED COLLECTION ai_embedding_credentials AS
     provider = 'openai',
     endpoint = 'https://api.openai.com/v1/embeddings',
     api_key = 'sk-...';
-```
-
-### Contrôle d’accès {#access-control}
-
-L’appel d’une fonction d’IA nécessite deux privilèges :
-
-* le privilège de la fonction : soit le privilège propre à la fonction (par exemple `aiGenerate`), soit le groupe `AI FUNCTIONS` (voir [`GRANT`](/fr/reference/statements/grant#ai-functions)) ;
-* le privilège `NAMED COLLECTION` sur les identifiants sélectionnés.
-
-```sql
-GRANT AI FUNCTIONS ON *.* TO ai_user_role;
-GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
-GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
-```
-
-Le paramètre [`allow_ai_functions`](/fr/reference/settings/session-settings/allow#allow_ai_functions) (activé par défaut) désactive les fonctions d’IA lorsqu’il est défini sur `0`, par exemple dans un settings profile ou au moyen d’une contrainte. Avec `CONST`, les utilisateurs du profil ne peuvent pas les réactiver :
-
-```sql
-CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-Les fonctions d’IA ne sont exécutées que dans les requêtes lancées par un utilisateur. Elles sont rejetées dans les mutations (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) ainsi que dans les clés, le TTL, les index de saut et les projections d’une table, qui sont exécutés en arrière-plan ; de plus, les vidages de `Buffer` lèvent une exception lorsqu’ils évaluent une fonction d’IA. Les colonnes `DEFAULT` et `MATERIALIZED` sont évaluées lors de l’insertion ; lorsqu’une telle colonne est ajoutée avec `ALTER TABLE`, elle est calculée en arrière-plan pour les parts existantes, contexte dans lequel les fonctions d’IA ne sont pas exécutées.
-
-Pour remplir une colonne dans des lignes existantes, utilisez un [`UPDATE`](/fr/reference/statements/update) léger, qui est exécuté par la requête et n’écrit que la colonne mise à jour :
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-Pour une table qui ne remplit pas les [conditions requises pour la mise à jour légère](/fr/reference/statements/update#lightweight-update-requirements), utilisez `INSERT ... SELECT`, par exemple partition par partition :
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### Paramètres de la collection nommée {#named-collection-parameters}
@@ -151,7 +114,7 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### Paramètres au niveau de la requête {#query-level-settings}
 
-Tous les paramètres liés à l’IA sont répertoriés dans [Paramètres](/fr/reference/settings/session-settings) sous le préfixe `ai_function_`, à l’exception des paramètres du [cache des résultats des appels d’IA](#ai-call-result-cache).
+Tous les paramètres liés à l’IA sont répertoriés dans [Paramètres](/fr/reference/settings/session-settings) sous le préfixe `ai_function_`.
 
 ### Configuration du serveur {#server-configuration}
 
@@ -195,37 +158,6 @@ Par défaut, les fonctions d’IA rejettent un `endpoint` qui enverrait des donn
 
 Notez que, dans les deux cas, le fournisseur reçoit les données d’entrée en clair après la terminaison TLS ; TLS protège les données uniquement sur le trajet réseau entre le serveur et le fournisseur.
 
-### Cache des résultats des appels d’IA {#ai-call-result-cache}
-
-Le serveur conserve les réponses qu’il reçoit des fournisseurs d’IA dans un cache partagé par toutes les requêtes. Lorsqu’une fonction d’IA effectue une requête que le serveur a déjà envoyée, par exemple pour une valeur répétée dans une colonne à faible cardinalité, pour des lignes dupliquées par une jointure ou pour les mêmes données dans une requête ultérieure, elle réutilise la réponse mise en cache au lieu d’envoyer à nouveau la requête. Une réponse réutilisée ne consomme aucun jeton, n’est pas décomptée des quotas par requête et n’attend pas le fournisseur.
-
-Une requête est identifiée par l’utilisateur, la fonction, le fournisseur, l’endpoint, la version d’API et la clé d’API de la collection nommée, le modèle, les autres paramètres (par exemple `max_tokens` ou `dimensions`), les instructions dérivées des arguments constants (par exemple les catégories de `aiClassify`) et l’entrée. Une requête qui diffère sur l’un de ces éléments est envoyée au fournisseur. Chaque utilisateur dispose de ses propres réponses mises en cache : un utilisateur ne reçoit jamais une réponse mise en cache pour la requête d’un autre utilisateur. `aiEmbed` et `aiSimilarity` envoient la même requête pour un texte donné ; ils partagent donc son plongement vectoriel mis en cache.
-
-Les requêtes dont la `temperature` est non nulle ne sont jamais servies depuis le cache ni stockées dans celui-ci, car une `temperature` non nulle demande au modèle un nouvel échantillon à chaque fois. `aiGenerate` (`0.7`) et `aiTranslate` (`0.3`) utilisent par défaut une `temperature` non nulle. Pour leur permettre d’utiliser le cache, définissez `temperature` sur `0` dans la table de paramètres.
-
-Le cache n’est d’aucune utilité lorsque :
-
-* Toutes les entrées sont distinctes.
-* Une requête échoue, ou une ligne est ignorée parce qu’un quota est épuisé. Les échecs ne sont pas mis en cache : les lignes ayant la même entrée qui partagent la requête en échec reçoivent également la valeur par défaut, et les requêtes ultérieures envoient de nouveau l’entrée.
-* Plusieurs fils d’exécution effectuent la même requête simultanément. Un fil d’exécution n’attend pas la réponse d’un autre ; chacun d’eux peut donc envoyer sa propre requête.
-
-Le cache se configure à l’aide de trois paramètres :
-
-* [`use_ai_call_result_cache`](/fr/reference/settings/session-settings) active ou désactive l’utilisation du cache pour une requête. Il est activé par défaut.
-* [`ai_call_result_cache_size`](/fr/reference/settings/server-settings/settings) est un paramètre du serveur qui définit la taille maximale du cache en octets, 64 MiB par défaut. Lorsque le cache est plein, certaines réponses sont supprimées pour libérer de la place. `0` désactive le cache et supprime toutes ses réponses. Ce paramètre peut être modifié à chaud.
-* [`ai_call_result_cache_ttl`](/fr/reference/settings/server-settings/settings) est un paramètre du serveur qui définit la durée en secondes pendant laquelle une réponse mise en cache est utilisée. Une requête dont la réponse mise en cache est plus ancienne est de nouveau envoyée au fournisseur, ce qui est utile lorsque le fournisseur est susceptible de mettre à jour le modèle derrière le même nom. `0`, la valeur par défaut, signifie que les réponses n’expirent jamais. Ce paramètre peut être modifié à chaud et s’applique aux réponses déjà présentes dans le cache.
-
-[`SYSTEM CLEAR AI CALL RESULT CACHE`](/fr/reference/statements/system) supprime toutes les réponses mises en cache.
-
-Par exemple, cette requête traduit une seule fois chaque avis distinct, et une requête ultérieure qui traduit les mêmes avis n’envoie aucune requête :
-
-```sql
-SELECT aiTranslate(review, 'French', map('credentials', 'ai_credentials', 'temperature', '0'))
-FROM reviews;
-```
-
-`AICallResultCacheHits` et `AICallResultCacheMisses` (voir [Observability](#observability)) indiquent le nombre de requêtes qui ont réutilisé une réponse mise en cache et le nombre de celles qui ne l&#39;ont pas fait. `AICallResultCacheEvictions` indique le nombre de réponses supprimées parce que le cache était plein ou parce qu&#39;elles avaient dépassé le TTL. Les métriques instantanées `AICallResultCacheBytes` et `AICallResultCacheCells` de [`system.metrics`](/fr/reference/system-tables/metrics) indiquent la taille du cache.
-
 ### Débit {#throughput}
 
 Les fonctions d’IA se distinguent de la plupart des fonctions ClickHouse traditionnelles : leur débit est presque entièrement limité par l’endpoint distant auquel elles envoient leurs requêtes, et non par le CPU ou les E/S locaux. Elles bénéficient donc nettement d’une concurrence supérieure à la valeur standard de `max_threads` utilisée dans ClickHouse. C’est pourquoi les requêtes sont émises depuis un thread pool dédié, partagé à l’échelle du serveur. Sa taille (`ai_function_max_thread_pool_size`, un paramètre du serveur) plafonne le nombre de requêtes vers le fournisseur d’IA que l’ensemble du serveur peut avoir en cours simultanément, toutes requêtes confondues.
@@ -257,73 +189,41 @@ La valeur par défaut est `8`. Une valeur supérieure à `1` assouplit deux gara
 
 ## Fournisseurs pris en charge {#supported-providers}
 
-| Fournisseur           | valeur de `provider` | Fonctions de chat | Notes                                                                                                                                                                                                                                                            |
-| --------------------- | -------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OpenAI                | `'openai'`           | Oui               | Fournisseur par défaut.                                                                                                                                                                                                                                          |
-| Anthropic             | `'anthropic'`        | Oui               | Utilise l’endpoint `/v1/messages`.                                                                                                                                                                                                                               |
-| HuggingFace TEI       | `'openai'`           | Non               | Serveur de plongements vectoriels compatible avec OpenAI pour `aiEmbed` et `aiSimilarity`. Ne remonte pas la consommation de jetons.                                                                                                                             |
-| OpenRouter            | `'openai'`           | Oui               | Compatible avec OpenAI. Utilisez `https://openrouter.ai/api/v1/chat/completions` pour les fonctions textuelles et `https://openrouter.ai/api/v1/embeddings` pour les fonctions de plongement vectoriel. Les noms de modèles sont de la forme `<vendor>/<model>`. |
-| vLLM, Ollama, LiteLLM | `'openai'`           | Oui               | Serveurs compatibles avec OpenAI.                                                                                                                                                                                                                                |
+| Fournisseur | valeur de `provider` | Fonctions de chat | Notes                                  |
+| ----------- | -------------------- | ----------------- | -------------------------------------- |
+| OpenAI      | `'openai'`           | Oui               | Fournisseur par défaut.                |
+| Anthropic   | `'anthropic'`        | Oui               | Utilise le point de terminaison `/v1/messages`. |
 
-## Observability {#observability}
+## Observabilité {#observability}
 
-L’activité des fonctions d’IA est suivie via les [ProfileEvents](/fr/reference/system-tables/query_log) de ClickHouse :
+L’activité de la fonction d’IA est suivie via les [ProfileEvents](/fr/reference/system-tables/query_log) de ClickHouse :
 
-| ProfileEvent                 | Description                                                                                                                                                                                                 |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AIAPICalls`                 | Nombre de requêtes HTTP envoyées au fournisseur d’IA.                                                                                                                                                       |
-| `AIInputTokens`              | Nombre total de jetons d’entrée consommés, lectures et écritures en cache comprises.                                                                                                                        |
-| `AIOutputTokens`             | Nombre total de jetons de sortie consommés.                                                                                                                                                                 |
-| `AICacheReadTokens`          | Jetons d’entrée lus depuis le cache de prompts du fournisseur.                                                                                                                                              |
-| `AICacheWriteTokens`         | Jetons d’entrée écrits dans le cache de prompts du fournisseur.                                                                                                                                             |
-| `AIRequestMicroseconds`      | Temps total passé dans les appels au fournisseur d’IA (sérialisation de la requête, aller-retour HTTP, analyse de la réponse), tentatives en échec comprises, hors temporisation entre les tentatives.      |
-| `AIRetryBackoffMicroseconds` | Temps total passé à attendre avant les nouvelles tentatives d’appels en échec au fournisseur d’IA.                                                                                                          |
-| `AIRowsProcessed`            | Nombre de lignes ayant reçu un résultat.                                                                                                                                                                    |
-| `AIRowsSkipped`              | Nombre de lignes ignorées (quota dépassé, ou erreur avec `ai_function_throw_on_error = 0`).                                                                                                                 |
-| `AICallResultCacheHits`      | Nombre de requêtes servies depuis le [cache des résultats d’appels d’IA](#ai-call-result-cache).                                                                                                            |
-| `AICallResultCacheMisses`    | Nombre de requêtes introuvables dans le [cache des résultats d’appels d’IA](#ai-call-result-cache).                                                                                                         |
-| `AICallResultCacheEvictions` | Nombre de réponses évincées du [cache des résultats d’appels d’IA](#ai-call-result-cache), soit parce qu’il était plein, soit parce qu’elles dépassaient l’ancienneté fixée par `ai_call_result_cache_ttl`. |
+| ProfileEvent      | Description                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| `AIAPICalls`      | Nombre de requêtes HTTP envoyées au fournisseur d’IA.                                      |
+| `AIInputTokens`   | Nombre total de tokens d’entrée consommés.                                                 |
+| `AIOutputTokens`  | Nombre total de tokens de sortie consommés.                                                |
+| `AIRowsProcessed` | Nombre de lignes ayant reçu un résultat.                                                   |
+| `AIRowsSkipped`   | Nombre de lignes ignorées (quota dépassé ou erreur avec `ai_function_throw_on_error = 0`). |
 
-Les durées sont additionnées sur l’ensemble des exécutions et des fils d’exécution ; elles peuvent donc dépasser le temps d’horloge de la requête.
-Divisez `AIRequestMicroseconds` par `AIAPICalls` pour obtenir la latence moyenne par requête, tentatives en échec comprises.
-Ces compteurs sont calculés par requête SQL ; ils ne fournissent aucune information de latence par requête HTTP.
-Si une requête appelle plusieurs fonctions d’IA, leurs compteurs sont additionnés.
-
-`AICacheReadTokens` et `AICacheWriteTokens` sont des sous-ensembles de `AIInputTokens`, et non des jetons supplémentaires. Ils reflètent les lectures/écritures de cache signalées par le fournisseur, et non le [cache des résultats d’appels d’IA](#ai-call-result-cache) de ClickHouse. Un fournisseur qui n’indique pas l’utilisation du cache ne comptabilise
-aucun jeton de cache.
-
-Interrogez ces événements :
+Interrogez ces événements :
 
 ```sql
-SYSTEM FLUSH LOGS;
-
 SELECT
-    query_duration_ms,
     ProfileEvents['AIAPICalls'] AS api_calls,
-    ProfileEvents['AIRequestMicroseconds'] / 1000 AS request_ms,
-    request_ms / nullIf(api_calls, 0) AS mean_request_ms,
-    ProfileEvents['AIRetryBackoffMicroseconds'] / 1000 AS retry_backoff_ms,
-    ProfileEvents['AIRowsProcessed'] AS rows_processed,
-    ProfileEvents['AIRowsSkipped'] AS rows_skipped,
     ProfileEvents['AIInputTokens'] AS input_tokens,
-    ProfileEvents['AIOutputTokens'] AS output_tokens,
-    ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
-    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
-    ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
+    ProfileEvents['AIOutputTokens'] AS output_tokens
 FROM system.query_log
 WHERE query_id = 'query_id'
-AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+AND type = 'QueryFinish'
 ORDER BY event_time DESC;
 ```
 
-`log_queries` et `log_profile_events` sont activés par défaut afin d&#39;enregistrer ces événements dans `system.query_log`.
-Les totaux pour l&#39;ensemble du serveur sont également disponibles dans `system.events`.
-
 {/*
-    Le contenu des balises ci-dessous est remplacé lors de la construction du framework de documentation par
-    la documentation générée à partir de system.functions. Veuillez ne pas modifier ni supprimer ces balises.
-    Voir : https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
-    */}
+  Le contenu interne des balises ci-dessous est remplacé, lors de la génération de la documentation, par
+  la documentation générée à partir de system.functions. Veuillez ne pas modifier ni supprimer ces balises.
+  Voir : https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
+  */}
 
 {/*AUTOGENERATED_START*/}
 

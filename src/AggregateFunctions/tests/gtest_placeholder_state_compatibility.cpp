@@ -27,7 +27,7 @@ TEST(AggregateFunctionNothingPlaceholder, StateRepresentationIgnoresParameters)
 {
     tryRegisterAggregateFunctions();
 
-    DataTypes only_null_args{DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeNothing>())};
+    DataTypes only_null_args{std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>())};
     auto placeholder_a = resolve("quantileExact", only_null_args, 0.5);
     auto placeholder_b = resolve("quantileExact", only_null_args, 0.9);
 
@@ -35,8 +35,8 @@ TEST(AggregateFunctionNothingPlaceholder, StateRepresentationIgnoresParameters)
     EXPECT_TRUE(placeholder_b->haveSameStateRepresentation(*placeholder_a));
 
     /// The same holds element-wise for the -Tuple combinator with an only-null element.
-    DataTypes tuple_args{DB::make_intrusive<DataTypeTuple>(
-        DataTypes{only_null_args[0], DB::make_intrusive<DataTypeFloat64>()})};
+    DataTypes tuple_args{std::make_shared<DataTypeTuple>(
+        DataTypes{only_null_args[0], std::make_shared<DataTypeFloat64>()})};
     auto tuple_a = resolve("quantileExactTuple", tuple_args, 0.5);
     auto tuple_b = resolve("quantileExactTuple", tuple_args, 0.9);
 

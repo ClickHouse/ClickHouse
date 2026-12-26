@@ -65,7 +65,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
-        return DB::make_intrusive<DataTypeUInt8>();
+        return std::make_shared<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
@@ -88,14 +88,14 @@ ActionsDAG makePreActionsDagWithNotReadySetFunction(const FunctionOverloadResolv
 
     const auto & lhs_node = dag.addColumn(
         ColumnConst::create(ColumnUInt32::create(1, 1), 0),
-        DB::make_intrusive<DataTypeUInt32>(),
+        std::make_shared<DataTypeUInt32>(),
         "lhs");
 
     const auto & set_node = dag.addColumn(
         ColumnConst::create(
-            ColumnSet::create(1, std::make_shared<MockNotReadyFutureSet>(DataTypes{DB::make_intrusive<DataTypeUInt32>()})),
+            ColumnSet::create(1, std::make_shared<MockNotReadyFutureSet>(DataTypes{std::make_shared<DataTypeUInt32>()})),
             0),
-        DB::make_intrusive<DataTypeSet>(),
+        std::make_shared<DataTypeSet>(),
         set_column_name);
 
     ActionsDAG::NodeRawConstPtrs children = {&lhs_node, &set_node};
@@ -110,7 +110,7 @@ ActionsDAG makePreActionsDagWithNotReadySetFunction(const FunctionOverloadResolv
 ActionsDAG makeFlagFilterDag()
 {
     ActionsDAG dag;
-    const auto & flag_input = dag.addInput("flag", DB::make_intrusive<DataTypeUInt8>());
+    const auto & flag_input = dag.addInput("flag", std::make_shared<DataTypeUInt8>());
     dag.getOutputs().clear();
     dag.getOutputs().push_back(&flag_input);
     return dag;

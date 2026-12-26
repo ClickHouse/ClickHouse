@@ -6,7 +6,6 @@
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/Context.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -24,7 +23,6 @@ namespace DB
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool share_nested_offsets;
-    extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_max_paths_in_statistics;
 }
 
 namespace ErrorCodes
@@ -35,7 +33,7 @@ namespace ErrorCodes
 
 MergeTreeReaderCompact::MergeTreeReaderCompact(
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-    const NamesAndTypesList & columns_,
+    NamesAndTypesList columns_,
     const VirtualFields & virtual_fields_,
     const StorageSnapshotPtr & storage_snapshot_,
     const MergeTreeSettingsPtr & storage_settings_,
@@ -43,9 +41,9 @@ MergeTreeReaderCompact::MergeTreeReaderCompact(
     ColumnsCache * columns_cache_,
     MarkCache * mark_cache_,
     DeserializationPrefixesCache * deserialization_prefixes_cache_,
-    const MarkRanges & mark_ranges_,
-    const MergeTreeReaderSettings & settings_,
-    const ValueSizeMap & avg_value_size_hints_,
+    MarkRanges mark_ranges_,
+    MergeTreeReaderSettings settings_,
+    ValueSizeMap avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
     clockid_t clock_type_)
     : IMergeTreeReader(
@@ -111,7 +109,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
             /// the requested column's storage type in that case. Restricted to that specific serialization so it does
             /// not change presence decisions for ordinary subcolumns (e.g. of sparse columns).
             const auto * custom = column_to_read.getTypeInStorage()->getCustomSerialization();
-            const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
+            const bool is_quantize = custom && typeid(*custom) == typeid(SerializationQuantizedVector);
             /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
             /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
             const bool has_subcolumn = is_quantize
@@ -158,12 +156,7 @@ NameAndTypePair MergeTreeReaderCompact::getColumnConvertedToSubcolumnOfNested(co
     /// If it is a part of Nested, we need to get the column from
     /// storage metadata which is converted to Nested type with subcolumns.
     /// It is required for proper counting of shared streams.
-    /// The column has its name in the part, which a pending rename changed in the table.
-    String name = column.name;
-    if (alter_conversions && alter_conversions->columnHasNewName(name))
-        name = alter_conversions->getColumnNewName(name);
-
-    auto [name_in_storage, subcolumn_name] = Nested::splitName(name);
+    auto [name_in_storage, subcolumn_name] = Nested::splitName(column.name);
 
     if (subcolumn_name.empty())
         return column;
@@ -188,7 +181,7 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     auto & column = columns_to_read[pos];
 
     bool is_array = isArray(column.type);
-    bool is_offsets_subcolumn = isArray(column.getTypeInStorage()) && SerializationArray::isTopLevelArraySizesSubcolumn(column);
+    bool is_offsets_subcolumn = isArray(column.getTypeInStorage()) && column.getSubcolumnName() == "size0";
 
     if (!is_array && !is_offsets_subcolumn)
         return;
@@ -434,9 +427,8 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
     {
         auto pos = data_part_info_for_read->getColumnPosition(column);
         auto & deserialization_order = subcolumns_deserialization_order[column];
-        /// If there is no such column in the part, the subcolumns order doesn't matter. The same goes for a column dropped by a
-        /// pending mutation: it is read as missing (a re-added `Nested` leaf takes only the sizes of a sibling).
-        if (!pos || isColumnDroppedByPendingMutation(column))
+        /// If there is no such column in the part, the subcolumns order doesn't matter.
+        if (!pos)
         {
             deserialization_order = subcolumns_indexes;
             continue;
@@ -573,11 +565,7 @@ void MergeTreeReaderCompact::readPrefix(
     {
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
         deserialize_settings.getter = buffer_getter;
-        /// Only merges and mutations use the internal statistics.
-        deserialize_settings.read_statistics = settings.is_merge_or_mutation
-            ? ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ
-            : ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::SKIP;
-        deserialize_settings.object_shared_data_max_paths_in_statistics = (*storage_settings)[MergeTreeSetting::object_shared_data_max_paths_in_statistics];
+        deserialize_settings.read_statistics = true;
         deserialize_settings.use_specialized_prefixes_and_suffixes_substreams = true;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Compact;
         deserialize_settings.check_stream_exists_callback = std::move(check_stream_exists_callback);
@@ -937,8 +925,6 @@ void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(
         accumulation.stripe = stripe;
         accumulation.first_mark = mark;
         accumulation.column = column.cloneEmpty();
-        /// The copy must own its data, see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
-        accumulation.column->ensureOwnership();
         /// The rows of the block from this granule to the end of the stripe, not the whole stripe,
         /// see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
         const auto & index_granularity = data_part_info_for_read->getIndexGranularity();

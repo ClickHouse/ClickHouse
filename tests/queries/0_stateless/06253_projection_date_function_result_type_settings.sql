@@ -271,7 +271,7 @@ CREATE TABLE t_if_strings
 ENGINE = MergeTree ORDER BY tuple() SETTINGS materialize_projections_on_insert = 1;
 SYSTEM STOP MERGES t_if_strings;
 
-INSERT INTO t_if_strings SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0 VALUES (1, 1), (0, 2);
+INSERT INTO t_if_strings SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 1 VALUES (1, 1), (0, 2);
 INSERT INTO t_if_strings SETTINGS optimize_if_transform_strings_to_enum = 1 VALUES (1, 4);
 INSERT INTO t_if_strings SETTINGS compatibility = '26.11' VALUES (0, 8);
 
@@ -281,7 +281,7 @@ SELECT count(), sum(parent_rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_if_strings' AND name = 'p' AND active;
 
 SELECT if(c, 'a', 'b') AS k, toTypeName(k), sum(v) FROM t_if_strings GROUP BY k ORDER BY k
-SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_if_transform_const_strings_to_lowcardinality = 1,
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_if_transform_const_strings_to_lowcardinality = 0,
     optimize_if_transform_strings_to_enum = 0;
 
 SELECT 'tupleElement with a default, INSERT with another value';
