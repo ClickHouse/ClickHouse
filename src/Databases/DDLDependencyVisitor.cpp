@@ -1,4 +1,5 @@
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Analyzer/Identifier.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
@@ -20,6 +21,7 @@
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/parseQuery.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/KnownObjectNames.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -244,6 +246,9 @@ namespace
         /// (for example, CREATE VIEW).
         void visitTableExpression(const ASTTableExpression & expr)
         {
+            if (expr.table_function)
+                visitParameterizedViewCall(*expr.table_function);
+
             if (!expr.database_and_table_name)
                 return;
 
@@ -266,6 +271,19 @@ namespace
             }
 
             dependencies.emplace(qualified_name);
+        }
+
+        /// Like in the analyzer, a call which is not a registered table function is a call of a parameterized view, `db.view(...)`.
+        /// A name quoted as one identifier, `` `a.b`(...) ``, can also be a view `a.b` of the current database, so it is not recorded.
+        void visitParameterizedViewCall(const IAST & table_function)
+        {
+            const auto * function = table_function.as<ASTFunction>();
+            if (!function || !function->isCompoundName() || TableFunctionFactory::instance().isTableFunctionName(function->name))
+                return;
+
+            Identifier identifier{function->name};
+            if (identifier.getPartsSize() == 2 && !identifier[0].empty() && !identifier[1].empty())
+                dependencies.emplace(QualifiedTableName{identifier[0], identifier[1]});
         }
 
         /// Finds dependencies of a table engine.
