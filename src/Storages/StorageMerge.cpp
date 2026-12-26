@@ -3,6 +3,8 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <string_view>
+#include <Poco/Util/AbstractConfiguration.h>
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
@@ -169,6 +171,32 @@ namespace
 {
     throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
         "A Merge table reads from itself through its source tables, for example through two Merge tables that match each other");
+}
+
+bool isBucketedMetricLogMap(const StorageID & id, const DataTypePtr & type, const ContextPtr & context)
+{
+    if (id.database_name != DatabaseCatalog::SYSTEM_DATABASE)
+        return false;
+
+    const auto * map = typeid_cast<const DataTypeMap *>(type.get());
+    if (!map || !isEnum16(map->getKeyType()) || !isInt64(map->getValueType()))
+        return false;
+
+    /// `SystemLog` adds a numeric suffix on rotation. The default tables can still be
+    /// present alongside the configured ones after a change of `metric_log.table`.
+    const auto matches_log = [&](std::string_view log_name)
+    {
+        std::string_view name = id.table_name;
+        if (!name.starts_with(log_name))
+            return false;
+        name.remove_prefix(log_name.size());
+        return name.empty() || (name.size() > 1 && name.front() == '_' && name.find_first_not_of("0123456789", 1) == std::string_view::npos);
+    };
+
+    if (matches_log("metric_log"))
+        return true;
+    const auto config = context->tryGetConfig();
+    return config && matches_log(config->getString("metric_log.table", "metric_log"));
 }
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
@@ -355,7 +383,9 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     /// Each source table must be castable to the common type, so it is derived from all source types at once.
     UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
-    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
+    bool only_bucketed_metric_maps = true;
+    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp,
+        [&table_num, &access, &res, &source_column_types, &only_bucketed_metric_maps, max_tables_to_look, &query_context, source_metadata](auto && t)
     {
         if (!t)
             return false;
@@ -382,6 +412,12 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         if (source_metadata && table_metadata->datalake_table_state)
             source_metadata->emplace(storage_id, InferredSourceMetadata{t, table_metadata});
         const auto & structure = table_metadata->getColumns();
+        if (only_bucketed_metric_maps)
+        {
+            if (const auto * metrics = structure.tryGet("metrics"))
+                only_bucketed_metric_maps = isBucketedMetricLogMap(storage_id, metrics->type, query_context);
+        }
+
         String prev_column_name;
         for (const ColumnDescription & column : structure)
         {
@@ -407,8 +443,20 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 
     for (const auto & [name, types] : source_column_types)
     {
-        if (types.size() > 1)
-            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); });
+        if (types.size() <= 1)
+            continue;
+
+        auto common_type = getLeastSupertypeOrVariant(types);
+        if (only_bucketed_metric_maps && name == "metrics")
+        {
+            /// Different versions number the same metrics differently. When the common key loses its
+            /// `Enum16` names, cast by name as in `system.all_metric_log` so `ALIAS metrics['...']` still works.
+            const auto & map = assert_cast<const DataTypeMap &>(*common_type);
+            if (isInt16(map.getKeyType()))
+                common_type = make_intrusive<DataTypeMap>(
+                    make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), map.getValueType());
+        }
+        res.modify(name, [&common_type](ColumnDescription & what) { what.type = common_type; });
     }
 
     return res;
