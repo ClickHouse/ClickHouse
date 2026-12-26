@@ -1,0 +1,20 @@
+IN	200
+IN, one shard	100
+NOT IN	1800
+INNER JOIN	200
+LEFT JOIN, matched rows	200
+outer IN	200
+IN inside view()	200
+GLOBAL FULL JOIN, one shard, unmatched right rows	1
+GLOBAL ANY INNER JOIN, one shard	2
+custom key, IN	200
+custom key, GLOBAL IN	200
+GLOBAL IN	200
+GLOBAL INNER JOIN	200
+one table	2000
+number of queries sent to the two shards
+offset_pr_global_in	4
+offset_pr_global_inner_join	4
+offset_pr_in	2
+offset_pr_inner_join	2
+offset_pr_one_table	4

@@ -25,6 +25,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -45,6 +47,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/thread_local_rng.h>
+#include <Core/Joins.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Client/ConnectionPool.h>
@@ -901,6 +904,56 @@ void ReadFromRemote::addLazyPipe(
     addConvertingActions(pipes.back(), *out_header, context);
 }
 
+namespace
+{
+
+/// Counts the tables that a shard query reads, except for the external ones, which every replica gets in full.
+struct ShardQueryTablesMatcher
+{
+    struct Data
+    {
+        const Tables & external_tables;
+        size_t tables = 0;
+        bool only_rows_of_left_table = true;
+    };
+
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+
+    static void visit(const ASTPtr & ast, Data & data)
+    {
+        if (const auto * table = ast->as<ASTTableIdentifier>())
+        {
+            if (!data.external_tables.contains(table->name()))
+                ++data.tables;
+        }
+        else if (const auto * table_expression = ast->as<ASTTableExpression>())
+        {
+            if (table_expression->table_function)
+                ++data.tables;
+        }
+        else if (const auto * join = ast->as<ASTTableJoin>())
+        {
+            if (join->kind != JoinKind::Left && !(join->kind == JoinKind::Inner && join->strictness == JoinStrictness::All))
+                data.only_rows_of_left_table = false;
+        }
+    }
+};
+
+/// The offset of a replica applies to every table of the query. So the results of several replicas cannot add up to
+/// the result of the shard if the query reads more than one table, or if a join returns rows that are not from it.
+bool shardQueryReadsOneTable(const ASTPtr & query, const Tables & external_tables, const ContextPtr & context)
+{
+    /// The filter by a custom key applies to external tables too.
+    if (context->canUseParallelReplicasCustomKey() && !external_tables.empty())
+        return false;
+
+    ShardQueryTablesMatcher::Data data{.external_tables = external_tables};
+    ConstInDepthNodeVisitor<ShardQueryTablesMatcher, true>(data).visit(query);
+    return data.tables == 1 && data.only_rows_of_left_table;
+}
+
+}
+
 void ReadFromRemote::addPipe(
     Pipes & pipes,
     const ClusterProxy::SelectStreamFactory::Shard & shard,
@@ -1030,10 +1083,17 @@ void ReadFromRemote::addPipe(
         //   * with parallel replicas disabled, or not applicable for any other reason (e.g. by
         //     `automatic_parallel_replicas_mode`), a replica just executes the query over all of its
         //     data.
-        if (context->canUseOffsetParallelReplicas() && allow_reading_shard_from_several_replicas)
+        const bool may_read_from_several_replicas = context->canUseOffsetParallelReplicas() && allow_reading_shard_from_several_replicas;
+        if (may_read_from_several_replicas && shardQueryReadsOneTable(shard.query, external_tables, context))
+        {
             remote_query_executor->setPoolMode(PoolMode::GET_MANY);
+        }
         else
+        {
+            if (may_read_from_several_replicas)
+                LOG_DEBUG(log, "Reading shard {} from one replica, the parts of the result of its query cannot be combined", shard.shard_info.shard_num);
             remote_query_executor->setPoolMode(PoolMode::GET_ONE);
+        }
 
         if (!table_func_ptr)
             remote_query_executor->setMainTable(shard.main_table ? shard.main_table : main_table);
