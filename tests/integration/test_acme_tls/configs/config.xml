@@ -22,4 +22,29 @@
             </invalidCertificateHandler>
         </client>
     </openSSL>
+
+    <!-- Without their own key pair: they serve the ACME certificate; the `strict` ones require a client certificate. -->
+    <protocols>
+        <http_impl>
+            <type>http</type>
+        </http_impl>
+        <https_inherited>
+            <type>tls</type>
+            <impl>http_impl</impl>
+            <port>3461</port>
+        </https_inherited>
+        <https_verify_strict>
+            <type>tls</type>
+            <impl>http_impl</impl>
+            <port>3460</port>
+            <verificationMode>strict</verificationMode>
+            <caConfig>/etc/clickhouse-server/config.d/client_ca.crt</caConfig>
+        </https_verify_strict>
+        <postgres_verify_strict>
+            <type>postgres</type>
+            <port>5460</port>
+            <verificationMode>strict</verificationMode>
+            <caConfig>/etc/clickhouse-server/config.d/client_ca.crt</caConfig>
+        </postgres_verify_strict>
+    </protocols>
 </clickhouse>

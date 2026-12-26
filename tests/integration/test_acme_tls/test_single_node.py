@@ -12,7 +12,12 @@ logging.getLogger().addHandler(logging.StreamHandler())
 single_replica_cluster = ClickHouseCluster(__file__)
 node = single_replica_cluster.add_instance(
     "node_acme",
-    main_configs=["configs/config.xml"],
+    main_configs=[
+        "configs/config.xml",
+        "configs/client_ca.crt",
+        "configs/client.crt",
+        "configs/client.key",
+    ],
     stay_alive=True,
     with_zookeeper=True,
     with_letsencrypt_pebble=True,
@@ -86,3 +91,58 @@ def test_show_certificate(started_single_replica_cluster):
         time.sleep(1)
 
     raise Exception(f"showCertificate() did not report the ACME certificate: {certificate}")
+
+
+CONFIG_DIR = "/etc/clickhouse-server/config.d"
+
+
+def tls_handshake(port, client_certificate, starttls=None):
+    """Connect with `openssl s_client` and return its output.
+
+    TLS 1.2: with TLS 1.3 the client reports the connection as established before the server
+    has checked the client certificate."""
+    options = f"-starttls {starttls}" if starttls else ""
+    if client_certificate:
+        options += f" -cert {CONFIG_DIR}/client.crt -key {CONFIG_DIR}/client.key"
+    return node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"openssl s_client -connect 127.0.0.1:{port} -tls1_2 {options} -brief </dev/null 2>&1 || true",
+        ]
+    )
+
+
+def test_layer_without_key_pair_verifies_clients(started_single_replica_cluster):
+    """A `tls` layer and a `postgres` module without their own key pair serve the ACME certificate,
+    but verify clients as they are configured themselves.
+    A layer that sets none of the verification keys serves the ACME certificate too."""
+    requests.post(
+        'http://10.5.11.3:8055/add-a',
+        json={'host': 'single.integration-tests.clickhouse.com', 'addresses': ['10.5.11.11']}
+    )
+
+    for _ in range(120):
+        curl_result = node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "curl -k -v 'https://127.0.0.1:3443' 2>&1 | grep issuer: || true",
+            ]
+        )
+        if curl_result:
+            break
+        time.sleep(1)
+    assert "CN=Pebble Intermediate CA" in curl_result
+
+    result = tls_handshake(3461, False)
+    assert "CONNECTION ESTABLISHED" in result
+    assert "Pebble Intermediate CA" in result
+
+    for port, starttls in ((5460, "postgres"), (3460, None)):
+        assert "CONNECTION ESTABLISHED" not in tls_handshake(port, False, starttls)
+
+        result = tls_handshake(port, True, starttls)
+        assert "CONNECTION ESTABLISHED" in result
+        assert "Pebble Intermediate CA" in result
+

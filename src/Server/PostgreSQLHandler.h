@@ -58,6 +58,9 @@ private:
     int disabled_protocols = 0;
     bool extended_verification = false;
     bool prefer_server_ciphers = false;
+    bool uses_server_certificate = false;
+    String static_private_key_file;
+    String static_certificate_file;
     const Poco::Util::LayeredConfiguration & config [[maybe_unused]];
     String prefix [[maybe_unused]];
 #endif

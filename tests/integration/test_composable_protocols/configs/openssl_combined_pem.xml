@@ -1,0 +1,30 @@
+<clickhouse>
+    <openSSL>
+        <!-- The key and the certificate in one file, without `certificateFile`. -->
+        <server replace="replace">
+            <privateKeyFile>/etc/clickhouse-server/config.d/server_combined.pem</privateKeyFile>
+            <verificationMode>none</verificationMode>
+            <loadDefaultCAFile>true</loadDefaultCAFile>
+            <cacheSessions>true</cacheSessions>
+            <disableProtocols>sslv2,sslv3,tlsv1_3</disableProtocols>
+            <preferServerCiphers>true</preferServerCiphers>
+            <caConfig>/etc/clickhouse-server/config.d/server_ca.crt</caConfig>
+        </server>
+    </openSSL>
+
+    <protocols>
+        <https_inherited_ca>
+            <type>tls</type>
+            <impl>http</impl>
+            <port>8462</port>
+            <description>https without its own key pair and caConfig, requires a client certificate</description>
+            <verificationMode>strict</verificationMode>
+        </https_inherited_ca>
+        <postgres_inherited_ca>
+            <type>postgres</type>
+            <port>5462</port>
+            <description>postgres without its own key pair and caConfig, requires a client certificate</description>
+            <verificationMode>strict</verificationMode>
+        </postgres_inherited_ca>
+    </protocols>
+</clickhouse>
