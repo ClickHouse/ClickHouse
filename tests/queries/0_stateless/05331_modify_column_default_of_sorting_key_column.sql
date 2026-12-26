@@ -67,9 +67,14 @@ ALTER TABLE t MODIFY COLUMN k REMOVE DEFAULT;
 
 -- Only `intDiv(a, 10)` is in the sorting key, not `a`.
 CREATE TABLE t_expr (a UInt32, x UInt32) ENGINE = MergeTree ORDER BY intDiv(a, 10);
+INSERT INTO t_expr SELECT number * 7 % 60, number FROM numbers(60);
 ALTER TABLE t_expr ADD COLUMN k UInt32, MODIFY ORDER BY (intDiv(a, 10), k);
 ALTER TABLE t_expr MODIFY COLUMN k UInt32 DEFAULT a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_expr MODIFY COLUMN k UInt32 DEFAULT intDiv(a, 10) % 3;
+SELECT 'unsorted', countIf((e, k) < prev), uniqExact(k) FROM
+(
+    SELECT intDiv(a, 10) AS e, k, lagInFrame((e, k), 1, (e, k)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_expr
+);
 
 -- A column named like a primary key expression is not that expression.
 CREATE TABLE t_name (a UInt32, `intDiv(a, 10)` UInt32) ENGINE = MergeTree ORDER BY intDiv(a, 10) SETTINGS allow_suspicious_indices = 1;
@@ -187,10 +192,15 @@ ALTER TABLE t_m4 MODIFY COLUMN k UInt32 DEFAULT b;
 
 -- The element after the column can be an expression.
 CREATE TABLE t_m_expr (a UInt32, ts DateTime('UTC')) ENGINE = MergeTree ORDER BY (a, toStartOfHour(ts)) PRIMARY KEY a;
+INSERT INTO t_m_expr SELECT number % 2, toDateTime('2020-01-01 00:00:00', 'UTC') + number * 7 % 60 * 2000000 FROM numbers(60);
 ALTER TABLE t_m_expr ADD COLUMN k UInt32, MODIFY ORDER BY (a, k, toStartOfHour(ts));
 ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toHour(ts); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toHour(toStartOfHour(ts)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_m_expr MODIFY COLUMN k UInt32 DEFAULT toYear(toStartOfHour(ts));
+SELECT 'unsorted', countIf((a, k, h) < prev), uniqExact(k) FROM
+(
+    SELECT a, k, toStartOfHour(ts) AS h, lagInFrame((a, k, h), 1, (a, k, h)) OVER (PARTITION BY _part ORDER BY _part_offset ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS prev FROM t_m_expr
+);
 
 -- The two elements have to be sorted in the same direction.
 CREATE TABLE t_m_desc (a UInt32, k Int64, c Int32) ENGINE = MergeTree ORDER BY (a, k DESC, c DESC) PRIMARY KEY a SETTINGS allow_experimental_reverse_key = 1;
