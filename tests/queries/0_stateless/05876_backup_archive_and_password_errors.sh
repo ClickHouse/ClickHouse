@@ -26,3 +26,9 @@ error "BACKUP TABLE t TO ${s3}', ${s3_credentials} SETTINGS password = 'p'" "Pas
 error "BACKUP TABLE t ON CLUSTER test_shard_localhost TO ${disk}_on_cluster.tar')" "Using archives"
 error "BACKUP TABLE t ON CLUSTER test_shard_localhost TO ${s3}_on_cluster.tar', ${s3_credentials}" "Using archives"
 error "BACKUP TABLE t TO ${s3}.zip', ${s3_credentials}" "Zip archive"
+
+# A version of the object and the parameters of a presigned URL are not a part of the object name, any other query is.
+error "BACKUP TABLE t TO ${s3}.zip?versionId=v', ${s3_credentials}" "Zip archive"
+error "BACKUP TABLE t TO ${s3}.zip?X-Amz-Signature=s', ${s3_credentials}" "Zip archive"
+error "BACKUP TABLE t TO ${s3}.zip?foo=bar', ${s3_credentials} SETTINGS password = 'p'" "Password is not applicable"
+error "BACKUP TABLE t TO ${s3}.tar.gz?versionId=v', ${s3_credentials}" "Cannot write a backup"

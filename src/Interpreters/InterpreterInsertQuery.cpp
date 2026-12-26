@@ -30,6 +30,7 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/processColumnTransformers.h>
 #include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -1319,6 +1320,18 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
 
+    if (!no_destination)
+    {
+        /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
+        auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
+        if (insert_dependencies->destinationSharesNestedOffsets())
+            addNestedSizesDefaults(*insertion_columns, *query_sample_block);
+
+        auto insertion_context = getContext();
+        insertion_context->setInsertionTable(
+            insertion_context->getInsertionTable(), insertion_context->getInsertionTableColumnNames(), std::move(insertion_columns));
+    }
+
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
             insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr);
@@ -1334,7 +1347,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
         }
 
-        auto pipe = getSourceFromInputFormat(query_ptr, std::move(format), context, nullptr);
+        auto pipe = getSourceFromInputFormat(std::move(format), getContext()->getInsertionTableColumnsDescription(), context, nullptr);
         pipeline.complete(std::move(pipe));
     }
     else if (query.returning)
@@ -1344,7 +1357,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto query_context = context->getQueryContext();
         checkClientSupportsReturningWithDataSentSeparately(query_context);
 
-        query_context->initializeInput(metadata_snapshot->getColumns(), *query_sample_block);
+        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block);
         pipeline.complete(StorageInput::createInputFromClient(query_context, query_sample_block));
     }
 
@@ -1978,6 +1991,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     auto select_context = Context::createCopy(context);
     select_context->addViewSource(inserted_data_storage);
+    /// Table functions in the query use these columns as a structure hint, so they go without the defaults of `addNestedSizesDefaults`.
+    select_context->setInsertionTable(
+        context->getInsertionTable(),
+        context->getInsertionTableColumnNames(),
+        std::make_shared<ColumnsDescription>(returning_metadata->getColumns()));
 
     /// The RETURNING query without FROM reads the inserted data. This is the only way to refer to the data inserted into a table function.
     const auto & inserted_data_storage_id = inserted_data_storage->getStorageID();
