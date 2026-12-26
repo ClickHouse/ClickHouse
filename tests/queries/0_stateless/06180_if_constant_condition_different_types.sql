@@ -68,6 +68,8 @@ FROM t_if_const_diff_types WHERE id = 1;
 
 -- `UInt8 -> Bool` guard: keep raw byte (do not fold to `_CAST` which normalizes 2 -> 1).
 SELECT toUInt8(if(0, false, materialize(toUInt8(2)))), toUInt8(if(materialize(0), false, materialize(toUInt8(2))));
+-- Also for a `Bool` reached by removing `LowCardinality`: `_CAST` normalizes `Bool -> Bool`, `if` keeps the raw byte.
+WITH toLowCardinality(materialize(reinterpret(toUInt8(2), 'Bool'))) AS x SELECT toUInt8(if(0, false, x)), toUInt8(if(materialize(0), false, x));
 
 -- Temporal overflow guard: `Date` ('2140-01-01') -> `DateTime` stays saturated under `ignore`/`throw` and folds under `saturate`.
 SELECT if(1, d, dt) = if(materialize(1), d, dt) FROM t_if_const_diff_types WHERE id = 1 SETTINGS date_time_overflow_behavior = 'ignore';

@@ -43,6 +43,13 @@ bool canCastPreserveIfSemantics(const DataTypePtr & from_type, const DataTypePtr
 {
     checkStackSize();
 
+    /// `castColumn` keeps a `UInt8` or `Bool` byte for a `Bool` result, whereas `_CAST` normalizes non-zero bytes to `1`.
+    /// `_CAST` removes `LowCardinality` and `Nullable` first and normalizes even `Bool` to `Bool`, also as an element of a container.
+    const auto from_leaf_type = removeNullable(removeLowCardinality(from_type));
+    const auto to_leaf_type = removeNullable(removeLowCardinality(to_type));
+    if (isUInt8(from_leaf_type) && (isBool(to_leaf_type) || isSimpleAggregateFunctionOfBool(*to_leaf_type)))
+        return false;
+
     if (isSameType(*from_type, *to_type))
         return true;
 
@@ -112,10 +119,6 @@ bool canCastPreserveIfSemantics(const DataTypePtr & from_type, const DataTypePtr
 
     /// `FunctionIf::castForIf` preserves trailing NUL padding on `FixedString` to `String`, whereas `_CAST` trims it.
     if (isFixedString(from_type) && isString(to_type))
-        return false;
-
-    /// `castColumn` treats `UInt8` and `Bool` as equal (no-op), whereas `_CAST` normalizes non-zero bytes to `1`.
-    if (isUInt8(from_type) && (isBool(to_type) || isSimpleAggregateFunctionOfBool(*to_type)))
         return false;
 
     /// `Object` (`JSON`) casts in `_CAST` read session format settings that `castColumn` ignores.

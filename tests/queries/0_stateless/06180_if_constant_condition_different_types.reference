@@ -10,6 +10,7 @@ SELECT _CAST(__table1.arr_u16, \'Array(UInt32)\') AS `if(dictHas(\'default.d_if_
 1	UInt8	\N	Nullable(UInt32)
 61620000	61620000	61620000
 2	2
+2	2
 1
 1
 1	1
