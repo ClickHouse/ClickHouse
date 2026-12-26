@@ -36,6 +36,7 @@ CREATE USER $unmatched_user_name IDENTIFIED WITH plaintext_password BY 'password
 GRANT SELECT(macro, substitution) ON system.macros TO $user_name, $unmatched_user_name;
 GRANT SELECT(name, value) ON system.server_settings TO $user_name, $unmatched_user_name;
 GRANT SELECT(name, value) ON system.merge_tree_settings TO $user_name, $unmatched_user_name;
+GRANT SELECT ON system.clusters TO $user_name;
 "
 
 # Prints which check rejected the query: the grant, the row policy, or no policy for the user on a table with policies.
@@ -90,6 +91,9 @@ check_values "grant, no row policy" "$user_name"
 set_policies "0" "0" "0"
 check_denied "grant, row policy USING 0" "$user_name"
 run_as "$user_name" "SELECT count() FROM system.macros"
+# `SHOW CLUSTER` expands macros, so it is rejected too, but only if the name has a macro.
+run_as "$user_name" "SHOW CLUSTER '{test}'"
+run_as "$user_name" "SHOW CLUSTER 'nonexistent_cluster_05961'"
 
 set_policies "macro = 'test'" "name = 'max_connections'" "name = 'index_granularity'"
 check_denied "grant, selective row policy" "$user_name"

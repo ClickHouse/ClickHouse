@@ -350,6 +350,7 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
 
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     if (deduplication_info && deduplicate && !deduplication_info->isDisabled())
     {
@@ -422,7 +423,6 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         profile_events_scope.reset();
         UInt64 elapsed_ns = watch.elapsed();
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -469,6 +469,12 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         finishDelayed(zookeeper);
 
     if (synchronously_commit_part_for_dependent_views)
+        finishDelayed(zookeeper);
+
+    /// Delaying the final part flush lets it overlap with writing the next part, which helps only where writes are parallel
+    /// (e.g. S3). With `max_insert_delayed_streams_for_parallel_write` = 0 (the default otherwise) nothing is delayed, so do
+    /// not keep the just-written part, with its whole block and its write buffers, until the next `consume()`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
         finishDelayed(zookeeper);
 
     ++num_blocks_processed;
@@ -1064,6 +1070,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It will simultaneously add information about the part to all the necessary places in ZooKeeper and remove block_number_lock.
         Coordination::Requests ops;
 
+        size_t commit_check_ops_id_begin = ops.size();
+        addCommitChecks(*part, ops);
+        size_t commit_check_ops_id_end = ops.size();
+
         get_logs_ops(ops);
 
         /// Deletes the information that the block number is used for writing.
@@ -1292,6 +1302,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         transaction.rollback();
 
+        /// Must stay before the errors below: the last one would report a failed check as an unexpected logical error.
+        if (commit_check_ops_id_begin <= failed_op_idx && failed_op_idx < commit_check_ops_id_end)
+            throwCommitCheckFailed(*part);
+
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
                             "Insert query (for block {}) was canceled by concurrent ALTER PARTITION or TRUNCATE",
@@ -1406,6 +1420,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     }
 
     return {std::move(retry_context.conflict_deduplication_hashes), deduplication_cache_min_version};
+}
+
+void ReplicatedMergeTreeSink::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A commit check of part {} failed, but this sink adds no checks", part.name);
 }
 
 void ReplicatedMergeTreeSink::onStart()
@@ -1624,7 +1643,7 @@ ZooKeeperWithFaultInjectionPtr ReplicatedMergeTreeSink::createKeeper(String name
         static_cast<double>(settings[Setting::insert_keeper_fault_injection_probability]),
         settings[Setting::insert_keeper_fault_injection_seed],
         storage.getZooKeeper(),
-        name,
+        std::move(name),
         log);
 }
 }

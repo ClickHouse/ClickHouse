@@ -41,6 +41,9 @@ using ConnectionPoolWithFailoverPtr = std::shared_ptr<ConnectionPoolWithFailover
 
 class IStorageCluster;
 
+/// `parallel_distributed_insert_select = 2`: the shards read from and insert into the underlying tables.
+inline constexpr UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
+
 /** A distributed table that resides on multiple servers.
   * Uses data from the specified database and tables on each server.
   *
@@ -202,7 +205,7 @@ private:
     /// Used by StorageSystemDistributionQueue
     std::vector<DistributedAsyncInsertDirectoryQueue::Status> getDirectoryQueueStatuses() const;
 
-    static IColumn::Selector createSelector(ClusterPtr cluster, const ColumnWithTypeAndName & result);
+    static IColumn::Selector createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result);
     /// Apply the following settings:
     /// - optimize_skip_unused_shards
     /// - force_optimize_skip_unused_shards
