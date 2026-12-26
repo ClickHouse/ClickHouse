@@ -251,13 +251,17 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
     auto temporary_id = StorageID::createEmpty();
     temporary_id.table_name = data->table_name;
 
-    auto resolved = getContext()->tryResolveStorageID(temporary_id, Context::ResolveExternal);
+    /// Reuse earlier blocks of this upload, never a temporary table from the session.
+    auto external_table = getContext()->findExternalTable(temporary_id.table_name);
+    if (external_table && getContext()->hasSessionContext()
+        && external_table == getContext()->getSessionContext()->findExternalTable(temporary_id.table_name))
+        external_table.reset();
 
     StoragePtr storage;
-    if (resolved)
+    if (external_table)
     {
         LOG_TEST(getLogger("ExternalTablesHandler"), "Using existing table {} for external data", temporary_id.getNameForLogs());
-        storage = DatabaseCatalog::instance().getTable(resolved, getContext());
+        storage = external_table->getTable();
     }
     else
     {
@@ -265,7 +269,7 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
         NamesAndTypesList columns = sample_block.getNamesAndTypesList();
         auto temporary_table = TemporaryTableHolder(getContext(), ColumnsDescription{columns}, {});
         storage = temporary_table.getTable();
-        getContext()->addExternalTable(temporary_id.table_name, std::move(temporary_table));
+        getContext()->addOrUpdateExternalTable(temporary_id.table_name, std::move(temporary_table));
     }
 
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(getContext(), false);
@@ -276,7 +280,7 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
     /// reach the table as a `Chunk`, which carries no types at all: `MemorySink::consume` labels them with the
     /// table header again. A part declaring other types would therefore not be rejected anywhere, and its data
     /// would later be read as the type the header names - a type confusion on data the client controls.
-    if (resolved && !isCompatibleHeader(sample_block, metadata_snapshot->getSampleBlock()))
+    if (external_table && !isCompatibleHeader(sample_block, metadata_snapshot->getSampleBlock()))
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Structure of the data for external table {} does not match the structure of the table. "

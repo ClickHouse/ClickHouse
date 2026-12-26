@@ -24,4 +24,11 @@ ${CLICKHOUSE_CURL} -sS -F 'ext_types=UInt64' -F "ext=@${FIRST}" -F 'ext_structur
 ${CLICKHOUSE_CURL} -sS -F 'ext_types=UInt64' -F "ext=@${FIRST}" -F "ext=@${THIRD}" \
     "${CLICKHOUSE_URL}&query=SELECT+sum(_1)+FROM+ext"
 
+# The uploaded parts share a query-scoped table and leave the session table intact.
+url="${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_TEST_UNIQUE_NAME}"
+${CLICKHOUSE_CURL} -sS --data 'CREATE TEMPORARY TABLE ext AS SELECT toUInt64(99) AS _1' "$url"
+${CLICKHOUSE_CURL} -sS -F 'ext_types=UInt64' -F "ext=@${FIRST}" -F "ext=@${THIRD}" "${url}&query=SELECT+sum(_1)+FROM+ext"
+${CLICKHOUSE_CURL} -sS --data 'SELECT sum(_1) FROM ext' "$url"
+${CLICKHOUSE_CURL} -sS --data 'DROP TEMPORARY TABLE ext' "$url"
+
 rm -f "${FIRST}" "${SECOND}" "${THIRD}"

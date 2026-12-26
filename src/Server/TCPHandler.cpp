@@ -3154,19 +3154,23 @@ bool TCPHandler::processData(QueryState & state, bool scalar)
     {
         /// Data for external tables
 
-        auto resolved = state.query_context->tryResolveStorageID(temporary_id, Context::ResolveExternal);
+        /// Reuse earlier blocks of this upload, never a temporary table from the session.
+        auto external_table = state.query_context->findExternalTable(temporary_id.table_name);
+        if (external_table && state.query_context->hasSessionContext()
+            && external_table == state.query_context->getSessionContext()->findExternalTable(temporary_id.table_name))
+            external_table.reset();
         StoragePtr storage;
         /// If such a table does not exist, create it.
-        if (resolved)
+        if (external_table)
         {
-            storage = DatabaseCatalog::instance().getTable(resolved, state.query_context);
+            storage = external_table->getTable();
         }
         else
         {
             NamesAndTypesList columns = block.getNamesAndTypesList();
             auto temporary_table = TemporaryTableHolder(state.query_context, ColumnsDescription(columns), {});
             storage = temporary_table.getTable();
-            state.query_context->addExternalTable(temporary_id.table_name, std::move(temporary_table));
+            state.query_context->addOrUpdateExternalTable(temporary_id.table_name, std::move(temporary_table));
         }
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(state.query_context, false);
 
@@ -3176,7 +3180,7 @@ bool TCPHandler::processData(QueryState & state, bool scalar)
         /// and `MemorySink::consume` labels them with the table header again. A block declaring other
         /// types would therefore not be rejected anywhere, and its data would later be read as the type
         /// the header names - a type confusion on data the client controls, not a data error.
-        if (resolved && !isCompatibleHeader(block, metadata_snapshot->getSampleBlock()))
+        if (external_table && !isCompatibleHeader(block, metadata_snapshot->getSampleBlock()))
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "Structure of the block for external table {} does not match the structure of the table. "
