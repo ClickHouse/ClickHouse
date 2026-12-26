@@ -96,13 +96,13 @@ TEST(AccessRights, GrantWildcard)
     root.grantWildcard(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t");
 
     root.revoke(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), false);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "test"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*, REVOKE INSERT ON default.t");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t, REVOKE INSERT ON default.t");
 
     root = {};
     root.grant(AccessType::SELECT, "default", "t");
@@ -233,6 +233,51 @@ TEST(AccessRights, GrantWildcard)
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "table"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "other_table"), false);
     ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.* WITH GRANT OPTION, GRANT INSERT ON db.`table`");
+}
+
+TEST(AccessRights, WildcardBeforeExactNameInElements)
+{
+    /// The elements are applied in the order of `getElements`, so `REVOKE ... ON dbx*.*` must precede `GRANT ... ON dbx.*`.
+    AccessRights root;
+    root.grantWildcard(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "dbx");
+    root.grant(AccessType::SELECT, "dbx");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.*, REVOKE SELECT ON dbx*.*, GRANT SELECT ON dbx.*");
+    AccessRights restored{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "dbx"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grant(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "db", "t");
+    root.grant(AccessType::SELECT, "db", "t");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db.*, REVOKE SELECT ON db.t*, GRANT SELECT ON db.t");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "db", "t"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "db", "t1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeWildcardGrantOption(AccessType::SELECT, "db");
+    root.grantWithGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(),
+        "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db*.*, GRANT SELECT ON db.* WITH GRANT OPTION");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.hasGrantOption(AccessType::SELECT, "db"));
+    ASSERT_FALSE(restored.hasGrantOption(AccessType::SELECT, "db1"));
+    ASSERT_EQ(restored, root);
+
+    /// The same after a union, like the rights of two roles.
+    AccessRights lhs;
+    AccessRights rhs;
+    lhs.grant(AccessType::SELECT);
+    lhs.revokeWildcard(AccessType::SELECT, "db");
+    rhs.grant(AccessType::SELECT, "db");
+    lhs.makeUnion(rhs);
+    ASSERT_EQ(lhs.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON db*.*, GRANT SELECT ON db.*");
+    ASSERT_TRUE(AccessRights{lhs.getElements()}.isGranted(AccessType::SELECT, "db"));
 }
 
 TEST(AccessRights, Union)
@@ -638,6 +683,55 @@ TEST(AccessRights, ParialRevokeWithGrantOption)
     ASSERT_TRUE(root.isGranted(AccessType::SELECT, "default", "zoo"));
 }
 
+TEST(AccessRights, PartialRevokeGrantOptionWithSharedPrefix)
+{
+    /// Each arm pairs a grant-option-only revoke whose name shares a prefix with a plain revoke
+    /// (the shape that used to be dropped) with a control name that shares nothing.
+
+    /// Database level.
+    AccessRights root;
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revoke(AccessType::SELECT, "db1");
+    root.revokeGrantOption(AccessType::SELECT, "db2");
+    root.revokeGrantOption(AccessType::SELECT, "zdb2");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON db1.*, "
+                               "REVOKE GRANT OPTION SELECT ON db2.*, REVOKE GRANT OPTION SELECT ON zdb2.*");
+
+    /// Database level, grant-option name is a strict prefix of the plain one.
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revoke(AccessType::SELECT, "dbx");
+    root.revokeGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db.*, "
+                               "REVOKE SELECT ON dbx.*");
+
+    /// Table level.
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revoke(AccessType::SELECT, "d", "t1");
+    root.revokeGrantOption(AccessType::SELECT, "d", "t2");
+    root.revokeGrantOption(AccessType::SELECT, "d", "zt2");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON d.t1, "
+                               "REVOKE GRANT OPTION SELECT ON d.t2, REVOKE GRANT OPTION SELECT ON d.zt2");
+
+    /// Column level.
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revoke(AccessType::SELECT, "d", "t", "c1");
+    root.revokeGrantOption(AccessType::SELECT, "d", "t", "c2");
+    root.revokeGrantOption(AccessType::SELECT, "d", "t", "zc2");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT(c1) ON d.t, "
+                               "REVOKE GRANT OPTION SELECT(c2, zc2) ON d.t");
+
+    /// Wildcard grant-option revoke whose name is a strict prefix of the plain one.
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revoke(AccessType::SELECT, "dbx1");
+    root.revokeWildcardGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db*.*, "
+                               "REVOKE SELECT ON dbx1.*");
+}
+
 TEST(AccessRights, WildcardGrantEdgeCases)
 {
     AccessRights root;
@@ -749,6 +843,46 @@ TEST(AccessRights, PartialRevokeWithWildcard)
     ASSERT_FALSE(root.isGranted(AccessType::SELECT, "internal_data"));
     ASSERT_TRUE(root.isGranted(AccessType::SELECT, "internal_public"));
     ASSERT_EQ(root.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON internal*.*, GRANT SELECT ON internal_public.*");
+}
+
+TEST(AccessRights, GrantableRightsWithoutRevokedGrantOption)
+{
+    /// `getGrantableRights` is what GRANT CURRENT GRANTS and RESTORE may hand out.
+    AccessRights root;
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeGrantOption(AccessType::SELECT, "db", "secret");
+    ASSERT_TRUE(root.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(root.hasGrantOption(AccessType::SELECT, "db", "secret"));
+
+    AccessRights grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_FALSE(grantable.hasGrantOption(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db", "other"));
+    ASSERT_EQ(grantable.toString(), "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE SELECT ON db.secret");
+
+    /// GRANT CURRENT GRANTS(SELECT ON *.*)
+    AccessRights rights;
+    rights.grant(AccessType::SELECT);
+    rights.makeIntersection(grantable);
+    ASSERT_FALSE(rights.isGranted(AccessType::SELECT, "db", "secret"));
+    ASSERT_TRUE(rights.isGranted(AccessType::SELECT, "db", "other"));
+
+    root = {};
+    root.grantWildcardWithGrantOption(AccessType::SELECT, "db");
+    root.revokeWildcardGrantOption(AccessType::SELECT, "dbx");
+    grantable = root.getGrantableRights();
+    ASSERT_FALSE(grantable.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::SELECT, "db1"));
+
+    /// A right granted again without the grant option is not grantable either.
+    root = {};
+    root.grantWithGrantOption(AccessType::INSERT);
+    root.revoke(AccessType::INSERT, "db", "t");
+    root.grant(AccessType::INSERT, "db");
+    grantable = root.getGrantableRights();
+    ASSERT_TRUE(root.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_FALSE(grantable.isGranted(AccessType::INSERT, "db", "t"));
+    ASSERT_TRUE(grantable.hasGrantOption(AccessType::INSERT, "db", "other"));
 }
 
 TEST(AccessRights, WildcardGrantOptionInteractions)

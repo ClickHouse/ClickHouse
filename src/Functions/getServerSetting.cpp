@@ -1,10 +1,15 @@
+#include <Access/Common/AccessFlags.h>
+#include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Core/Field.h>
+#include <Common/quoteString.h>
 #include <Core/ServerSettings.h>
 
 
@@ -12,6 +17,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
@@ -24,7 +30,18 @@ class FunctionGetServerSetting final : public IFunction
 public:
     static constexpr auto name = "getServerSetting";
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGetServerSetting>(); }
+    /// The function is `SELECT value FROM system.server_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.server_settings`, so it is rejected if one applies.
+    static FunctionPtr create(ContextPtr context)
+    {
+        context->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "server_settings", Strings{"name", "value"});
+        auto row_policy_filter = context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "server_settings", RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot call function '{}' because a row policy is applied on table {}.{}",
+                name, backQuoteIfNeed(DatabaseCatalog::SYSTEM_DATABASE), backQuoteIfNeed("server_settings"));
+        return std::make_shared<FunctionGetServerSetting>();
+    }
 
     String getName() const override { return name; }
 
@@ -94,6 +111,9 @@ REGISTER_FUNCTION(GetServerSetting)
 {
     FunctionDocumentation::Description description = R"(
 Returns the currently set value, given a server setting name.
+
+Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
+Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     )";
     FunctionDocumentation::Syntax syntax = "getServerSetting(setting_name')";
     FunctionDocumentation::Arguments arguments = {

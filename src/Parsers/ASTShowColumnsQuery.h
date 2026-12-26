@@ -31,6 +31,9 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };

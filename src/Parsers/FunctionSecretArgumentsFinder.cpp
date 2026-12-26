@@ -9,10 +9,55 @@
 #include <Common/quoteString.h>
 #include <Common/maskURIPassword.h>
 #include <Core/QualifiedTableName.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <base/defines.h>
 
 namespace DB
 {
+
+namespace
+{
+
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+bool maskFailoverURLCredentials(String & url)
+{
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
+    {
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
+    }
+    if (masked)
+        url = std::move(result);
+    return masked;
+}
+
+/// The same as `tryParseRemoteDatabaseArgument` of `Storages/Distributed/parseRemoteFunctionArguments.h`,
+/// which this library cannot depend on.
+std::optional<QualifiedTableName> tryParseRemoteDatabaseArgument(const String & argument, bool is_string_literal)
+{
+    /// Every string accepted before keeps its meaning, so stored definitions are read as they were written.
+    if (auto name = QualifiedTableName::tryParseFromString(argument); name || !is_string_literal)
+        return name;
+
+    /// A name with a dot has no other spelling. Such a string has two dots, so it was rejected before.
+    ReadBufferFromString buf(argument);
+    QualifiedTableName name;
+    if (!tryReadBackQuotedString(name.database, buf) || !checkChar('.', buf) || !tryReadBackQuotedString(name.table, buf)
+        || !buf.eof() || name.database.empty() || name.table.empty())
+        return {};
+    return name;
+}
+
+}
 
 namespace
 {
@@ -332,6 +377,12 @@ void FunctionSecretArgumentsFinder::findOrdinaryFunctionSecretArguments()
         findHMACSecretArguments();
         return;
     }
+    if ((name == "sipHash64Keyed") || (name == "sipHash128Keyed") || (name == "sipHash128ReferenceKeyed"))
+    {
+        /// sipHash64Keyed((k0, k1), 'message') -> sipHash64Keyed('[HIDDEN]', 'message')
+        markSecretArgument(0);
+        return;
+    }
     if (name == "bigquery")
     {
         /// Accepts positional arguments after named ones and models their slots itself.
@@ -513,7 +564,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
         String uri;
         if (!value.tryGetString(&uri, /* allow_identifier= */ false))
             markSecretArgument(index, argument_is_named);
-        else if (maskURIPassword(&uri))
+        else if (maskURICredentials(uri))
             result.replaced_arguments[index] = String(prefix) + quoteString(uri);
     };
 
@@ -527,7 +578,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
         {
             String name;
             /// A collection name has no password; a backquoted uri, rejected as an unknown collection, can.
-            if (first->tryGetString(&name, /* allow_identifier= */ true) && maskURIPassword(&name))
+            if (first->tryGetString(&name, /* allow_identifier= */ true) && maskURICredentials(name))
                 result.replaced_arguments[0] = backQuoteIfNeed(name);
         }
         else if (!first_function || first_function->name() != "equals")
@@ -908,7 +959,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
                 String url;
                 if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                 {
-                    if (maskURIPassword(&url))
+                    if (maskFailoverURLCredentials(url))
                         result.replaced_arguments[i] = "url = " + quoteString(url);
                 }
                 else
@@ -927,7 +978,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
     if (tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
     {
         /// A readable url literal: mask only its userinfo password, keeping the host and path visible.
-        if (maskURIPassword(&uri))
+        if (maskFailoverURLCredentials(uri))
             result.replaced_arguments[url_offset] = quoteString(uri);
     }
     else
@@ -979,31 +1030,15 @@ void FunctionSecretArgumentsFinder::findRemoteFunctionSecretArguments()
     }
     else
     {
+        /// An unknown layout is read as `db.table`, the shorter one: every string from its password slot on is hidden
+        /// below, which covers the `'db', 'table'` layout too.
         std::optional<String> database;
         std::optional<QualifiedTableName> qualified_table_name;
-        if (!tryGetDatabaseNameOrQualifiedTableName(arg_num, database, qualified_table_name))
-        {
-            /// We couldn't evaluate the argument so we don't know whether it is 'db.table' or just 'db'.
-            /// Hence we can't figure out whether we should skip one argument 'user' or two arguments 'table', 'user'
-            /// before the argument 'password'. So it's safer to wipe two arguments just in case.
-            /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-            /// before wiping it (because the `password` argument is always a literal string).
-            if (tryGetStringFromArgument(arg_num + 2, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `user`.
-                markSecretArgument(arg_num + 2);
-            }
-            if (tryGetStringFromArgument(arg_num + 3, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `sharding_key`.
-                markSecretArgument(arg_num + 3);
-            }
-            return;
-        }
+        bool is_known_layout = tryGetDatabaseNameOrQualifiedTableName(arg_num, database, qualified_table_name);
 
         /// Skip the current argument (which is either a database name or a qualified table name).
         ++arg_num;
-        if (database)
+        if (is_known_layout && database)
         {
             /// Skip the 'table' argument if the previous argument was a database name.
             ++arg_num;
@@ -1015,11 +1050,13 @@ void FunctionSecretArgumentsFinder::findRemoteFunctionSecretArguments()
 
     /// Do our replacement:
     /// remote('addresses_expr', db.table, 'user', 'password', ...) -> remote('addresses_expr', db.table, 'user', '[HIDDEN]', ...)
-    /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-    /// before wiping it (because the `password` argument is always a literal string).
-    bool can_be_password = tryGetStringFromArgument(arg_num, nullptr, /* allow_identifier= */ false);
-    if (can_be_password)
-        markSecretArgument(arg_num);
+    /// A string after the user is the password or invalid (a sharding key is never a string). The intended password can
+    /// be further on, e.g. remote('addresses_expr', `my.db`, 'table', 'user', 'password') reads `my.db` as `db.table`.
+    for (size_t i = arg_num; i < function->arguments->size(); ++i)
+    {
+        if (tryGetStringFromArgument(i, nullptr, /* allow_identifier= */ false))
+            markSecretArgument(i);
+    }
 }
 
 bool FunctionSecretArgumentsFinder::tryGetDatabaseNameOrQualifiedTableName(
@@ -1031,16 +1068,12 @@ bool FunctionSecretArgumentsFinder::tryGetDatabaseNameOrQualifiedTableName(
     res_qualified_table_name.reset();
 
     String str;
-    if (!tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
+    const bool is_string_literal = tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ false);
+    if (!is_string_literal && !tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
         return false;
 
-    if (str.empty())
-    {
-        res_database = "";
-        return true;
-    }
-
-    auto qualified_table_name = QualifiedTableName::tryParseFromString(str);
+    /// An empty string stands for the current database, whose name can have a dot: it fails here, so the layout is unknown.
+    auto qualified_table_name = tryParseRemoteDatabaseArgument(str, is_string_literal);
     if (!qualified_table_name)
         return false;
 

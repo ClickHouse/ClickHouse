@@ -600,6 +600,9 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
+    /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
+    String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
+
     /// Return true, if all projections were loaded successfully and none was marked as broken.
     void loadProjections(
         bool require_columns_checksums,
@@ -613,6 +616,10 @@ public:
     bool areChecksumsLoaded() const { return !checksums.empty(); }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.

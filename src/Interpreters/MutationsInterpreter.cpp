@@ -56,6 +56,7 @@
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/CollectTableExpressionData.h>
+#include <Planner/CollectMaterializedCTE.h>
 #include <Planner/Utils.h>
 #include <Interpreters/Context.h>
 #include <Parsers/makeASTForLogicalFunction.h>
@@ -125,13 +126,8 @@ bool shouldUseAnalyzerForMutations(const ContextPtr & context)
 
 }
 
-/// A mutation command's predicate and `UPDATE` expressions are stored as serialized SQL text and
-/// re-parsed on execution. Re-parsing resets any set-operation nodes (`UNION`/`INTERSECT`/`EXCEPT`)
-/// to their un-normalized form (`union_mode` becomes `UNION_DEFAULT` and the `is_normalized` flag is
-/// lost), which the analyzer rejects with "UNION mode UNION_DEFAULT must be normalized". Re-run the
-/// same normalization that `executeQuery` applies to top-level queries so set operators work inside
-/// mutations. The serialized text always carries explicit modes, so the `*_default_mode` fallbacks
-/// are not reached in practice; passing the current context settings just mirrors `executeQuery`.
+/// Stored SQL text always carries explicit modes, so the `*_default_mode` fallbacks are not reached in
+/// practice; passing the current context settings just mirrors `executeQuery`.
 void normalizeSetOperations(ASTPtr & ast, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -1651,6 +1647,25 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// the freshly written value of the column it depends on.
     emit_materialized_recompute_stages(patch_affected_materialized);
 
+    /// A part rebuilds a broken projection and a missing commit-order projection in every mutation, so it has to read their columns.
+    /// The interpreter that applies mutations on the fly for a read does not recalculate dependencies and writes nothing.
+    if (source.isMutatingDataPart() && settings.recalculate_dependencies_of_updated_columns)
+    {
+        for (const auto & projection : projections_desc)
+        {
+            if (source.hasBrokenProjection(projection.name))
+                LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
+            else if (!source.hasProjection(projection.name) && (projection.with_block_number || projection.with_block_offset))
+                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
+            else
+                continue;
+
+            for (const auto & column : projection.required_columns)
+                dependencies.emplace(column, ColumnDependency::PROJECTION);
+            materialized_projections.insert(projection.name);
+        }
+    }
+
     /// We care about affected indices and projections because we also need to rewrite them
     /// when one of index columns updated or filtered with delete.
     /// The same about columns, that are needed for calculation of TTL expressions.
@@ -1767,20 +1782,7 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         if (!source.hasProjection(projection.name))
         {
-            if (projection.with_block_number || projection.with_block_offset)
-            {
-                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
-                materialized_projections.insert(projection.name);
-            }
-
-            continue;
-        }
-
-        /// Always rebuild broken projections.
-        if (source.hasBrokenProjection(projection.name))
-        {
-            LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
-            materialized_projections.insert(projection.name);
+            /// A missing commit-order projection is rebuilt above.
             continue;
         }
 
@@ -1802,6 +1804,19 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         if (changed)
             materialized_projections.insert(projection.name);
+    }
+
+    /// A mutation that does not rewrite the whole part keeps the lightweight-deleted rows in it,
+    /// so a rebuilt projection needs `_row_exists` to leave them out.
+    const auto & source_part = source.getMergeTreeDataPart();
+    const bool projections_see_deleted_mask = settings.return_all_columns
+        || std::ranges::any_of(stages, [](const Stage & stage)
+            { return stage.affects_all_columns || stage.column_to_updated.contains(RowExistsColumn::name); });
+    if (!materialized_projections.empty() && source_part && source_part->hasLightweightDelete() && !projections_see_deleted_mask)
+    {
+        auto & stage = stages.emplace_back(context);
+        stage.is_readonly = true;
+        stage.column_to_updated.emplace(RowExistsColumn::name, make_intrusive<ASTIdentifier>(RowExistsColumn::name));
     }
 
     /// Every column emitted by a non-readonly stage is written into the new part at its current
@@ -2333,6 +2348,9 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
     if (subqueries.empty())
         return;
 
+    /// Materialized CTEs referenced by each planned set subquery.
+    std::vector<OrderedMaterializedCTEs> materialized_ctes_per_subquery;
+
     for (auto & subquery : subqueries)
     {
         if (subquery->get())
@@ -2363,6 +2381,10 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
             std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
         subquery_planner.buildQueryPlanIfNeeded();
 
+        /// The subquery planner has built the plans of the CTEs it references, so the collector
+        /// admits them here (`hasPlanOrBuilt`). They are planted below, after the sets step.
+        materialized_ctes_per_subquery.push_back(collectMaterializedCTEs(query_tree, SelectQueryOptions{}));
+
         auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
         for (const auto & ctx : subquery_plan.getInterpretersContexts())
             query_plan.addInterpreterContext(ctx);
@@ -2382,6 +2404,12 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
         network_transfer_limits,
         prepared_sets_cache);
     query_plan.addStep(std::move(step));
+
+    /// `DelayedCreatingSetsStep::makePlansForSets` strips the safety-net `DelayedMaterializingCTEsStep`
+    /// from a set plan built at run time and relies on the outer plan to gate the CTE readers, which
+    /// the `Planner` provides for a `SELECT`. This plan is assembled here, so plant that step here.
+    for (const auto & materialized_ctes : materialized_ctes_per_subquery)
+        addBuildSubqueriesForMaterializedCTEsIfNeeded(query_plan, SelectQueryOptions{}, materialized_ctes);
 }
 
 std::optional<ActionsDAG> MutationsInterpreter::createFilterDAGForStage(const Stage & stage)

@@ -66,6 +66,7 @@ public:
         const String & relative_data_path_,
         const DistributedSettings & distributed_settings_,
         LoadingStrictnessLevel mode,
+        bool is_fresh_definition,
         ClusterPtr owned_cluster_ = {},
         ASTPtr remote_table_function_ptr_ = {},
         bool is_remote_function_ = false,
