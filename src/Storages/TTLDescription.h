@@ -188,6 +188,9 @@ struct TTLTableDescription
 
     TTLDescriptions group_by_ttl;
 
+    /// Exporting data TTL (to an object storage table, `TTL ... EXPORT TO TABLE`)
+    TTLDescriptions export_ttl;
+
     TTLTableDescription() = default;
     TTLTableDescription(const TTLTableDescription & other);
     TTLTableDescription & operator=(const TTLTableDescription & other);

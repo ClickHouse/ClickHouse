@@ -506,6 +506,10 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
             "`ReplicatedMergeTree` already uses ZooKeeper for active/standby coordination.");
     }
 
+    /// Refuses `TTL ... EXPORT TO TABLE`, which replicated tables do not support.
+    if (isFreshDefinition(mode))
+        checkExportTTLDestinations(metadata_, nullptr, *getSettings());
+
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
     /// We create and deactivate all tasks for consistency.

@@ -2343,6 +2343,16 @@ protected:
 
     void checkTTLExpressions(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
 
+    /// Checks the `TTL ... EXPORT TO TABLE` rules: the setting that enables them, the engine of this table and the destinations.
+    /// Not part of `checkTTLExpressions`, which also runs when a table is loaded at the start of the server, when the
+    /// destination table may not be loaded yet.
+    /// If `old_metadata` has the same export rules (an `ALTER` of something else), nothing is checked. `settings` are the
+    /// settings of the table after the change.
+    void checkExportTTLDestinations(
+        const StorageInMemoryMetadata & new_metadata,
+        const StorageInMemoryMetadata * old_metadata,
+        const MergeTreeSettings & settings) const;
+
     void checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const;
 
     void validateFormatVersion(const DiskPtr & disk) const;

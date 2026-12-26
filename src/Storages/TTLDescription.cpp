@@ -1768,12 +1768,13 @@ TTLDescription TTLDescription::getTTLFromAST(
 
 
 TTLTableDescription::TTLTableDescription(const TTLTableDescription & other)
- : definition_ast(other.definition_ast ? other.definition_ast->clone() : nullptr)
- , rows_ttl(other.rows_ttl)
- , rows_where_ttl(other.rows_where_ttl)
- , move_ttl(other.move_ttl)
- , recompression_ttl(other.recompression_ttl)
- , group_by_ttl(other.group_by_ttl)
+    : definition_ast(other.definition_ast ? other.definition_ast->clone() : nullptr)
+    , rows_ttl(other.rows_ttl)
+    , rows_where_ttl(other.rows_where_ttl)
+    , move_ttl(other.move_ttl)
+    , recompression_ttl(other.recompression_ttl)
+    , group_by_ttl(other.group_by_ttl)
+    , export_ttl(other.export_ttl)
 {
 }
 
@@ -1792,6 +1793,7 @@ TTLTableDescription & TTLTableDescription::operator=(const TTLTableDescription &
     move_ttl = other.move_ttl;
     recompression_ttl = other.recompression_ttl;
     group_by_ttl = other.group_by_ttl;
+    export_ttl = other.export_ttl;
 
     return *this;
 }
@@ -1837,6 +1839,10 @@ TTLTableDescription TTLTableDescription::getTTLForTableFromAST(
         else if (ttl.mode == TTLMode::GROUP_BY)
         {
             result.group_by_ttl.emplace_back(std::move(ttl));
+        }
+        else if (ttl.mode == TTLMode::EXPORT)
+        {
+            result.export_ttl.emplace_back(std::move(ttl));
         }
         else
         {

@@ -54,6 +54,9 @@
 #include <Storages/MergeTree/MergeTreeLeaderElection.h>
 #include <Storages/MergeTree/MergePlainMergeTreeTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/IExecutableTask.h>
+#include <Storages/MergeTree/MergeTreeDataPartTTLInfo.h>
+#include <Storages/MergeTree/MergeTreePartsExporter.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -78,6 +81,7 @@
 #include <Common/SipHash.h>
 #include <Common/ThreadStatus.h>
 #include <Common/saturatedDuration.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -124,6 +128,7 @@ namespace FailPoints
     extern const char storage_merge_tree_load_mutations_pause_after_failed_read[];
     extern const char mt_merge_selecting_task_pause_when_scheduled[];
     extern const char mt_select_parts_to_mutate_no_free_threads[];
+    extern const char mt_ttl_export_fail_partition_0[];
     extern const char mt_select_parts_to_mutate_max_part_size[];
     extern const char storage_shared_merge_tree_mutate_pause_before_wait[];
     extern const char storage_merge_tree_background_schedule_merge_fail[];
@@ -172,6 +177,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_experimental_replacing_merge_with_cleanup;
+    extern const MergeTreeSettingsBool allow_experimental_ttl_export;
     extern const MergeTreeSettingsBool fsync_part_directory;
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
@@ -519,6 +525,9 @@ StorageMergeTree::StorageMergeTree(
             if (!disk->isBroken())
                 disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
     }
+
+    if (isFreshDefinition(mode))
+        checkExportTTLDestinations(metadata_, nullptr, *getSettings());
 
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
@@ -1722,6 +1731,11 @@ void StorageMergeTree::alter(
         if (deduplication_log)
             deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
     }
+
+    /// An `EXPORT TO TABLE` rule runs in the moving jobs, which a table with a single disk does not start by itself.
+    const auto export_metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    if (export_metadata_handle->hasAnyExportTTL())
+        startBackgroundMovesIfNeeded();
 }
 
 
@@ -5949,7 +5963,204 @@ bool StorageMergeTree::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     if (!background_workers_enabled || shutdown_called.load())
         return false;
 
-    return MergeTreeData::scheduleDataMovingJob(assignee);
+    if (MergeTreeData::scheduleDataMovingJob(assignee))
+        return true;
+
+    /// `TTL ... EXPORT TO TABLE` shares the moving jobs: both take a part out of the table once its rows have expired.
+    return scheduleExportJob(assignee);
+}
+
+StorageMergeTree::ExportClaim::~ExportClaim()
+{
+    std::lock_guard lock(storage.currently_processing_in_background_mutex);
+    storage.currently_merging_mutating_parts.erase(part);
+    storage.currently_processing_in_background_condition.notify_all();
+}
+
+StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const StorageMetadataPtr & metadata_snapshot)
+{
+    const time_t now = time(nullptr);
+
+    std::lock_guard lock(currently_processing_in_background_mutex);
+
+    const auto parts = getDataPartsVectorForInternalUsage();
+
+    /// Forget the failures of parts that do not exist any more (merged, mutated or dropped).
+    if (!export_retries.empty())
+    {
+        SetWithMemoryTracking<String> part_names;
+        for (const auto & part : parts)
+            part_names.insert(part->name);
+        std::erase_if(export_retries, [&](const auto & entry) { return !part_names.contains(entry.first); });
+    }
+
+    for (const auto & part : parts)
+    {
+        if (currently_merging_mutating_parts.contains(part))
+            continue;
+
+        if (part->rows_count == 0)
+            continue;
+
+        if (merger_mutator.merges_blocker.isCancelledForPartition(part->info.getPartitionId()))
+            continue;
+
+        /// A part that failed is skipped until its delay is over, so the parts after it still get their turn.
+        if (const auto retry = export_retries.find(part->name); retry != export_retries.end() && now < retry->second.retry_after)
+            continue;
+
+        /// The same rule as for `MOVE`: all rows of the part have expired when the maximum of the TTL values has passed.
+        auto rule
+            = selectTTLDescriptionForTTLInfos(metadata_snapshot->getExportTTLs(), part->ttl_infos.exports_ttl, now, /* use_max */ true);
+        if (!rule)
+            continue;
+
+        currently_merging_mutating_parts.insert(part);
+
+        /// `current_mutations_by_version` is protected by the mutex that is held here.
+        const UInt64 mutations_version = current_mutations_by_version.empty() ? 0 : current_mutations_by_version.rbegin()->first;
+
+        /// Without deleted rows and waiting mutations, a read of the part gives exactly the rows that it has.
+        const bool rows_must_match = !part->hasLightweightDelete() && static_cast<Int64>(mutations_version) <= part->info.getDataVersion();
+
+        return std::make_shared<ExportClaim>(*this, part, rule->destination_name, mutations_version, rows_must_match);
+    }
+
+    return nullptr;
+}
+
+bool StorageMergeTree::scheduleExportJob(BackgroundJobsAssignee & assignee)
+{
+    if (isTableReadonly() || parts_mover.moves_blocker.isCancelled() || merger_mutator.merges_blocker.isCancelled())
+        return false;
+
+    const auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    const StorageMetadataPtr metadata_snapshot = metadata_handle;
+    if (!metadata_snapshot->hasAnyExportTTL() || !(*getSettings())[MergeTreeSetting::allow_experimental_ttl_export])
+        return false;
+
+    auto claim = selectPartForExport(metadata_snapshot);
+    if (!claim)
+        return false;
+
+    assignee.scheduleMoveTask(
+        std::make_shared<ExecutableLambdaAdapter>(
+            [this, claim, metadata_snapshot]() mutable { return exportPart(claim, metadata_snapshot); },
+            moves_assignee_trigger,
+            getStorageID()));
+    return true;
+}
+
+bool StorageMergeTree::exportPart(const ExportClaimPtr & claim, const StorageMetadataPtr & metadata_snapshot)
+{
+    const auto & part = claim->part;
+
+    StoragePtr destination;
+    String written_key;
+
+    try
+    {
+        /// The destination is looked up again for every export, it may have been changed since the rule was created.
+        destination = checkExportDestination(getContext(), claim->destination_name, getStorageID().database_name, *metadata_snapshot);
+
+        /// Fails the export of the parts of one partition, to test that the other parts still get exported.
+        fiu_do_on(FailPoints::mt_ttl_export_fail_partition_0, {
+            if (part->info.getPartitionId() == "0")
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of the export of a part of partition 0");
+        });
+
+        /// If anything fails, the part stays in the table and the export is tried again later.
+        const auto exported = exportPartToObjectStorage(
+            getContext(),
+            getStorageID(),
+            *metadata_snapshot,
+            part->name,
+            part->checksums.getTotalChecksumHex(),
+            claim->rows_must_match ? std::optional<UInt64>(part->rows_count) : std::nullopt,
+            destination);
+        written_key = exported.key;
+
+        /// Whether the part may be dropped is decided at the moment of the drop, under the lock of the background jobs.
+        const String kept_reason = removeExportedPart(claim);
+        if (!kept_reason.empty())
+        {
+            /// The part stays in the table, so a file with its rows would be read a second time through the destination.
+            removeExportedObject(destination, exported.key);
+            LOG_INFO(
+                log,
+                "Exported part {} ({} rows) but it is kept ({}), the exported object was removed",
+                part->name,
+                exported.rows,
+                kept_reason);
+            return false;
+        }
+
+        LOG_INFO(log, "Exported part {} ({} rows) to table {} and dropped it", part->name, exported.rows, claim->destination_name);
+        return true;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            log, fmt::format("Cannot export part {} to table {}, the part is kept", part->name, claim->destination_name));
+
+        /// An error after the object was written and before the part was dropped (`removeExportedPart` cannot fail after the drop).
+        if (!written_key.empty())
+            removeExportedObject(destination, written_key);
+
+        /// Do not try this part again at once: 2, 4, 8, ... seconds, at most 5 minutes.
+        {
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            auto & retry = export_retries[part->name];
+            ++retry.failures;
+            const time_t delay = std::min<time_t>(300, time_t(2) << std::min<size_t>(retry.failures - 1, 8));
+            retry.retry_after = time(nullptr) + delay;
+        }
+        return false;
+    }
+}
+
+String StorageMergeTree::removeExportedPart(const ExportClaimPtr & claim)
+{
+    const auto & part = claim->part;
+
+    {
+        /// The part is claimed by the caller, so `outdatePart` would refuse it and its forced mode would wait for the
+        /// claim to be released. Removing it directly, under the mutex that the claims are taken under, leaves no
+        /// moment when a merge could take the part.
+        std::lock_guard lock(currently_processing_in_background_mutex);
+
+        /// `DROP PARTITION`, `TRUNCATE` and `DROP TABLE` cancel the merges first and then wait for the claims. If they
+        /// have started, the data of the part must not outlive them in the destination.
+        if (shutdown_called.load() || merger_mutator.merges_blocker.isCancelledForPartition(part->info.getPartitionId())
+            || parts_mover.moves_blocker.isCancelled())
+            return "the table or the partition is being stopped";
+
+        /// A mutation that was added after the part was claimed may have missed the export. The part is dropped and the
+        /// mutation would then never reach these rows, so the part is exported again and the mutation applied on the fly.
+        if (!current_mutations_by_version.empty() && current_mutations_by_version.rbegin()->first > claim->mutations_version)
+            return "a mutation was added during the export";
+
+        auto parts_lock = lockParts();
+
+        auto active_part = getPartIfExistsUnlocked(part->name, {MergeTreeDataPartState::Active}, parts_lock);
+        if (!active_part || active_part != part)
+            return "the part is no longer active";
+
+        removePartsFromWorkingSet(/* txn */ nullptr, {part}, /* clear_without_timeout */ false, parts_lock);
+        export_retries.erase(part->name);
+    }
+
+    /// The part is gone and its object is the only copy of the rows, so nothing after this point may fail the export.
+    try
+    {
+        dropDeduplicationLogParts({part});
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot drop the deduplication log of the exported part {}", part->name));
+    }
+
+    return {};
 }
 
 void StorageMergeTree::startBackgroundWorkers(StartedBackgroundWorkers * started)

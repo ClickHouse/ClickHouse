@@ -2313,6 +2313,7 @@ Type of TTL rule may follow each TTL expression. It affects an action which is t
 - `RECOMPRESS codec_name` - recompress data part with the `codec_name`;
 - `TO DISK 'aaa'` - move part to the disk `aaa`;
 - `TO VOLUME 'bbb'` - move part to the disk `bbb`;
+- `EXPORT TO TABLE tbl` - write the part to the object storage table `tbl` and drop it (experimental, see [below](#mergetree-ttl-export-to-table));
 - `GROUP BY` - aggregate expired rows.
 
 `DELETE` action can be used together with `WHERE` clause to delete only some of the expired rows based on a filtering condition:
@@ -2362,6 +2363,38 @@ PARTITION BY toYYYYMM(d)
 ORDER BY d
 TTL d + INTERVAL 1 MONTH DELETE WHERE toDayOfWeek(d) = 1;
 ```
+
+#### Exporting expired parts to object storage: {#mergetree-ttl-export-to-table}
+
+:::note
+This feature is experimental. Enable it with the MergeTree setting `allow_experimental_ttl_export = 1`.
+:::
+
+`TTL expr EXPORT TO TABLE tbl` writes a part to the table `tbl` and then drops it from the source table, once `expr` is satisfied for all rows of the part.
+`tbl` is an ordinary table of an object storage engine (for example [S3](/reference/engines/table-engines/integrations/s3) or [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage)).
+Its definition provides the file format, the credentials and the location, so none of them is repeated in the TTL clause.
+
+The requirements for `tbl`, checked when the TTL is created or altered:
+
+- It has the same columns as the source table (names, types and order).
+- Its path contains exactly one `*`, in the file name, for example `cold/*.parquet`. The `*` is replaced by the name of the exported part and a hash of its files, so each part becomes one file (for example `202001_1_1_0_<hash>.parquet`) and a retried export overwrites the same file. Parts with the same name but different data never overwrite each other, so several source tables can share a destination table. Because of the glob the table is read-only for `INSERT`s.
+- Its storage supports atomic writes, and it is not a data lake table, an archive or a table with a partition strategy.
+
+A part is dropped only after the file is written and the number of written rows equals the number of rows of the part. Mutations (`ALTER ... DELETE`, `UPDATE`) that are not applied to the part yet are applied while it is read. If the export fails, or the table, the partition or the mutations changed during the export (`DROP PARTITION`, `TRUNCATE`, a new mutation), the part stays in the table, the written file is removed and the export is retried. A part whose export failed is tried again after a delay that doubles with every failure (2 seconds up to 5 minutes), so one failing part does not stop the others. The destination is checked when the rule is created or changed. An `ALTER` that does not change the rule is not checked, but an export fails while the columns of the source and the destination differ, so after changing the columns of the source, create the destination again with the same columns. Between writing the file and dropping the part, the rows can be read both from the source table and from the destination table.
+
+```sql
+CREATE TABLE events_cold (ts DateTime, id UInt64, message String)
+ENGINE = S3(s3_conn, filename = 'events/cold/*.parquet', format = Parquet);
+
+CREATE TABLE events (ts DateTime, id UInt64, message String)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY ts
+TTL ts + INTERVAL 3 MONTH EXPORT TO TABLE events_cold
+SETTINGS allow_experimental_ttl_export = 1;
+```
+
+Current limitations: only non-replicated `MergeTree` tables, only whole parts, and the TTL is computed for new parts, use `ALTER TABLE ... MATERIALIZE TTL` for existing parts.
 
 #### Creating a table, where expired rows are recompressed: {#creating-a-table-where-expired-rows-are-recompressed}
 
