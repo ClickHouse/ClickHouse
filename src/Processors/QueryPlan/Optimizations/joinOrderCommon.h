@@ -29,9 +29,15 @@ struct SelectivityEstimate
     double reported_value = 1.0;
     bool reliable = false;
     bool has_equi = false;
+    /// Some equality between keys has no known NDV on either side. With another equality with a known NDV
+    /// (`reliable`), the join on all keys still has the key without NDV, which may be unique: e.g. `k` with 5 values
+    /// and a unique `ts` on `t1.k = t2.k AND t1.ts = t2.ts`. The selectivity `1 / 5` of `k` alone would make
+    /// the join of 6 million rows with 250 thousand rows 300 billion rows.
+    bool has_equi_without_ndv = false;
 
-    /// An equi join without reliable NDV is estimated by assuming that the key of one side is unique.
-    [[nodiscard]] bool assumesUniqueKey() const { return has_equi && !reliable; }
+    /// An equi join without reliable NDV, or on a key without NDV, is estimated by assuming that the key of one side
+    /// is unique.
+    [[nodiscard]] bool assumesUniqueKey() const { return has_equi && (!reliable || has_equi_without_ndv); }
 };
 
 using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
@@ -42,7 +48,26 @@ struct ColumnDistinctValues
     std::optional<UInt64> ndv;
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
+    /// `ndv` is estimated from the metadata of the data, see `ColumnStatsOrigin::EstimatedFromMetadata`.
+    bool from_metadata = false;
+    /// The row count of the column's relation when `ndv` is a guess (`ColumnStatsOrigin::SyntheticFallback`), 0
+    /// otherwise, see `KeyDistinctValues::add`.
+    UInt64 rows_of_guessed_ndv = 0;
 };
+
+inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const ColumnDistinctValues & values)
+{
+    key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata, values.rows_of_guessed_ndv);
+}
+
+inline ColumnDistinctValues makeColumnDistinctValues(UInt64 ndv, const ColumnStats & stats, std::optional<UInt64> rows)
+{
+    return {
+        ndv,
+        ndv,
+        stats.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata,
+        stats.ndv_provenance.origin == ColumnStatsOrigin::SyntheticFallback ? rows.value_or(0) : 0};
+}
 
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
@@ -74,7 +99,7 @@ inline ColumnDistinctValues getColumnStats(
             if (col_it != it->second->column_stats.end())
             {
                 const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
-                return {ndv, ndv};
+                return makeColumnDistinctValues(ndv, col_it->second, it->second->estimated_rows);
             }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
@@ -85,7 +110,7 @@ inline ColumnDistinctValues getColumnStats(
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
-        return {ndv, ndv};
+        return makeColumnDistinctValues(ndv, it->second, relation_stat.estimated_rows);
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
@@ -100,8 +125,15 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
         estimate.value = std::min(estimate.value, 1.0 / static_cast<double>(max_ndv));
         estimate.reliable = true;
     }
+    else
+        estimate.has_equi_without_ndv = true;
     if (max_ndv_upper_bound > 0)
         estimate.reported_value = std::min(estimate.reported_value, 1.0 / static_cast<double>(max_ndv_upper_bound));
+}
+
+inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, const KeyDistinctValues & key_distinct_values)
+{
+    applyEquiKeyDistinctValues(estimate, key_distinct_values.getNumberOfDistinctValues(), key_distinct_values.max_ndv_upper_bound);
 }
 
 inline SelectivityEstimate computeSelectivity(
@@ -120,12 +152,10 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
-    applyEquiKeyDistinctValues(
-        estimate,
-        std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
-        std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
+    KeyDistinctValues key_distinct_values;
+    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName()));
+    addKeyDistinctValues(key_distinct_values, getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName()));
+    applyEquiKeyDistinctValues(estimate, key_distinct_values);
     return estimate;
 }
 
@@ -143,6 +173,7 @@ inline SelectivityEstimate computeSelectivity(
         estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
         estimate.reliable |= edge_estimate.reliable;
         estimate.has_equi |= edge_estimate.has_equi;
+        estimate.has_equi_without_ndv |= edge_estimate.has_equi_without_ndv;
     }
     return estimate;
 }
@@ -155,7 +186,8 @@ inline SelectivityEstimate computeSelectivity(
 /// those with hash-table statistics hints) are pushed to the end of the join order, and a key whose
 /// relation has a known size must keep making the join with it cheap even when the other side is a
 /// sub-join of unknown size. With both sizes known, an equi join without reliable NDV is assumed to
-/// be FK->PK (the smaller side is a unique key), so it keeps the larger side. Without any equi
+/// be FK->PK (the smaller side is a unique key), so it keeps the larger side; so is a join that also has
+/// a key without NDV, when the selectivity of its other keys gives more rows than that. Without any equi
 /// condition (cross or range-only join) the result is the full product.
 inline double estimateJoinedRows(
     const SelectivityEstimate & selectivity, std::optional<UInt64> lhs_rows, std::optional<UInt64> rhs_rows)
@@ -165,7 +197,12 @@ inline double estimateJoinedRows(
     if (!lhs_rows || !rhs_rows)
         return selectivity.reported_value * lhs * rhs;
     if (selectivity.reliable)
-        return selectivity.value * lhs * rhs;
+    {
+        const double joined_rows = selectivity.value * lhs * rhs;
+        if (selectivity.has_equi_without_ndv)
+            return std::min(joined_rows, std::max(lhs, rhs));
+        return joined_rows;
+    }
     if (selectivity.assumesUniqueKey())
         return std::max(lhs, rhs);
     return lhs * rhs;
