@@ -57,11 +57,12 @@ struct GroupBlock
     size_t groups = 0;
     size_t large_state_bytes = 0;
 
-    /// `PaddedPODArray` rounds the allocation up to a power of two after adding the padding.
-    /// Reserving that padding within the budget keeps the last record from doubling the allocation.
+    /// `PaddedPODArray` rounds the allocation up to a power of two after adding the padding and the right guard.
+    /// Reserving them within the budget keeps the last record from doubling the allocation.
     static size_t payloadCapacity(size_t budget)
     {
-        constexpr size_t padding = decltype(records)::pad_left + decltype(records)::pad_right;
+        using Records = decltype(records);
+        constexpr size_t padding = Records::pad_left + Records::pad_right + Records::right_guard_size;
         chassert(std::has_single_bit(budget) && budget > padding);
         return budget - padding;
     }
