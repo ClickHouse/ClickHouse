@@ -86,6 +86,8 @@ public:
     void startup() override;
     void drop() override;
 
+    void checkTableCanBeRenamed(const StorageID & new_name) const override;
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
     void renameInMemory(const StorageID & new_table_id) override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const override;
