@@ -1,7 +1,7 @@
 -- Random settings limits: optimize_move_to_prewhere=(1, 1); allow_reorder_prewhere_conditions=(1, 1); enable_multiple_prewhere_read_steps=(1, 1); use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_merge_filters=(1, 1); optimize_empty_string_comparisons=(1, 1)
 
 -- The conditions on the key columns behind a range on an earlier key column are not kept at the end of PREWHERE.
--- They are ordered by cost, where the key columns with wide values (`String`) count with their uncompressed size. For equal or unknown sizes, `=` and `IN`
+-- They are ordered by cost. If one of them reads a key column with wide values (`String`), all such columns count with their uncompressed size. For equal or unknown sizes, `=` and `IN`
 -- on the other columns run first, then `=` and `IN` on the key columns from the last one to the first one, then the rest.
 
 SET explain_query_plan_default = 'legacy';
@@ -152,6 +152,57 @@ SELECT count() FROM (EXPLAIN actions = 1
 WHERE explain ILIKE '%Prewhere filter column: and(%(%selective, %(%wide, %(%c1, %';
 
 SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = concat('7', repeat('x', 100));
+
+DROP TABLE t_behind_range_gap;
+
+-- The same without a condition on the key column right behind the range. `selective` does not compress.
+CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), unused UInt8, selective String, wide String)
+ENGINE = MergeTree ORDER BY (c1, unused, selective, wide)
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+
+INSERT INTO t_behind_range_gap SELECT
+    toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), number % 2, if(number % 100 = 7, repeat('x', 100), randomPrintableASCII(100)), repeat('z', 800)
+FROM numbers(50000);
+
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = repeat('x', 100))
+WHERE explain ILIKE '%Prewhere filter column: and(%(%selective, %(%wide, %(%c1, %';
+
+SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = repeat('x', 100);
+
+DROP TABLE t_behind_range_gap;
+
+-- The wide column can also be outside the key.
+CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), selective String, wide String)
+ENGINE = MergeTree ORDER BY (c1, selective)
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+
+INSERT INTO t_behind_range_gap SELECT
+    toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat(toString(number % 100), repeat('x', 100)), repeat('z', 800)
+FROM numbers(50000);
+
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = concat('7', repeat('x', 100)))
+WHERE explain ILIKE '%Prewhere filter column: and(%(%selective, %(%wide, %(%c1, %';
+
+SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND wide = repeat('z', 800) AND selective = concat('7', repeat('x', 100));
+
+DROP TABLE t_behind_range_gap;
+
+-- Without a condition on a wide key column behind the range, the compressed sizes decide: `=` on `v`, which is wide but compresses well, runs before `LIKE` on `c2`.
+CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), c2 LowCardinality(String), v String)
+ENGINE = MergeTree ORDER BY (c1, c2)
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+
+INSERT INTO t_behind_range_gap SELECT
+    toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat('name', toString(cityHash64(number) % 5000)), concat('value ', toString(intDiv(number, 10000)))
+FROM numbers(50000);
+
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE 'name1%' AND v = 'missing')
+WHERE explain ILIKE '%Prewhere filter column: and(%(%v, %(%c2, %(%c1, %';
+
+SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE 'name%' AND v = 'value 3';
 
 DROP TABLE t_behind_range_gap;
 DROP TABLE t_behind_range_narrow;

@@ -82,15 +82,6 @@ double approximateBytesPerValueForType(const IDataType & type)
     return default_bytes_per_complex_value;
 }
 
-/// `String`, `Array` and the like, but not `LowCardinality`, whose rows are small indexes of the dictionary.
-bool canHaveWideValues(const IDataType & type)
-{
-    constexpr size_t max_narrow_value_size = 32;
-    if (type.lowCardinality())
-        return false;
-    return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
-}
-
 /// Find minimal position of any of the column in primary key.
 Int64 findMinPosition(const NameSet & condition_table_columns, const NameToIndexMap & primary_key_positions)
 {
@@ -869,7 +860,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 }
             }
 
-            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* columns_by_uncompressed_size = */ {});
+            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* use_uncompressed_size_of_wide_columns = */ false);
 
             res.emplace_back(std::move(cond));
         }
@@ -926,30 +917,31 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     if (where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
     {
         Int64 min_valid_pk_pos = -1;
-        /// The last position of the key prefix with conditions, the ones behind a range included.
-        Int64 last_pk_pos = -1;
-        bool behind_range = false;
+        bool prefix_ends_with_range = false;
         for (const auto & [pk_pos, keeps_finite_set] : pk_positions)
         {
-            if (pk_pos != last_pk_pos + 1)
+            if (pk_pos != min_valid_pk_pos + 1)
                 break;
-            last_pk_pos = pk_pos;
-            if (!behind_range)
-                min_valid_pk_pos = pk_pos;
+            min_valid_pk_pos = pk_pos;
             /// The rows that pass a range on a key column are in general not sorted by the next key columns, so the key analysis usually cannot filter by them.
-            behind_range = behind_range || !keeps_finite_set;
+            prefix_ends_with_range = !keeps_finite_set;
+            if (prefix_ends_with_range)
+                break;
         }
-        const bool has_key_columns_behind_range = last_pk_pos > min_valid_pk_pos;
-        /// All wide key columns, also the ones behind a key column without conditions: the costs of two wide key columns must be comparable.
-        /// The other key columns are as cheap to read as their compressed size tells.
-        NameSet wide_key_columns;
-        if (has_key_columns_behind_range)
+        /// The key columns between the range and the last one with a condition can lack conditions.
+        const Int64 last_pk_pos = pk_positions.empty() ? -1 : pk_positions.rbegin()->first;
+        const bool has_key_columns_behind_range = prefix_ends_with_range && last_pk_pos > min_valid_pk_pos;
+
+        /// A sorted key column can compress to almost nothing, but reading it still means decompressing and comparing all its values, which is expensive when they are wide.
+        /// The costs must be comparable, so if a condition reads such a key column, all wide columns count with their uncompressed size, the ones outside the key too.
+        /// The other columns are as cheap to read as their compressed size tells.
+        const bool use_uncompressed_size_of_wide_columns = has_key_columns_behind_range && std::ranges::any_of(res, [&](const Condition & cond)
         {
-            const auto & primary_key = storage_metadata->getPrimaryKey();
-            for (size_t i = 0; i < primary_key.column_names.size(); ++i)
-                if (canHaveWideValues(*primary_key.data_types[i]))
-                    wide_key_columns.insert(primary_key.column_names[i]);
-        }
+            return cond.min_position_in_primary_key > min_valid_pk_pos && std::ranges::any_of(cond.table_columns, [&](const String & column)
+            {
+                return primary_key_names_positions.contains(column) && canHaveWideValues(column);
+            });
+        });
 
         for (auto & cond : res)
         {
@@ -960,7 +952,8 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
 
             if (!has_key_columns_behind_range)
                 continue;
-            cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, wide_key_columns);
+            if (use_uncompressed_size_of_wide_columns)
+                cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* use_uncompressed_size_of_wide_columns = */ true);
 
             /// The sizes can be equal or unknown (compact parts). Then `=` and `IN` on the other columns run first,
             /// then `=` and `IN` on the key columns from the last one, usually the most selective, to the first one, then the rest.
@@ -1088,20 +1081,31 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const NameSet & columns) const
     return size;
 }
 
-double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, const NameSet & columns_by_uncompressed_size) const
+bool MergeTreeWhereOptimizer::canHaveWideValues(const String & column) const
 {
-    /// A sorted key column can compress to almost nothing, but reading it still means decompressing and comparing all its values.
-    /// That is expensive when the values are wide.
+    constexpr size_t max_narrow_value_size = 32;
+    const auto name_and_type = storage_metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+    /// The rows of a `LowCardinality` column are small indexes of the dictionary.
+    if (!name_and_type || name_and_type->type->lowCardinality())
+        return false;
+    const auto & type = *name_and_type->type;
+    return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
+}
+
+double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, bool use_uncompressed_size_of_wide_columns) const
+{
     double extra_bytes = 0;
-    for (const auto & column : condition.table_columns)
+    if (use_uncompressed_size_of_wide_columns)
     {
-        if (!columns_by_uncompressed_size.contains(column))
-            continue;
-        auto compressed = column_sizes.find(column);
-        auto uncompressed = column_uncompressed_sizes.find(column);
-        if (compressed != column_sizes.end() && compressed->second != 0
-            && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second)
-            extra_bytes += static_cast<double>(uncompressed->second - compressed->second);
+        for (const auto & column : condition.table_columns)
+        {
+            auto compressed = column_sizes.find(column);
+            auto uncompressed = column_uncompressed_sizes.find(column);
+            if (compressed != column_sizes.end() && compressed->second != 0
+                && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second
+                && canHaveWideValues(column))
+                extra_bytes += static_cast<double>(uncompressed->second - compressed->second);
+        }
     }
 
     /// No statistics: fall back to pure I/O cost.

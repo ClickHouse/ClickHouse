@@ -197,8 +197,10 @@ private:
 
     [[nodiscard]] UInt64 getColumnsSize(const NameSet & columns) const;
 
-    /// The cost of a condition for the ordering. The columns in `columns_by_uncompressed_size` are charged by their uncompressed size.
-    [[nodiscard]] double estimateBytesPerRejectedRow(const Condition & condition, const NameSet & columns_by_uncompressed_size) const;
+    /// Can the values be wide, as those of `String` and `Array`?
+    [[nodiscard]] bool canHaveWideValues(const String & column) const;
+    /// The cost of a condition for the ordering, by the compressed size of its columns, or by the uncompressed size for the ones that can have wide values.
+    [[nodiscard]] double estimateBytesPerRejectedRow(const Condition & condition, bool use_uncompressed_size_of_wide_columns) const;
     [[nodiscard]] double approximateBytesPerRow(const NameSet & columns) const;
     [[nodiscard]] double approximateBytesPerRowAndColumn(const String & column) const;
 
