@@ -64,13 +64,13 @@ FROM
 
 SELECT count() FROM t1 INNER JOIN t2 ON CAST(t2.j.k, 'Nullable(String)') = t1.k AND hasAny(t2.j.b, ['b', 'x']);
 
--- Without statistics in the parts there is still no estimate.
+-- Without statistics in the parts there is still no estimate. It is shown as `t2[no_stats~?]` or as `t2`.
 DROP TABLE t2;
 CREATE TABLE t2 (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
 INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(100000);
 
 SELECT 'no statistics in the parts';
-SELECT countIf(explain LIKE '%t2[no_stats%') AS sides_without_estimate
+SELECT countIf(explain LIKE '%Join: %' AND NOT match(explain, 't2\\[(no_stats~)?[0-9]')) AS joins_without_row_count
 FROM
 (
     EXPLAIN keep_logical_steps = 1
@@ -81,7 +81,7 @@ FROM
 ALTER TABLE t2 ADD STATISTICS id TYPE basic;
 
 SELECT 'statistics are declared but not in the parts';
-SELECT countIf(explain LIKE '%t2[no_stats%') AS sides_without_estimate
+SELECT countIf(explain LIKE '%Join: %' AND NOT match(explain, 't2\\[(no_stats~)?[0-9]')) AS joins_without_row_count
 FROM
 (
     EXPLAIN keep_logical_steps = 1
