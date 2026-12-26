@@ -511,7 +511,7 @@ static bool partHasPendingTypeChangeOfProjectionInput(
         return false;
 
     return MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
-        mutations_snapshot->getOnFlyMutationCommandsForPart(part), part->getColumns(), projection, parent_metadata->getColumns());
+        mutations_snapshot->getOnFlyMutationCommandsForPart(part), *part, projection, parent_metadata->getColumns());
 }
 
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain

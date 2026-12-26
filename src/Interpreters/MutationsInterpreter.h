@@ -169,20 +169,22 @@ public:
     /// state, and the rows that its `WHERE` such as `toHour(dt) = 9` selected. A projection that only stores the column as is
     /// does not need to be rebuilt. A column that the part does not store, `is_computed_for_part`, is computed from its default
     /// when read, such as `h` of `h UInt8 DEFAULT toHour(dt)` added after the part was written, so a projection that reads it
-    /// keeps what it computed from the columns of the default, even if it stores it as is.
+    /// keeps what it computed from the columns of the default, even if it stores it as is. Except if the projection part of `part`
+    /// does not store the column either, as one built before `ADD COLUMN`: then the default is computed for it when read too.
     static bool projectionComputesFromColumn(
         const ProjectionDescription & projection,
         const String & column_name,
         const ColumnsDescription & columns,
-        const std::function<bool(const String &)> & is_computed_for_part);
+        const std::function<bool(const String &)> & is_computed_for_part,
+        const IMergeTreeDataPart * part = nullptr);
 
     /// Whether one of `pending_commands`, the mutations not applied to a part yet, changes the type of a column that `projection`
-    /// computes from, see `projectionComputesFromColumn`; `part_columns` are the columns that the part stores. Until the mutation
+    /// computes from, see `projectionComputesFromColumn`. Until the mutation
     /// rebuilds it, the projection part keeps what it computed with the old type, so a read takes the parent part instead, and a
     /// merge, which writes the columns with the new types, rebuilds the projection instead of merging the projection parts.
     static bool hasPendingTypeChangeOfProjectionInput(
         const MutationCommands & pending_commands,
-        const NamesAndTypesList & part_columns,
+        const IMergeTreeDataPart & part,
         const ProjectionDescription & projection,
         const ColumnsDescription & columns);
 

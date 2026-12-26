@@ -2015,7 +2015,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             {
                 if (!pending_alter_commands.empty() && !projection_input_changes_type)
                     projection_input_changes_type = MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
-                        pending_alter_commands[part_num], part->getColumns(), projection, parent_table_columns);
+                        pending_alter_commands[part_num], *part, projection, parent_table_columns);
 
                 projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
                 projection_parts.push_back(it->second);
