@@ -472,7 +472,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 
     QueryTreePassManager query_tree_pass_manager(context);
     /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.
-    addQueryTreePasses(
+    addQueryTreeResolvePasses(
         query_tree_pass_manager,
         select_query_options.only_analyze,
         select_query_options.positional_arguments_already_resolved,
@@ -481,11 +481,12 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         /*allow_compound_table_identifier_qualification=*/ true,
         /*header_must_not_change=*/ only_resolve);
 
+    /// Collect origins before optimization. A rewrite can turn an expression with no origin into a column.
+    query_tree_pass_manager.runOnlyResolve(query_tree);
+    result_column_origins = getResultColumnOrigins(query_tree);
+
     if (only_resolve)
     {
-        query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
-
         /// Shards of distributed queries (and `StorageMerge` child plans built via `is_local_plan_for_distributed_query`)
         /// run only the resolve passes, and the outer table cannot rewrite functions to subcolumns because it does not
         /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE do not change the header, so
@@ -510,10 +511,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     }
     else
     {
-        /// The origins are collected before the optimizations: they can rewrite an expression into a column
-        /// (e.g. `length(arr)` into the subcolumn `arr.size0`), but the result of an expression has no origin.
-        query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
+        addQueryTreeOptimizationPasses(query_tree_pass_manager, query_tree);
         query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
     }
 
