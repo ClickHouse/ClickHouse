@@ -391,7 +391,8 @@ bool mayReadColumnsAddedLater(
             || std::ranges::any_of(nested_added_by_statement, [&](const String & nested) { return nested == name || nested.starts_with(nested_prefix); });
     };
     if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
-        || std::ranges::any_of(collected.dotted_names_as_written, is_nested))
+        || std::ranges::any_of(collected.dotted_names_as_written, is_nested)
+        || std::ranges::any_of(collected.in_operands_as_written, is_nested))
         return true;
 
     return std::ranges::any_of(expressions, [&](const ASTPtr & expression)

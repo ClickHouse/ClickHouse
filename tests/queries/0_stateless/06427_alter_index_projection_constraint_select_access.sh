@@ -32,6 +32,7 @@ CREATE TABLE $db.plain (id UInt64, public String, secret String) ENGINE = MergeT
 INSERT INTO $db.plain VALUES (1, 'public_1', 'hidden_1');
 CREATE TABLE $db.nested (id UInt64, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.nested VALUES (1, ['public_1'], ['hidden_1']);
+CREATE TABLE $db.dotted (id UInt64, public Array(String)) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
 GRANT CLUSTER ON *.* TO $user, $user_revoked;
 GRANT SELECT(id, public), ALTER ON $db.t TO $user;
 GRANT SELECT(id, public), ALTER ON $db.plain TO $user;
@@ -42,6 +43,8 @@ REVOKE SELECT(secret) ON $db.field FROM $user_revoked;
 GRANT SELECT(id, nt, \`nt.public\`, \`nt.secret\`), ALTER ON $db.nested TO $user;
 GRANT SELECT, ALTER ON $db.nested TO $user_revoked;
 REVOKE SELECT(nt) ON $db.nested FROM $user_revoked;
+GRANT SELECT, ALTER ON $db.dotted TO $user_revoked;
+REVOKE SELECT(id) ON $db.dotted FROM $user_revoked;
 EOF
 
 echo "-- denied: expressions reading columns without SELECT"
@@ -79,6 +82,10 @@ ALTER TABLE $db.nested ADD COLUMN new1 Nested(x String), ADD PROJECTION m7 (SELE
 ALTER TABLE $db.nested ADD COLUMN IF NOT EXISTS new2 Nested(x String), ADD PROJECTION m8 (SELECT toString(new2) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.nested ADD COLUMN IF NOT EXISTS \`new3.x\` Array(String), ADD PROJECTION m9 (SELECT toString(new3) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.nested ADD COLUMN \`new4.x\` Array(String), ADD PROJECTION m10 (SELECT toString(new4) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+-- The default of a column also sees what a later command of the statement adds.
+ALTER TABLE $db.nested ADD COLUMN m13 String DEFAULT toString(new5), ADD COLUMN new5 Nested(x String); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN m14 String ALIAS toString(new6), ADD COLUMN IF NOT EXISTS \`new6.x\` Array(String); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.dotted ADD COLUMN m15 String DEFAULT toString(new7), RENAME COLUMN public TO \`new7.x\`; -- { serverError ACCESS_DENIED }
 EOF
 
 # The server computes these without the user, when it builds the projection or checks an inserted row.
@@ -177,6 +184,9 @@ ALTER TABLE $db.t ADD COLUMN c String, ADD INDEX a7 c TYPE minmax;
 ALTER TABLE $db.nested ADD PROJECTION a12 (SELECT id, length(nt.public) AS x ORDER BY x);
 ALTER TABLE $db.nested ADD COLUMN \`new.x\` Array(String), ADD COLUMN y String, ADD PROJECTION a13 (SELECT id, length(new.x) AS x, upper(y) AS u ORDER BY x);
 ALTER TABLE $db.nested ADD COLUMN a14 String DEFAULT toString(nt.public);
+EOF
+${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
+ALTER TABLE $db.nested ADD COLUMN a15 String DEFAULT toString(new8.x), ADD COLUMN new8 Nested(x String);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;
