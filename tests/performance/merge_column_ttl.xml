@@ -1,0 +1,72 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: OPTIMIZE DRY RUN is only supported for MergeTree family tables. -->
+    <!-- A merge of a wide table that applies a due column TTL to about 9% of the rows. -->
+    <settings>
+        <optimize_dry_run_check_part>0</optimize_dry_run_check_part>
+    </settings>
+
+    <create_query>
+        CREATE TABLE merge_column_ttl
+        (
+            key UInt64,
+            ts DateTime,
+            payload String TTL ts + INTERVAL 30 DAY,
+            c1 UInt64,
+            c2 UInt32,
+            c3 Int64,
+            c4 Float64,
+            c5 Float32,
+            c6 String,
+            c7 String,
+            c8 LowCardinality(String),
+            c9 Nullable(UInt32),
+            c10 Array(UInt32),
+            c11 Date,
+            c12 DateTime,
+            c13 UInt8,
+            c14 UInt16,
+            c15 Int32
+        )
+        ENGINE = MergeTree ORDER BY key
+        SETTINGS min_bytes_for_wide_part = 0
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES merge_column_ttl</fill_query>
+
+    <fill_query>
+        INSERT INTO merge_column_ttl
+        SELECT number * 4 + 0, now() - INTERVAL (number % 33) DAY - INTERVAL 1 HOUR, repeat(toString(number), 3),
+            number, number % 1000, -number, number / 7, number / 11, toString(number % 100000), concat('value_', toString(number % 777)),
+            toString(number % 20), if(number % 10 = 0, NULL, number % 100000), range(number % 5), toDate('2026-01-01') + number % 300,
+            toDateTime('2026-01-01 00:00:00') + number, number % 256, number % 65536, number % 100000
+        FROM numbers(600000)
+    </fill_query>
+    <fill_query>
+        INSERT INTO merge_column_ttl
+        SELECT number * 4 + 1, now() - INTERVAL (number % 33) DAY - INTERVAL 1 HOUR, repeat(toString(number), 3),
+            number, number % 1000, -number, number / 7, number / 11, toString(number % 100000), concat('value_', toString(number % 777)),
+            toString(number % 20), if(number % 10 = 0, NULL, number % 100000), range(number % 5), toDate('2026-01-01') + number % 300,
+            toDateTime('2026-01-01 00:00:00') + number, number % 256, number % 65536, number % 100000
+        FROM numbers(600000)
+    </fill_query>
+    <fill_query>
+        INSERT INTO merge_column_ttl
+        SELECT number * 4 + 2, now() - INTERVAL (number % 33) DAY - INTERVAL 1 HOUR, repeat(toString(number), 3),
+            number, number % 1000, -number, number / 7, number / 11, toString(number % 100000), concat('value_', toString(number % 777)),
+            toString(number % 20), if(number % 10 = 0, NULL, number % 100000), range(number % 5), toDate('2026-01-01') + number % 300,
+            toDateTime('2026-01-01 00:00:00') + number, number % 256, number % 65536, number % 100000
+        FROM numbers(600000)
+    </fill_query>
+    <fill_query>
+        INSERT INTO merge_column_ttl
+        SELECT number * 4 + 3, now() - INTERVAL (number % 33) DAY - INTERVAL 1 HOUR, repeat(toString(number), 3),
+            number, number % 1000, -number, number / 7, number / 11, toString(number % 100000), concat('value_', toString(number % 777)),
+            toString(number % 20), if(number % 10 = 0, NULL, number % 100000), range(number % 5), toDate('2026-01-01') + number % 300,
+            toDateTime('2026-01-01 00:00:00') + number, number % 256, number % 65536, number % 100000
+        FROM numbers(600000)
+    </fill_query>
+
+    <query>OPTIMIZE TABLE merge_column_ttl DRY RUN PARTS 'all_1_1_0', 'all_2_2_0', 'all_3_3_0', 'all_4_4_0'</query>
+
+    <drop_query>DROP TABLE IF EXISTS merge_column_ttl</drop_query>
+</test>

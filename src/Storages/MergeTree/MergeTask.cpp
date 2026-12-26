@@ -18,11 +18,13 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -565,6 +567,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
 
         for (const auto & recompression_ttl : global_ctx->metadata_snapshot->getRecompressionTTLs())
             add_ttl_expression_columns(recompression_ttl);
+
+        /// `TTLColumnAlgorithm` skips a column missing from the block, and its `finalize` then drops it as fully expired.
+        for (const auto & [column_name, column_ttl] : global_ctx->metadata_snapshot->getColumnTTLs())
+        {
+            key_columns.insert(getColumnNameInStorage(column_name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
+            add_ttl_expression_columns(column_ttl);
+        }
     }
 
     for (auto it = global_ctx->skip_indexes_by_column.begin(); it != global_ctx->skip_indexes_by_column.end();)
@@ -1847,12 +1856,25 @@ bool MergeTask::canVerticalTTLDelete(const GlobalRuntimeContext & global_ctx)
     if (global_ctx.metadata_snapshot->hasAnyGroupByTTL())
         return false;
 
-    if (global_ctx.metadata_snapshot->hasAnyColumnTTL())
+    const auto & metadata = *global_ctx.metadata_snapshot;
+    if (!metadata.hasRowsTTL() && !metadata.hasAnyRowsWhereTTL() && !metadata.hasAnyColumnTTL())
         return false;
 
-    const auto & metadata = *global_ctx.metadata_snapshot;
-    if (!metadata.hasRowsTTL() && !metadata.hasAnyRowsWhereTTL())
-        return false;
+    /// For a column TTL, `TTLTransform` also reads the sizes of a `Nested` array's siblings and a non-literal default's inputs.
+    const auto & columns = metadata.getColumns();
+    for (const auto & [column_name, _] : metadata.getColumnTTLs())
+    {
+        /// An older server could store a TTL on an `ALIAS` or `EPHEMERAL` column, which no part holds.
+        if (!columns.tryGetPhysical(column_name))
+            return false;
+
+        const auto & column = columns.get(column_name);
+        if (isArray(column.type) && !Nested::splitName(column_name).second.empty())
+            return false;
+
+        if (column.default_desc.expression && !column.default_desc.expression->as<ASTLiteral>())
+            return false;
+    }
 
     /// A rows TTL over a column that no source part stores keeps the merge horizontal: only `TTLTransform` fills that column.
     const auto & expired_columns = global_ctx.new_data_part->expired_columns;
@@ -1868,7 +1890,45 @@ bool MergeTask::canVerticalTTLDelete(const GlobalRuntimeContext & global_ctx)
     if (metadata.hasRowsTTL() && reads_missing_column(metadata.getRowsTTL()))
         return false;
 
-    return std::ranges::none_of(metadata.getRowsWhereTTLs(), reads_missing_column);
+    NameSet reset_columns = expired_columns;
+    for (const auto & [column_name, column_ttl] : metadata.getColumnTTLs())
+    {
+        if (Nested::tryGetColumnNameInStorage(column_name, expired_columns).has_value() || reads_missing_column(column_ttl))
+            return false;
+        reset_columns.insert(column_name);
+    }
+
+    if (!std::ranges::none_of(metadata.getRowsWhereTTLs(), reads_missing_column))
+        return false;
+
+    if (metadata.hasAnyColumnTTL())
+    {
+        /// An unstored column is only in the TTL step's block: a `Nested` array there lacks a gathered sibling's sizes,
+        /// and the gather stage never builds a one-column skip index on it.
+        for (const auto & name : expired_columns)
+        {
+            auto column = columns.tryGetPhysical(name);
+            if (column && isArray(column->type) && !Nested::splitName(name).second.empty())
+                return false;
+        }
+
+        for (const auto & index : metadata.getSecondaryIndices())
+        {
+            auto index_columns = index.expression->getRequiredColumns();
+            if (index.type != "text" && index_columns.size() == 1
+                && Nested::tryGetColumnNameInStorage(index_columns.front(), expired_columns).has_value())
+                return false;
+        }
+
+        /// `TTLTransform` recomputes the `MATERIALIZED` columns that read a column it resets, but only those in its block.
+        MaterializedColumnDependencies materialized_dependencies(columns, global_ctx.context);
+        for (const auto & column : columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Materialized
+                && !materialized_dependencies.findColumnsToRecalculate(column.name, reset_columns).empty())
+                return false;
+    }
+
+    return true;
 }
 
 
@@ -4404,7 +4464,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::recordsTTLSkipFlags() const
     /// no TTL algorithm and drops no row.
     return global_ctx->chosen_merge_algorithm == MergeAlgorithm::Vertical
         && ctx->need_remove_expired_values
-        && !global_ctx->metadata_snapshot->hasAnyGroupByTTL();
+        && !global_ctx->metadata_snapshot->hasAnyGroupByTTL()
+        && (global_ctx->metadata_snapshot->hasRowsTTL() || global_ctx->metadata_snapshot->hasAnyRowsWhereTTL());
 }
 
 MergeTask::ExecuteAndFinalizeHorizontalPart::SavedCheckpointLoadResult MergeTask::ExecuteAndFinalizeHorizontalPart::readSavedCheckpoint() const
@@ -4497,6 +4558,9 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
             return MergeAlgorithm::Horizontal;
         if (!canVerticalTTLDelete(*global_ctx))
             return MergeAlgorithm::Horizontal;
+
+        chassert(std::ranges::all_of(global_ctx->metadata_snapshot->getColumnTTLs(),
+            [&](const auto & column_ttl) { return global_ctx->merging_columns.contains(column_ttl.first); }));
     }
     if (global_ctx->future_part->part_format.part_type != MergeTreeDataPartType::Wide)
         return MergeAlgorithm::Horizontal;
