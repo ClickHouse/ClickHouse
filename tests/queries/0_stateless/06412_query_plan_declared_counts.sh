@@ -129,8 +129,9 @@ forge("Rollup keys", "Rollup", b"\x01" + vu(MANY) + BAD_STRING, [K])
 forge("merged keys", "MergingAggregated", NUL + vu(MANY) + BAD_STRING, [K])
 forge("merged grouping set keys", "MergingAggregated", b"\x04" + vu(1) + sb("k") + vu(1) + vu(MANY) + BAD_STRING, [K])
 
-# `Window`: flags, name, empty partition and order, the default frame, the functions.
-WINDOW = NUL + sb("") + vu(0) + vu(0) + b"\x01" + NUL * 5
+# `Window`: flags, name, empty partition and order, the frame, the functions. The frame is the default one: flags
+# (is_default, begin_preceding), RANGE, UNBOUNDED PRECEDING, CURRENT ROW, two offsets of 0.
+WINDOW = NUL + sb("") + vu(0) + vu(0) + b"\x03\x02\x00\x01" + b"\x01\x00" * 2
 forge("window functions", "Window", WINDOW + vu(MANY) + BAD_STRING, [X])
 forge("window function arguments", "Window", WINDOW + vu(1) + sb("w") + vu(MANY) + BAD_STRING, [X])
 forge("window function parameters", "Window", WINDOW + vu(1) + sb("w") + vu(1) + sb("x") + sb("any") + vu(MANY) + BAD_FIELD, [X])
