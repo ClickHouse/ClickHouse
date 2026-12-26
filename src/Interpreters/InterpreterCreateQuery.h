@@ -121,6 +121,11 @@ public:
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
+    /// Checks the rights for the objects that the column defaults of a table restored from a backup read. They are found
+    /// by name, because `RESTORE` does not analyze the defaults. A default that `existing_columns` has too is not checked.
+    static void checkAccessForColumnDefaults(
+        const ASTCreateQuery & create, const ContextPtr & context_, const ColumnsDescription * existing_columns = nullptr);
+
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
     /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
