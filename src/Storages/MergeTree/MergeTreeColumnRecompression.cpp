@@ -96,12 +96,14 @@ public:
 
         /// Some codecs (LZ4) decompress in wide copies that legitimately overrun the exact end of the
         /// output by up to `getAdditionalSizeAtTheEndOfBuffer` bytes, so the destination must have that
-        /// much extra capacity (mirrors `CompressedReadBuffer::nextImpl`). Keep the logical size at the
-        /// exact decompressed size -- callers use `decompressed.size()` as the block's decompressed length.
+        /// much extra space (mirrors `CompressedReadBuffer::nextImpl`). The extra space must be within the
+        /// size of the array, not only its capacity: ASan poisons the capacity beyond the size of a `PODArray`
+        /// and reports a container-overflow. After decompression the size is reduced to the exact decompressed
+        /// size -- callers use `decompressed.size()` as the block's decompressed length.
         const size_t additional_size = codec->getAdditionalSizeAtTheEndOfBuffer();
-        decompressed.reserve(size_decompressed + additional_size);
-        decompressed.resize(size_decompressed);
+        decompressed.resize(size_decompressed + additional_size);
         decompressTo(decompressed.data(), size_decompressed, size_compressed_without_checksum);
+        decompressed.resize(size_decompressed);
         return consumed;
     }
 
