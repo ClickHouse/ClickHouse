@@ -1,0 +1,11 @@
+The name stays quoted
+SELECT sum(x) OVER (ROWS BETWEEN `unbounded` PRECEDING AND `Unbounded` FOLLOWING) FROM t
+SELECT sum(x) OVER (ORDER BY x ASC RANGE BETWEEN `UNBOUNDED`.x PRECEDING AND `unbounded`(1) FOLLOWING) FROM t
+SELECT sum(x) OVER w FROM t WINDOW w AS (ROWS BETWEEN `unbounded` PRECEDING AND CURRENT ROW)
+Nothing to quote
+SELECT sum(x) OVER (ORDER BY x ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM t
+SELECT sum(x) OVER (ORDER BY x ASC ROWS BETWEEN unbounded_rows PRECEDING AND (unbounded + 1) FOLLOWING) FROM t
+A view keeps its meaning after it is loaded from the stored definition
+[0,1,3,5,7]
+[1,3,5,7,4]
+[10,9,7,4,0]

@@ -6,9 +6,13 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
+#include <Parsers/CommonParsers.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
+#include <IO/WriteBufferFromString.h>
 
+#include <algorithm>
 #include <array>
 
 namespace DB
@@ -79,6 +83,24 @@ void ASTWindowDefinition::updateTreeHashImpl(SipHash & hash_state, bool ignore_a
     hash_state.update(frame_end_type);
     hash_state.update(frame_end_preceding);
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
+}
+
+/// The parser reads a leading bare word `UNBOUNDED` of a frame boundary as the keyword,
+/// so an offset that starts with this name keeps it quoted.
+static void formatFrameOffset(const IAST & offset, WriteBuffer & ostr, const IAST::FormatSettings & settings,
+                              IAST::FormatState & state, const IAST::FormatStateStacked & frame)
+{
+    WriteBufferFromOwnString buf;
+    offset.format(buf, settings, state, frame);
+    std::string_view text = buf.stringView();
+
+    std::string_view first_word(text.begin(), std::find_if_not(text.begin(), text.end(), isWordCharASCII));
+    if (equalsCaseInsensitive(first_word, toStringView(Keyword::UNBOUNDED)))
+    {
+        settings.writeIdentifier(ostr, String(first_word), /*ambiguous=*/true);
+        text.remove_prefix(first_word.size());
+    }
+    ostr << text;
 }
 
 void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & settings,
@@ -162,7 +184,7 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         }
         else
         {
-            frame_begin_offset->format(ostr, settings, state, offset_frame);
+            formatFrameOffset(*frame_begin_offset, ostr, settings, state, offset_frame);
             ostr << " "
                 << (!frame_begin_preceding ? "FOLLOWING" : "PRECEDING");
         }
@@ -177,7 +199,7 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         }
         else
         {
-            frame_end_offset->format(ostr, settings, state, offset_frame);
+            formatFrameOffset(*frame_end_offset, ostr, settings, state, offset_frame);
             ostr << " "
                 << (!frame_end_preceding ? "FOLLOWING" : "PRECEDING");
         }
