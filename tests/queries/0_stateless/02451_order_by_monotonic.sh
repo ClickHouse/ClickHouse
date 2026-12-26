@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Random settings limits: force_primary_key_reverse_order=(0, 0)
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

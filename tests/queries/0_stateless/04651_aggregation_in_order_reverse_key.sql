@@ -52,7 +52,7 @@ SYSTEM STOP MERGES aio_asc;
 INSERT INTO aio_asc SELECT number % 4, number FROM numbers(20);
 INSERT INTO aio_asc SELECT number % 4, number + 7 FROM numbers(20);
 
--- Int32, so that negate() is recognized as a negative monotonic match of the reversed key columns.
+-- `Int32` `DESC` key: `negate` of a `DESC` key column is not used as a reversed key, as its first index value is the maximum of a part.
 CREATE TABLE aio_mono (x Int32, y Int32) ENGINE = MergeTree ORDER BY (x DESC, y DESC);
 SYSTEM STOP MERGES aio_mono;
 INSERT INTO aio_mono SELECT number % 4, number % 8 FROM numbers(40);
@@ -154,7 +154,7 @@ SELECT countIf(explain LIKE '%AggregatingInOrderTransform%') > 0 FROM (EXPLAIN P
 SELECT
     (SELECT groupArray((ny, nx, c)) FROM (SELECT negate(y) AS ny, negate(x) AS nx, count() AS c FROM aio_mono GROUP BY negate(y), negate(x) ORDER BY ny, nx) SETTINGS optimize_aggregation_in_order = 1, optimize_injective_functions_in_group_by = 0)
   = (SELECT groupArray((ny, nx, c)) FROM (SELECT negate(y) AS ny, negate(x) AS nx, count() AS c FROM aio_mono GROUP BY negate(y), negate(x) ORDER BY ny, nx) SETTINGS optimize_aggregation_in_order = 0, optimize_injective_functions_in_group_by = 0);
-SELECT countIf(explain LIKE '%AggregatingInOrderTransform%') > 0 FROM (EXPLAIN PIPELINE SELECT negate(y), negate(x), count() FROM aio_mono GROUP BY negate(y), negate(x) SETTINGS optimize_aggregation_in_order = 1, optimize_injective_functions_in_group_by = 0);
+SELECT countIf(explain LIKE '%AggregatingInOrderTransform%') = 0 FROM (EXPLAIN PIPELINE SELECT negate(y), negate(x), count() FROM aio_mono GROUP BY negate(y), negate(x) SETTINGS optimize_aggregation_in_order = 1, optimize_injective_functions_in_group_by = 0);
 
 -- 5b. Same over a Float reversed key, where NaN plays the role of NULL.
 SELECT
