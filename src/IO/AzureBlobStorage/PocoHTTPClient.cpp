@@ -7,7 +7,6 @@
 #include <IO/HTTPCommon.h>  // Add this include at the top
 #include <Common/NetException.h>
 #include <Common/Throttler.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -23,7 +22,6 @@ namespace DB::ErrorCodes
 {
     extern const int TOO_MANY_REDIRECTS;
     extern const int NOT_IMPLEMENTED;
-    extern const int BAD_ARGUMENTS;
 }
 
 namespace ProfileEvents
@@ -242,12 +240,16 @@ PocoAzureHTTPClient::PocoAzureHTTPClient(const PocoAzureHTTPClientConfiguration 
 {}
 
 
-ConnectionTimeouts PocoAzureHTTPClient::getTimeouts(const std::string & method, bool first_attempt, bool first_byte) const
+ConnectionTimeouts PocoAzureHTTPClient::getTimeouts(const std::string & method, bool first_attempt, bool first_byte, bool server_side_copy) const
 {
     if (!use_adaptive_timeouts)
         return timeouts;
 
-    return timeouts.getAdaptiveTimeouts(method, first_attempt, first_byte);
+    auto result = timeouts.getAdaptiveTimeouts(method, first_attempt, first_byte);
+    /// Azure answers a synchronous server-side copy only after copying the data.
+    if (server_side_copy && !first_byte)
+        result.withReceiveTimeout(timeouts.receive_timeout);
+    return result;
 }
 
 PocoAzureHTTPClient::AzureLatencyType PocoAzureHTTPClient::getByteLatencyType(size_t sdk_attempt, size_t ch_attempt) const
@@ -307,6 +309,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
     const auto & headers = request.GetHeaders();
     const auto & method = request.GetMethod().ToString();
     const auto url = request.GetUrl();
+    const bool server_side_copy = headers.contains("x-ms-copy-source");
 
     try
     {
@@ -360,7 +363,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         uri.setPort(url.GetPort());
         uri.setPath("/");
 
-        auto adaptive_timeouts = getTimeouts(method, first_attempt, true);
+        auto adaptive_timeouts = getTimeouts(method, first_attempt, /*first_byte*/ true, server_side_copy);
 
         auto group = for_disk_azure ? HTTPConnectionGroupType::DISK : HTTPConnectionGroupType::STORAGE;
         auto session = makeHTTPSession(
@@ -374,17 +377,17 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         Stopwatch watch;
         std::ostream & request_stream = session->sendRequest(poco_request, &connect_time, &first_byte_time);
 
-        observeLatency(method, AzureLatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
-        observeLatency(method, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
+        observeLatency(method, AzureLatencyType::Connect, connect_time);
+        observeLatency(method, first_byte_latency_type, first_byte_time);
         latency_recorded = true;
 
         if (auto * body_stream = request.GetBodyStream(); body_stream != nullptr && body_stream->Length() > 0)
         {
-            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false));
+            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
             body_stream->Rewind();
 
             /// Manual copy
-            VectorWithMemoryTracking<uint8_t> buffer(8192);
+            std::vector<uint8_t> buffer(8192);
             while (auto read = body_stream->Read(buffer.data(), 8192))
             {
                 if (read > 0)
@@ -395,7 +398,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         }
 
         // Set timeouts for receiving response
-        setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte=*/false));
+        setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
 
         // Get response
         Poco::Net::HTTPResponse poco_response;
@@ -429,25 +432,14 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
             if (redirects_left > 0)
             {
                 auto location = poco_response.get("location");
+                remote_host_filter.checkURL(Poco::URI(location));
 
                 if (!location.empty())
                 {
                     // Check if the redirect URL is allowed by the remote host filter
                     remote_host_filter.checkURL(Poco::URI(location));
-                    // Update request URL and retry. The Azure SDK Url parser calls
-                    // std::stoi on the port substring and throws std::invalid_argument /
-                    // std::out_of_range for malformed ports — translate to DB::Exception
-                    // so a malicious or buggy redirect target does not abort the server
-                    // in debug/sanitizer builds via getCurrentExceptionMessageAndPattern.
-                    try
-                    {
-                        request.GetUrl() = Azure::Core::Url(location);
-                    }
-                    catch (const std::logic_error & e)
-                    {
-                        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
-                            "Azure HTTP redirect Location header has malformed URL '{}': {}", location, e.what());
-                    }
+                    // Update request URL and retry
+                    request.GetUrl() = Azure::Core::Url(location);
                     return makeRequestInternalImpl(request, context, redirects_left - 1);
                 }
             }
@@ -470,8 +462,8 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
     {
         if (!latency_recorded)
         {
-            observeLatency(method, AzureLatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
-            observeLatency(method, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
+            observeLatency(method, AzureLatencyType::Connect, connect_time);
+            observeLatency(method, first_byte_latency_type, first_byte_time);
         }
 
         auto error_message = getCurrentExceptionMessageAndPattern(/* with_stacktrace */ true);
@@ -488,8 +480,8 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
     {
         if (!latency_recorded)
         {
-            observeLatency(method, AzureLatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
-            observeLatency(method, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
+            observeLatency(method, AzureLatencyType::Connect, connect_time);
+            observeLatency(method, first_byte_latency_type, first_byte_time);
         }
 
         auto response = std::make_unique<Azure::Core::Http::RawResponse>(

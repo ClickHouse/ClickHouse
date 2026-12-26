@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SharedThreadPools.h>
@@ -37,6 +38,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_PARSE_ELF;
     extern const int CANNOT_PARSE_DWARF;
+    extern const int THERE_IS_NO_COLUMN;
 }
 
 enum DwarfColumn
@@ -112,14 +114,83 @@ static const std::unordered_map<std::string, size_t> & getColumnNameToIdx()
     return name_to_idx;
 }
 
-DWARFBlockInputFormat::UnitState::UnitState(llvm::DWARFUnit * u)
+static const DataTypes & getColumnTypes()
+{
+    static const DataTypes types = []
+    {
+        DataTypes res;
+        for (const auto & c : getHeaderForDWARF())
+            res.push_back(c.type);
+        return res;
+    }();
+    return types;
+}
+
+/// The DWARF format has a fixed set of columns, so a name that is not one of them can not be read.
+static size_t getColumnIdx(const std::string & name)
+{
+    const auto & name_to_idx = getColumnNameToIdx();
+    auto it = name_to_idx.find(name);
+    if (it == name_to_idx.end())
+        throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column '{}' is not presented in input data.", name);
+    return it->second;
+}
+
+/// `tryExtractDIEsIfNeeded` makes LLVM parse the unit DIE. LLVM advances the offset by the length of a block or
+/// a fixed-size form without checking it against the section (see `checkAttributeEnd`), so a malformed length
+/// made it read past the end of the section on the next attribute. Walk the unit DIE the same way with checks first.
+/// `data` is truncated at the end of the unit, so this walk itself does not read the next unit, and LLVM parses
+/// the unit DIE only if all its attributes are within the unit.
+static void checkUnitDie(
+    const llvm::DWARFUnit & unit, const llvm::DWARFAbbreviationDeclarationSet & abbrevs, const llvm::DWARFDataExtractor & data,
+    uint64_t end_offset)
+{
+    const uint64_t end = data.size();
+    uint64_t offset = unit.getOffset() + unit.getHeaderSize();
+    /// Leave other errors to LLVM, which reports them.
+    if (offset >= end)
+        return;
+    auto err = llvm::Error::success();
+    uint64_t abbrev_code = data.getULEB128(&offset, &err);
+    if (err)
+        throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Failed to parse the unit entry at offset {}: {}", unit.getOffset(), llvm::toString(std::move(err)));
+    if (abbrev_code == 0 || abbrev_code > UINT32_MAX)
+        return;
+    const auto * abbrev = abbrevs.getAbbreviationDeclaration(static_cast<uint32_t>(abbrev_code));
+    if (!abbrev)
+        return;
+    for (const auto & attr : abbrev->attributes())
+    {
+        const uint64_t attr_offset = offset;
+        if (auto size = attr.getByteSize(unit))
+            offset += *size;
+        else if (!llvm::DWARFFormValue::skipValue(attr.Form, data, &offset, unit.getFormParams()))
+            return;
+        /// `skipValue` does not advance the offset if the string is not terminated within the unit.
+        if (attr.Form == llvm::dwarf::DW_FORM_string && offset == attr_offset)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
+                "String attribute {} of the unit entry is not terminated before the end of the unit {}",
+                llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), end_offset);
+        /// A huge length makes the offset wrap around.
+        if (offset < attr_offset || offset > end)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
+                "Attribute {} of form {} of the unit entry goes past the end of the unit: offset {}, end of unit {}",
+                llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), attr.Form, offset, end_offset);
+    }
+}
+
+DWARFBlockInputFormat::UnitState::UnitState(llvm::DWARFUnit * u, const llvm::DWARFDataExtractor & section_data)
     : dwarf_unit(u), end_offset(dwarf_unit->getNextUnitOffset())
+    /// Offsets stay relative to the start of the section.
+    , data(section_data, std::min<uint64_t>(end_offset, section_data.size()))
     , offset(dwarf_unit->getOffset() + dwarf_unit->getHeaderSize())
 {
     /// This call is not thread safe, so we do it during initialization.
     abbrevs = dwarf_unit->getAbbreviations();
     if (abbrevs == nullptr)
         throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Couldn't find abbreviation set for unit at offset {}", dwarf_unit->getOffset());
+
+    checkUnitDie(*u, *abbrevs, data, end_offset);
 
     /// This call initializes some data structures inside DWARFUnit that are needed for parsing attributes.
     auto err = u->tryExtractDIEsIfNeeded(/*CUDieOnly*/ true);
@@ -186,6 +257,10 @@ DWARFBlockInputFormat::DWARFBlockInputFormat(ReadBuffer & in_, SharedHeader head
             append(attr_forms, name);
     }
     attr_form_dict_column = ColumnUnique<ColumnString>::create(std::move(attr_forms), /*is_nullable*/ false);
+
+    /// Reject unknown column names up front instead of failing in the middle of parsing.
+    for (const std::string & name : getPort().getHeader().getNames())
+        getColumnIdx(name);
 }
 
 DWARFBlockInputFormat::~DWARFBlockInputFormat()
@@ -257,7 +332,7 @@ void DWARFBlockInputFormat::initializeIfNeeded()
     dwarf_context = llvm::DWARFContext::create(sections, /*AddrSize*/ 8);
 
     for (std::unique_ptr<llvm::DWARFUnit> & unit : dwarf_context->info_section_units())
-        units_queue.emplace_back(unit.get());
+        units_queue.emplace_back(unit.get(), *extractor);
 
     LOG_DEBUG(getLogger("DWARF"), "{} units, reading in {} threads", units_queue.size(), num_threads);
 
@@ -325,16 +400,32 @@ static inline void throwIfError(llvm::Error & e, const char * what)
     throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Failed to parse {}: {}", what, llvm::toString(std::move(e)));
 }
 
+/// LLVM advances the offset by the length of a block or a fixed-size form without checking it against the
+/// section (LEB128 decoding checks the offset only with an assertion), so every following read would start
+/// past the end of the section. Attributes are read from `UnitState::data`, which ends at the end of the unit,
+/// so the bytes of the next unit are never read, and the offset is checked after each attribute.
+/// The offset is advanced with plain unsigned addition, so a huge length makes it wrap around to before the start of the attribute.
+void DWARFBlockInputFormat::checkAttributeEnd(
+    const llvm::DWARFAbbreviationDeclaration::AttributeSpec & attr, uint64_t attr_offset, uint64_t offset, const UnitState & unit) const
+{
+    if (offset < attr_offset || offset > unit.data.size())
+        throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
+            "Attribute {} of form {} goes past the end of the unit: offset {}, end of unit {}",
+            llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), attr.Form, offset, unit.end_offset);
+}
+
 llvm::DWARFFormValue DWARFBlockInputFormat::parseAttribute(
     const llvm::DWARFAbbreviationDeclaration::AttributeSpec & attr, uint64_t * offset,
     const UnitState & unit) const
 {
+    const uint64_t attr_offset = *offset;
     auto val = llvm::DWARFFormValue::createFromSValue(
         attr.Form, attr.isImplicitConst() ? attr.getImplicitConstValue() : 0);
-    if (!val.extractValue(*extractor, offset, unit.dwarf_unit->getFormParams(), unit.dwarf_unit))
+    if (!val.extractValue(unit.data, offset, unit.dwarf_unit->getFormParams(), unit.dwarf_unit))
         throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
             "Failed to parse attribute {} of form {} at offset {}",
                 llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), attr.Form, *offset);
+    checkAttributeEnd(attr, attr_offset, *offset, unit);
     return val;
 }
 
@@ -351,11 +442,18 @@ void DWARFBlockInputFormat::skipAttribute(
     }
     else
     {
+        const uint64_t attr_offset = *offset;
         if (!llvm::DWARFFormValue::skipValue(
-            attr.Form, *extractor, offset, unit.dwarf_unit->getFormParams()))
+            attr.Form, unit.data, offset, unit.dwarf_unit->getFormParams()))
                 throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
                     "Failed to skip attribute {} of form {} at offset {}",
                     llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), attr.Form, *offset);
+        /// `skipValue` does not advance the offset if the string is not terminated within the unit.
+        if (attr.Form == llvm::dwarf::DW_FORM_string && *offset == attr_offset)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DWARF,
+                "String attribute {} at offset {} is not terminated before the end of the unit {}",
+                llvm::dwarf::AttributeString(attr.Attr).operator std::string_view(), attr_offset, unit.end_offset);
+        checkAttributeEnd(attr, attr_offset, *offset, unit);
     }
 }
 
@@ -375,10 +473,9 @@ uint64_t DWARFBlockInputFormat::parseAddress(llvm::dwarf::Attribute attr, const 
 Chunk DWARFBlockInputFormat::parseEntries(UnitState & unit)
 {
     const auto & header = getPort().getHeader();
-    const auto & column_name_to_idx = getColumnNameToIdx();
     std::array<bool, COL_COUNT> need{};
     for (const std::string & name : header.getNames())
-        need[column_name_to_idx.at(name)] = true;
+        need[getColumnIdx(name)] = true;
 
     /// For parallel arrays, we nominate one of them to be responsible for populating the offsets vector.
     need[COL_ATTR_NAME] = need[COL_ATTR_NAME] || need[COL_ATTR_FORM] || need[COL_ATTR_INT] || need[COL_ATTR_STR];
@@ -425,7 +522,7 @@ Chunk DWARFBlockInputFormat::parseEntries(UnitState & unit)
             col_ancestor_array_offsets->insertValue(col_ancestor_tags->size());
         }
 
-        uint64_t abbrev_code = extractor->getULEB128(&unit.offset, &err);
+        uint64_t abbrev_code = unit.data.getULEB128(&unit.offset, &err);
         throwIfError(err, "DIE header");
 
         if (abbrev_code == 0)
@@ -737,7 +834,7 @@ Chunk DWARFBlockInputFormat::parseEntries(UnitState & unit)
     Columns cols;
     for (const std::string & name : header.getNames())
     {
-        switch (column_name_to_idx.at(name))
+        switch (getColumnIdx(name))
         {
             case COL_OFFSET:
                 cols.push_back(std::exchange(col_offset, nullptr));
@@ -786,8 +883,18 @@ Chunk DWARFBlockInputFormat::parseEntries(UnitState & unit)
                 cols.push_back(std::exchange(col_linkage_name, nullptr));
                 break;
             case COL_DECL_FILE:
-                cols.push_back(ColumnLowCardinality::create(unit.filename_table, col_decl_file.detachIndexes(), /*is_shared*/ true));
+            {
+                /// A unit without DW_AT_stmt_list has no filename table; use a minimal dictionary instead of null.
+                ColumnPtr filename_table = unit.filename_table;
+                if (filename_table == nullptr)
+                {
+                    auto dict = ColumnString::create();
+                    dict->insertDefault();
+                    filename_table = ColumnUnique<ColumnString>::create(std::move(dict), /*is_nullable*/ false);
+                }
+                cols.push_back(ColumnLowCardinality::create(filename_table, col_decl_file.detachIndexes(), /*is_shared*/ true));
                 break;
+            }
             case COL_DECL_LINE:
                 cols.push_back(std::exchange(col_decl_line, nullptr));
                 break;
@@ -813,6 +920,18 @@ Chunk DWARFBlockInputFormat::parseEntries(UnitState & unit)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column index");
         }
     }
+
+    /// The requested header may declare types other than the ones produced above.
+    const auto & native_types = getColumnTypes();
+    size_t pos = 0;
+    for (const std::string & name : header.getNames())
+    {
+        ColumnWithTypeAndName column(cols[pos], native_types[getColumnIdx(name)], name);
+        castColumnToRequestedType(column, header.getByName(name).type);
+        cols[pos] = std::move(column.column);
+        ++pos;
+    }
+
     return Chunk(std::move(cols), num_rows);
 }
 
@@ -859,10 +978,11 @@ uint64_t DWARFBlockInputFormat::fetchFromDebugAddr(uint64_t addr_base, uint64_t 
         throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Missing .debug_addr section.");
     if (addr_base == UINT64_MAX)
         throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Missing DW_AT_addr_base");
+    uint64_t section_size = debug_addr_section->size();
+    if (addr_base > section_size || idx >= (section_size - addr_base) / 8)
+        throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, ".debug_addr offset out of bounds: addr_base {}, idx {} vs {}.", addr_base, idx, section_size);
     uint64_t offset = addr_base + idx * 8;
-    if (offset + 8 > debug_addr_section->size())
-        throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, ".debug_addr offset out of bounds: {} vs {}.", offset, debug_addr_section->size());
-    uint64_t res;
+    uint64_t res = 0;
     memcpy(&res, debug_addr_section->data() + offset, 8);
     return res;
 }
@@ -900,14 +1020,19 @@ void DWARFBlockInputFormat::parseRanges(
             if (unit.rnglists_base == UINT64_MAX)
                 throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "Missing DW_AT_rnglists_base");
             uint64_t entry_size = unit.dwarf_unit->getFormParams().getDwarfOffsetByteSize();
+            uint64_t section_size = debug_rnglists_extractor->size();
+            if (entry_size == 0 || unit.rnglists_base > section_size
+                || offset >= (section_size - unit.rnglists_base) / entry_size)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "DW_FORM_rnglistx offset out of bounds: rnglists_base {}, idx {} vs {}", unit.rnglists_base, offset, section_size);
             uint64_t lists_offset = unit.rnglists_base + offset * entry_size;
-            if (lists_offset + entry_size > debug_rnglists_extractor->size())
-                throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "DW_FORM_rnglistx offset out of bounds: {} vs {}", lists_offset, debug_rnglists_extractor->size());
 
-            offset = 0;
-            memcpy(&offset, debug_rnglists_extractor->getData().data() + lists_offset, entry_size);
+            uint64_t list_entry = 0;
+            memcpy(&list_entry, debug_rnglists_extractor->getData().data() + lists_offset, entry_size);
 
-            offset += unit.rnglists_base;
+            /// The offset read from the table is untrusted; the subtraction also stops rnglists_base + list_entry from wrapping.
+            if (list_entry > section_size - unit.rnglists_base)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DWARF, "DW_FORM_rnglistx points out of bounds: rnglists_base {}, entry {} vs {}", unit.rnglists_base, list_entry, section_size);
+            offset = unit.rnglists_base + list_entry;
         }
 
         llvm::DWARFDebugRnglist list;
@@ -979,8 +1104,18 @@ void DWARFBlockInputFormat::resetParser()
     units_queue.clear();
     delivery_queue.clear();
     units_in_progress = 0;
-    elf.reset();
+    /// The next input sets only the sections it has, so none of this input's sections may remain.
+    /// They point into `elf` or `file_contents`, so they are reset first.
+    dwarf_context.reset();
     extractor.reset();
+    debug_line_extractor.reset();
+    debug_addr_section.reset();
+    debug_rnglists_extractor.reset();
+    debug_ranges_extractor.reset();
+    elf.reset();
+    file_contents.clear();
+    seen_debug_line_warnings = 0;
+    approx_bytes_read_for_chunk = 0;
 
     IInputFormat::resetParser();
 }

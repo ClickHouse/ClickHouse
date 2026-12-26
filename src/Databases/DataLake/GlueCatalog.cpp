@@ -20,6 +20,7 @@
 
 #include <Common/Exception.h>
 #include <Common/CurrentMetrics.h>
+#include <base/unit.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
@@ -38,32 +39,24 @@
 #include <DataTypes/DataTypesNumber.h>
 
 
-#include <Databases/DataLake/Common.h>
-#include <IO/CompressionMethod.h>
+#include <IO/S3/Credentials.h>
+#include <IO/S3/Client.h>
+#include <IO/S3Settings.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/S3/Client.h>
-#include <IO/S3/Credentials.h>
-#include <IO/S3Settings.h>
-#include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTFunction.h>
-#include <Common/FailPoint.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Common/ProxyConfigurationResolverProvider.h>
+#include <Databases/DataLake/Common.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
-#include <Common/ProxyConfigurationResolverProvider.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
 
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
-    extern const int FAULT_INJECTED;
-}
-
-namespace DB::FailPoints
-{
-    extern const char check_database_datalake_negative[];
 }
 
 namespace DB::Setting
@@ -85,8 +78,8 @@ namespace DB::ServerSetting
 
 namespace CurrentMetrics
 {
-    extern const Metric MarkCacheBytes;
-    extern const Metric MarkCacheFiles;
+    extern const Metric GlueCatalogSchemaCacheBytes;
+    extern const Metric GlueCatalogSchemaCacheEntries;
 }
 
 namespace DataLake
@@ -103,7 +96,7 @@ GlueCatalog::GlueCatalog(
     , region(settings_.region)
     , settings(settings_)
     , table_engine_definition(table_engine_definition_)
-    , metadata_objects(CurrentMetrics::MarkCacheBytes, CurrentMetrics::MarkCacheFiles, 1024)
+    , current_schema_field_types(CurrentMetrics::GlueCatalogSchemaCacheBytes, CurrentMetrics::GlueCatalogSchemaCacheEntries, 16_MiB)
 {
     DB::S3::CredentialsConfiguration creds_config;
     creds_config.use_environment_credentials = true;
@@ -229,11 +222,6 @@ DB::Names GlueCatalog::getTablesForDatabase(const std::string & db_name, size_t 
     request.SetDatabaseName(db_name);
     if (limit != 0)
         request.SetMaxResults(static_cast<int>(limit));
-
-    fiu_do_on(DB::FailPoints::check_database_datalake_negative,
-    {
-        throw DB::Exception(DB::ErrorCodes::FAULT_INJECTED, "Injecting fault when checking database");
-    });
 
     std::string next_token;
     do
@@ -381,11 +369,12 @@ bool GlueCatalog::tryGetTableMetadata(
                     continue;
 
                 String column_type = column.GetType();
-                if (column_type == "timestamp" || column_type == "timestamp_nano")
+                if (column_type == "timestamp")
                 {
                     if (!result.requiresDataLakeSpecificProperties())
                         setup_specific_properties();
-                    column_type = getActualTimestampType(column.GetName(), result, column_type);
+                    if (classifyTimestampTZ(column.GetName(), result))
+                        column_type = "timestamptz";
                 }
 
                 schema.push_back({column.GetName(), getType(column_type, can_be_nullable)});
@@ -470,7 +459,7 @@ bool GlueCatalog::empty() const
     return true;
 }
 
-String GlueCatalog::getActualTimestampType(const String & column_name, const TableMetadata & table_metadata, const String & glue_column_type) const
+bool GlueCatalog::classifyTimestampTZ(const String & column_name, const TableMetadata & table_metadata) const
 {
     auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
     if (!table_specific_properties.has_value())
@@ -478,42 +467,55 @@ String GlueCatalog::getActualTimestampType(const String & column_name, const Tab
 
     const String & metadata_uri = table_specific_properties->iceberg_metadata_file_location;
 
-    if (!metadata_objects.get(metadata_uri))
+    auto [field_types, _] = current_schema_field_types.getOrSet(metadata_uri, [&]
     {
         auto [object_storage, bucket_name, metadata_path] = createObjectStorageForEarlyTableAccess(metadata_uri, table_metadata);
-        auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(metadata_uri);
-        auto metadata_object = DB::Iceberg::getMetadataJSONObject(
-            metadata_path, object_storage, nullptr, getContext(), log, compression_method, std::nullopt);
-        metadata_objects.set(metadata_uri, std::make_shared<Poco::JSON::Object::Ptr>(metadata_object));
-    }
+        const auto & read_settings = getContext()->getReadSettings();
 
-    auto metadata_object = *metadata_objects.get(metadata_uri);
-    return resolveTimestampTypeFromMetadata(metadata_object, column_name, glue_column_type);
+        DB::StoredObject metadata_stored_object(metadata_path);
+        auto read_buf = object_storage->readObject(metadata_stored_object, read_settings);
+        String metadata_file_content;
+        readStringUntilEOF(metadata_file_content, *read_buf);
+
+        Poco::JSON::Parser parser;
+        Poco::Dynamic::Var result = parser.parse(metadata_file_content);
+        auto metadata_object = result.extract<Poco::JSON::Object::Ptr>();
+        return std::make_shared<FieldTypes>(getCurrentSchemaFieldTypes(metadata_object));
+    });
+
+    auto it = field_types->find(column_name);
+    return it != field_types->end() && it->second == DB::Iceberg::f_timestamptz;
 }
 
-String GlueCatalog::resolveTimestampTypeFromMetadata(
-    const Poco::JSON::Object::Ptr & metadata_object,
-    const String & column_name,
-    const String & glue_column_type)
+GlueCatalog::FieldTypes GlueCatalog::getCurrentSchemaFieldTypes(const Poco::JSON::Object::Ptr & metadata_object)
 {
+    FieldTypes result;
     auto current_schema_id = metadata_object->getValue<Int64>("current-schema-id");
     auto schemas = metadata_object->getArray(DB::Iceberg::f_schemas);
     for (size_t i = 0; i < schemas->size(); ++i)
     {
         auto schema = schemas->getObject(static_cast<UInt32>(i));
-        if (schema->getValue<Int64>("schema-id") == current_schema_id)
+        if (schema->getValue<Int64>("schema-id") != current_schema_id)
+            continue;
+
+        auto fields = schema->getArray(DB::Iceberg::f_fields);
+        for (size_t j = 0; j < fields->size(); ++j)
         {
-            auto fields = schema->getArray(DB::Iceberg::f_fields);
-            for (size_t j = 0; j < fields->size(); ++j)
-            {
-                auto field = fields->getObject(static_cast<UInt32>(j));
-                if (field->getValue<String>(DB::Iceberg::f_name) == column_name)
-                    return field->getValue<String>(DB::Iceberg::f_type);
-            }
+            auto field = fields->getObject(static_cast<UInt32>(j));
+            auto type = field->get(DB::Iceberg::f_type);
+            if (type.isString())
+                result.emplace(field->getValue<String>(DB::Iceberg::f_name), type.extract<String>());
         }
     }
+    return result;
+}
 
-    return glue_column_type == "timestamp_nano" ? "timestamp_ns" : "timestamp";
+size_t GlueCatalog::FieldTypesWeightFunction::operator()(const FieldTypes & field_types) const
+{
+    size_t result = 0;
+    for (const auto & [name, type] : field_types)
+        result += sizeof(FieldTypes::value_type) + name.size() + type.size();
+    return result;
 }
 
 GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTableAccess(const String & s3_location, const TableMetadata & table_metadata) const
@@ -578,7 +580,14 @@ String GlueCatalog::resolveMetadataPathFromTableLocation(const String & table_lo
     try
     {
         auto [metadata_version, metadata_path, compression_method] = DB::Iceberg::getLatestOrExplicitMetadataFileAndVersion(
-            object_storage, table_path, *storage_settings, nullptr, getContext(), log.get(), std::nullopt, DB::CompressionMethod::None);
+            object_storage,
+            table_path,
+            *storage_settings,
+            nullptr,
+            getContext(),
+            log.get(),
+            std::nullopt
+        );
 
         LOG_TRACE(log, "Resolved metadata path '{}' (version {}) for table location '{}'", metadata_path, metadata_version, table_location);
 

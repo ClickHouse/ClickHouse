@@ -3,6 +3,7 @@
 #include <Interpreters/InterpreterFactory.h>
 
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Backups/BackupsWorker.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
@@ -11,32 +12,44 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
+#include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
-#include <Storages/MutationCommands.h>
-#include <Storages/PartitionCommands.h>
-#include <Storages/ExecuteCommands.h>
-#include <Storages/StorageKeeperMap.h>
+#include <Storages/IndicesDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/Statistics/Statistics.h>
+#include <Storages/MutationCommands.h>
+#include <Storages/StorageFactory.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/SelectQueryDescription.h>
+#include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageProxy.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+
+#include <boost/range/algorithm_ext/push_back.hpp>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -44,22 +57,15 @@
 
 namespace DB
 {
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool share_nested_offsets;
-}
-
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool allow_statistics;
     extern const SettingsBool fsync_metadata;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsAlterUpdateMode alter_update_mode;
     extern const SettingsBool enable_lightweight_update;
-    extern const SettingsBool validate_mutation_query;
     extern const SettingsTimezone session_timezone;
-    extern const SettingsUInt64 max_parser_depth;
-    extern const SettingsUInt64 max_parser_backtracks;
 }
 
 namespace ServerSetting
@@ -69,7 +75,9 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int TABLE_IS_READ_ONLY;
     extern const int BAD_ARGUMENTS;
@@ -82,287 +90,130 @@ namespace ErrorCodes
 namespace
 {
 
-using CommandSegment = std::variant<AlterCommands, MutationCommands, PartitionCommands, ExecuteCommands>;
-using CommandSegments = std::vector<CommandSegment>;
-
-struct SegmentsHolder
+/// A setting that sends the table's data elsewhere copies the data as it is stored, so nothing can filter the rows
+/// that a row policy hides. It reads only the query and the access entities,
+/// not the table, so it runs on the initiator. The database is resolved only for such a setting, so that other queries
+/// do not need a current database.
+void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const ContextPtr & context)
 {
-    CommandSegments segments;
-
-    template <class SegmentType>
-    SegmentType & take()
+    for (const auto & child : alter.command_list->children)
     {
-        if (segments.empty() || !std::holds_alternative<SegmentType>(segments.back()))
-            segments.emplace_back(SegmentType{});
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type != ASTAlterCommand::MODIFY_SETTING || !command.settings_changes)
+            continue;
 
-        return std::get<SegmentType>(segments.back());
+        const auto & changes = command.settings_changes->as<ASTSetQuery &>().changes;
+        if (StorageFactory::instance().getExportAccessOfAnyEngine(changes).empty())
+            continue;
+
+        const String database = context->resolveDatabase(alter.getDatabase());
+        auto row_policy_filter = context->getRowPolicyFilter(database, alter.getTable(), RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot change the settings of table {}.{} that send its data elsewhere because a row policy applies to it. "
+                "The data is copied as it is stored, so its rows cannot be filtered",
+                backQuoteIfNeed(database), backQuoteIfNeed(alter.getTable()));
     }
-};
-
-template <class CommandsType>
-bool hasCommands(const CommandSegments & segments)
-{
-    return std::ranges::any_of(segments, [](const auto & segment) { return std::holds_alternative<CommandsType>(segment); });
 }
 
-CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
+/// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
+/// the user to what the query reads: the view is going to read it without the user. But the statement may
+/// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
+/// of `ON CLUSTER` that does not run as the initiating user), and the analysis there checks nothing.
+/// So the query is analyzed here as the submitting user, before the statement is handed over.
+void checkModifiedQueryPermissions(
+    const ASTAlterQuery & alter, const StoragePtr & table, const String & database_name, const ContextPtr & context)
 {
-    SegmentsHolder segments_holder;
-    const auto & settings = context->getSettingsRef();
+    /// The steps are the ones of `AlterCommands::apply`, so that a query gets the same answer here and there.
+    bool refreshable = false;
+    if (table)
+    {
+        /// Bypass the per-query snapshot cache: a snapshot cached here would be returned to `alter` and to the reads after it.
+        auto metadata = table->getInMemoryMetadataPtr(/*bypass_metadata_cache=*/ true);
+        refreshable = metadata->refresh != nullptr;
+    }
+
+    /// The names that are left without a database, such as the name of a parameterized view,
+    /// are looked up in the database of the view (see `StorageMaterializedView::alter`).
+    ContextMutablePtr view_database_context;
 
     for (const auto & child : alter.command_list->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
-        if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
-        {
-            segments_holder.take<ExecuteCommands>().push_back(command_ast);
-        }
-        else if (auto alter_command = AlterCommand::parse(command_ast))
-        {
-            segments_holder.take<AlterCommands>().push_back(std::move(alter_command.value()));
-        }
-        else if (auto partition_command = PartitionCommand::parse(command_ast))
-        {
-            segments_holder.take<PartitionCommands>().push_back(std::move(partition_command.value()));
-        }
-        else if (auto mutation_command = MutationCommand::parse(
-                     *command_ast,
-                     /* parse_alter_commands = */ false,
-                     /* with_pure_metadata_commands = */ false,
-                     settings[Setting::max_parser_depth],
-                     settings[Setting::max_parser_backtracks]))
-        {
-            if (mutation_command->type == MutationCommand::UPDATE || mutation_command->type == MutationCommand::DELETE)
-            {
-                /// TODO: add a check for result query size.
-                auto rewritten_command_ast = replaceNonDeterministicToScalars(*command_ast, context);
-                if (rewritten_command_ast)
-                {
-                    auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
-                    mutation_command = MutationCommand::parse(
-                        *new_alter_command,
-                        /* parse_alter_commands = */ false,
-                        /* with_pure_metadata_commands = */ false,
-                        settings[Setting::max_parser_depth],
-                        settings[Setting::max_parser_backtracks]);
-                    if (!mutation_command)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Alter command '{}' is rewritten to invalid command '{}'",
-                            command_ast->formatForErrorMessage(), rewritten_command_ast->formatForErrorMessage());
-                }
-            }
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_REFRESH)
+            refreshable = true;
+        if (command.type != ASTAlterCommand::MODIFY_QUERY || !command.select)
+            continue;
 
-            /// When session_timezone is set, string literals compared to DateTime columns
-            /// must be wrapped with explicit timezone to avoid misinterpretation in the
-            /// background mutation thread which lacks the session context.
-            const auto & session_tz = settings[Setting::session_timezone].value;
-            if (!session_tz.empty())
-            {
-                auto source_alter = mutation_command->ast();
-                auto tz_rewritten_ast = rewriteDateTimeLiteralsWithTimezone(
-                    *source_alter, table->getInMemoryMetadataPtr(context, true)->columns, session_tz);
-                if (tz_rewritten_ast)
-                {
-                    auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
-                    mutation_command = MutationCommand::parse(
-                        *tz_alter_command,
-                        /* parse_alter_commands = */ false,
-                        /* with_pure_metadata_commands = */ false,
-                        settings[Setting::max_parser_depth],
-                        settings[Setting::max_parser_backtracks]);
-                    if (!mutation_command)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Alter command '{}' is rewritten to invalid command '{}'",
-                            source_alter->formatForErrorMessage(), tz_rewritten_ast->formatForErrorMessage());
-                }
-            }
-
-            segments_holder.take<MutationCommands>().push_back(std::move(mutation_command.value()));
+        if (!view_database_context)
+        {
+            view_database_context = Context::createCopy(context);
+            view_database_context->setCurrentDatabase(database_name);
         }
+
+        /// The query gets to the storage with its CTEs expanded, and after that with the database of the view
+        /// added to the names of the tables that have none. The order matters: the name of a CTE inside its own
+        /// body is the name of a table.
+        auto select = command.select->clone();
+        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+            ApplyWithSubqueryVisitor::visit(*select_with_union);
+
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(select);
+
+        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        if (view_database_context->getSettingsRef()[Setting::allow_experimental_analyzer])
+            InterpreterSelectQueryAnalyzer::getSampleBlock(select, view_database_context);
         else
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong parameter type in ALTER query");
+            InterpreterSelectWithUnionQuery::getSampleBlock(
+                select, view_database_context, /*is_subquery=*/ false, /*is_create_parameterized_view=*/ refreshable);
     }
-
-    return std::move(segments_holder.segments);
 }
 
-void validateSegmentsCombination(CommandSegments & segments)
+/// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
+/// not reach this: it is refused unless its hosts run as the initiating user.
+void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
 {
-    size_t partition_commands_count = 0;
-    size_t partition_commands_segments_count = 0;
-    size_t execute_commands_count = 0;
-    for (auto & segment : segments)
-    {
-        if (auto * partition_commands = std::get_if<PartitionCommands>(&segment))
-        {
-            partition_commands_count += partition_commands->size();
-            partition_commands_segments_count += 1;
-        }
-        else if (auto * execute_commands = std::get_if<ExecuteCommands>(&segment))
-        {
-            execute_commands_count += execute_commands->size();
-        }
-    }
-
-    if (partition_commands_count != 0 && execute_commands_count != 0)
-        throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Partition and Execute commands can not be used together");
-
-    if (partition_commands_count != 0)
-        if (partition_commands_segments_count != 1)
-            throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Partition commands must be sequential in alter query");
-
-    if (execute_commands_count > 0)
-        if (execute_commands_count != 1)
-            throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Execute commands should not be combined");
-}
-
-void validateMutationsAllowed(const CommandSegments & segments, const DatabasePtr & database, const ContextPtr & context)
-{
-    if (!context->getServerSettings()[ServerSetting::disable_insertion_and_mutation])
+    if (!table)
         return;
 
-    if (database->getDatabaseName() == DatabaseCatalog::SYSTEM_DATABASE)
-        return;
-
-    for (const auto & segment : segments)
+    bool adds_transform = false;
+    for (const auto & child : alter.command_list->children)
     {
-        if (const auto * mutation_commands = std::get_if<MutationCommands>(&segment))
-            if (mutation_commands->hasNonEmptyMutationCommands())
-                throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Mutations are prohibited");
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type != ASTAlterCommand::ADD_INDEX || !command.index_decl)
+            continue;
 
-        if (std::holds_alternative<PartitionCommands>(segment))
-            throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Mutations are prohibited");
-    }
-}
-
-void validateReplicatedDatabaseSegments(const CommandSegments & segments, const DatabasePtr & database)
-{
-    if (!typeid_cast<DatabaseReplicated *>(database.get()))
-        return;
-
-    if (segments.size() != 1)
-        throw Exception(ErrorCodes::QUERY_IS_PROHIBITED,
-            "For Replicated databases it's not allowed to execute ALTERs of different types in single query");
-
-    for (const auto & segment : segments)
-        if (const auto * alter_commands = std::get_if<AlterCommands>(&segment))
-            if (alter_commands->hasNonReplicatedAlterCommand() && !alter_commands->areNonReplicatedAlterCommands())
-                throw Exception(ErrorCodes::QUERY_IS_PROHIBITED,
-                    "For Replicated databases it's not allowed "
-                    "to execute ALTERs of different types (replicated and non replicated) in single query");
-}
-
-std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, const ASTPtr & query_ptr)
-{
-    bool has_update_commands = false;
-    for (const auto & segment : segments)
-        if (const auto * mutation_commands = std::get_if<MutationCommands>(&segment))
-            has_update_commands |= mutation_commands->hasAnyUpdateCommand();
-
-    if (!has_update_commands)
-        return std::nullopt;
-
-    const auto & settings = context->getSettingsRef();
-    const auto alter_update_mode = settings[Setting::alter_update_mode];
-    if (alter_update_mode == AlterUpdateMode::HEAVY)
-        return std::nullopt;
-
-    const auto throw_if_needed = [&](const auto & reason) -> std::optional<BlockIO>
-    {
-        if (alter_update_mode == AlterUpdateMode::LIGHTWEIGHT_FORCE)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Setting alter_update_mode='{}' but cannot execute query '{}' as a lightweight update. {}",
-                alter_update_mode.toString(), query_ptr->formatForErrorMessage(), reason);
-
-        LOG_INFO(getLogger("InterpreterAlterQuery"), "Will not execute '{}' as a lightweight update. {}", query_ptr->formatForErrorMessage(), reason);
-        return std::nullopt;
-    };
-
-    if (hasCommands<AlterCommands>(segments) || hasCommands<PartitionCommands>(segments) || hasCommands<ExecuteCommands>(segments))
-        return throw_if_needed("Not only update commands were passed to alter");
-
-    chassert(segments.size() == 1);
-    const MutationCommands & mutation_commands = std::get<MutationCommands>(segments.at(0));
-
-    if (!settings[Setting::enable_lightweight_update])
-        return throw_if_needed("Lightweight updates are not allowed. Set 'enable_lightweight_update = 1' to allow them");
-
-    if (!mutation_commands.hasOnlyUpdateCommands())
-        return throw_if_needed("Query has non UPDATE commands");
-
-    if (auto supports = table->supportsLightweightUpdate(); !supports)
-        return throw_if_needed(supports.error().text);
-
-    LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
-
-    BlockIO res;
-    res.pipeline = table->updateLightweight(mutation_commands, context);
-    res.pipeline.addStorageHolder(table);
-    return res;
-}
-
-BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context)
-{
-    BlockIO res;
-    const auto & settings = context->getSettingsRef();
-
-    for (auto & segment : segments)
-    {
-        if (auto * alter_commands = std::get_if<AlterCommands>(&segment))
-        {
-            auto alter_lock = table->lockForAlter(settings[Setting::lock_acquire_timeout]);
-            auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
-            alter_commands->validate(table, context);
-
-            bool share_nested = true;
-            if (auto * merge_tree = dynamic_cast<MergeTreeData *>(table.get()))
-                share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
-            alter_commands->prepare(*metadata_snapshot, share_nested);
-            table->checkAlterIsPossible(*alter_commands, context);
-            table->alter(*alter_commands, context, alter_lock);
-        }
-        else if (auto * mutation_commands = std::get_if<MutationCommands>(&segment))
-        {
-            if (mutation_commands->hasNonEmptyMutationCommands())
-            {
-                auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
-                table->checkMutationIsPossible(*mutation_commands, settings);
-                /// Replicated-storage non-determinism check must always run, even when
-                /// `validate_mutation_query=0` — bypassing it would let nondeterministic mutations
-                /// diverge replicas.  The heavier query-shape validation that constructs a full
-                /// `MutationsInterpreter` is gated by the setting, since invalid mutations may
-                /// reference not-yet-existing objects when the user opts out of validation.
-                MutationsInterpreter::validateNonDeterministicMutationsForStorage(table, *mutation_commands, context);
-                if (settings[Setting::validate_mutation_query])
-                {
-                    MutationsInterpreter::Settings mutation_settings(false);
-                    MutationsInterpreter(table, metadata_snapshot, *mutation_commands, context, mutation_settings).validate();
-                }
-                table->mutate(*mutation_commands, context);
-            }
-        }
-        else if (auto * partition_commands = std::get_if<PartitionCommands>(&segment))
-        {
-            auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
-            table->checkAlterPartitionIsPossible(*partition_commands, metadata_snapshot, settings, context);
-            auto partition_commands_pipe = table->alterPartition(metadata_snapshot, *partition_commands, context);
-            if (!partition_commands_pipe.empty())
-                res.pipeline = QueryPipeline(std::move(partition_commands_pipe));
-        }
-        else if (auto * execute_commands = std::get_if<ExecuteCommands>(&segment))
-        {
-            for (const auto * execute_command : *execute_commands)
-            {
-                ASTPtr args_ast = execute_command->execute_args ? execute_command->execute_args->ptr() : nullptr;
-                auto execute_pipe = table->executeCommand(execute_command->execute_command_name, args_ast, context);
-                if (!execute_pipe.empty())
-                    res.pipeline = QueryPipeline(std::move(execute_pipe));
-            }
-        }
+        if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
+            if (hasTextIndexPreOrPostProcessor(*declaration))
+                adds_transform = true;
     }
 
-    return res;
+    /// Against the schema the whole statement produces: a command of the same statement can change what
+    /// an alias in a transform expands to. Transforms only, so other statements get no extra analysis.
+    if (!adds_transform)
+        return;
+
+    AlterCommands commands;
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto * command_ast = child->as<ASTAlterCommand>();
+        if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
+            continue;
+        if (auto command = AlterCommand::parse(command_ast))
+            commands.emplace_back(std::move(*command));
+    }
+
+    /// The same sequence as `executeToTable`: `apply` relies on the checks before it, and it authorizes
+    /// the added indices as the user.
+    StorageInMemoryMetadata metadata = table->getInMemoryMetadata();
+    commands.validate(table, context);
+    commands.prepare(metadata);
+    table->checkAlterIsPossible(commands, context);
+    /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
+    removeImplicitStatistics(metadata.columns);
+    commands.apply(metadata, context);
 }
 
 }
@@ -370,6 +221,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
 {
 }
+
 
 BlockIO InterpreterAlterQuery::execute()
 {
@@ -412,25 +264,53 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (table_id)
     {
         query_ptr->as<ASTAlterQuery &>().setDatabase(table_id.database_name);
+        /// Not resolved: `StorageProxy::alter` is what refreshes the metadata a lazily loaded table reports.
         table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
-        if (table && table->as<StorageKeeperMap>())
+        if (table && castStorage<StorageKeeperMap>(table, DeferredTable::Load))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Mutations with ON CLUSTER are not allowed for KeeperMap tables");
 
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess();
+        params.additional_access_check = [captured_query_ptr = query_ptr, table, context = getContext()](bool throw_if_unresolved)
+        {
+            /// `throw_if_unresolved` means the hosts do not run the query as this user.
+            if (!throw_if_unresolved)
+                return;
+
+            const auto & captured_alter = captured_query_ptr->as<const ASTAlterQuery &>();
+            for (const auto & child : captured_alter.command_list->children)
+            {
+                const auto & command = child->as<const ASTAlterCommand &>();
+                if (command.type != ASTAlterCommand::ADD_INDEX || !command.index_decl)
+                    continue;
+                if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
+                    rejectTextIndexTransformWithoutInitiatorUser(*declaration);
+            }
+
+            /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
+            const auto default_database = captured_alter.getDatabase().empty() ? context->getCurrentDatabase() : captured_alter.getDatabase();
+            checkModifiedQueryPermissions(captured_alter, table, default_database, context);
+        };
+        /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
+        checkNoRowPolicyForExport(alter, getContext());
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
-    getContext()->checkAccess(getRequiredAccess());
+    getContext()->checkAccess(getRequiredAccess(table));
+    checkNoRowPolicyForExport(alter, getContext());
 
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+
+    checkAddedIndexPermissions(alter, table, getContext());
+    checkModifiedQueryPermissions(alter, table, table_id.database_name, getContext());
+
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
@@ -467,7 +347,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (modify_query)
     {
         // Expand CTE before filling default database
-        ApplyWithSubqueryVisitor(getContext()).visit(*modify_query);
+        ApplyWithSubqueryVisitor::visit(*modify_query);
     }
 
     /// Add default database to table identifiers that we can encounter in e.g. default expressions, mutation expression, etc.
@@ -475,16 +355,224 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     ASTPtr command_list_ptr = alter.command_list->ptr();
     visitor.visit(command_list_ptr);
 
-    auto segments = parseAlterCommandSegments(alter, table, getContext());
-    validateSegmentsCombination(segments);
-    validateMutationsAllowed(segments, database, getContext());
-    validateReplicatedDatabaseSegments(segments, database);
+    AlterCommands alter_commands;
+    PartitionCommands partition_commands;
+    MutationCommands mutation_commands;
+    std::vector<const ASTAlterCommand *> execute_commands;
 
-    if (auto lightweight_result = tryRewriteToLightweightUpdate(segments, table, getContext(), query_ptr))
-        return std::move(lightweight_result.value());
+    for (const auto & child : alter.command_list->children)
+    {
+        auto * command_ast = child->as<ASTAlterCommand>();
+        if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
+        {
+            execute_commands.push_back(command_ast);
+        }
+        else if (auto alter_command = AlterCommand::parse(command_ast))
+        {
+            alter_commands.emplace_back(std::move(*alter_command));
+        }
+        else if (auto partition_command = PartitionCommand::parse(command_ast))
+        {
+            partition_commands.emplace_back(std::move(*partition_command));
+        }
+        else if (auto mut_command = MutationCommand::parse(*command_ast))
+        {
+            if (mut_command->type == MutationCommand::UPDATE || mut_command->type == MutationCommand::DELETE)
+            {
+                /// TODO: add a check for result query size.
+                auto rewritten_command_ast = replaceNonDeterministicToScalars(*command_ast, getContext());
+                if (rewritten_command_ast)
+                {
+                    auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
+                    mut_command = MutationCommand::parse(*new_alter_command);
+                    if (!mut_command)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Alter command '{}' is rewritten to invalid command '{}'",
+                            command_ast->formatForErrorMessage(), rewritten_command_ast->formatForErrorMessage());
+                }
+            }
 
-    return runCommandSegments(segments, table, getContext());
+            /// When session_timezone is set, string literals compared to DateTime columns
+            /// must be wrapped with explicit timezone to avoid misinterpretation in the
+            /// background mutation thread which lacks the session context.
+            const auto & session_tz = settings[Setting::session_timezone].value;
+            if (!session_tz.empty())
+            {
+                const auto & source_ast = *mut_command->ast->as<ASTAlterCommand>();
+                auto tz_rewritten_ast = rewriteDateTimeLiteralsWithTimezone(
+                    source_ast, table->getInMemoryMetadata().columns, session_tz);
+                if (tz_rewritten_ast)
+                {
+                    auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
+                    mut_command = MutationCommand::parse(*tz_alter_command);
+                    if (!mut_command)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Alter command '{}' is rewritten to invalid command '{}'",
+                            source_ast.formatForErrorMessage(), tz_rewritten_ast->formatForErrorMessage());
+                }
+            }
+
+            mutation_commands.emplace_back(std::move(*mut_command));
+        }
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong parameter type in ALTER query");
+
+        if (!settings[Setting::allow_statistics] && (
+            command_ast->type == ASTAlterCommand::ADD_STATISTICS ||
+            command_ast->type == ASTAlterCommand::DROP_STATISTICS ||
+            command_ast->type == ASTAlterCommand::MATERIALIZE_STATISTICS))
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Alter table with statistic is disabled. Turn on allow_statistics");
+    }
+
+    if (typeid_cast<DatabaseReplicated *>(database.get()))
+    {
+        int command_types_count = !mutation_commands.empty() + !partition_commands.empty() + !alter_commands.empty();
+        bool mixed_settings_amd_metadata_alter = alter_commands.hasNonReplicatedAlterCommand() && !alter_commands.areNonReplicatedAlterCommands();
+        if (1 < command_types_count || mixed_settings_amd_metadata_alter)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "For Replicated databases it's not allowed "
+                                                         "to execute ALTERs of different types (replicated and non replicated) in single query");
+    }
+
+    /// Check for conflicts between RENAME COLUMN and UPDATE/DELETE operations.
+    /// If a column is both renamed and used in UPDATE/DELETE in the same ALTER, we must fail early
+    /// to ensure atomicity - otherwise RENAME would succeed but UPDATE/DELETE would fail,
+    /// leaving the table in an unexpected state. See issue #70678.
+    if (!alter_commands.empty() && mutation_commands.hasNonEmptyMutationCommands())
+    {
+        NameSet columns_to_rename;
+        for (const auto & command : alter_commands)
+            if (command.type == AlterCommand::RENAME_COLUMN)
+                columns_to_rename.insert(command.column_name);
+
+        if (!columns_to_rename.empty())
+        {
+            /// Check UPDATE columns
+            NameSet updated_columns = mutation_commands.getAllUpdatedColumns();
+            for (const auto & column_name : columns_to_rename)
+            {
+                if (updated_columns.contains(column_name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot UPDATE column {} and RENAME it in the same ALTER query. "
+                        "Please split into separate ALTER statements.",
+                        backQuote(column_name));
+            }
+
+            /// Check DELETE/UPDATE predicates for references to renamed columns
+            for (const auto & command : mutation_commands)
+            {
+                if (command.predicate)
+                {
+                    auto identifiers = IdentifiersCollector::collect(command.predicate);
+                    for (const auto * identifier : identifiers)
+                    {
+                        auto column_name = IdentifierSemantic::getColumnName(*identifier);
+                        if (column_name && columns_to_rename.contains(*column_name))
+                        {
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Cannot use column {} in {} predicate and RENAME it in the same ALTER query. "
+                                "Please split into separate ALTER statements.",
+                                backQuote(*column_name),
+                                command.type == MutationCommand::DELETE ? "DELETE" : "UPDATE");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (mutation_commands.hasNonEmptyMutationCommands() || !partition_commands.empty())
+    {
+        if (getContext()->getServerSettings()[ServerSetting::disable_insertion_and_mutation]
+            && table_id.getDatabaseName() != DatabaseCatalog::SYSTEM_DATABASE)
+            throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Mutations are prohibited");
+    }
+
+    if (mutation_commands.hasAnyUpdateCommand())
+    {
+        auto supports_lightweight_update = [&] -> std::expected<void, PreformattedMessage>
+        {
+            if (!settings[Setting::enable_lightweight_update])
+                return std::unexpected(PreformattedMessage::create("Lightweight updates are not allowed. Set 'enable_lightweight_update = 1' to allow them"));
+
+            if (!alter_commands.empty() || !partition_commands.empty() || !mutation_commands.hasOnlyUpdateCommands())
+                return std::unexpected(PreformattedMessage::create("Query has non UPDATE commands"));
+
+            return table->supportsLightweightUpdate();
+        }();
+
+        auto alter_update_mode = settings[Setting::alter_update_mode];
+        if (!supports_lightweight_update && alter_update_mode == AlterUpdateMode::LIGHTWEIGHT_FORCE)
+        {
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Setting alter_update_mode='{}' but cannot execute query '{}' as a lightweight update. {}",
+                alter_update_mode.toString(), query_ptr->formatForErrorMessage(), supports_lightweight_update.error().text);
+        }
+        else if (supports_lightweight_update && alter_update_mode != AlterUpdateMode::HEAVY)
+        {
+            LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
+            res.pipeline = table->updateLightweight(mutation_commands, getContext());
+            res.pipeline.addStorageHolder(table);
+
+            /// The patch part is committed while the pipeline runs, so the share lock must outlive this
+            /// function: otherwise a concurrent DROP can clear the data parts index under the sink.
+            QueryPlanResourceHolder update_resources;
+            update_resources.table_locks.emplace_back(std::move(table_lock));
+            res.pipeline.addResources(std::move(update_resources));
+
+            return res;
+        }
+    }
+
+    if (!alter_commands.empty())
+    {
+        auto alter_lock = table->lockForAlter(settings[Setting::lock_acquire_timeout]);
+        StorageInMemoryMetadata metadata = table->getInMemoryMetadata();
+        alter_commands.validate(table, getContext());
+        alter_commands.prepare(metadata);
+        table->checkAlterIsPossible(alter_commands, getContext());
+        checkRowPoliciesBeforeAlter(table->getStorageID(), metadata.getColumns(), alter_commands, getContext());
+        table->alter(alter_commands, getContext(), alter_lock);
+    }
+
+    /// Get newest metadata_snapshot after execute ALTER command, in order to
+    /// support like materialize index in the same ALTER query that creates it.
+    auto metadata_snapshot = table->getInMemoryMetadataPtr();
+
+    if (mutation_commands.hasNonEmptyMutationCommands())
+    {
+        for (const auto & command : mutation_commands)
+        {
+            /// Check it after alter finished, so we can add TTL and materialize TTL in the same ALTER query.
+            if (command.type == MutationCommand::MATERIALIZE_TTL && !metadata_snapshot->hasAnyTTL())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot MATERIALIZE TTL as there is no TTL set for table {}", table->getStorageID().getNameForLogs());
+        }
+
+        table->checkMutationIsPossible(mutation_commands, settings);
+        MutationsInterpreter::Settings mutation_settings(false);
+        MutationsInterpreter(table, metadata_snapshot, mutation_commands, getContext(), mutation_settings).validate();
+        table->mutate(mutation_commands, getContext());
+    }
+
+    if (!partition_commands.empty())
+    {
+        table->checkAlterPartitionIsPossible(partition_commands, metadata_snapshot, settings, getContext());
+        auto partition_commands_pipe = table->alterPartition(metadata_snapshot, partition_commands, getContext());
+        if (!partition_commands_pipe.empty())
+            res.pipeline = QueryPipeline(std::move(partition_commands_pipe));
+    }
+
+    for (const auto * execute_command : execute_commands)
+    {
+        ASTPtr args_ast = execute_command->execute_args ? execute_command->execute_args->ptr() : nullptr;
+        auto execute_pipe = table->executeCommand(execute_command->execute_command_name, args_ast, getContext());
+        if (!execute_pipe.empty())
+            res.pipeline = QueryPipeline(std::move(execute_pipe));
+    }
+
+    return res;
 }
+
 
 BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 {
@@ -548,17 +636,102 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
     return res;
 }
 
-AccessRightsElements InterpreterAlterQuery::getRequiredAccess() const
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(const ASTs & assignments, const ASTPtr & predicate)
+{
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing. The predicate is always checked.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments)
+        expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+    if (predicate)
+        expressions.push_back(predicate);
+    return expressions;
+}
+
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return {};
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            return {declaration.getDefaultExpression(), declaration.getTTL()};
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            return getExpressionsEvaluatedByUpdate(
+                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr);
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (!command.predicate)
+                return {};
+            return {command.predicate->ptr()};
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            ASTs expressions;
+            if (!command.ttl)
+                return expressions;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            return expressions;
+        }
+        default:
+            return {};
+    }
+}
+
+AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
-    for (const auto & child : alter.command_list->children)
-        required_access.append_range(getRequiredAccessForCommand(child->as<ASTAlterCommand&>(), alter.getDatabase(), alter.getTable()));
 
+    /// The grants of some settings depend on the engine. A table that is not loaded yet is a stand-in without its name.
+    const String engine = storage ? resolveStorageProxyLoading(storage)->getName() : String{};
+
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
+    NameSet columns_added_by_statement;
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<ASTAlterCommand &>();
+        boost::range::push_back(required_access, getRequiredAccessForCommand(
+            command, alter.getDatabase(), alter.getTable(), engine));
+
+        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command); !expressions.empty())
+        {
+            const Names columns_read = getColumnsReadByExpressionsOverTable(
+                expressions, StorageID(alter.getDatabase(), alter.getTable()), storage, getContext(), columns_added_by_statement);
+            if (!columns_read.empty())
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+        }
+
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
+            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+    }
     return required_access;
 }
 
-AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(const ASTAlterCommand & command, const String & database, const String & table)
+
+AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
+    const ASTAlterCommand & command, const String & database, const String & table, const String & engine)
 {
     AccessRightsElements required_access;
 
@@ -709,6 +882,23 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(const AS
         case ASTAlterCommand::MODIFY_SETTING:
         {
             required_access.emplace_back(AccessType::ALTER_SETTINGS, database, table);
+
+            /// A setting that sends the table's data elsewhere, e.g. the move destination of a queue, is the same data flow as
+            /// `INSERT INTO FUNCTION s3(...) SELECT * FROM <table>`. The creator of the table supplied its source and credentials,
+            /// so the reading part is `SELECT` on the table. For `ON CLUSTER`, `engine` is empty, so the grants can be checked
+            /// without the table.
+            if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes)
+            {
+                const auto & changes = command.settings_changes->as<ASTSetQuery &>().changes;
+                auto export_access = engine.empty()
+                    ? StorageFactory::instance().getExportAccessOfAnyEngine(changes)
+                    : StorageFactory::instance().getExportAccess(changes, engine);
+                if (!export_access.empty())
+                {
+                    required_access.append_range(std::move(export_access));
+                    required_access.emplace_back(AccessType::SELECT, database, table);
+                }
+            }
             break;
         }
         case ASTAlterCommand::ATTACH_PARTITION:

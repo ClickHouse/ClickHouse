@@ -32,7 +32,7 @@ public:
         if (!initialized)
         {
             ServerUUID::setRandomForUnitTests();
-            getIOThreadPool().initialize(1, 1, 0);
+            getIOThreadPool().initializeWithDefaultSettingsIfNotInitialized();
             initialized = true;
         }
     }
@@ -837,12 +837,6 @@ TEST_F(MetadataPlainRewritableDiskTest, RemoveRoot)
         EXPECT_ANY_THROW(tx->commit(DB::NoCommitOptions{}));
     }
 
-    {
-        auto tx = metadata->createTransaction();
-        tx->removeRecursive("/", /*should_remove_blob=*/nullptr);
-        tx->commit(DB::NoCommitOptions{});
-    }
-
     EXPECT_EQ(listAllBlobs("RemoveRecursiveRoot"), std::vector<std::string>({
         "./RemoveRecursiveRoot/__root/A",
         "./RemoveRecursiveRoot/__root/B"
@@ -1560,8 +1554,8 @@ TEST_F(MetadataPlainRewritableDiskTest, FileRemoteInfo)
     EXPECT_TRUE(metadata->existsFile("/A/B/C/file"));
     EXPECT_EQ(metadata->getFileSizeIfExists("/A/B/C/file"), written_bytes);
     EXPECT_EQ(metadata->getFileSize("/A/B/C/file"), written_bytes);
-    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file")->epochTime(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
-    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file")->epochTime(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
+    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file").value(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
+    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file").value(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
 
     EXPECT_EQ(listAllBlobs("FileRemoteInfo"), std::vector<std::string>({
         "./FileRemoteInfo/__meta/faefxnlkbtfqgxcbfqfjtztsocaqrnqn/prefix.path",
@@ -1575,8 +1569,8 @@ TEST_F(MetadataPlainRewritableDiskTest, FileRemoteInfo)
     EXPECT_TRUE(metadata->existsFile("/A/B/C/file"));
     EXPECT_EQ(metadata->getFileSizeIfExists("/A/B/C/file"), written_bytes);
     EXPECT_EQ(metadata->getFileSize("/A/B/C/file"), written_bytes);
-    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file")->epochTime(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
-    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file")->epochTime(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
+    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file").value(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
+    EXPECT_THAT(metadata->getLastModifiedIfExists("/A/B/C/file").value(), testing::AllOf(testing::Ge(now - 1), testing::Le(now + 1)));
 }
 
 TEST_F(MetadataPlainRewritableDiskTest, FileRemoteInfoAfterMove)

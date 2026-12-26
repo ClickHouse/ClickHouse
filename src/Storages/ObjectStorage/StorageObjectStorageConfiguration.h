@@ -16,14 +16,11 @@
 #include <Storages/StorageFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
-#include <Storages/MergeTree/BackgroundJobsAssignee.h>
 
 namespace DB
 {
 
-class StorageObjectStorage;
 class NamedCollection;
 class SinkToStorage;
 class IDataLakeMetadata;
@@ -98,6 +95,8 @@ public:
     virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     virtual std::string getEngineName() const = 0;
+    /// The destination keys of the engine, for the checks of named collection overrides, see `checkNamedCollectionOverride`.
+    virtual const std::vector<String> & getNamedCollectionDestinationKeys() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     virtual std::string getNamespaceType() const { return "namespace"; }
@@ -159,7 +158,7 @@ public:
     /// However snapshot_id is specified in StorageMetadataPtr, so we can extract necessary information from it.
     virtual bool isDataSortedBySortingKey(StorageMetadataPtr, ContextPtr) const { return false; }
 
-    virtual IDataLakeMetadata * getExternalMetadata() { return nullptr; }
+    virtual std::shared_ptr<IDataLakeMetadata> getExternalMetadata() { return {}; }
 
     virtual std::shared_ptr<NamesAndTypesList> getInitialSchemaByPath(ContextPtr, ObjectInfoPtr) const { return {}; }
 
@@ -236,7 +235,6 @@ public:
     virtual bool supportsDelete() const { return false; }
     virtual void mutate(const MutationCommands & /*commands*/,
         ContextPtr /*context*/,
-        StoragePtr /*storage_ptr*/,
         const StorageID & /*storage_id*/,
         StorageMetadataPtr /*metadata_snapshot*/,
         std::shared_ptr<DataLake::ICatalog> /*catalog*/,
@@ -271,10 +269,7 @@ public:
     virtual ColumnMapperPtr getColumnMapperForCurrentSchema(StorageMetadataPtr /**/, ContextPtr /**/) const { return nullptr; }
 
 
-    virtual std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr /*context*/, const StorageID & /*table_id*/) const
-    {
-        return nullptr;
-    }
+    virtual std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr /*context*/, bool /*is_attach*/) const { return nullptr; }
 
     virtual bool optimize(ObjectStoragePtr /*object_storage*/, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr /*context*/, const std::optional<FormatSettings> & /*format_settings*/)
     {
@@ -288,23 +283,6 @@ public:
 
     virtual void drop(ContextPtr) {}
 
-    virtual bool isBackgroundExecutable() const
-    {
-        return false;
-    }
-
-    virtual bool scheduleDataProcessingJob(BackgroundJobsAssignee & /*assignee*/, StorageObjectStorage & /*storage_object_storage*/)
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method scheduleDataProcessingJob() is not implemented for configuration type {}", getTypeName());
-    }
-
-    virtual void finishAllBackgroundJobs() {}
-
-    virtual Int32 getBiasBackoffSeconds() const
-    {
-        return 0;
-    }
-
     String format = "auto";
     String compression_method = "auto";
     String structure = "auto";
@@ -314,7 +292,12 @@ public:
     bool partition_columns_in_data_file = true;
     std::shared_ptr<IPartitionStrategy> partition_strategy;
 
+    /// Set by `initialize` when the arguments come from a named collection.
+    bool initialized_from_named_collection = false;
+
 protected:
+    void checkFormat() const;
+
     void initializeFromParsedArguments(const StorageParsedArguments & parsed_arguments);
     virtual void fromNamedCollection(const NamedCollection & collection, ContextPtr context) = 0;
     virtual void fromAST(ASTs & args, ContextPtr context, bool with_structure) = 0;

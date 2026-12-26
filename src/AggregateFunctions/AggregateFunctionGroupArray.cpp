@@ -24,6 +24,8 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <type_traits>
 
 constexpr size_t AGGREGATE_FUNCTION_GROUP_ARRAY_MAX_ELEMENT_SIZE = 0xFFFFFF;
@@ -44,6 +46,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int TOO_LARGE_ARRAY_SIZE;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
@@ -88,6 +91,17 @@ struct GroupArraySamplerData
     Array value;
     size_t total_values = 0;
     pcg32_fast rng;
+
+    /// The counter may come from a deserialized state, so it can be arbitrarily large,
+    /// and wrapping it around would make `genRandom` divide by zero.
+    void addTotalValues(UInt64 count)
+    {
+        UInt64 new_total_values = 0;
+        if (common::addOverflow(static_cast<UInt64>(total_values), count, new_total_values))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The number of values in groupArraySample state overflows: {} + {}", total_values, count);
+        total_values = new_total_values;
+    }
 
     UInt64 genRandom(size_t lim)
     {
@@ -159,7 +173,7 @@ public:
 
     void insertWithSampler(Data & a, const T & v, Arena * arena) const
     {
-        ++a.total_values;
+        a.addTotalValues(1);
         if (a.value.size() < max_elems)
             a.value.push_back(v, arena);
         else
@@ -182,7 +196,10 @@ public:
         const auto & row_value = assert_cast<const ColumnVector<T> &>(*columns[0]).getData()[row_num];
         auto & cur_elems = this->data(place);
 
-        ++cur_elems.total_values;
+        if constexpr (Trait::sampler == Sampler::NONE)
+            ++cur_elems.total_values;
+        else
+            cur_elems.addTotalValues(1);
 
         if constexpr (Trait::sampler == Sampler::NONE)
         {
@@ -274,8 +291,8 @@ public:
         }
         else
         {
+            cur_elems.addTotalValues(rhs_elems.total_values);
             cur_elems.randomShuffle();
-            cur_elems.total_values += rhs_elems.total_values;
             for (size_t i = 0; i < max_elems; ++i)
             {
                 UInt64 rnd = cur_elems.genRandom(cur_elems.total_values);
@@ -342,12 +359,17 @@ public:
                 readBinaryLittleEndian(element, buf);
         }
 
-        if constexpr (Trait::last)
+        if constexpr (Trait::last || Trait::sampler == Sampler::RNG)
+        {
             readBinaryLittleEndian(this->data(place).total_values, buf);
+            if (static_cast<UInt64>(this->data(place).value.size()) != std::min<UInt64>(max_elems, this->data(place).total_values))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Malformed {} state: {} stored elements, but total_values = {} with max_elems = {}",
+                    getName(), this->data(place).value.size(), this->data(place).total_values, max_elems);
+        }
 
         if constexpr (Trait::sampler == Sampler::RNG)
         {
-            readBinaryLittleEndian(this->data(place).total_values, buf);
             std::string rng_string;
             readStringBinary(rng_string, buf);
             ReadBufferFromString rng_buf(rng_string);
@@ -519,7 +541,7 @@ public:
 
     void insertWithSampler(Data & a, const Node * v, Arena * arena) const
     {
-        ++a.total_values;
+        a.addTotalValues(1);
         if (a.value.size() < max_elems)
             a.value.push_back(v->clone(arena), arena);
         else
@@ -541,7 +563,10 @@ public:
     {
         auto & cur_elems = data(place);
 
-        ++cur_elems.total_values;
+        if constexpr (Trait::sampler == Sampler::NONE)
+            ++cur_elems.total_values;
+        else
+            cur_elems.addTotalValues(1);
 
         if constexpr (Trait::sampler == Sampler::NONE)
         {
@@ -636,8 +661,8 @@ public:
         }
         else
         {
+            cur_elems.addTotalValues(rhs_elems.total_values);
             cur_elems.randomShuffle();
-            cur_elems.total_values += rhs_elems.total_values;
             for (size_t i = 0; i < max_elems; ++i)
             {
                 UInt64 rnd = cur_elems.genRandom(cur_elems.total_values);
@@ -691,12 +716,17 @@ public:
                 value[i] = Node::read(buf, arena);
         }
 
-        if constexpr (Trait::last)
+        if constexpr (Trait::last || Trait::sampler == Sampler::RNG)
+        {
             readBinaryLittleEndian(data(place).total_values, buf);
+            if (static_cast<UInt64>(data(place).value.size()) != std::min<UInt64>(max_elems, data(place).total_values))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Malformed {} state: {} stored elements, but total_values = {} with max_elems = {}",
+                    getName(), data(place).value.size(), data(place).total_values, max_elems);
+        }
 
         if constexpr (Trait::sampler == Sampler::RNG)
         {
-            readBinaryLittleEndian(data(place).total_values, buf);
             std::string rng_string;
             readStringBinary(rng_string, buf);
             ReadBufferFromString rng_buf(rng_string);

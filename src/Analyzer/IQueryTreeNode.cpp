@@ -1,15 +1,16 @@
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 
 #include <unordered_map>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
 #include <Parsers/ASTWithAlias.h>
-#include <Parsers/IAST.h>
 
 #include <boost/functional/hash.hpp>
 
@@ -78,6 +79,50 @@ struct NodePairHash
 
 }
 
+IQueryTreeNode::~IQueryTreeNode()
+{
+    /// Destroy a deep tree without recursion and without allocations. A child owned only by this node is not destroyed
+    /// with its children: it goes to the `pending` list, which is linked through the last child of each node.
+    /// The source expression of a constant is not its child, so it takes the place of the constant.
+    QueryTreeNodePtr pending;
+    QueryTreeNodePtr current_owner;
+    QueryTreeNodes * current = &children;
+
+    while (true)
+    {
+        while (!current->empty())
+        {
+            QueryTreeNodePtr child = std::move(current->back());
+            current->pop_back();
+
+            if (!child || child.use_count() != 1)
+                continue;
+
+            if (auto * constant = child->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                current->push_back(std::move(constant->getSourceExpression()));
+                continue;
+            }
+
+            if (child->children.empty())
+                continue;
+
+            /// Takes the place of `child`, so it does not allocate.
+            current->push_back(std::move(child->children.back()));
+            child->children.back() = std::move(pending);
+            pending = std::move(child);
+        }
+
+        if (!pending)
+            break;
+
+        current_owner = std::move(pending);
+        pending = std::move(current_owner->children.back());
+        current_owner->children.pop_back();
+        current = &current_owner->children;
+    }
+}
+
 bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     if (this == &rhs)
@@ -96,8 +141,8 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
         const auto * lhs_node_to_compare = nodes_to_compare.first;
         const auto * rhs_node_to_compare = nodes_to_compare.second;
 
-        chassert(lhs_node_to_compare);
-        chassert(rhs_node_to_compare);
+        assert(lhs_node_to_compare);
+        assert(rhs_node_to_compare);
 
         if (equals_pairs.contains(std::make_pair(lhs_node_to_compare, rhs_node_to_compare)))
             continue;
@@ -282,7 +327,6 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const ReplacementMap & replacem
 
         node_clone->original_ast = node_to_clone->original_ast;
         node_clone->setAlias(node_to_clone->alias);
-        node_clone->parenthesized = node_to_clone->parenthesized;
         node_clone->children = node_to_clone->children;
         node_clone->weak_pointers = node_to_clone->weak_pointers;
 
@@ -315,7 +359,7 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const ReplacementMap & replacem
       */
     for (auto & weak_pointer_ptr : weak_pointers_to_update_after_clone)
     {
-        chassert(weak_pointer_ptr);
+        assert(weak_pointer_ptr);
         auto strong_pointer = weak_pointer_ptr->lock();
         auto it = old_pointer_to_new_pointer.find(strong_pointer.get());
 
@@ -346,12 +390,12 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const QueryTreeNodePtr & node_t
 
 ASTPtr IQueryTreeNode::toAST(const ConvertToASTOptions & options) const
 {
+    checkStackSize();
+
     auto converted_node = toASTImpl(options);
 
     if (auto * /*ast_with_alias*/ _ = dynamic_cast<ASTWithAlias *>(converted_node.get()))
         converted_node->setAlias(alias);
-
-    converted_node->setParenthesized(parenthesized);
 
     return converted_node;
 }

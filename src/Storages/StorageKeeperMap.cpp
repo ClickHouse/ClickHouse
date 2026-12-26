@@ -1,5 +1,4 @@
 #include <memory>
-#include <DataTypes/DataTypesNumber.h>
 #include <IO/copyData.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Storages/StorageKeeperMap.h>
@@ -13,7 +12,6 @@
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 
 #include <Interpreters/DatabaseCatalog.h>
@@ -25,12 +23,10 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 
-#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 
 #include <Processors/ISource.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sources/NullSource.h>
@@ -71,9 +67,6 @@
 #include <base/types.h>
 
 #include <boost/core/noncopyable.hpp>
-#if CLICKHOUSE_CLOUD
-#include <Interpreters/SharedDatabaseCatalog.h>
-#endif
 
 namespace DB
 {
@@ -134,7 +127,7 @@ void verifyTableId(const StorageID & table_id)
 
 }
 
-class StorageKeeperMapSink final : public SinkToStorage
+class StorageKeeperMapSink : public SinkToStorage
 {
     StorageKeeperMap & storage;
     std::unordered_map<std::string, std::string> new_values;
@@ -283,7 +276,7 @@ public:
 };
 
 template <typename KeyContainer>
-class StorageKeeperMapSource final : public ISource, WithContext
+class StorageKeeperMapSource : public ISource, WithContext
 {
     const StorageKeeperMap & storage;
     size_t max_block_size;
@@ -359,7 +352,7 @@ StorageKeeperMap::StorageKeeperMap(
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
     bool override_metadata)
-    : StorageWithCommonVirtualColumns(table_id)
+    : IStorage(table_id)
     , WithContext(context_->getGlobalContext())
     , zk_root_path(zkutil::extractZooKeeperPath(zk_root_path_, false))
     , primary_key(primary_key_)
@@ -369,11 +362,14 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
-    if (path_prefix.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
 
     verifyTableId(table_id);
-    setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
+
+    setInMemoryMetadata(metadata);
+
+    VirtualColumnsDescription virtuals;
+    virtuals.addEphemeral(String(version_column_name), std::make_shared<DataTypeInt32>(), "");
+    setVirtuals(std::move(virtuals));
 
     WriteBufferFromOwnString out;
     out << "KeeperMap metadata format version: 1\n"
@@ -402,21 +398,19 @@ StorageKeeperMap::StorageKeeperMap(
         LOG_INFO(log, "Keys limit will be set to {}", keys_limit);
     }
 
-    auto zk_root_path_fs = fs::path(path_prefix) / std::string_view{zk_root_path}.substr(1);
-    zk_root_path = zk_root_path_fs.generic_string();
+    zk_root_path = getRootPathWithPrefix(path_prefix, zk_root_path);
 
-    zk_data_path = zk_root_path_fs / "data";
+    zk_data_path = zk_root_path + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    zk_metadata_path = metadata_path_fs;
-    zk_tables_path = metadata_path_fs / "tables";
+    zk_metadata_path = zk_root_path + "/metadata";
+    zk_tables_path = zk_metadata_path + "/tables";
 
     table_unique_id = toString(table_id.uuid) + toString(ServerUUID::get());
     zk_table_path = fs::path(zk_tables_path) / table_unique_id;
 
-    zk_dropped_path = metadata_path_fs / "dropped";
+    zk_dropped_path = zk_metadata_path + "/dropped";
     zk_dropped_lock_path = fs::path(zk_dropped_path) / "lock";
-    zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    zk_dropped_lock_version_path = zk_metadata_path + "/drop_lock_version";
 
     if (attach)
     {
@@ -527,11 +521,6 @@ StorageKeeperMap::StorageKeeperMap(
 
                     if (!drop_finished)
                     {
-                        /// Backward compatibility: tables created before 25.1 don't have
-                        /// the drop_lock_version node. Create it if missing so the set below
-                        /// doesn't fail with ZNONODE (same pattern as drop() uses).
-                        client->createIfNotExists(zk_dropped_lock_version_path, "");
-
                         Coordination::Requests drop_lock_requests{
                             zkutil::makeCreateRequest(zk_dropped_lock_path, "", zkutil::CreateMode::Ephemeral),
                             zkutil::makeSetRequest(zk_dropped_lock_version_path, table_unique_id, -1),
@@ -561,13 +550,6 @@ StorageKeeperMap::StorageKeeperMap(
                                 return;
                         }
                     }
-                }
-
-                /// Root path may have been removed by dropTableData above.
-                if (zk_root_path != "/" && !client->exists(zk_root_path))
-                {
-                    client->createAncestors(zk_root_path);
-                    client->createIfNotExists(zk_root_path, "");
                 }
 
                 Coordination::Requests create_requests{
@@ -649,15 +631,6 @@ private:
     Strings getAllKeys() const;
 };
 
-VirtualColumnsDescription StorageKeeperMap::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral(String(version_column_name), std::make_shared<DataTypeInt32>(), "", VirtualsMaterializationPlace::Reader);
-    return desc;
-}
-
 bool StorageKeeperMap::isMetadataStringEqual(
     const std::string & zk_metadata_string,
     const std::string & local_metadata_string,
@@ -718,7 +691,7 @@ bool StorageKeeperMap::isMetadataStringEqual(
 }
 
 
-void StorageKeeperMap::readImpl(
+void StorageKeeperMap::read(
         QueryPlan & query_plan,
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
@@ -878,20 +851,31 @@ void StorageKeeperMap::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     });
 }
 
+String StorageKeeperMap::getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path)
+{
+    if (path_prefix.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
+
+    /// Plain concatenation: `fs::path` operator `/` drops the prefix when the right side is absolute (`//x`). The result always
+    /// starts with the prefix, and Keeper does not resolve `.` and `..`, so the table cannot use nodes outside of the prefix.
+    std::string_view prefix = path_prefix;
+    while (prefix.ends_with('/'))
+        prefix.remove_suffix(1);
+    return String(prefix) + zk_root_path;
+}
+
 void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger)
 {
-    auto zk_root_path_fs = fs::path(path_prefix_) / std::string_view{zk_root_path_}.substr(1);
-    zk_root_path_ = zk_root_path_fs;
+    zk_root_path_ = getRootPathWithPrefix(path_prefix_, zk_root_path_);
 
-    String zk_data_path_to_remove = zk_root_path_fs / "data";
+    String zk_data_path_to_remove = zk_root_path_ + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    String zk_metadata_path_to_remove = metadata_path_fs;
-    String zk_tables_path_to_remove = metadata_path_fs / "tables";
+    String zk_metadata_path_to_remove = zk_root_path_ + "/metadata";
+    String zk_tables_path_to_remove = zk_metadata_path_to_remove + "/tables";
 
-    String zk_dropped_path_to_remove = metadata_path_fs / "dropped";
+    String zk_dropped_path_to_remove = zk_metadata_path_to_remove + "/dropped";
     String zk_dropped_lock_path_to_remove = fs::path(zk_dropped_path_to_remove) / "lock";
-    String zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    String zk_dropped_lock_version_path = zk_metadata_path_to_remove + "/drop_lock_version";
 
     LOG_INFO(logger, "Removing table data in ZooKeeper at {}", zk_root_path_);
 
@@ -1037,10 +1021,6 @@ void StorageKeeperMap::drop()
 
     // used in private build
     bool do_not_drop_table_data_in_keeper = false;
-#if CLICKHOUSE_CLOUD
-    /// In case of Shared Catalog, table data in ZooKeeper will be dropped separately
-    do_not_drop_table_data_in_keeper = SharedDatabaseCatalog::initialized() && SharedDatabaseCatalog::instance().isTableInLocalDropOrDetachQueue(getStorageID().uuid);
-#endif
     if (do_not_drop_table_data_in_keeper)
         return;
 
@@ -1283,7 +1263,6 @@ void StorageKeeperMap::restoreDataImpl(
         throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file);
 
     CompressedReadBufferFromFile compressed_in{backup->readFile(data_file)};
-    fs::path data_path_fs(zk_data_path);
 
     auto max_multi_size = with_retries->getKeeperSettings().batch_size_for_multi;
 
@@ -1309,6 +1288,9 @@ void StorageKeeperMap::restoreDataImpl(
         readStringBinary(key, compressed_in);
         readStringBinary(value, compressed_in);
 
+        /// Plain concatenation: `fs::path` operator `/` drops the data path when the key from the backup starts with '/'.
+        const String key_path = zk_data_path + "/" + key;
+
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
@@ -1317,15 +1299,15 @@ void StorageKeeperMap::restoreDataImpl(
             [&, &zk = holder.faulty_zookeeper]()
             {
                 with_retries->renewZooKeeper(zk);
-                if (auto res = zk->tryCreate(data_path_fs / key, value, zkutil::CreateMode::Persistent);
+                if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
-                    throw zkutil::KeeperException::fromPath(res, data_path_fs / key);
+                    throw zkutil::KeeperException::fromPath(res, key_path);
             });
         }
         /// otherwise we can do multi requests
         else
         {
-            create_requests.push_back(zkutil::makeCreateRequest(data_path_fs / key, value, zkutil::CreateMode::Persistent));
+            create_requests.push_back(zkutil::makeCreateRequest(key_path, value, zkutil::CreateMode::Persistent));
 
             if (create_requests.size() == max_multi_size)
             {
@@ -1470,7 +1452,7 @@ Chunk StorageKeeperMap::getByKeys(const ColumnsWithTypeAndName & keys, const Nam
 Chunk StorageKeeperMap::getBySerializedKeys(
     const std::span<const std::string> keys, PaddedPODArray<UInt8> * null_map, bool with_version, const ContextPtr & local_context) const
 {
-    Block sample_block = getInMemoryMetadataPtr(local_context, false)->getSampleBlock();
+    Block sample_block = getInMemoryMetadataPtr()->getSampleBlock();
     MutableColumns columns = sample_block.cloneEmptyColumns();
     MutableColumnPtr version_column = nullptr;
 
@@ -1548,7 +1530,7 @@ Chunk StorageKeeperMap::getBySerializedKeys(
 
 Block StorageKeeperMap::getSampleBlock(const Names &) const
 {
-    auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    auto metadata = getInMemoryMetadataPtr();
     return metadata->getSampleBlock();
 }
 
@@ -1588,12 +1570,9 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
 
     chassert(commands.size() == 1);
 
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    auto metadata_snapshot = getInMemoryMetadataPtr();
     auto storage = getStorageID();
     auto storage_ptr = DatabaseCatalog::instance().getTable(storage, local_context);
-
-    auto mutation_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
-    mutation_columns.push_back(String(version_column_name));
 
     if (commands.front().type == MutationCommand::Type::DELETE)
     {
@@ -1605,7 +1584,6 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
             storage_ptr,
             metadata_snapshot,
             commands,
-            mutation_columns,
             local_context,
             mutation_settings);
 
@@ -1686,8 +1664,7 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
     }
 
     chassert(commands.front().type == MutationCommand::Type::UPDATE);
-    auto alter = commands.front().ast();
-    if (getColumnToUpdateExpression(*alter).contains(primary_key))
+    if (commands.front().column_to_update_expression.contains(primary_key))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary key cannot be updated (cannot update column {})", primary_key);
 
     MutationsInterpreter::Settings settings(true);
@@ -1698,7 +1675,6 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
         storage_ptr,
         metadata_snapshot,
         commands,
-        mutation_columns,
         local_context,
         settings);
 
@@ -1745,18 +1721,13 @@ StoragePtr create(const StorageFactory::Arguments & args)
     if (!args.storage_def->primary_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "StorageKeeperMap requires one column in primary key");
 
-    metadata.primary_key = KeyDescription::getKeyFromAST(args.storage_def->primary_key->ptr(), metadata.columns, {}, args.getContext());
+    metadata.primary_key = KeyDescription::getKeyFromAST(args.storage_def->primary_key->ptr(), metadata.columns, args.getContext());
     auto primary_key_names = metadata.getColumnsRequiredForPrimaryKey();
     if (primary_key_names.size() != 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "StorageKeeperMap requires one column in primary key");
 
     // used in private build
-#if CLICKHOUSE_CLOUD
-    const auto & client_info = args.getLocalContext()->getClientInfo();
-    bool override_metadata = client_info.is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(args.getLocalContext());
-#else
     bool override_metadata = false;
-#endif
 
     return std::make_shared<StorageKeeperMap>(
         args.getContext(), args.table_id, metadata, args.query.attach, primary_key_names[0], zk_root_path, keys_limit, override_metadata);

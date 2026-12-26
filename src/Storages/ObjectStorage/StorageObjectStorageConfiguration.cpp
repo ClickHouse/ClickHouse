@@ -106,8 +106,12 @@ void StorageObjectStorageConfiguration::initialize(
     }
     if (!disk_name.empty())
         configuration_to_initialize.fromDisk(disk_name, engine_args, local_context, with_table_structure);
-    else if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, true, nullptr, table_id))
+    else if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                 engine_args, local_context, configuration_to_initialize.getNamedCollectionDestinationKeys(), true, nullptr, table_id))
+    {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
+        configuration_to_initialize.initialized_from_named_collection = true;
+    }
     else
         configuration_to_initialize.fromAST(engine_args, local_context, with_table_structure);
 
@@ -257,7 +261,16 @@ std::string StorageObjectStorageConfiguration::Path::cutGlobs(bool supports_part
 
 void StorageObjectStorageConfiguration::check(ContextPtr)
 {
-    FormatFactory::instance().checkFormatName(format);
+    checkFormat();
+}
+
+void StorageObjectStorageConfiguration::checkFormat() const
+{
+    /// `auto` is a sentinel meaning the format must be inferred from the data; it is not a real format
+    /// name and is resolved (and thus validated) during schema/format inference. Skipping it here lets
+    /// `check` run before inference (e.g. to enforce HTTP host/header filters first).
+    if (format != "auto")
+        FormatFactory::instance().checkFormatName(format);
 }
 
 bool StorageObjectStorageConfiguration::isNamespaceWithGlobs() const

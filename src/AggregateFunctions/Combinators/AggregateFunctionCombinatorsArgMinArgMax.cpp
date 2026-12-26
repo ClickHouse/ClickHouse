@@ -1,6 +1,5 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <AggregateFunctions/SingleValueData.h>
-#include <Common/memory.h>
 
 namespace DB
 {
@@ -26,6 +25,10 @@ public:
 
     SingleValueDataBase & data() { return v_data.get(); }
     const SingleValueDataBase & data() const { return v_data.get(); }
+
+    /// False after the nested state is destroyed until it is created again, so a throwing nested `create` does not lead
+    /// to a second nested `destroy`.
+    bool nested_created = true;
 };
 
 template <bool isMin>
@@ -50,6 +53,19 @@ private:
         return *reinterpret_cast<const Key *>(place + key_offset);
     }
 
+    /// Replaces the nested state with an empty one.
+    void resetNested(AggregateDataPtr __restrict place) const
+    {
+        auto & key = data(place);
+        if (key.nested_created)
+        {
+            nested_function->destroy(place);
+            key.nested_created = false;
+        }
+        nested_function->create(place);
+        key.nested_created = true;
+    }
+
 public:
     AggregateFunctionCombinatorArgMinArgMax(AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params)
         : IAggregateFunctionHelper<AggregateFunctionCombinatorArgMinArgMax<isMin>>{arguments, params, nested_function_->getResultType()}
@@ -57,7 +73,7 @@ public:
         , data_type(arguments.back())
         , serialization(arguments.back()->getDefaultSerialization())
         , key_col{arguments.size() - 1}
-        , key_offset{::Memory::alignUp(nested_function->sizeOfData(), alignof(Key))}
+        , key_offset{((nested_function->sizeOfData() + alignof(Key) - 1) / alignof(Key)) * alignof(Key)}
         , key_type(arguments[key_col])
     {
         if (!arguments[key_col]->isComparable())
@@ -82,39 +98,6 @@ public:
             return nested_function->getName() + "ArgMin";
         else
             return nested_function->getName() + "ArgMax";
-    }
-
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_function->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        const size_t rhs_key_offset = ::Memory::alignUp(rhs_nested->sizeOfData(), alignof(Key));
-        const auto & rhs_key = *reinterpret_cast<const Key *>(rhs_place + rhs_key_offset);
-
-        if ((isMin && data(place).data().setIfSmaller(rhs_key.data(), arena))
-            || (!isMin && data(place).data().setIfGreater(rhs_key.data(), arena)))
-        {
-            nested_function->destroy(place);
-            nested_function->create(place);
-            nested_function->mergeStateFromDifferentVariant(place, *rhs_nested, rhs_place, arena);
-        }
-        else if (data(place).data().isEqualTo(rhs_key.data()))
-        {
-            nested_function->mergeStateFromDifferentVariant(place, *rhs_nested, rhs_place, arena);
-        }
     }
 
     bool isState() const override { return nested_function->isState(); }
@@ -142,19 +125,31 @@ public:
     void create(AggregateDataPtr __restrict place) const override
     {
         nested_function->create(place);
-        new (place + key_offset) Key(key_type);
+        try
+        {
+            new (place + key_offset) Key(key_type);
+        }
+        catch (...)
+        {
+            nested_function->destroy(place);
+            throw;
+        }
     }
 
     void destroy(AggregateDataPtr __restrict place) const noexcept override
     {
+        const bool nested_created = data(place).nested_created;
         data(place).~Key();
-        nested_function->destroy(place);
+        if (nested_created)
+            nested_function->destroy(place);
     }
 
     void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
     {
+        const bool nested_created = data(place).nested_created;
         data(place).~Key();
-        nested_function->destroyUpToState(place);
+        if (nested_created)
+            nested_function->destroyUpToState(place);
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -162,8 +157,7 @@ public:
         if ((isMin && data(place).data().setIfSmaller(*columns[key_col], row_num, arena))
             || (!isMin && data(place).data().setIfGreater(*columns[key_col], row_num, arena)))
         {
-            nested_function->destroy(place);
-            nested_function->create(place);
+            resetNested(place);
             nested_function->add(place, columns, row_num, arena);
         }
         else if (data(place).data().isEqualTo(*columns[key_col], row_num))
@@ -177,8 +171,7 @@ public:
         if ((isMin && data(place).data().setIfSmaller(data(rhs).data(), arena))
             || (!isMin && data(place).data().setIfGreater(data(rhs).data(), arena)))
         {
-            nested_function->destroy(place);
-            nested_function->create(place);
+            resetNested(place);
             nested_function->merge(place, rhs, arena);
         }
         else if (data(place).data().isEqualTo(data(rhs).data()))
@@ -207,6 +200,11 @@ public:
     void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const override
     {
         nested_function->insertMergeResultInto(place, to, arena);
+    }
+
+    void rollbackInsertResult(ConstAggregateDataPtr __restrict place, IColumn & to) const noexcept override
+    {
+        nested_function->rollbackInsertResult(place, to);
     }
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_function; }

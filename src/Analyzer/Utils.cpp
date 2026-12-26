@@ -4,7 +4,6 @@
 
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTStreamSettings.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
 
@@ -26,11 +25,14 @@
 #include <Columns/ColumnNullable.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
@@ -50,10 +52,7 @@
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 
-#include <Core/Streaming/CursorTree_fwd.h>
-
 #include <ranges>
-
 namespace DB
 {
 namespace Setting
@@ -201,25 +200,15 @@ void makeUniqueColumnNamesInBlock(Block & block)
 
     for (auto & column_with_type : block)
     {
-        if (block_column_names.insert(column_with_type.name).second)
-            continue;
-
-        /// The base name collides with a name we have already kept or produced.
-        /// Loop until we find a suffix that is unused anywhere in the block,
-        /// including by names we are about to keep and by names we have already
-        /// renamed. Register the renamed name to prevent further collisions.
-        ///
-        /// Example: for input `a, a, a_1`, the second `a` is renamed to `a_1`
-        /// and the third column (`a_1`) is renamed to `a_2`, instead of leaving
-        /// the block with two `a_1` columns.
-        String new_name;
-        do
+        if (!block_column_names.contains(column_with_type.name))
         {
-            new_name = column_with_type.name + '_' + std::to_string(unique_column_name_counter);
-            ++unique_column_name_counter;
-        } while (!block_column_names.insert(new_name).second);
+            block_column_names.insert(column_with_type.name);
+            continue;
+        }
 
-        column_with_type.name = std::move(new_name);
+        column_with_type.name += '_';
+        column_with_type.name += std::to_string(unique_column_name_counter);
+        ++unique_column_name_counter;
     }
 }
 
@@ -262,6 +251,20 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node)
     auto * union_node = node->as<UnionNode>();
 
     return (query_node != nullptr && query_node->isCorrelated()) || (union_node != nullptr && union_node->isCorrelated());
+}
+
+bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
+{
+    if (isCorrelatedQueryOrUnionNode(node))
+        return true;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (child && containsCorrelatedSubquery(child))
+            return true;
+    }
+
+    return false;
 }
 
 bool checkCorrelatedColumn(
@@ -462,17 +465,6 @@ static ASTPtr convertIntoTableExpressionAST(
         const auto & sample_offset_ratio = table_expression_modifiers->getSampleOffsetRatio();
         if (sample_offset_ratio.has_value())
             result_table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*sample_offset_ratio);
-
-        const auto & stream_settings = table_expression_modifiers->getStreamSettings();
-        if (stream_settings.has_value())
-        {
-            ASTStreamSettings::StreamSettings ast_stream_settings;
-            if (stream_settings->cursor_tree)
-                ast_stream_settings.cursor_tree = cursorTreeToMap(stream_settings->cursor_tree);
-
-            result_table_expression->stream_settings = make_intrusive<ASTStreamSettings>(std::move(ast_stream_settings));
-            result_table_expression->children.push_back(result_table_expression->stream_settings);
-        }
     }
 
     return result_table_expression;
@@ -614,15 +606,6 @@ QueryTreeNodes extractTableExpressions(const QueryTreeNodePtr & join_tree_node, 
 
         switch (node_type)
         {
-            case QueryTreeNodeType::IDENTIFIER:
-            {
-                /** An unresolved identifier can appear in a join tree if the query tree
-                  * was not fully resolved (e.g. a subquery inside an unresolved table function
-                  * argument). Treat it like a leaf table expression.
-                  */
-                result.push_back(std::move(node_to_process));
-                break;
-            }
             case QueryTreeNodeType::TABLE:
                 [[fallthrough]];
             case QueryTreeNodeType::TABLE_FUNCTION:
@@ -698,8 +681,6 @@ QueryTreeNodePtr extractLeftTableExpression(const QueryTreeNodePtr & join_tree_n
 
         switch (node_type)
         {
-            case QueryTreeNodeType::IDENTIFIER:
-                [[fallthrough]];
             case QueryTreeNodeType::TABLE:
                 [[fallthrough]];
             case QueryTreeNodeType::QUERY:
@@ -940,7 +921,30 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         // Special case, don't need to be resolved. It must be processed by GroupingFunctionsResolvePass.
         if (name == "grouping")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function && UserDefinedWebAssemblyFunctionFactory::instance().has(name))
+            function = UserDefinedWebAssemblyFunctionFactory::instance().get(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->isAggregateFunction())
@@ -1239,6 +1243,9 @@ namespace
 
 Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool is_inside_object)
 {
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
     if (isColumnConst(*column))
         return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object);
 

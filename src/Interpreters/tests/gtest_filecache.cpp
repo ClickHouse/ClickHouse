@@ -1,13 +1,15 @@
-#include <Columns/IColumn.h>
 #include <IO/copyData.h>
-#include <Interpreters/FileCache/IFileCachePriority.h>
+#include <Interpreters/Cache/IFileCachePriority.h>
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <thread>
 
 #include <Core/ServerUUID.h>
@@ -18,14 +20,12 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <Interpreters/FileCache/FileCache.h>
-#include <Interpreters/FileCache/FileCacheSettings.h>
-#include <Interpreters/FileCache/FileSegment.h>
-#include <Interpreters/FileCache/EvictionCandidates.h>
-#include <Interpreters/FileCache/SLRUFileCachePriority.h>
-#if CLICKHOUSE_CLOUD
-#include <Interpreters/Cache/OvercommitFileCachePriority.h>
-#endif
+#include <Interpreters/Cache/FileCache.h>
+#include <Interpreters/Cache/FileCacheSettings.h>
+#include <Interpreters/Cache/FileSegment.h>
+#include <Interpreters/Cache/EvictionCandidates.h>
+#include <Interpreters/Cache/SLRUFileCachePriority.h>
+#include <Interpreters/Cache/QueryLimit.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <base/hex.h>
@@ -43,8 +43,11 @@
 #include <Poco/ConsoleChannel.h>
 #include <Disks/IO/CachedOnDiskWriteBufferFromFile.h>
 #include <Disks/IO/CachedOnDiskReadBufferFromFile.h>
+#include <Disks/IO/AsynchronousBoundedReadBuffer.h>
+#include <Disks/IO/ThreadPoolRemoteFSReader.h>
+#include <IO/BoundedReadBuffer.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
-#include <Interpreters/FileCache/WriteBufferToFileSegment.h>
+#include <Interpreters/Cache/WriteBufferToFileSegment.h>
 
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
@@ -70,8 +73,7 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsUInt64 boundary_alignment;
     extern const FileCacheSettingsFileCachePolicy cache_policy;
     extern const FileCacheSettingsDouble slru_size_ratio;
-    extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
-    extern const FileCacheSettingsNonZeroUInt64 load_metadata_threads;
+    extern const FileCacheSettingsUInt64 load_metadata_threads;
     extern const FileCacheSettingsBool load_metadata_asynchronously;
     extern const FileCacheSettingsBool write_cache_per_user_id_directory;
     extern const FileCacheSettingsBool allow_dynamic_cache_resize;
@@ -1145,7 +1147,7 @@ TEST_F(FileCacheTest, CachedReadBuffer)
 
     ReadSettings read_settings;
     read_settings.enable_filesystem_cache = true;
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
 
     std::string file_path = fs::current_path() / "test";
     auto read_buffer_creator = [&]()
@@ -1167,9 +1169,7 @@ TEST_F(FileCacheTest, CachedReadBuffer)
 
     {
         auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
-            file_path, key, cache, user, read_buffer_creator,
-            read_settings.filesystem_cache_settings, read_settings.remote_fs_settings.buffer_size, read_settings.local_fs_settings.buffer_size,
-            "test", s.size(), false, false, std::nullopt, nullptr);
+            file_path, key, cache, user, read_buffer_creator, read_settings, "test", s.size(), false, false, std::nullopt, nullptr);
 
         WriteBufferFromOwnString result;
         copyData(*cached_buffer, result);
@@ -1179,10 +1179,12 @@ TEST_F(FileCacheTest, CachedReadBuffer)
     }
 
     {
+        ReadSettings modified_settings{read_settings};
+        modified_settings.local_fs_buffer_size = 10;
+        modified_settings.remote_fs_buffer_size = 10;
+
         auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
-            file_path, key, cache, user, read_buffer_creator,
-            read_settings.filesystem_cache_settings, /* remote_fs_buffer_size */ 10, /* local_fs_buffer_size */ 10,
-            "test", s.size(), false, false, std::nullopt, nullptr);
+            file_path, key, cache, user, read_buffer_creator, modified_settings, "test", s.size(), false, false, std::nullopt, nullptr);
 
         cached_buffer->next();
         assertEqual(cache->dumpQueue(), {Range(10, 14), Range(15, 19), Range(20, 24), Range(25, 29), Range(0, 4), Range(5, 9)});
@@ -1362,7 +1364,7 @@ TEST_F(FileCacheTest, SLRUPolicy)
     {
         ReadSettings read_settings;
         read_settings.enable_filesystem_cache = true;
-        read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+        read_settings.local_fs_method = LocalFSReadMethod::pread;
 
         auto write_file = [](const std::string & filename, const std::string & s)
         {
@@ -1395,9 +1397,7 @@ TEST_F(FileCacheTest, SLRUPolicy)
             };
 
             auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
-                file, key, cache, user, read_buffer_creator,
-                read_settings.filesystem_cache_settings, read_settings.remote_fs_settings.buffer_size, read_settings.local_fs_settings.buffer_size,
-                "test", expect_result.size(), false, false, std::nullopt, nullptr);
+                file, key, cache, user, read_buffer_creator, read_settings, "test", expect_result.size(), false, false, std::nullopt, nullptr);
 
             WriteBufferFromOwnString result;
             copyData(*cached_buffer, result);
@@ -1465,7 +1465,7 @@ TEST_F(FileCacheTest, SLRUDynamicResizeCorrectEviction)
 
     ReadSettings read_settings;
     read_settings.enable_filesystem_cache = true;
-    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
 
     auto write_file = [](const std::string & filename, const std::string & s)
     {
@@ -1502,8 +1502,7 @@ TEST_F(FileCacheTest, SLRUDynamicResizeCorrectEviction)
             return createReadBufferFromFileBase(file, read_settings, std::nullopt, std::nullopt);
         };
         auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
-            file, key, cache, user, read_buffer_creator,
-            read_settings.filesystem_cache_settings, read_settings.remote_fs_settings.buffer_size, read_settings.local_fs_settings.buffer_size,
+            file, key, cache, user, read_buffer_creator, read_settings,
             "test", expect_result.size(), false, false, std::nullopt, nullptr);
         WriteBufferFromOwnString result;
         copyData(*cached_buffer, result);
@@ -1547,103 +1546,6 @@ TEST_F(FileCacheTest, SLRUDynamicResizeCorrectEviction)
     /// Verify cache usage is within new limits.
     ASSERT_LE(cache->getUsedCacheSize(), 8);
     ASSERT_LE(cache->getFileSegmentsNum(), 6);
-}
-
-TEST_F(FileCacheTest, SLRUFreeSpaceKeepingProtectedOnly)
-{
-    /// Regression test for https://github.com/ClickHouse/ClickHouse/issues/104307
-    ///
-    /// `SLRUFileCachePriority::collectEvictionInfo` is invoked from
-    /// `FileCache::freeSpaceRatioKeepingThreadFunc` (driven by the
-    /// `keep_free_space_size(elements)_ratio` features) with `is_total_space_cleanup=true`.
-    /// With a high enough free-space target the function used to `chassert` that we
-    /// evict at least one element/byte from the probationary queue. This is wrong when
-    /// entries have all been promoted to the protected queue and the probationary queue
-    /// is empty: the function must still be able to evict from the protected queue.
-    /// Without the fix, the assertion aborts the server in debug/sanitizer builds and
-    /// throws a `LOGICAL_ERROR` in release.
-    ///
-    /// We exercise `SLRUFileCachePriority::collectEvictionInfo` directly rather than
-    /// going through `FileCache::freeSpaceRatioKeepingThreadFunc` to avoid the timing
-    /// race with the asynchronous background eviction task that `FileCache` schedules
-    /// when `keep_free_space_*_ratio` is set: that task evicts entries between the
-    /// populate and assert steps, especially on slow builds (e.g. coverage), which
-    /// makes the higher-level test inherently flaky. The unit-level test below
-    /// reproduces the exact bug condition deterministically and on every build flavor.
-
-    ServerUUID::setRandomForUnitTests();
-
-    /// Match the parameters of the original repro: 30 bytes / 6 elements with
-    /// slru_size_ratio = 0.5 yields protected = 15 bytes / 3 elements and probationary
-    /// = 15 bytes / 3 elements.
-    const size_t max_size = 30;
-    const size_t max_elements = 6;
-    const double slru_size_ratio = 0.5;
-    SLRUFileCachePriority priority(max_size, max_elements, slru_size_ratio, "test_104307");
-
-    const std::string cache_path = caches_dir / "test_slru_104307";
-    fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path,
-                                 /* background_download_queue_size_limit */0,
-                                 /* background_download_threads */0,
-                                 /* write_cache_per_user_directory */false);
-
-    const auto key = DB::FileCacheKey::fromPath("104307_protected_only_key");
-    const auto & origin = FileCache::getCommonOrigin();
-    auto key_metadata = std::make_shared<KeyMetadata>(key, origin, &cache_metadata);
-
-    CacheStateGuard state_guard;
-    CachePriorityGuard cache_guard;
-
-    /// Add 3 entries of 5 bytes each (15 bytes total) directly to the protected queue,
-    /// leaving probationary empty. This is the precondition that used to trigger the
-    /// chassert in `collectEvictionInfo`.
-    {
-        auto write_lock = cache_guard.writeLock();
-        auto state_lock = state_guard.lock();
-        priority.addForRestore(key_metadata, /* offset */0, /* size */5,
-                               IFileCachePriority::QueueEntryType::SLRU_Protected,
-                               write_lock, &state_lock);
-        priority.addForRestore(key_metadata, /* offset */5, /* size */5,
-                               IFileCachePriority::QueueEntryType::SLRU_Protected,
-                               write_lock, &state_lock);
-        priority.addForRestore(key_metadata, /* offset */10, /* size */5,
-                               IFileCachePriority::QueueEntryType::SLRU_Protected,
-                               write_lock, &state_lock);
-    }
-
-    /// Verify the precondition: 3 entries / 15 bytes total, all in protected,
-    /// probationary empty. The total counters alone would still pass if entries
-    /// leaked into probationary, so we also assert per-queue contents explicitly --
-    /// the empty-probationary assertion is what proves the regression precondition.
-    ASSERT_EQ(priority.getElementsCount(state_guard.lock()), 3);
-    ASSERT_EQ(priority.getSize(state_guard.lock()), 15);
-    ASSERT_EQ(priority.getProtectedElementsCount(state_guard.lock()), 3);
-    ASSERT_EQ(priority.getProtectedSize(state_guard.lock()), 15);
-    ASSERT_EQ(priority.getProbationaryElementsCount(state_guard.lock()), 0);
-    ASSERT_EQ(priority.getProbationarySize(state_guard.lock()), 0);
-
-    /// Call `collectEvictionInfo` with `is_total_space_cleanup=true` and a request
-    /// covering everything currently in the cache. This is what the background thread
-    /// invokes when `desired_size`/`desired_elements_num` is below the current usage
-    /// (i.e. `keep_free_space_size(elements)_ratio` is set high enough to drain the cache).
-    ///
-    /// Without the fix, this aborts via the chassert in debug/sanitizer builds.
-    /// With the fix, the function routes the full request to the protected queue
-    /// (since probationary is empty) and returns a valid eviction info.
-    EvictionInfoPtr eviction_info;
-    ASSERT_NO_THROW({
-        eviction_info = priority.collectEvictionInfo(
-            /* size */15,
-            /* elements */3,
-            /* reservee */nullptr,
-            /* is_total_space_cleanup */true,
-            origin,
-            state_guard.lock());
-    });
-
-    ASSERT_NE(eviction_info, nullptr);
-    ASSERT_TRUE(eviction_info->requiresEviction());
 }
 
 TEST_F(FileCacheTest, FileCacheGetOrSet)
@@ -1829,100 +1731,192 @@ TEST_F(FileCacheTest, ContinueEvictionPos)
     ASSERT_EQ(priority.getEvictionPosCount(), 0); /// queue.begin()
 }
 
-TEST_F(FileCacheTest, LoadMetadataParallelism)
+TEST_F(FileCacheTest, ReserveUndoneWhenKeyDirectoryCannotBeCreated)
 {
-    /// Test that loading cache metadata with different numbers of threads produces
-    /// correct results. We build a complex structure — many keys spread across
-    /// different 3-char prefix directories, each with multiple segments at
-    /// non-overlapping offsets — and then reload it with 1, 3, and 32 threads.
-
     ServerUUID::setRandomForUnitTests();
     DB::ThreadStatus thread_status;
 
-    const size_t num_keys = 50;
-    const size_t segments_per_key = 3;
-    const size_t segment_size = 50;
-    const size_t file_size = segments_per_key * segment_size;
+    Poco::XML::DOMParser dom_parser;
+    std::string xml(R"CONFIG(<clickhouse></clickhouse>)CONFIG");
+    Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(document);
+    getMutableContext().context->setConfig(config);
+
+    auto query_context = DB::Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId("reserve_key_directory_failure");
+    chassert(&DB::CurrentThread::get() == &thread_status);
+    auto query_scope_holder = DB::QueryScope::create(query_context);
 
     DB::FileCacheSettings settings;
     settings[FileCacheSetting::path] = cache_base_path;
-    settings[FileCacheSetting::max_size] = num_keys * segments_per_key * segment_size * 2;
-    settings[FileCacheSetting::max_elements] = num_keys * segments_per_key * 2;
-    settings[FileCacheSetting::max_file_segment_size] = segment_size;
-    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::max_size] = 16;
+    settings[FileCacheSetting::max_elements] = 4;
+    settings[FileCacheSetting::max_file_segment_size] = 8;
+    settings[FileCacheSetting::boundary_alignment] = 8;
     settings[FileCacheSetting::load_metadata_asynchronously] = false;
-    settings[FileCacheSetting::load_metadata_threads] = 1;
     settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
 
-    /// Use diverse paths so keys hash to many different 3-char prefix directories,
-    /// exercising parallel listing across multiple prefix dirs.
-    std::vector<FileCacheKey> keys;
-    keys.reserve(num_keys);
-    for (size_t i = 0; i < num_keys; ++i)
-        keys.push_back(FileCacheKey::fromPath("test/dir/subdir_" + std::to_string(i * 7) + "/file_" + std::to_string(i)));
+    auto cache = std::make_shared<DB::FileCache>("reserve_key_directory_failure", settings);
+    cache->initialize();
 
     const auto & user = FileCache::getCommonOrigin();
+    auto key = DB::FileCacheKey::fromPath("reserve_key_directory_failure_key");
 
-    /// Phase 1: populate cache with the full key/segment structure and download everything.
+    /// A regular file at the key directory path makes `create_directories` fail, even as root.
+    const fs::path key_path = cache->getKeyPath(key, user);
+    fs::create_directories(key_path.parent_path());
+    std::ofstream(key_path) << "x";
+
+    auto holder = cache->getOrSet(key, 0, 8, /*file_size=*/8, {}, 0, user);
+    ASSERT_EQ(holder->size(), 1u);
+    auto seg = *holder->begin();
+    ASSERT_EQ(seg->getOrSetDownloader(), FileSegment::getCallerId());
+
+    /// On this branch `createBaseDirectory` throws for an error other than a full or read-only disk.
+    std::string failure_reason;
+    ASSERT_ANY_THROW(seg->reserve(8, 1000, failure_reason));
+    ASSERT_EQ(seg->getReservedSize(), 0u);
+    ASSERT_EQ(cache->getUsedCacheSize(), 0u);
+
+    /// Releasing the last holder of the empty segment removes it, so the same offset gets
+    /// a new segment, which caches normally once the directory can be created.
+    seg.reset();
+    holder = nullptr;
+    fs::remove(key_path);
+    auto next_holder = cache->getOrSet(key, 0, 8, /*file_size=*/8, {}, 0, user);
+    ASSERT_EQ(next_holder->size(), 1u);
+    download(*next_holder->begin());
+    ASSERT_EQ(cache->getUsedCacheSize(), 8u);
+}
+
+TEST_F(FileCacheTest, QueryLimitContextRevivedDuringRelease)
+{
+    /// Regression for STID 4192-71db: a holder for some query_id decides it is the last one and
+    /// releases its query context, but a concurrent holder for the same query_id revives the
+    /// context first. The release must then be a no-op: the revived context must survive (so the
+    /// per-query download limit keeps being enforced for the rest of the query) and a later release
+    /// of the revived context must not fail with "Attempt to release query context that does not exist".
+
+    CachePriorityGuard cache_guard;
+    CacheStateGuard state_guard;
+    FileCacheQueryLimit query_limit;
+
+    const std::string query_id = "query_id_revive";
+    ReadSettings read_settings;
+    read_settings.filesystem_cache_max_download_size = 1024;
+
+    /// holder1 takes the context; query_map and holder1 both reference it (use_count == 2).
+    auto context1 = query_limit.getOrSetQueryContext(query_id, read_settings, cache_guard.writeLock());
+    ASSERT_TRUE(context1 != nullptr);
+    ASSERT_EQ(context1.use_count(), 2);
+
+    /// holder2 revives the same context before holder1 releases (getOrSetQueryContext returns the
+    /// existing entry). Now query_map, holder1 and holder2 all reference it (use_count == 3).
+    auto context2 = query_limit.getOrSetQueryContext(query_id, read_settings, cache_guard.writeLock());
+    ASSERT_EQ(context1.get(), context2.get());
+    ASSERT_EQ(context1.use_count(), 3);
+
+    /// holder1 releases. The map still maps query_id to the live context and another holder is
+    /// alive, so the entry must be kept (no erase, no throw) and nothing is handed back for
+    /// destruction.
+    FileCacheQueryLimit::QueryContextPtr doomed1;
+    ASSERT_NO_THROW(doomed1 = query_limit.removeQueryContext(query_id, context1, cache_guard.writeLock()));
+    ASSERT_EQ(doomed1, nullptr);
+    context1.reset();
+
+    /// Enforcement is preserved: the revived context is still discoverable.
     {
-        auto cache = DB::FileCache("LoadMetadataParallelism_init", settings);
-        cache.initialize();
+        DB::ThreadStatus thread_status;
+        auto query_context = DB::Context::createCopy(getContext().context);
+        query_context->makeQueryContext();
+        query_context->setCurrentQueryId(query_id);
+        auto query_scope_holder = DB::QueryScope::create(query_context);
 
-        for (size_t k = 0; k < num_keys; ++k)
-        {
-            for (size_t s = 0; s < segments_per_key; ++s)
-            {
-                auto holder = cache.getOrSet(keys[k], s * segment_size, segment_size, file_size, {}, 0, user);
-                ASSERT_EQ(holder->size(), 1);
-                download(*holder->begin());
-            }
-        }
+        auto found = query_limit.tryGetQueryContext(state_guard.lock());
+        ASSERT_EQ(found.get(), context2.get());
     }
 
-    /// Phase 2: reload with different thread counts and verify all segments are intact.
-    for (UInt64 thread_count : {1u, 3u, 32u})
+    /// holder2 is now the last holder; releasing it actually removes the entry, once, and hands the
+    /// orphaned context back so it is destroyed by the caller outside the cache lock.
+    const auto * context2_raw = context2.get();
+    FileCacheQueryLimit::QueryContextPtr doomed2;
+    ASSERT_NO_THROW(doomed2 = query_limit.removeQueryContext(query_id, context2, cache_guard.writeLock()));
+    ASSERT_EQ(doomed2.get(), context2_raw);
+    ASSERT_EQ(doomed2.use_count(), 1);
+    context2.reset();
+
+    /// After full release the context is gone.
     {
-        const UInt64 expected_listing = std::max(UInt64(1), thread_count / 2);
-        const UInt64 expected_loading = thread_count - expected_listing;
+        DB::ThreadStatus thread_status;
+        auto query_context = DB::Context::createCopy(getContext().context);
+        query_context->makeQueryContext();
+        query_context->setCurrentQueryId(query_id);
+        auto query_scope_holder = DB::QueryScope::create(query_context);
 
-        settings[FileCacheSetting::load_metadata_threads] = thread_count;
+        auto found = query_limit.tryGetQueryContext(state_guard.lock());
+        ASSERT_EQ(found.get(), nullptr);
+    }
+}
 
-        testing::internal::CaptureStderr();
-        auto cache = DB::FileCache("LoadMetadataParallelism_" + std::to_string(thread_count), settings);
-        cache.initialize();
-        const auto log_output = testing::internal::GetCapturedStderr();
+TEST_F(FileCacheTest, QueryLimitConcurrentReleaseNoLeak)
+{
+    /// Regression for #109508: two holders for the same query_id release "at the same time".
+    /// A query with parallel read streams has several holders (each CachedOnDiskReadBufferFromFile
+    /// creates its own), so use_count is > 2. If the last-holder decision reads use_count before this
+    /// holder drops its own reference (or drops it outside the lock), both releasers observe the shared
+    /// count, both skip the erase, and after both drop their reference only the map entry remains and is
+    /// never removed. That orphans query_map[query_id] for the lifetime of the cache and lets a later
+    /// query reusing the same query_id pick up stale per-query limit state. The fix drops each holder's
+    /// reference under the lock and erases once the map entry is the sole owner.
 
-        const auto expected_log = fmt::format(
-            "using {} listing thread(s) and {} loading thread(s)",
-            expected_listing, expected_loading);
-        ASSERT_NE(log_output.find(expected_log), std::string::npos)
-            << "Expected log message not found for load_metadata_threads=" << thread_count
-            << "\nExpected substring: " << expected_log;
+    CachePriorityGuard cache_guard;
+    CacheStateGuard state_guard;
+    FileCacheQueryLimit query_limit;
 
-        size_t total_loaded = 0;
-        for (size_t k = 0; k < num_keys; ++k)
-        {
-            auto infos = cache.getFileSegmentInfos(keys[k], user.user_id);
-            ASSERT_EQ(infos.size(), segments_per_key)
-                << "key_index=" << k << " load_metadata_threads=" << thread_count;
+    const std::string query_id = "query_id_concurrent_release";
+    ReadSettings read_settings;
+    read_settings.filesystem_cache_max_download_size = 1024;
 
-            std::sort(infos.begin(), infos.end(), [](const auto & a, const auto & b)
-            {
-                return a.range_left < b.range_left;
-            });
+    /// Two holders take the same context; query_map + both holders reference it (use_count == 3).
+    auto context1 = query_limit.getOrSetQueryContext(query_id, read_settings, cache_guard.writeLock());
+    auto context2 = query_limit.getOrSetQueryContext(query_id, read_settings, cache_guard.writeLock());
+    ASSERT_EQ(context1.get(), context2.get());
+    ASSERT_EQ(context1.use_count(), 3);
 
-            for (size_t s = 0; s < segments_per_key; ++s)
-            {
-                ASSERT_EQ(infos[s].state, State::DOWNLOADED)
-                    << "key_index=" << k << " segment=" << s << " load_metadata_threads=" << thread_count;
-                ASSERT_EQ(infos[s].range_left, s * segment_size);
-                ASSERT_EQ(infos[s].range_right, (s + 1) * segment_size - 1);
-            }
-            total_loaded += infos.size();
-        }
+    /// Keep a raw pointer to assert which release actually surrenders the context for destruction.
+    const auto * context_raw = context1.get();
 
-        ASSERT_EQ(total_loaded, num_keys * segments_per_key)
-            << "load_metadata_threads=" << thread_count;
+    /// Both holders decide to release while both are still alive (the interleaving that leaks): each
+    /// removeQueryContext drops that holder's reference under the lock. The first keeps the entry (one
+    /// holder still alive) and returns nullptr; the second erases it and returns the now-orphaned
+    /// context so the caller destroys it after the cache lock is released. Neither throws.
+    FileCacheQueryLimit::QueryContextPtr doomed1;
+    FileCacheQueryLimit::QueryContextPtr doomed2;
+    ASSERT_NO_THROW(doomed1 = query_limit.removeQueryContext(query_id, context1, cache_guard.writeLock()));
+    ASSERT_NO_THROW(doomed2 = query_limit.removeQueryContext(query_id, context2, cache_guard.writeLock()));
+
+    /// removeQueryContext resets each passed reference, so both are already null here.
+    ASSERT_EQ(context1, nullptr);
+    ASSERT_EQ(context2, nullptr);
+
+    /// Only the last release hands the context back for out-of-lock destruction; the earlier one
+    /// returns nullptr because another holder was still alive.
+    ASSERT_EQ(doomed1, nullptr);
+    ASSERT_EQ(doomed2.get(), context_raw);
+    ASSERT_EQ(doomed2.use_count(), 1);
+
+    /// The entry must be gone: with the pre-fix logic both releases skipped the erase and the entry
+    /// leaked, so tryGetQueryContext would still find it.
+    {
+        DB::ThreadStatus thread_status;
+        auto query_context = DB::Context::createCopy(getContext().context);
+        query_context->makeQueryContext();
+        query_context->setCurrentQueryId(query_id);
+        auto query_scope_holder = DB::QueryScope::create(query_context);
+
+        auto found = query_limit.tryGetQueryContext(state_guard.lock());
+        ASSERT_EQ(found.get(), nullptr);
     }
 }
 
@@ -2140,5 +2134,252 @@ TEST_F(FileCacheTest, FailedEvictionRestorePreservesInvariants)
 
         ASSERT_NO_THROW(cache->applySettingsIfPossible(second_new_settings, second_actual));
         ASSERT_LE(cache->getUsedCacheSize(), 4u);
+    }
+}
+
+
+namespace
+{
+
+/// Behaves like a remote reader (e.g. `ReadBufferFromS3`): supports right-bounded reads, so
+/// `getRemoteReadBuffer` uses it as is, without wrapping.
+class FakeRemoteReadBuffer : public BoundedReadBuffer
+{
+public:
+    explicit FakeRemoteReadBuffer(std::unique_ptr<SeekableReadBuffer> impl_) : BoundedReadBuffer(std::move(impl_)) {}
+};
+
+/// The query scope required for reading through the cache (a query id and a query context bound to
+/// the current thread).
+struct TestQueryScope
+{
+    explicit TestQueryScope(const std::string & query_id = "query_id")
+    {
+        ServerUUID::setRandomForUnitTests();
+
+        Poco::XML::DOMParser dom_parser;
+        std::string xml(R"CONFIG(<clickhouse>
+</clickhouse>)CONFIG");
+        Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(xml);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(document);
+        getMutableContext().context->setConfig(config);
+
+        query_context = DB::Context::createCopy(getContext().context);
+        query_context->makeQueryContext();
+        query_context->setCurrentQueryId(query_id);
+        chassert(&DB::CurrentThread::get() == &thread_status);
+        query_scope = DB::QueryScope::create(query_context);
+    }
+
+    DB::ThreadStatus thread_status;
+    ContextMutablePtr query_context;
+    DB::QueryScope query_scope;
+};
+
+void writeSourceFile(const std::string & path, const std::string & data)
+{
+    WriteBufferFromFile wb(path, DBMS_DEFAULT_BUFFER_SIZE);
+    wb.write(data.data(), data.size());
+    wb.next();
+    wb.finalize();
+}
+
+std::string makeSourceData(size_t size)
+{
+    std::string data(size, 0);
+    for (size_t i = 0; i < size; ++i)
+        data[i] = 'a' + i % 26;
+    return data;
+}
+
+}
+
+/// Concurrent readBigAt calls on AsynchronousBoundedReadBuffer over a cached buffer, with a
+/// prefetch in flight: the callers must not race on consuming it.
+TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtWithPrefetch)
+{
+    TestQueryScope query_scope;
+
+    ReadSettings read_settings;
+    read_settings.enable_filesystem_cache = true;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
+
+    const std::string data = makeSourceData(300);
+    std::string file_path = fs::current_path() / "test_concurrent_read_big_at";
+    writeSourceFile(file_path, data);
+
+    auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+    {
+        return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+    };
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_file_segment_size] = 16;
+    settings[FileCacheSetting::max_size] = 1000;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    auto cache = std::make_shared<DB::FileCache>("concurrent_read_big_at", settings);
+    cache->initialize();
+
+    auto key = DB::FileCacheKey::fromPath(file_path);
+
+    ThreadPoolRemoteFSReader remote_fs_reader(4, 0);
+
+    constexpr size_t num_threads = 4;
+    constexpr size_t num_iterations = 100;
+    /// Smaller than the file, so the prefetch is usually still in flight when the reads run.
+    constexpr size_t buffer_size = 64;
+
+    for (size_t iteration = 0; iteration < num_iterations; ++iteration)
+    {
+        ReadSettings buffer_read_settings = read_settings;
+        buffer_read_settings.local_fs_buffer_size = buffer_size;
+        buffer_read_settings.remote_fs_buffer_size = buffer_size;
+        auto cached_buffer = std::make_unique<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, FileCache::getCommonOrigin(), read_buffer_creator,
+            buffer_read_settings, "test", data.size(), false, false, std::nullopt, nullptr);
+
+        AsynchronousBoundedReadBuffer read_buffer(
+            std::move(cached_buffer), remote_fs_reader, buffer_read_settings, buffer_size, /* min_bytes_for_seek */ 0);
+
+        read_buffer.prefetch(Priority{0});
+
+        std::atomic<size_t> ready{0};
+        std::array<std::string, num_threads> errors;
+        std::vector<std::thread> threads;
+
+        for (size_t t = 0; t < num_threads; ++t)
+        {
+            threads.emplace_back([&, t]
+            {
+                /// Barrier, to maximize the chance that the readBigAt calls overlap.
+                ready.fetch_add(1);
+                while (ready.load() < num_threads)
+                    ;
+
+                try
+                {
+                    /// Threads read different, partially overlapping ranges.
+                    const size_t offset = (t < 2) ? 10 * (t + 1) : 50 * t;
+                    const size_t count = 150;
+                    std::string buf(count, 0);
+                    size_t total = 0;
+                    while (total < count)
+                    {
+                        size_t read = read_buffer.readBigAt(buf.data() + total, count - total, offset + total, nullptr);
+                        if (read == 0)
+                            break;
+                        total += read;
+                    }
+                    if (total != count)
+                        errors[t] = fmt::format("short read: {} instead of {}", total, count);
+                    else if (memcmp(buf.data(), data.data() + offset, count) != 0)
+                        errors[t] = "read data does not match file contents";
+                }
+                catch (...)
+                {
+                    errors[t] = getCurrentExceptionMessage(true);
+                }
+            });
+        }
+
+        for (auto & thread : threads)
+            thread.join();
+
+        for (size_t t = 0; t < num_threads; ++t)
+            ASSERT_EQ(errors[t], "") << "thread " << t << ", iteration " << iteration;
+    }
+}
+
+/// Concurrent readBigAt calls on a cached buffer constructed with unknown file size: they race
+/// on the lazy initialization of file_size (tryGetFileSize), which must be synchronized.
+TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtUnknownFileSize)
+{
+    TestQueryScope query_scope;
+
+    ReadSettings read_settings;
+    read_settings.enable_filesystem_cache = true;
+    read_settings.local_fs_method = LocalFSReadMethod::pread;
+
+    const std::string data = makeSourceData(300);
+    std::string file_path = fs::current_path() / "test_concurrent_read_big_at_unknown_size";
+    writeSourceFile(file_path, data);
+
+    auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+    {
+        return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+    };
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_file_segment_size] = 16;
+    settings[FileCacheSetting::max_size] = 1000;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    auto cache = std::make_shared<DB::FileCache>("concurrent_read_big_at_unknown_size", settings);
+    cache->initialize();
+
+    auto key = DB::FileCacheKey::fromPath(file_path);
+
+    constexpr size_t num_threads = 4;
+    constexpr size_t num_iterations = 100;
+
+    for (size_t iteration = 0; iteration < num_iterations; ++iteration)
+    {
+        /// Zero size is treated as unknown: the first readBigAt calls resolve it lazily.
+        auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, FileCache::getCommonOrigin(), read_buffer_creator,
+            read_settings, "test", /* file_size */ 0, false, false, std::nullopt, nullptr);
+
+        std::atomic<size_t> ready{0};
+        std::array<std::string, num_threads> errors;
+        std::vector<std::thread> threads;
+
+        for (size_t t = 0; t < num_threads; ++t)
+        {
+            threads.emplace_back([&, t]
+            {
+                /// Barrier, to maximize the chance that the readBigAt calls overlap.
+                ready.fetch_add(1);
+                while (ready.load() < num_threads)
+                    ;
+
+                try
+                {
+                    const size_t offset = 50 * t;
+                    const size_t count = 150;
+                    std::string buf(count, 0);
+                    size_t total = 0;
+                    while (total < count)
+                    {
+                        size_t read = cached_buffer->readBigAt(buf.data() + total, count - total, offset + total, nullptr);
+                        if (read == 0)
+                            break;
+                        total += read;
+                    }
+                    if (total != count)
+                        errors[t] = fmt::format("short read: {} instead of {}", total, count);
+                    else if (memcmp(buf.data(), data.data() + offset, count) != 0)
+                        errors[t] = "read data does not match file contents";
+                }
+                catch (...)
+                {
+                    errors[t] = getCurrentExceptionMessage(true);
+                }
+            });
+        }
+
+        for (auto & thread : threads)
+            thread.join();
+
+        for (size_t t = 0; t < num_threads; ++t)
+            ASSERT_EQ(errors[t], "") << "thread " << t << ", iteration " << iteration;
     }
 }

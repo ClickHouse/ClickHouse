@@ -6,8 +6,8 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>
 #include <Common/WeakHash.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -25,6 +25,10 @@ namespace DB
  * When the limit on number of dynamic types is exceeded, all values
  * with new types are inserted into special shared variant with type String
  * that contains values and their types in binary format.
+ *
+ * Values nest into each other through variants like Array(Dynamic) to a depth that comes
+ * from the data, not from the declared type, so methods that recurse into the Variant
+ * column call checkStackSize.
  */
 class ColumnDynamic final : public COWHelper<IColumnHelper<ColumnDynamic>, ColumnDynamic>
 {
@@ -38,11 +42,11 @@ public:
     struct Statistics
     {
         /// Statistics data for usual variants: (variant name) -> (total variant size in data part).
-        UnorderedMapWithMemoryTracking<String, size_t> variants_statistics;
+        std::unordered_map<String, size_t> variants_statistics;
         /// Statistics data for variants from shared variant: (variant name) -> (total variant size in data part).
         /// For shared variant we store statistics only for first 256 variants (should cover almost all cases and it's not expensive).
         static constexpr const size_t MAX_SHARED_VARIANT_STATISTICS_SIZE = 256;
-        UnorderedMapWithMemoryTracking<String, size_t> shared_variants_statistics;
+        std::unordered_map<String, size_t> shared_variants_statistics;
     };
 
     using StatisticsPtr = std::shared_ptr<const Statistics>;
@@ -63,7 +67,7 @@ public:
         Names variant_names;
         /// Mapping (variant name) -> (global discriminator).
         /// It's used during variant extension.
-        UnorderedMapWithMemoryTracking<String, UInt8> variant_name_to_discriminator;
+        std::unordered_map<String, UInt8> variant_name_to_discriminator;
     };
 
 private:
@@ -117,12 +121,14 @@ public:
 
     MutableColumnPtr cloneEmpty() const override
     {
+        checkStackSize();
         /// Keep current dynamic structure
         return Base::create(variant_column->cloneEmpty(), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
     MutableColumnPtr cloneResized(size_t size) const override
     {
+        checkStackSize();
         return Base::create(variant_column->cloneResized(size), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
@@ -182,6 +188,7 @@ public:
 
     void popBack(size_t n) override
     {
+        checkStackSize();
         variant_column_ptr->popBack(n);
     }
 
@@ -205,44 +212,52 @@ public:
 
     void updateHashFast(SipHash & hash) const override
     {
+        checkStackSize();
         variant_column_ptr->updateHashFast(hash);
     }
 
     ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override
     {
+        checkStackSize();
         return create(variant_column_ptr->filter(filt, result_size_hint), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
     void filter(const Filter & filt) override
     {
+        checkStackSize();
         variant_column_ptr->filter(filt);
         statistics.reset();
     }
 
     void expand(const Filter & mask, bool inverted) override
     {
+        checkStackSize();
         variant_column_ptr->expand(mask, inverted);
     }
 
     ColumnPtr permute(const Permutation & perm, size_t limit) const override
     {
+        checkStackSize();
         return create(variant_column_ptr->permute(perm, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override
     {
+        checkStackSize();
         return create(variant_column_ptr->index(indexes, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
     ColumnPtr replicate(const Offsets & replicate_offsets) const override
     {
+        checkStackSize();
         return create(variant_column_ptr->replicate(replicate_offsets), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override
+    MutableColumns scatter(size_t num_columns, const Selector & selector) const override
     {
-        VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
-        VectorWithMemoryTracking<MutableColumnPtr> scattered_columns;
+        checkStackSize();
+        MutableColumns scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
+        MutableColumns scattered_columns;
         scattered_columns.reserve(num_columns);
         for (auto & scattered_variant_column : scattered_variant_columns)
             scattered_columns.emplace_back(create(std::move(scattered_variant_column), variant_info, max_dynamic_types, global_max_dynamic_types, statistics));
@@ -258,6 +273,7 @@ public:
 
     bool hasEqualValues() const override
     {
+        checkStackSize();
         return variant_column_ptr->hasEqualValues();
     }
 
@@ -282,37 +298,43 @@ public:
         return variant_column_ptr->capacity();
     }
 
-    void prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor) override;
+    void prepareForSquashing(const Columns & source_columns, size_t factor) override;
     /// Prepare only variants but not discriminators and offsets.
-    void prepareVariantsForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor);
+    void prepareVariantsForSquashing(const Columns & source_columns, size_t factor);
 
     void shrinkToFit() override
     {
+        checkStackSize();
         variant_column_ptr->shrinkToFit();
     }
 
     void ensureOwnership() override
     {
+        checkStackSize();
         variant_column_ptr->ensureOwnership();
     }
 
     size_t byteSize() const override
     {
+        checkStackSize();
         return variant_column_ptr->byteSize();
     }
 
     size_t byteSizeAt(size_t n) const override
     {
+        checkStackSize();
         return variant_column_ptr->byteSizeAt(n);
     }
 
     size_t allocatedBytes() const override
     {
+        checkStackSize();
         return variant_column_ptr->allocatedBytes();
     }
 
     void protect() override
     {
+        checkStackSize();
         variant_column_ptr->protect();
     }
 
@@ -324,11 +346,17 @@ public:
 
     void forEachMutableSubcolumn(MutableColumnCallback callback) override
     {
+        /// Callers like IColumn::mutate recurse into the subcolumns through this method.
+        checkStackSize();
         callback(variant_column);
         variant_column_ptr = assert_cast<ColumnVariant *>(variant_column.get());
     }
 
-    void forEachSubcolumn(ColumnCallback callback) const override { callback(variant_column); }
+    void forEachSubcolumn(ColumnCallback callback) const override
+    {
+        checkStackSize();
+        callback(variant_column);
+    }
 
     /// Dynamic columns manage their own variant_info type metadata.
     /// The default convertToFullIfNeeded recurses into subcolumns and strips LowCardinality
@@ -338,6 +366,7 @@ public:
 
     void forEachMutableSubcolumnRecursively(RecursiveMutableColumnCallback callback) override
     {
+        checkStackSize();
         callback(*variant_column);
         variant_column_ptr = assert_cast<ColumnVariant *>(variant_column.get());
         variant_column->forEachMutableSubcolumnRecursively(callback);
@@ -345,6 +374,7 @@ public:
 
     void forEachSubcolumnRecursively(RecursiveColumnCallback callback) const override
     {
+        checkStackSize();
         callback(*variant_column);
         variant_column->forEachSubcolumnRecursively(callback);
     }
@@ -375,11 +405,13 @@ public:
 
     void finalize() override
     {
+        checkStackSize();
         variant_column_ptr->finalize();
     }
 
     bool isFinalized() const override
     {
+        checkStackSize();
         return variant_column_ptr->isFinalized();
     }
 
@@ -401,13 +433,13 @@ public:
     bool hasDynamicStructure() const override { return true; }
     bool dynamicStructureEquals(const IColumn & rhs) const override;
     void takeExactDynamicStructureFrom(const IColumn & source) override;
-    void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
+    void chooseDynamicStructureForMerge(const Columns & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override;
 
     const StatisticsPtr & getStatistics() const { return statistics; }
     StatisticsPtr getOrCalculateStatistics() const;
     void setStatistics(const StatisticsPtr & statistics_) { statistics = statistics_; }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const Columns & source_columns) override;
     bool hasStatistics() const override { return true; }
 
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
@@ -480,7 +512,7 @@ private:
     /// from other variant to the combined one. It's used for inserting from
     /// different variants.
     /// Returns nullptr if maximum number of variants is reached and the new variant cannot be created.
-    VectorWithMemoryTracking<UInt8> * combineVariants(const VariantInfo & other_variant_info);
+    std::vector<UInt8> * combineVariants(const VariantInfo & other_variant_info);
 
     void updateVariantInfoAndExpandVariantColumn(const DataTypePtr & new_variant_type);
 
@@ -508,24 +540,24 @@ private:
 
     /// Cache (Variant name) -> (global discriminators mapping from this variant to current variant in Dynamic column).
     /// Used to avoid mappings recalculation in combineVariants for the same Variant types.
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<UInt8>> variant_mappings_cache;
+    std::unordered_map<String, std::vector<UInt8>> variant_mappings_cache;
     /// Cache of Variant types that couldn't be combined with current variant in Dynamic column.
     /// Used to avoid checking if combination is possible for the same Variant types.
-    UnorderedSetWithMemoryTracking<String> variants_with_failed_combination;
+    std::unordered_set<String> variants_with_failed_combination;
 
     /// We can use serializations of different data types to serialize values into shared variant.
     /// To avoid creating the same serialization multiple times, use simple cache.
     static const size_t SERIALIZATION_CACHE_MAX_SIZE = 256;
-    UnorderedMapWithMemoryTracking<String, SerializationPtr> serialization_cache;
+    std::unordered_map<String, SerializationPtr> serialization_cache;
 };
 
 struct DynamicColumnCheckpoint : public ColumnCheckpoint
 {
-    DynamicColumnCheckpoint(size_t size_, UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints_) : ColumnCheckpoint(size_), variants_checkpoints(variants_checkpoints_)
+    DynamicColumnCheckpoint(size_t size_, std::unordered_map<String, ColumnCheckpointPtr> variants_checkpoints_) : ColumnCheckpoint(size_), variants_checkpoints(variants_checkpoints_)
     {
     }
 
-    UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints;
+    std::unordered_map<String, ColumnCheckpointPtr> variants_checkpoints;
 };
 
 
@@ -533,6 +565,6 @@ void extendVariantColumn(
     IColumn & variant_column,
     const DataTypePtr & old_variant_type,
     const DataTypePtr & new_variant_type,
-    UnorderedMapWithMemoryTracking<String, UInt8> old_variant_name_to_discriminator);
+    std::unordered_map<String, UInt8> old_variant_name_to_discriminator);
 
 }

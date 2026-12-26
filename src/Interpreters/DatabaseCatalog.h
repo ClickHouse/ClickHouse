@@ -88,11 +88,8 @@ class BackgroundSchedulePoolTaskHolder;
 
 struct GetDatabasesOptions
 {
-    /// Include remote databases (data lake catalogs, MySQL, PostgreSQL).
-    /// These are excluded by default because listing their tables can be expensive
-    /// (network calls to remote services). Controlled by the
-    /// `show_remote_databases_in_system_tables` setting in system.tables/columns/completions.
-    bool with_remote_databases{false};
+    bool with_datalake_catalogs{false};
+    bool with_remote_databases{true};
 };
 
 /// For some reason Context is required to get Storage from Database object.
@@ -144,6 +141,12 @@ public:
     void assertDatabaseExists(const String & database_name) const;
     void assertDatabaseDoesntExist(const String & database_name) const;
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
+    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
+    /// so a query that names this database (as the database of a table, as a source of a database engine,
+    /// as the database of a view target) is refused.
+    static void assertNotTemporaryDatabase(std::string_view database_name);
+
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;
 
@@ -157,13 +160,15 @@ public:
     DatabasePtr getDatabase(const UUID & uuid) const;
     DatabasePtr tryGetDatabase(const UUID & uuid) const;
     bool isDatabaseExist(std::string_view database_name) const;
-    /// Remote databases (data lake catalogs, MySQL, PostgreSQL) are implemented at IDatabase level in ClickHouse.
-    /// Listing their tables typically requires calls to a remote service (sometimes paid).
-    /// GetDatabasesOptions::with_remote_databases explicitly protects us from accidentally querying the remote service for trivial
-    /// things like autocompletion hints or system.tables / system.columns queries.
-    /// The `show_remote_databases_in_system_tables` setting allows the user to opt in.
-    /// Note: system.databases always passes with_remote_databases = true because listing a database
-    /// name is purely local metadata and never requires calls to a remote service.
+    /// Datalake catalogs are implemented at `IDatabase` level in ClickHouse.
+    /// In general case Datalake catalog is a remote service which contains iceberg/delta tables.
+    /// Sometimes this service charges money for requests. With this flag we explicitly protect ourselves
+    /// to not accidentally query external non-free service for some trivial things like
+    /// autocompletion hints or `system.tables` / `system.columns` queries. We have a setting which allows showing
+    /// these databases everywhere, but user must explicitly specify it.
+    /// Remote databases such as `MySQL`/`PostgreSQL` are controlled separately by `GetDatabasesOptions::with_remote_databases`.
+    /// Note: `system.databases` always passes both flags as true because listing a database name
+    /// is purely local metadata and never requires calls to an external service.
     Databases getDatabases(GetDatabasesOptions options) const;
 
     /// Same as getDatabase(const String & database_name), but if database_name is empty, current database of local_context is used
@@ -190,12 +195,6 @@ public:
     /// View dependencies between a source table and its view.
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
-
-    /// Detach all source-side view-dependency edges of a source table (the table is the source of one
-    /// or more materialized views) and return the list of dependent views. Used by `RENAME TABLE`
-    /// to re-key these edges under the new storage id via `addSourceViewDependencies`.
-    std::vector<StorageID> takeSourceViewDependencies(const StorageID & source_table_id);
-    void addSourceViewDependencies(const StorageID & source_table_id, const std::vector<StorageID> & view_ids);
 
     /// Check that all dependent views of a streaming source table are ready.
     /// Returns the list of ready views, or empty if not all are ready yet.
@@ -233,8 +232,6 @@ public:
     void undropTable(StorageID table_id);
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
-
-    bool isShuttingDown() const { return is_shutting_down.load(); }
 
     /// Referential dependencies between tables: table "A" depends on table "B"
     /// if "B" is referenced in the definition of "A".
@@ -279,6 +276,8 @@ public:
     bool canPerformReplicatedDDLQueries() const;
 
     void updateMetadataFile(const String & database_name, const ASTPtr & create_query);
+    bool hasDatalakeCatalogs() const;
+    bool isDatalakeCatalog(const String & database_name) const;
     bool hasRemoteDatabases() const;
     bool isRemoteDatabase(const String & database_name) const;
 
@@ -314,12 +313,9 @@ private:
 
     time_t getMinDropTime() TSA_REQUIRES(tables_marked_dropped_mutex);
     std::tuple<size_t, size_t> getDroppedTablesCountAndInuseCount();
-    TablesMarkedAsDropped getTablesToDrop();
-    void dropTablesParallel(TablesMarkedAsDropped tables);
+    std::vector<TablesMarkedAsDropped::iterator> getTablesToDrop();
+    void dropTablesParallel(std::vector<TablesMarkedAsDropped::iterator> tables);
     void rescheduleDropTableTask();
-
-    void cleanupStoreDirectoryTask();
-    bool maybeRemoveDirectory(const String & disk_name, const DiskPtr & disk, const String & unused_dir);
 
     void reloadDisksTask();
 
@@ -328,6 +324,7 @@ private:
     mutable std::mutex databases_mutex;
 
     Databases databases TSA_GUARDED_BY(databases_mutex);
+    Databases databases_without_datalake_catalogs TSA_GUARDED_BY(databases_mutex);
     Databases databases_without_remote TSA_GUARDED_BY(databases_mutex);
     UUIDToStorageMap uuid_map;
 
@@ -372,7 +369,6 @@ private:
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> drop_task;
     std::condition_variable wait_table_finally_dropped;
-    std::unique_ptr<BackgroundSchedulePoolTaskHolder> cleanup_task;
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> reload_disks_task;
     std::mutex reload_disks_mutex;
@@ -386,7 +382,8 @@ private:
 /// This class is useful when creating a table or database.
 /// Usually we create IStorage/IDatabase object first and then add it to IDatabase/DatabaseCatalog.
 /// But such object may start using a directory in store/ since its creation.
-/// To avoid race with cleanupStoreDirectoryTask() we have to mark UUID as used first.
+/// To prevent another table or database from using the same UUID (and so the same directory)
+/// concurrently, we have to mark UUID as used first.
 /// Then we can either add DatabasePtr/StoragePtr to the created UUID mapping
 /// or remove the lock if creation failed.
 /// See also addUUIDMapping(...)

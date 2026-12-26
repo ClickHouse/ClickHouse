@@ -8,6 +8,13 @@
 namespace DB
 {
 
+bool ASTShowTablesQuery::hasSecretParts() const
+{
+    return (where_expression && where_expression->hasSecretParts())
+        || (limit_length && limit_length->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 ASTPtr ASTShowTablesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowTablesQuery>(*this);

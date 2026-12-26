@@ -8,6 +8,7 @@
 #include <Common/FramePointers.h>
 #include <Common/formatIPv6.h>
 #include <Common/DateLUT.h>
+#include <Common/Exception.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/LocalTime.h>
@@ -19,7 +20,6 @@
 #include <base/IPv4andIPv6.h>
 
 #include <Common/NaNUtils.h>
-#include <Common/Concepts.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteIntText.h>
@@ -31,6 +31,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ARGUMENT_OUT_OF_BOUND;
+}
 
 class Exception;
 
@@ -106,12 +111,12 @@ inline void writeStringBinary(const char * s, WriteBuffer & buf)
 }
 
 
-template <StdVector V>
-void writeVectorBinary(const V & v, WriteBuffer & buf)
+template <typename T, typename Alloc = std::allocator<T>>
+void writeVectorBinary(const std::vector<T, Alloc> & v, WriteBuffer & buf)
 {
     writeVarUInt(v.size(), buf);
 
-    for (auto it = v.begin(); it != v.end(); ++it)
+    for (typename std::vector<T>::const_iterator it = v.begin(); it != v.end(); ++it)
         writeBinary(*it, buf);
 }
 
@@ -568,6 +573,37 @@ inline void writeQuotedStringPostgreSQL(std::string_view ref, WriteBuffer & buf)
     writeChar('\'', buf);
     writeAnyEscapedString<'\'', true, false>(ref.data(), ref.data() + ref.size(), buf);
     writeChar('\'', buf);
+}
+
+
+/// Write a PostgreSQL string literal that preserves the input on every
+/// `standard_conforming_strings` setting.
+inline void writeQuotedStringPostgreSQLLossless(std::string_view ref, WriteBuffer & buf)
+{
+    if (ref.find_first_of("\b\f\n\r\t\\") != std::string_view::npos)
+    {
+        writeChar('E', buf);
+        writeChar('\'', buf);
+        writeAnyEscapedString<'\'', true, true>(ref.data(), ref.data() + ref.size(), buf);
+        writeChar('\'', buf);
+    }
+    else
+    {
+        writeQuotedStringPostgreSQL(ref, buf);
+    }
+}
+
+/// SQLite identifiers: a " is escaped by doubling it; every other byte, backslash included, is literal.
+inline void writeDoubleQuotedStringSQLite(std::string_view ref, WriteBuffer & buf)
+{
+    writeChar('"', buf);
+    for (char c : ref)
+    {
+        if (c == '"')
+            writeChar('"', buf);
+        writeChar(c, buf);
+    }
+    writeChar('"', buf);
 }
 
 inline void writeDoubleQuotedString(const String & s, WriteBuffer & buf)
@@ -1227,8 +1263,8 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
     }
 
     constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
-    chassert(scale <= max_digits);
-    chassert(fractional_length <= max_digits);
+    assert(scale <= max_digits);
+    assert(fractional_length <= max_digits);
 
     char buf[max_digits];
     memset(buf, '0', std::max(scale, fractional_length));
@@ -1264,6 +1300,17 @@ template <typename T>
 void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zeros = false,
                bool fixed_fractional_length = false, UInt32 fractional_length = 0)
 {
+    /// The scale of a `DecimalField` is not tied to a data type, so check it in the release build before any
+    /// arithmetic that depends on it: a scale wider than the type overflows `scaleMultiplier` and the rounding
+    /// in `writeDecimalFractional`, and a scale of 2^31 or more becomes a negative exponent, which gives a
+    /// division by zero.
+    constexpr size_t max_scale = DecimalUtils::max_precision<Decimal<T>>;
+    constexpr size_t max_fractional_length = std::numeric_limits<UInt256>::digits10;
+    if (scale > max_scale || fractional_length > max_fractional_length) [[unlikely]]
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "Cannot write a decimal with scale {} and {} fractional digits: the maximum scale is {} and at most {} fractional digits are supported",
+            scale, fractional_length, max_scale, max_fractional_length);
+
     T part = DecimalUtils::getWholePart(x, scale);
 
     if (x.value < 0 && part == 0)
@@ -1386,8 +1433,8 @@ inline void writeCSV(const UUID & x, WriteBuffer & buf) { writeDoubleQuoted(x, b
 inline void writeCSV(const IPv4 & x, WriteBuffer & buf) { writeDoubleQuoted(x, buf); }
 inline void writeCSV(const IPv6 & x, WriteBuffer & buf) { writeDoubleQuoted(x, buf); }
 
-template <StdVector V>
-void writeBinary(const V & x, WriteBuffer & buf)
+template <typename T, typename Alloc = std::allocator<T>>
+void writeBinary(const std::vector<T, Alloc> & x, WriteBuffer & buf)
 {
     size_t size = x.size();
     writeVarUInt(size, buf);
@@ -1395,8 +1442,8 @@ void writeBinary(const V & x, WriteBuffer & buf)
         writeBinary(x[i], buf);
 }
 
-template <StdVector V>
-void writeQuoted(const V & x, WriteBuffer & buf)
+template <typename T>
+void writeQuoted(const std::vector<T> & x, WriteBuffer & buf)
 {
     writeChar('[', buf);
     for (size_t i = 0, size = x.size(); i < size; ++i)
@@ -1408,8 +1455,8 @@ void writeQuoted(const V & x, WriteBuffer & buf)
     writeChar(']', buf);
 }
 
-template <StdVector V>
-void writeDoubleQuoted(const V & x, WriteBuffer & buf)
+template <typename T>
+void writeDoubleQuoted(const std::vector<T> & x, WriteBuffer & buf)
 {
     writeChar('[', buf);
     for (size_t i = 0, size = x.size(); i < size; ++i)
@@ -1421,8 +1468,8 @@ void writeDoubleQuoted(const V & x, WriteBuffer & buf)
     writeChar(']', buf);
 }
 
-template <StdVector V>
-void writeText(const V & x, WriteBuffer & buf)
+template <typename T>
+void writeText(const std::vector<T> & x, WriteBuffer & buf)
 {
     writeQuoted(x, buf);
 }
@@ -1458,8 +1505,8 @@ inline String toString(const CityHash_v1_0_2::uint128 & hash)
     return buf.str();
 }
 
-template <StdVector V>
-inline String toStringWithFinalSeparator(const V & x, const String & final_sep)
+template <typename T>
+inline String toStringWithFinalSeparator(const std::vector<T> & x, const String & final_sep)
 {
     WriteBufferFromOwnString buf;
     for (auto it = x.begin(); it != x.end(); ++it)

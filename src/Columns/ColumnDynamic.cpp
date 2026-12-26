@@ -144,14 +144,14 @@ void extendVariantColumn(
     IColumn & variant_column,
     const DataTypePtr & old_variant_type,
     const DataTypePtr & new_variant_type,
-    UnorderedMapWithMemoryTracking<String, UInt8> old_variant_name_to_discriminator)
+    std::unordered_map<String, UInt8> old_variant_name_to_discriminator)
 {
     const DataTypes & current_variants =  assert_cast<const DataTypeVariant *>(old_variant_type.get())->getVariants();
     const DataTypes & new_variants = assert_cast<const DataTypeVariant *>(new_variant_type.get())->getVariants();
 
-    VectorWithMemoryTracking<std::pair<MutableColumnPtr, ColumnVariant::Discriminator>> new_variant_columns_and_discriminators_to_add;
+    std::vector<std::pair<MutableColumnPtr, ColumnVariant::Discriminator>> new_variant_columns_and_discriminators_to_add;
     new_variant_columns_and_discriminators_to_add.reserve(new_variants.size() - current_variants.size());
-    VectorWithMemoryTracking<ColumnVariant::Discriminator> current_to_new_discriminators;
+    std::vector<ColumnVariant::Discriminator> current_to_new_discriminators;
     current_to_new_discriminators.resize(current_variants.size());
 
     for (ColumnVariant::Discriminator discr = 0; discr != new_variants.size(); ++discr)
@@ -177,7 +177,7 @@ void ColumnDynamic::updateVariantInfoAndExpandVariantColumn(const DataTypePtr & 
     statistics.reset();
 }
 
-VectorWithMemoryTracking<ColumnVariant::Discriminator> * ColumnDynamic::combineVariants(const ColumnDynamic::VariantInfo & other_variant_info)
+std::vector<ColumnVariant::Discriminator> * ColumnDynamic::combineVariants(const ColumnDynamic::VariantInfo & other_variant_info)
 {
     /// Check if we already have global discriminators mapping for other Variant in cache.
     /// It's used to not calculate the same mapping each call of insertFrom with the same columns.
@@ -218,7 +218,7 @@ VectorWithMemoryTracking<ColumnVariant::Discriminator> * ColumnDynamic::combineV
     }
 
     /// Create a global discriminators mapping for other variant.
-    VectorWithMemoryTracking<ColumnVariant::Discriminator> other_to_new_discriminators;
+    std::vector<ColumnVariant::Discriminator> other_to_new_discriminators;
     other_to_new_discriminators.reserve(other_variants.size());
     for (size_t i = 0; i != other_variants.size(); ++i)
         other_to_new_discriminators.push_back(variant_info.variant_name_to_discriminator[other_variant_info.variant_names[i]]);
@@ -314,6 +314,8 @@ void ColumnDynamic::get(size_t n, Field & res) const
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const
 {
+    checkStackSize();
+
     const auto & variant_col = getVariantColumn();
     /// Check if value is not in shared variant.
     if (variant_col.globalDiscriminatorAt(n) != getSharedVariantDiscriminator())
@@ -338,10 +340,15 @@ void ColumnDynamic::insertFrom(const IColumn & src_, size_t n)
 void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
 #endif
 {
+    checkStackSize();
+
     const auto & dynamic_src = assert_cast<const ColumnDynamic &>(src_);
 
-    /// Check if we have the same variants in both columns.
-    if (variant_info.variant_name == dynamic_src.variant_info.variant_name)
+    /// Same variants: copy the Variant column directly. Skip this fast path when the source has values in
+    /// its shared variant and we still have room, so those types get promoted to regular variants below
+    /// instead of ending up in both storages.
+    if (variant_info.variant_name == dynamic_src.variant_info.variant_name
+        && (dynamic_src.getSharedVariant().empty() || !canAddNewVariant()))
     {
         variant_column_ptr->insertFrom(*dynamic_src.variant_column, n);
         return;
@@ -364,6 +371,9 @@ void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
         /// Check if we have this variant and deserialize value into variant from shared variant data.
         if (auto it = variant_info.variant_name_to_discriminator.find(type_name); it != variant_info.variant_name_to_discriminator.end())
             variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(type, type_name), buf, getFormatSettings());
+        /// Try to add a new variant if there are available slots.
+        else if (addNewVariant(type, type_name))
+            variant_col.deserializeBinaryIntoVariant(variant_info.variant_name_to_discriminator[type_name], getVariantSerialization(type, type_name), buf, getFormatSettings());
         /// Otherwise just insert it into our shared variant.
         else
             variant_col.insertIntoVariantFrom(getSharedVariantDiscriminator(), src_shared_variant, src_offset);
@@ -411,6 +421,8 @@ void ColumnDynamic::insertRangeFrom(const IColumn & src_, size_t start, size_t l
 void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t length)
 #endif
 {
+    checkStackSize();
+
     if (start + length > src_.size())
         throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND, "Parameter out of bound in ColumnDynamic::insertRangeFrom method. "
                                                             "[start({}) + length({}) > src.size()({})]", start, length, src_.size());
@@ -418,8 +430,11 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     const auto & dynamic_src = assert_cast<const ColumnDynamic &>(src_);
     auto & variant_col = getVariantColumn();
 
-    /// Check if we have the same variants in both columns.
-    if (variant_info.variant_names == dynamic_src.variant_info.variant_names)
+    /// Same variants: copy the Variant range directly. Skip this fast path when the source has values in
+    /// its shared variant and we still have room, so those types get promoted to regular variants in the
+    /// combine path below instead of ending up in both storages.
+    if (variant_info.variant_names == dynamic_src.variant_info.variant_names
+        && (dynamic_src.getSharedVariant().empty() || !canAddNewVariant()))
     {
         variant_col.insertRangeFrom(*dynamic_src.variant_column, start, length);
         return;
@@ -473,6 +488,16 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                     local_discriminators[prev_size + i] = local_discr;
                     offsets[prev_size + i] = variant.size() - 1;
                 }
+                /// Try to add a new variant if there are available slots. addNewVariant only reassigns global
+                /// discriminators, so shared_variant_local_discr and the cached references stay valid.
+                else if (addNewVariant(type, type_name))
+                {
+                    auto local_discr = variant_col.localDiscriminatorByGlobal(variant_info.variant_name_to_discriminator[type_name]);
+                    auto & variant = variant_col.getVariantByLocalDiscriminator(local_discr);
+                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getFormatSettings());
+                    local_discriminators[prev_size + i] = local_discr;
+                    offsets[prev_size + i] = variant.size() - 1;
+                }
                 /// Otherwise, insert this value into shared variant.
                 else
                 {
@@ -491,7 +516,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     /// all other variants will be inserted into shared variant.
     const auto & src_variants = assert_cast<const DataTypeVariant &>(*dynamic_src.variant_info.variant_type).getVariants();
     /// Mapping from global discriminators of src_variant to the new variant we will create.
-    VectorWithMemoryTracking<ColumnVariant::Discriminator> other_to_new_discriminators;
+    std::vector<ColumnVariant::Discriminator> other_to_new_discriminators;
     other_to_new_discriminators.reserve(dynamic_src.variant_info.variant_names.size());
 
     /// Check if we cannot add any more new variants. In this case we will insert all new variants into shared variant.
@@ -511,7 +536,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     else
     {
         /// Create list of pairs <size, discriminator> and sort it.
-        VectorWithMemoryTracking<std::pair<size_t, ColumnVariant::Discriminator>> new_variants_with_sizes;
+        std::vector<std::pair<size_t, ColumnVariant::Discriminator>> new_variants_with_sizes;
         new_variants_with_sizes.reserve(dynamic_src.variant_info.variant_names.size());
         const auto & src_variant_column = dynamic_src.getVariantColumn();
         for (const auto & [name, discr] : dynamic_src.variant_info.variant_name_to_discriminator)
@@ -630,11 +655,16 @@ void ColumnDynamic::insertManyFrom(const IColumn & src_, size_t position, size_t
 void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size_t length)
 #endif
 {
+    checkStackSize();
+
     const auto & dynamic_src = assert_cast<const ColumnDynamic &>(src_);
     auto & variant_col = getVariantColumn();
 
-    /// Check if we have the same variants in both columns.
-    if (variant_info.variant_names == dynamic_src.variant_info.variant_names)
+    /// Same variants: copy the Variant value directly. Skip this fast path when the source has values in
+    /// its shared variant and we still have room, so a type living in the source shared variant gets
+    /// promoted to a regular variant below instead of ending up in both storages.
+    if (variant_info.variant_names == dynamic_src.variant_info.variant_names
+        && (dynamic_src.getSharedVariant().empty() || !canAddNewVariant()))
     {
         variant_col.insertManyFrom(*dynamic_src.variant_column, position, length);
         return;
@@ -661,6 +691,14 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
             tmp_column->reserve(1);
             getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
             variant_col.insertManyIntoVariantFrom(it->second, *tmp_column, 0, length);
+        }
+        /// Try to add a new variant if there are available slots.
+        else if (addNewVariant(type, type_name))
+        {
+            auto tmp_column = type->createColumn();
+            tmp_column->reserve(1);
+            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
+            variant_col.insertManyIntoVariantFrom(variant_info.variant_name_to_discriminator[type_name], *tmp_column, 0, length);
         }
         /// Otherwise just insert it into our shared variant.
         else
@@ -832,6 +870,8 @@ void ColumnDynamic::skipSerializedInArena(ReadBuffer & in) const
 
 void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
 {
+    checkStackSize();
+
     const auto & variant_col = getVariantColumn();
     auto discr = variant_col.globalDiscriminatorAt(n);
     if (discr == ColumnVariant::NULL_DISCRIMINATOR)
@@ -862,6 +902,7 @@ void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
 
 void ColumnDynamic::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
+    checkStackSize();
     variant_column_ptr->updateHashWithValueRange(begin, end, hash);
 }
 
@@ -871,6 +912,8 @@ int ColumnDynamic::compareAt(size_t n, size_t m, const IColumn & rhs, int nan_di
 int ColumnDynamic::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const
 #endif
 {
+    checkStackSize();
+
     const auto & left_variant = getVariantColumn();
     const auto & right_dynamic = assert_cast<const ColumnDynamic &>(rhs);
     const auto & right_variant = right_dynamic.getVariantColumn();
@@ -1020,6 +1063,7 @@ void ColumnDynamic::updatePermutation(IColumn::PermutationSortDirection directio
 
 ColumnPtr ColumnDynamic::compress(bool force_compression) const
 {
+    checkStackSize();
     ColumnPtr variant_compressed = variant_column_ptr->compress(force_compression);
     size_t byte_size = variant_compressed->byteSize();
     return ColumnCompressed::create(size(), byte_size,
@@ -1031,7 +1075,8 @@ ColumnPtr ColumnDynamic::compress(bool force_compression) const
 
 ColumnCheckpointPtr ColumnDynamic::getCheckpoint() const
 {
-    UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints;
+    checkStackSize();
+    std::unordered_map<String, ColumnCheckpointPtr> variants_checkpoints;
     for (const auto & [name, discr] : variant_info.variant_name_to_discriminator)
         variants_checkpoints[name] = variant_column_ptr->getVariantByGlobalDiscriminator(discr).getCheckpoint();
     return std::make_shared<DynamicColumnCheckpoint>(size(), variants_checkpoints);
@@ -1039,6 +1084,7 @@ ColumnCheckpointPtr ColumnDynamic::getCheckpoint() const
 
 void ColumnDynamic::updateCheckpoint(ColumnCheckpoint & checkpoint) const
 {
+    checkStackSize();
     auto & variants_checkpoints = assert_cast<DynamicColumnCheckpoint &>(checkpoint).variants_checkpoints;
 
     for (const auto & [name, discr] : variant_info.variant_name_to_discriminator)
@@ -1056,6 +1102,7 @@ void ColumnDynamic::updateCheckpoint(ColumnCheckpoint & checkpoint) const
 
 void ColumnDynamic::rollback(const ColumnCheckpoint & checkpoint)
 {
+    checkStackSize();
     const auto & variants_checkpoints = assert_cast<const DynamicColumnCheckpoint &>(checkpoint).variants_checkpoints;
 
     /// Manually rollback internals of Variant column
@@ -1126,8 +1173,9 @@ void ColumnDynamic::getAllTypeNamesInto(UnorderedSetWithMemoryTracking<String> &
     }
 }
 
-void ColumnDynamic::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
+void ColumnDynamic::prepareForSquashing(const Columns & source_columns, size_t factor)
 {
+    checkStackSize();
     if (source_columns.empty())
         return;
 
@@ -1149,15 +1197,16 @@ void ColumnDynamic::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr
     prepareVariantsForSquashing(source_columns, factor);
 }
 
-void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
+void ColumnDynamic::prepareVariantsForSquashing(const Columns & source_columns, size_t factor)
 {
+    checkStackSize();
     /// Internal variants of source dynamic columns may differ.
     /// We want to preallocate memory for all variants we will have after squashing.
     /// It may happen that the total number of variants in source columns will
     /// exceed the limit, in this case we will choose the most frequent variants.
 
     /// Collect all variants and their total sizes.
-    UnorderedMapWithMemoryTracking<String, size_t> total_variant_sizes;
+    std::unordered_map<String, size_t> total_variant_sizes;
     DataTypes all_variants;
 
     auto add_variants = [&](const ColumnDynamic & source_dynamic)
@@ -1206,7 +1255,7 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
             result_variants.push_back(variant);
 
         /// Create list of remaining variants with their sizes and sort it.
-        VectorWithMemoryTracking<std::pair<size_t, DataTypePtr>> variants_with_sizes;
+        std::vector<std::pair<size_t, DataTypePtr>> variants_with_sizes;
         variants_with_sizes.reserve(all_variants.size() - variant_info.variant_names.size());
         for (const auto & variant : all_variants)
         {
@@ -1240,7 +1289,7 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
     auto & variant_col = getVariantColumn();
     for (size_t i = 0; i != variant_info.variant_names.size(); ++i)
     {
-        VectorWithMemoryTracking<ColumnPtr> source_variant_columns;
+        Columns source_variant_columns;
         source_variant_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
         {
@@ -1258,6 +1307,8 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
 
 bool ColumnDynamic::dynamicStructureEquals(const IColumn & rhs) const
 {
+    checkStackSize();
+
     if (const auto * rhs_concrete = typeid_cast<const ColumnDynamic *>(&rhs))
         return max_dynamic_types == rhs_concrete->max_dynamic_types && global_max_dynamic_types == rhs_concrete->global_max_dynamic_types
             && variant_info.variant_name == rhs_concrete->variant_info.variant_name
@@ -1265,8 +1316,10 @@ bool ColumnDynamic::dynamicStructureEquals(const IColumn & rhs) const
     return false;
 }
 
-void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns)
+void ColumnDynamic::chooseDynamicStructureForMerge(const Columns & source_columns, std::optional<size_t> max_dynamic_subcolumns)
 {
+    checkStackSize();
+
     if (!empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "chooseDynamicStructureForMerge should be called only on empty Dynamic column");
 
@@ -1284,7 +1337,7 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
     /// variants to single String variant if we exceed the limit of variants.
     /// First, collect all variants from all source columns and calculate total sizes.
     /// We read source statistics to make variant selection decisions, but do not update statistics in the result.
-    UnorderedMapWithMemoryTracking<String, size_t> total_sizes;
+    std::unordered_map<String, size_t> total_sizes;
     DataTypes all_variants;
     /// Add shared variant type in advance;
     all_variants.push_back(getSharedVariantDataType());
@@ -1338,7 +1391,7 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
     if (!canAddNewVariants(0, all_variants.size()))
     {
         /// Create a list of variants with their sizes and names and then sort it.
-        VectorWithMemoryTracking<std::tuple<size_t, String, DataTypePtr>> variants_with_sizes;
+        std::vector<std::tuple<size_t, String, DataTypePtr>> variants_with_sizes;
         variants_with_sizes.reserve(all_variants.size());
         for (const auto & variant : all_variants)
         {
@@ -1379,7 +1432,7 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
     /// Variants can also contain Dynamic columns inside, we should collect
     /// all source variants that will be used in the resulting merged column
     /// and call `chooseDynamicStructureForMerge` on all resulting variants.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnPtr>> variants_source_columns;
+    std::vector<Columns> variants_source_columns;
     variants_source_columns.resize(variant_info.variant_names.size());
     for (const auto & source_column : source_columns)
     {
@@ -1401,6 +1454,8 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
 
 void ColumnDynamic::takeExactDynamicStructureFrom(const IColumn & source)
 {
+    checkStackSize();
+
     if (!empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "takeExactDynamicStructureFrom should be called only on empty Dynamic column");
 
@@ -1423,6 +1478,8 @@ void ColumnDynamic::takeExactDynamicStructureFrom(const IColumn & source)
 
 void ColumnDynamic::fixDynamicStructure()
 {
+    checkStackSize();
+
     /// Reduce max_dynamic_types to the number of selected variants, so there will be no possibility
     /// to extend selected variants on inserts into this column.
     /// -1 because we don't count shared variant in the limit.
@@ -1455,12 +1512,14 @@ ColumnDynamic::StatisticsPtr ColumnDynamic::getOrCalculateStatistics() const
     return calculated_statistics;
 }
 
-void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnDynamic::takeOrCalculateStatisticsFrom(const Columns & source_columns)
 {
+    checkStackSize();
+
     /// Assumes dynamic structure has already been set by `takeExactDynamicStructureFrom` or `chooseDynamicStructureForMerge`.
     Statistics new_statistics;
     /// Collect total sizes for variants that are not in our structure (candidates for shared variant statistics).
-    UnorderedMapWithMemoryTracking<String, size_t> shared_variant_candidates;
+    std::unordered_map<String, size_t> shared_variant_candidates;
     for (const auto & source_column : source_columns)
     {
         const auto & source_dynamic = assert_cast<const ColumnDynamic &>(*source_column);
@@ -1494,7 +1553,7 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     }
     else
     {
-        VectorWithMemoryTracking<std::pair<size_t, std::string_view>> candidates_with_sizes;
+        std::vector<std::pair<size_t, std::string_view>> candidates_with_sizes;
         candidates_with_sizes.reserve(shared_variant_candidates.size());
         for (const auto & [variant_name, size] : shared_variant_candidates)
             candidates_with_sizes.emplace_back(size, variant_name);
@@ -1506,7 +1565,7 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     statistics = std::make_shared<const Statistics>(std::move(new_statistics));
 
     /// Recursively update statistics for nested variants.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnPtr>> variants_source_columns;
+    std::vector<Columns> variants_source_columns;
     variants_source_columns.resize(variant_info.variant_names.size());
     for (const auto & source_column : source_columns)
     {

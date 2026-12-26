@@ -234,7 +234,7 @@ void ColumnLowCardinality::insertRangeFromFullColumn(const IColumn & src, size_t
     idx.insertIndexesRange(*inserted_indexes, 0, length);
 }
 
-static void checkIndexesAreLimited(const IColumn & indexes, UInt64 limit)
+void ColumnLowCardinality::checkIndexesAreLimited(const IColumn & indexes, UInt64 limit)
 {
     auto check_for_type = [&](auto type)
     {
@@ -248,14 +248,14 @@ static void checkIndexesAreLimited(const IColumn & indexes, UInt64 limit)
         size_t num_rows = data.size();
         if (num_rows == 0)
             return true;
-        UInt64 max_position = 0;
+        ColumnType max_position = 0;
         for (size_t i = 0; i < num_rows; ++i)
-            max_position = std::max<UInt64>(max_position, data[i]);
+            max_position = std::max(max_position, data[i]);
 
-        if (max_position >= limit)
+        if (static_cast<UInt64>(max_position) >= limit)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                             "Index for LowCardinality is out of range. Dictionary size is {}, "
-                            "but found index with value {}", limit, max_position);
+                            "but found index with value {}", limit, static_cast<UInt64>(max_position));
 
         return true;
     };
@@ -405,7 +405,7 @@ void ColumnLowCardinality::getPermutationImpl(IColumn::PermutationSortDirection 
     /// TODO: optimize with sse.
 
     /// Get indexes per row in column_unique.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> indexes_per_row(getDictionary().size());
+    std::vector<std::vector<size_t>> indexes_per_row(getDictionary().size());
     size_t indexes_size = getIndexes().size();
     for (size_t row = 0; row < indexes_size; ++row)
         indexes_per_row[getIndexes().getUInt(row)].push_back(row);
@@ -571,7 +571,7 @@ size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(const Permutatio
     return elements.size();
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, const Selector & selector) const
+std::vector<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, const Selector & selector) const
 {
     auto columns = getIndexes().scatter(num_columns, selector);
     ColumnPtr global_unique_ptr = IColumn::mutate(dictionary.getColumnUniquePtr());

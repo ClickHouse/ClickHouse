@@ -9,6 +9,10 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <xxhash.h>
+
+/// With XXH_INLINE_ALL (from contrib/xxHash) every XXH function is marked as unused,
+/// so any actual use triggers this warning.
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
 #include <DataTypes/DataTypeObject.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/ColumnFixedString.h>
@@ -450,45 +454,6 @@ struct ConverterEnumAsString
         }
         return buf.data();
     }
-};
-
-struct ConverterUUID
-{
-    using Statistics = StatisticsFixedStringRef;
-
-    const ColumnVector<UUID> & column;
-    PODArray<parquet::FixedLenByteArray> buf;
-    PODArray<UUID> swapped_buf;
-
-    explicit ConverterUUID(const ColumnPtr & c) : column(assert_cast<const ColumnVector<UUID> &>(*c)) {}
-
-    const parquet::FixedLenByteArray * getBatch(size_t offset, size_t count)
-    {
-        buf.resize(count);
-        swapped_buf.resize(count);
-
-        for (size_t i = 0; i < count; ++i)
-        {
-            UUID res = column.getData()[offset + i];
-            auto * bytes = reinterpret_cast<uint8_t *>(&res);
-
-            if constexpr (std::endian::native == std::endian::little)
-            {
-                std::reverse(bytes, bytes + 8);
-                std::reverse(bytes + 8, bytes + 16);
-            }
-            else
-            {
-                std::swap_ranges(bytes, bytes + 8, bytes + 8);
-            }
-
-            swapped_buf[i] = res;
-            buf[i].ptr = reinterpret_cast<const uint8_t *>(&swapped_buf[i]);
-        }
-        return buf.data();
-    }
-
-    size_t fixedStringSize() { return 16; }
 };
 
 struct ConverterFixedString
@@ -1065,13 +1030,13 @@ void writeColumnImpl(
                     UInt64 h;
                     constexpr UInt64 seed = 0;
                     if constexpr (std::is_same_v<ParquetDType, parquet::FLBAType>)
-                        h = XXH64(converted[i].ptr, converter.fixedStringSize(), seed);
+                        h = XXH_INLINE_XXH64(converted[i].ptr, converter.fixedStringSize(), seed);
                     else if constexpr (std::is_same_v<ParquetDType, parquet::ByteArrayType>)
-                        h = XXH64(converted[i].ptr, converted[i].len, seed);
+                        h = XXH_INLINE_XXH64(converted[i].ptr, converted[i].len, seed);
                     else
                     {
                         static_assert(sizeof(converted[i]) <= 12, "unexpected non-primitive type");
-                        h = XXH64(reinterpret_cast<const void*>(&converted[i]), sizeof(converted[i]), seed);
+                        h = XXH_INLINE_XXH64(reinterpret_cast<const void*>(&converted[i]), sizeof(converted[i]), seed);
                     }
                     hashes_for_bloom_filter->insert(h);
                 }
@@ -1280,14 +1245,8 @@ void writeColumnChunkBody(
         case TypeIndex::Int128:  F(Int128); break;
         case TypeIndex::Int256:  F(Int256); break;
         case TypeIndex::IPv6:    F(IPv6); break;
+        case TypeIndex::UUID:    F(UUID); break;
         #undef F
-
-        case TypeIndex::UUID:
-            writeColumnImpl<parquet::FLBAType>(s,
-                options,
-                out,
-                ConverterUUID(s.primitive_column));
-        break;
 
         #define D(source_type) \
             writeColumnImpl<parquet::FLBAType>( \

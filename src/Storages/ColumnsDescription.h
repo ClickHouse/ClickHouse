@@ -26,6 +26,8 @@
 namespace DB
 {
 
+struct StorageID;
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -37,13 +39,6 @@ enum class VirtualsKind : UInt8
     Ephemeral = 1,
     Persistent = 2,
     All = Ephemeral | Persistent,
-};
-
-enum class VirtualsMaterializationPlace : UInt8
-{
-    Reader = 1,
-    Plan = 2,
-    All = Reader | Plan,
 };
 
 struct GetColumnsOptions
@@ -76,16 +71,14 @@ struct GetColumnsOptions
         return *this;
     }
 
-    GetColumnsOptions & withVirtuals(VirtualsKind value, VirtualsMaterializationPlace place)
+    GetColumnsOptions & withVirtuals(VirtualsKind value = VirtualsKind::All)
     {
         virtuals_kind = value;
-        virtuals_place = place;
         return *this;
     }
 
     Kind kind;
     VirtualsKind virtuals_kind = VirtualsKind::None;
-    VirtualsMaterializationPlace virtuals_place = VirtualsMaterializationPlace::All;
 
     bool with_subcolumns = false;
     bool with_dynamic_subcolumns = false;
@@ -205,6 +198,18 @@ public:
     }
 
     Names getNamesOfPhysical() const;
+
+    /// Returns the column names to pass to the `SELECT` access check on `table_id` when a query reads `column_names`.
+    /// A name without a grant or revoke of its own is checked as the column or `Nested` structure it belongs to when
+    /// that one is denied, so `REVOKE SELECT(t)` applies to the subcolumn `t.a` and `REVOKE SELECT(n)` to the column
+    /// `n.x` of a flattened `Nested` structure. A grant on `t` or `n` alone grants nothing more. The result is
+    /// deduplicated while preserving the order of first appearance.
+    Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
+
+    /// Returns the names `n` of the flattened `Nested` structures the column `n.x` may belong to: every prefix of its
+    /// name ending before a dot that is not itself a column, as the name of a `Nested` column may contain a dot. None
+    /// for a column whose type is not `Array`; a name that is not a column here may belong to any of them.
+    Names getFlattenedNestedNames(const String & column_name) const;
 
     bool hasPhysical(const String & column_name) const;
     bool hasNotAlias(const String & column_name) const;

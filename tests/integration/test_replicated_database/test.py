@@ -1369,7 +1369,7 @@ def test_replicated_table_structure_alter(started_cluster):
     )
 
     competing_node.query("CREATE TABLE table_structure.mem (n int) ENGINE=Memory")
-    dummy_node.query("DETACH DATABASE table_structure")
+    dummy_node.query("DETACH DATABASE table_structure SYNC")
 
     settings = {"distributed_ddl_task_timeout": 0}
     main_node.query(
@@ -1378,7 +1378,7 @@ def test_replicated_table_structure_alter(started_cluster):
     )
 
     competing_node.query("SYSTEM SYNC DATABASE REPLICA table_structure")
-    competing_node.query("DETACH DATABASE table_structure")
+    competing_node.query("DETACH DATABASE table_structure SYNC")
 
     main_node.query(
         "ALTER TABLE table_structure.rmt ADD COLUMN m int", settings=settings
@@ -2044,3 +2044,73 @@ def test_alias_with_dropped_target(started_cluster):
     # Cleanup
     for node in [main_node, dummy_node]:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+
+
+def test_row_policy_on_replica_does_not_block_replay(started_cluster):
+    # row policies are local to a server: a replica refuses its own ALTER of a column its policy reads,
+    # but applies the ALTER that another replica committed, and the DDL after it
+    db_name = "row_policy_replay"
+    for node in [main_node, dummy_node]:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db_name} ENGINE = Replicated('/clickhouse/databases/{db_name}', 'shard1', 'replica1')"
+    )
+    # no automatic recovery: it would copy the metadata and hide a refused replay
+    dummy_node.query(
+        f"CREATE DATABASE {db_name} ENGINE = Replicated('/clickhouse/databases/{db_name}', 'shard1', 'replica2') "
+        "SETTINGS max_retries_before_automatic_recovery = 0"
+    )
+    main_node.query(
+        f"CREATE TABLE {db_name}.t (id UInt32, tenant UInt32, note String) ENGINE = MergeTree ORDER BY id"
+    )
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db_name}")
+    dummy_node.query(
+        f"CREATE ROW POLICY p ON {db_name}.t FOR SELECT USING tenant = 1 AND note != '' TO ALL"
+    )
+
+    assert "ALTER_OF_COLUMN_IS_FORBIDDEN" in dummy_node.query_and_get_error(
+        f"ALTER TABLE {db_name}.t DROP COLUMN tenant"
+    )
+    assert f"row policy p ON {db_name}.t mentions it" in dummy_node.query_and_get_error(
+        f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment"
+    )
+
+    main_node.query(f"ALTER TABLE {db_name}.t DROP COLUMN tenant")
+    main_node.query(f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment")
+    main_node.query(f"ALTER TABLE {db_name}.t ADD COLUMN extra UInt8")
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db_name}")
+    columns = f"SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = '{db_name}' AND table = 't' ORDER BY position)"
+    assert dummy_node.query(columns) == "['id','comment','extra']\n"
+
+    dummy_node.query(f"DROP ROW POLICY p ON {db_name}.t")
+    for node in [main_node, dummy_node]:
+        node.query(f"DROP DATABASE {db_name} SYNC")
+
+
+def test_attach_mv_replays_on_replica_without_source(started_cluster):
+    # The initiator validates a full-definition ATTACH MATERIALIZED VIEW, a follower replays it as is.
+    main_node.query("CREATE DATABASE attach_mv_src")
+    main_node.query("CREATE TABLE attach_mv_src.src (n Int32) ENGINE = MergeTree ORDER BY n")
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query(
+            f"CREATE DATABASE attach_mv_db ENGINE = Replicated('/test/attach_mv_db', 'shard1', 'replica{i + 1}')"
+        )
+    main_node.query(
+        "CREATE TABLE attach_mv_db.dst (n Int32) ENGINE = ReplicatedMergeTree ORDER BY n"
+    )
+    main_node.query(
+        "ATTACH MATERIALIZED VIEW attach_mv_db.mv UUID '5a2b6c61-7e43-4d6f-9b4b-1ad7b9b33d71' "
+        "TO attach_mv_db.dst (n Int32) AS SELECT n FROM attach_mv_src.src",
+        settings={"database_replicated_allow_explicit_uuid": 1},
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA attach_mv_db", timeout=60)
+    assert (
+        dummy_node.query(
+            "SELECT count() FROM system.tables WHERE database = 'attach_mv_db' AND name = 'mv'"
+        )
+        == "1\n"
+    )
+
+    for node in [main_node, dummy_node]:
+        node.query("DROP DATABASE attach_mv_db SYNC")
+    main_node.query("DROP DATABASE attach_mv_src SYNC")

@@ -25,7 +25,6 @@
 
 #include <Common/Allocator.h>
 #include <Common/Exception.h>
-#include <Common/Concepts.h>
 #include <Common/StringUtils.h>
 #include <Common/exp10_i32.h>
 
@@ -139,7 +138,14 @@ inline void readFloatBinary(T & x, ReadBuffer & buf)
     readPODBinary(x, buf);
 }
 
-inline void readStringBinary(std::string & s, ReadBuffer & buf, size_t max_string_size = DEFAULT_MAX_STRING_SIZE)
+/// Appends bytes to `s` until it holds `size` of them, extending it only by what the buffer already has.
+template <typename Allocator>
+void readStringGrowing(std::basic_string<char, std::char_traits<char>, Allocator> & s, size_t size, ReadBuffer & buf);
+
+/// Templated on the allocator so this works with both `std::string` and
+/// `StringWithMemoryTracking`.
+template <typename Allocator>
+inline void readStringBinary(std::basic_string<char, std::char_traits<char>, Allocator> & s, ReadBuffer & buf, size_t max_string_size = DEFAULT_MAX_STRING_SIZE)
 {
     size_t size = 0;
     readVarUInt(size, buf);
@@ -147,8 +153,8 @@ inline void readStringBinary(std::string & s, ReadBuffer & buf, size_t max_strin
     if (size > max_string_size)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size.");
 
-    s.resize(size);
-    buf.readStrict(s.data(), size);
+    s.clear();
+    readStringGrowing(s, size, buf);
 }
 
 inline void skipStringBinary(ReadBuffer & buf)
@@ -157,6 +163,10 @@ inline void skipStringBinary(ReadBuffer & buf)
     readVarUInt(size, buf);
     buf.ignore(size);
 }
+
+/// The same as `readStringBinary`, but input that ends before the declared size throws
+/// `ATTEMPT_TO_READ_AFTER_EOF` instead of `CANNOT_READ_ALL_DATA`.
+void readStringBinaryGrowing(String & s, ReadBuffer & buf, size_t max_string_size = DEFAULT_MAX_STRING_SIZE);
 
 /// For historical reasons we store IPv6 as a String
 inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
@@ -174,19 +184,26 @@ inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
     buf.readStrict(reinterpret_cast<char*>(&ip.toUnderType()), size);
 }
 
-template <StdVector V>
-void readVectorBinary(V & v, ReadBuffer & buf)
+/// The element count is read from `buf` and the vector is resized to it before the elements are
+/// read, so where the count comes from an untrusted peer, pass a `max_size` that the data can
+/// plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
+template <typename T, typename Alloc = std::allocator<T>>
+void readVectorBinary(std::vector<T, Alloc> & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STRING_SIZE, size_t max_element_size = DEFAULT_MAX_STRING_SIZE)
 {
     size_t size = 0;
     readVarUInt(size, buf);
 
-    if (size > DEFAULT_MAX_STRING_SIZE)
+    if (size > max_size)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                        "Too large array size (maximum: {})", DEFAULT_MAX_STRING_SIZE);
+                        "Too large array size (maximum: {})", max_size);
 
     v.resize(size);
-    for (size_t i = 0; i < size; ++i)
-        readBinary(v[i], buf);
+    if constexpr (std::is_same_v<T, String>)
+        for (size_t i = 0; i < size; ++i)
+            readStringBinary(v[i], buf, max_element_size);
+    else
+        for (size_t i = 0; i < size; ++i)
+            readBinary(v[i], buf);
 }
 
 
@@ -708,7 +725,6 @@ inline bool tryReadDateText(ExtendedDayNum & date, ReadBuffer & buf, const DateL
 }
 
 UUID parseUUID(std::span<const UInt8> src);
-bool tryParseUUID(std::span<const UInt8> src, UUID & uuid);
 
 template <typename ReturnType = void>
 inline ReturnType readUUIDTextImpl(UUID & uuid, ReadBuffer & buf)
@@ -726,7 +742,7 @@ inline ReturnType readUUIDTextImpl(UUID & uuid, ReadBuffer & buf)
 
             if (size != 36)
             {
-                s[std::min(size, size_t(35))] = 0;
+                s[std::min(size, size_t(36))] = 0;
 
                 if constexpr (throw_exception)
                 {
@@ -739,19 +755,11 @@ inline ReturnType readUUIDTextImpl(UUID & uuid, ReadBuffer & buf)
             }
         }
 
-        if constexpr (throw_exception)
-        {
-            uuid = parseUUID({reinterpret_cast<const UInt8 *>(s), size});
-        }
-        else
-        {
-            if (!tryParseUUID({reinterpret_cast<const UInt8 *>(s), size}, uuid))
-                return ReturnType(false);
-        }
+        uuid = parseUUID({reinterpret_cast<const UInt8 *>(s), size});
         return ReturnType(true);
     }
 
-    s[std::min(size, size_t(35))] = 0;
+    s[std::min(size, size_t(36))] = 0;
 
     if constexpr (throw_exception)
     {
@@ -780,7 +788,7 @@ inline ReturnType readIPv4TextImpl(IPv4 & ip, ReadBuffer & buf)
         return ReturnType(true);
 
     if constexpr (std::is_same_v<ReturnType, void>)
-        throw Exception(ErrorCodes::CANNOT_PARSE_IPV4, "Cannot parse IPv4 {}", std::string_view(buf.position(), std::min(buf.available(), 15uz))); /// 15 = max IPv4 address length
+        throw Exception(ErrorCodes::CANNOT_PARSE_IPV4, "Cannot parse IPv4 {}", std::string_view(buf.position(), buf.available()));
     else
         return ReturnType(false);
 }
@@ -802,8 +810,7 @@ inline ReturnType readIPv6TextImpl(IPv6 & ip, ReadBuffer & buf)
         return ReturnType(true);
 
     if constexpr (std::is_same_v<ReturnType, void>)
-        throw Exception(ErrorCodes::CANNOT_PARSE_IPV6, "Cannot parse IPv6 {}", std::string_view(buf.position(), std::min(buf.available(), 45uz))); /// 45 = max IPv6 address length
-                                                                                                                                                   /// https://stackoverflow.com/a/166157
+        throw Exception(ErrorCodes::CANNOT_PARSE_IPV6, "Cannot parse IPv6 {}", std::string_view(buf.position(), buf.available()));
     else
         return ReturnType(false);
 }
@@ -1854,8 +1861,8 @@ inline bool tryReadCSV(UInt256 & x, ReadBuffer & buf) { return readCSVSimple<UIn
 inline void readCSV(Int256 & x, ReadBuffer & buf) { readCSVSimple(x, buf); }
 inline bool tryReadCSV(Int256 & x, ReadBuffer & buf) { return readCSVSimple<Int256, bool>(x, buf); }
 
-template <StdVector V>
-void readBinary(V & x, ReadBuffer & buf)
+template <typename T, typename Alloc = std::allocator<T>>
+void readBinary(std::vector<T, Alloc> & x, ReadBuffer & buf)
 {
     size_t size = 0;
     readVarUInt(size, buf);
@@ -1868,8 +1875,8 @@ void readBinary(V & x, ReadBuffer & buf)
         readBinary(x[i], buf);
 }
 
-template <StdVector V>
-void readQuoted(V & x, ReadBuffer & buf)
+template <typename T>
+void readQuoted(std::vector<T> & x, ReadBuffer & buf)
 {
     bool first = true;
     assertChar('[', buf);
@@ -1885,14 +1892,14 @@ void readQuoted(V & x, ReadBuffer & buf)
 
         first = false;
 
-        x.emplace_back();
+        x.push_back(T());
         readQuoted(x.back(), buf);
     }
     assertChar(']', buf);
 }
 
-template <StdVector V>
-void readDoubleQuoted(V & x, ReadBuffer & buf)
+template <typename T>
+void readDoubleQuoted(std::vector<T> & x, ReadBuffer & buf)
 {
     bool first = true;
     assertChar('[', buf);
@@ -1908,14 +1915,14 @@ void readDoubleQuoted(V & x, ReadBuffer & buf)
 
         first = false;
 
-        x.emplace_back();
+        x.push_back(T());
         readDoubleQuoted(x.back(), buf);
     }
     assertChar(']', buf);
 }
 
-template <StdVector V>
-void readText(V & x, ReadBuffer & buf)
+template <typename T>
+void readText(std::vector<T> & x, ReadBuffer & buf)
 {
     readQuoted(x, buf);
 }
@@ -2115,10 +2122,6 @@ inline void skipBOMIfExists(ReadBuffer & buf)
 
 /// Skip to next character after next \n. If no \n in stream, skip to end.
 void skipToNextLineOrEOF(ReadBuffer & buf);
-
-/// Skip whitespace and SQL-style comments (-- to end of line, /* */ blocks).
-/// Used so that trailing comments after the last row in VALUES format do not cause parse errors.
-void skipWhitespaceAndSQLComments(ReadBuffer & buf);
 
 /// Skip to next character after next \r. If no \r in stream, skip to end.
 void skipToCarriageReturnOrEOF(ReadBuffer & buf);

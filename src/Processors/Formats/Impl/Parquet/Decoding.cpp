@@ -328,8 +328,9 @@ struct PlainStringDecoder : public PageDecoder
     {
         for (size_t i = 0; i < num_values; ++i)
         {
-            UInt32 x;
-            memcpy(&x, data, 4); /// omitting range check because input is padded
+            requireRemainingBytes(4);
+            UInt32 x = 0;
+            memcpy(&x, data, 4);
             size_t len = 4 + size_t(x);
             requireRemainingBytes(len);
             data += len;
@@ -350,8 +351,9 @@ struct PlainStringDecoder : public PageDecoder
             col_str.reserve(col_str.size() + to_reserve);
             for (size_t i = 0; i < num_values; ++i)
             {
-                UInt32 x;
-                memcpy(&x, data, 4); /// omitting range check because input is padded
+                requireRemainingBytes(4);
+                UInt32 x = 0;
+                memcpy(&x, data, 4);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 if (!filter || filter[filter_offset + i])
@@ -370,12 +372,7 @@ struct PlainStringDecoder : public PageDecoder
                     num_pass += filter[filter_offset + i];
                 if (num_pass == 0)
                 {
-                    for (size_t i = 0; i < num_values; ++i)
-                    {
-                        UInt32 x;
-                        memcpy(&x, data, 4);
-                        data += 4 + size_t(x);
-                    }
+                    skip(num_values);
                     return;
                 }
                 chars_buf.reserve(num_pass * 32); // rough estimate
@@ -383,7 +380,8 @@ struct PlainStringDecoder : public PageDecoder
                 size_t offset = 0;
                 for (size_t i = 0; i < num_values; ++i)
                 {
-                    UInt32 x;
+                    requireRemainingBytes(4);
+                    UInt32 x = 0;
                     memcpy(&x, data, 4);
                     size_t len = 4 + size_t(x);
                     requireRemainingBytes(len);
@@ -405,8 +403,9 @@ struct PlainStringDecoder : public PageDecoder
             size_t offset = 0;
             for (size_t i = 0; i < num_values; ++i)
             {
-                UInt32 x;
-                memcpy(&x, data, 4); /// omitting range check because input is padded
+                requireRemainingBytes(4);
+                UInt32 x = 0;
+                memcpy(&x, data, 4);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 offset += len;
@@ -625,6 +624,10 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
     {
         if (total_values_remaining < num_values)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Trying to read past total number of values in DELTA_BINARY_PACKED encoding");
+        /// Nothing to write. Returning early is important: the output buffer may have zero size,
+        /// and the first-value special case below would write through it.
+        if (num_values == 0)
+            return;
         total_values_remaining -= num_values;
 
         T * out_values = reinterpret_cast<T *>(out_bytes);
@@ -855,7 +858,20 @@ struct DeltaByteArrayDecoder : public PageDecoder
                 return;
             }
             bool direct = string_converter->isTrivial();
-            ColumnString * col_str = assert_cast<ColumnString *>(&col);
+            ColumnString * col_str = nullptr;
+            if (direct)
+                col_str = assert_cast<ColumnString *>(&col);
+            else
+            {
+                /// The destination column is not a ColumnString in this case (e.g. it is a
+                /// ColumnDecimal for a BYTE_ARRAY Decimal), so decode into a temporary string
+                /// column and convert, the same way the unfiltered path above does it.
+                if (!temp_column)
+                    temp_column = ColumnString::create();
+                col_str = assert_cast<ColumnString *>(temp_column.get());
+                col_str->getOffsets().clear();
+                col_str->getChars().clear();
+            }
             col_str->reserve(col_str->size() + pass_count);
             decodeImpl<false, false>(num_values, col_str, nullptr, filter, filter_offset);
             if (!direct)
@@ -1473,43 +1489,6 @@ void Float16Converter::convertColumn(std::span<const char> data, size_t num_valu
     }
 }
 
-static inline UUID decodeParquetUUID(const char * data)
-{
-    UUID res;
-    std::memcpy(&res, data, 16);
-    auto * bytes = reinterpret_cast<uint8_t *>(&res);
-
-    // Parquet demands Big-Endian (network byte order) for UUIDs
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        std::reverse(bytes, bytes + 8);
-        std::reverse(bytes + 8, bytes + 16);
-    }
-    else
-    {
-        std::swap_ranges(bytes, bytes + 8, bytes + 8);
-    }
-
-    return res;
-}
-
-void UUIDConverter::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
-{
-    auto & col_data = assert_cast<ColumnVector<UUID> &>(col).getData();
-    size_t old_size = col_data.size();
-    col_data.resize(old_size + num_values);
-
-    for (size_t i = 0; i < num_values; ++i)
-    {
-        col_data[old_size + i] = decodeParquetUUID(data.data() + i * 16);
-    }
-}
-
-void UUIDConverter::convertField(std::span<const char> data, bool /*is_max*/, Field & out) const
-{
-    out = decodeParquetUUID(data.data());
-}
-
 void FixedStringConverter::convertField(std::span<const char> data, bool /*is_max*/, Field & out) const
 {
     if (data.size() != input_size)
@@ -1696,6 +1675,8 @@ Int96Converter::Int96Converter()
 
 void Int96Converter::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
 {
+    const bool saturate = overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate;
+
     std::span<char> to_span = col.insertRawUninitialized(num_values);
     Int64 * to = reinterpret_cast<Int64 *>(to_span.data());
     for (size_t i = 0; i < num_values; ++i)
@@ -1720,16 +1701,17 @@ void Int96Converter::convertColumn(std::span<const char> data, size_t num_values
         /// This interpretation is consistent with the arrow reader code (DecodeInt96Timestamp in
         /// arrow/cpp/src/parquet/types.h) and with a test file written by spark
         /// (tests/queries/0_stateless/02998_native_parquet_reader.sh).
-        bool overflow = false;
-        Int64 x;
-        overflow |= common::subOverflow(julian_day, static_cast<Int64>(2440588l), x); // unix day number
-        overflow |= common::mulOverflow(x, day_nanos, x); // unix nanoseconds
-        overflow |= common::addOverflow(x, nanos, x);
 
-        if (overflow)
-            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "INT96 timestamp out of range: julian day {}, time of day {} ns", julian_day, nanos);
-
-        to[i] = x;
+        /// julian_day comes from Int32, so neither the subtraction nor the product can overflow Int128.
+        const Int128 total = Int128(julian_day - 2440588l) * day_nanos + nanos;
+        if (total < std::numeric_limits<Int64>::min() || total > std::numeric_limits<Int64>::max())
+        {
+            if (!saturate)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "INT96 timestamp out of range: julian day {}, time of day {} ns", julian_day, nanos);
+            to[i] = julian_day < 2440588l ? std::numeric_limits<Int64>::min() : std::numeric_limits<Int64>::max();
+        }
+        else
+            to[i] = static_cast<Int64>(total);
     }
 }
 

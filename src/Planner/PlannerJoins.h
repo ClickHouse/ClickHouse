@@ -257,8 +257,6 @@ struct JoinAlgorithmParams
     UInt64 max_size_to_preallocate_for_joins;
     UInt64 max_threads;
 
-    UInt64 max_bytes_before_external_join = 0;
-
     String initial_query_id;
     std::chrono::milliseconds lock_acquire_timeout;
 
@@ -297,6 +295,6 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
 
 QueryTreeNodePtr getJoinExpressionFromNode(const JoinNode & join_node);
 
-void trySetStorageInTableJoin(const QueryTreeNodePtr & table_expression, std::shared_ptr<TableJoin> & table_join);
+void trySetStorageInTableJoin(const QueryTreeNodePtr & table_expression, std::shared_ptr<TableJoin> & table_join, const ContextPtr & query_context);
 
 }

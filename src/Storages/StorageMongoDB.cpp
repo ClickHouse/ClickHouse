@@ -14,12 +14,12 @@
 #include <Common/ErrorCodes.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/convertFieldToType.h>
@@ -38,6 +38,7 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 
+#include <algorithm>
 #include <memory>
 
 using bsoncxx::builder::basic::document;
@@ -51,6 +52,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
@@ -80,13 +82,60 @@ void MongoDBConfiguration::checkCollection() const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "MongoDB collection name must be non-empty and must not contain NUL characters");
 }
 
+namespace
+{
+
+void throwIfServerCredentials(const mongocxx::uri & uri, std::string_view remedy)
+{
+    /// Only these take the credentials from the connection string; `MONGODB-OIDC`, `MONGODB-AWS`, `GSSAPI` and
+    /// `MONGODB-X509` use the server's. Without a mechanism the driver uses SCRAM or no authentication. Names are case-insensitive.
+    static constexpr std::string_view allowed_mechanisms[] = {"SCRAM-SHA-1", "SCRAM-SHA-256", "PLAIN"};
+
+    const String mechanism = uri.auth_mechanism();
+    const bool is_allowed_mechanism = mechanism.empty()
+        || std::ranges::any_of(allowed_mechanisms, [&](std::string_view allowed) { return equalsCaseInsensitive(mechanism, allowed); });
+
+    if (!is_allowed_mechanism)
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "MongoDB authentication mechanism '{}' is not allowed, because it authenticates with "
+            "credentials of the server process. Use SCRAM-SHA-1, SCRAM-SHA-256 or PLAIN with a username and a password "
+            "in the connection string{}.",
+            mechanism, remedy);
+
+    /// The driver stores the deprecated `sslClientCertificateKeyFile` under the canonical name, so this covers both.
+    if (uri.tls_certificate_key_file())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "MongoDB connection option `tlsCertificateKeyFile` is not allowed, because it makes the server present a "
+            "client certificate from its own filesystem. Use SCRAM-SHA-1, SCRAM-SHA-256 or PLAIN with a username and a "
+            "password in the connection string{}.",
+            remedy);
+}
+
+}
+
+void MongoDBConfiguration::checkServerCredentialsForTable(const ContextPtr & context) const
+{
+    /// In `clickhouse-local` the user is the operator, so the credentials of the process are theirs to use.
+    if (context->getApplicationType() != Context::ApplicationType::SERVER)
+        return;
+
+    throwIfServerCredentials(*uri, "");
+}
+
+void MongoDBConfiguration::checkServerCredentialsForDictionary() const
+{
+    throwIfServerCredentials(*uri, ", or define the dictionary in the server configuration files");
+}
+
 StorageMongoDB::StorageMongoDB(
     const StorageID & table_id_,
     MongoDBConfiguration configuration_,
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
     const String & comment)
-    : StorageWithCommonVirtualColumns{table_id_}
+    : IStorage{table_id_}
     , configuration{std::move(configuration_)}
     , log(getLogger("StorageMongoDB (" + table_id_.getFullTableName() + ")"))
 {
@@ -94,16 +143,7 @@ StorageMongoDB::StorageMongoDB(
     storage_metadata.setColumns(columns_);
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
-}
-
-VirtualColumnsDescription StorageMongoDB::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
 }
 
 Pipe StorageMongoDB::read(
@@ -115,6 +155,9 @@ Pipe StorageMongoDB::read(
     size_t max_block_size,
     size_t /*num_streams*/)
 {
+    /// Checked per read, with the query's settings: a table created with `mongodb(...)` is built with the global context.
+    configuration.checkServerCredentialsForTable(context);
+
     storage_snapshot->check(column_names);
 
     Block sample_block;
@@ -176,7 +219,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
 
 static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /* destination_keys= */ {"uri", "host", "port"}))
         return StorageMongoDB::getConfigurationFromCollection(named_collection, context);
 
     MongoDBConfiguration configuration;
@@ -479,6 +522,8 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 

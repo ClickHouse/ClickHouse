@@ -19,6 +19,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_QUERY;
+    extern const int BAD_ARGUMENTS;
 }
 
 bool indexFileExistsInChecksums(
@@ -38,6 +39,14 @@ String getIndexFileName(const String & index_name, bool escape_filename)
 {
     if (escape_filename)
         return escapeForFileName(INDEX_FILE_PREFIX + index_name);
+
+    /// Here the name becomes a part of the file name as is, so a '/' in it would turn into a path
+    /// separator. `getIndexFromAST` rejects such names, but `escape_index_filenames` can also be
+    /// switched off by `ALTER TABLE ... MODIFY SETTING` after the index was created.
+    if (index_name.contains('/'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Skip index name ({}) cannot contain '/' with `escape_index_filenames` disabled", index_name);
+
     return INDEX_FILE_PREFIX + index_name;
 }
 
@@ -75,6 +84,21 @@ void MergeTreeIndexFactory::registerValidator(const std::string & index_type, Va
 {
     if (!validators.emplace(index_type, std::move(validator)).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the Index validator name '{}' is not unique", index_type);
+}
+
+void MergeTreeIndexFactory::registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams)
+{
+    if (!potential_substreams.emplace(index_type, std::move(substreams)).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the potential substreams of Index '{}' are not unique", index_type);
+}
+
+MergeTreeIndexSubstreams MergeTreeIndexFactory::getPotentialSubstreams(const std::string & index_type) const
+{
+    auto it = potential_substreams.find(index_type);
+    if (it != potential_substreams.end())
+        return it->second;
+
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 std::vector<String> MergeTreeIndexFactory::getAllRegisteredNames() const
@@ -171,6 +195,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 {
     registerCreator("minmax", minmaxIndexCreator);
     registerValidator("minmax", minmaxIndexValidator);
+    registerPotentialSubstreams("minmax", minmaxIndexPotentialSubstreams());
 
     registerCreator("set", setIndexCreator);
     registerValidator("set", setIndexValidator);
@@ -194,6 +219,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 
     registerCreator("text", textIndexCreator);
     registerValidator("text", textIndexValidator);
+    registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but

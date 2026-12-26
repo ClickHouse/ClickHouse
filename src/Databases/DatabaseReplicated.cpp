@@ -2,6 +2,7 @@
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
 
+#include <array>
 #include <atomic>
 #include <tuple>
 #include <utility>
@@ -31,7 +32,6 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
-#include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
@@ -46,9 +46,11 @@
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageProxy.h>
 #include <base/chrono_io.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
+#include <base/hex.h>
 #include <base/scope_guard.h>
 #include <Common/AsyncLoader.h>
 #include <Common/QueryScope.h>
@@ -63,8 +65,10 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
+#include <Poco/RandomStream.h>
 
 
 namespace DB
@@ -79,8 +83,6 @@ namespace Setting
     extern const SettingsDistributedDDLOutputMode distributed_ddl_output_mode;
     extern const SettingsInt64 distributed_ddl_task_timeout;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
-    extern const SettingsSetOperationMode except_default_mode;
-    extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
 }
 
@@ -129,7 +131,6 @@ namespace FailPoints
     extern const char database_replicated_startup_pause[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
-    extern const char database_replicated_force_metadata_digest_check[];
 }
 
 static constexpr const char * REPLICATED_DATABASE_MARK = "DatabaseReplicated";
@@ -204,6 +205,7 @@ DatabaseReplicated::DatabaseReplicated(
     const String & shard_name_,
     const String & replica_name_,
     DatabaseReplicatedSettings db_settings_,
+    bool loading_from_existing_metadata,
     ContextPtr context_)
     : DatabaseAtomic(name_, metadata_path_, uuid, "DatabaseReplicated (" + name_ + ")", context_)
     , zookeeper_name(zookeeper_name_)
@@ -224,7 +226,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, loading_from_existing_metadata);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -447,8 +449,8 @@ ClusterPtr DatabaseReplicated::getClusterImpl(bool all_groups) const
     LOG_TRACE(log, "Got a list of hosts after {} iterations. All hosts: [{}], filtered: [{}], ids: [{}]", iteration,
               fmt::join(unfiltered_hosts, ", "), fmt::join(hosts, ", "), fmt::join(host_ids, ", "));
 
-    chassert(!hosts.empty());
-    chassert(hosts.size() == host_ids.size());
+    assert(!hosts.empty());
+    assert(hosts.size() == host_ids.size());
     String current_shard;
     std::vector<std::vector<DatabaseReplicaInfo>> shards;
     for (size_t i = 0; i < hosts.size(); ++i)
@@ -567,13 +569,49 @@ ReplicasInfo DatabaseReplicated::tryGetReplicasInfo(const ClusterPtr & cluster_)
     }
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(String collection_name)
+/// Makes a secret that no other server knows.
+static String generateRandomClusterSecret()
+{
+    static constexpr size_t num_random_bytes = 32;
+
+    /// Gets bytes from operating system generator.
+    Poco::RandomInputStream random;
+    std::array<char, num_random_bytes * 2> hex{};
+    for (size_t i = 0; i < num_random_bytes; ++i)
+        writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
+    return String(hex.data(), hex.size());
+}
+
+void DatabaseReplicated::fillClusterAuthInfo(String collection_name, bool loading_from_existing_metadata)
 {
     auto collection = NamedCollectionFactory::instance().get(collection_name);
 
+    /// A peer that knows `cluster_secret` can run a query as any user without a password.
+    /// So only the server config can set it. A user must not set it with `CREATE NAMED COLLECTION`.
+    /// Read the secret once, so the check and the stored value agree.
+    auto cluster_secret = collection->getOrDefault<String>("cluster_secret", "");
+    if (!cluster_secret.empty() && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
+    {
+        if (!loading_from_existing_metadata)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+                "A `Replicated` database accepts `cluster_secret` only from a named collection defined in the server config",
+                collection_name);
+
+        /// Stored metadata must still load.
+        /// A random secret keeps interserver mode, so a remote query never runs as `cluster_username`.
+        /// Other replicas do not know this secret, so they reject queries of this cluster.
+        LOG_WARNING(log,
+            "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+            "The database ignores this `cluster_secret`, and queries to other replicas of the cluster `{}` will fail with an authentication error. "
+            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
+            collection_name, getDatabaseName());
+        cluster_secret = generateRandomClusterSecret();
+    }
+
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<String>("cluster_password", "");
-    cluster_auth_info.cluster_secret = collection->getOrDefault<String>("cluster_secret", "");
+    cluster_auth_info.cluster_secret = std::move(cluster_secret);
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
 
@@ -801,14 +839,14 @@ void DatabaseReplicated::createEmptyLogEntry(const ZooKeeperPtr & current_zookee
 bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, SyncReplicaMode mode)
 {
     chassert(mode == SyncReplicaMode::DEFAULT || mode == SyncReplicaMode::STRICT);
-    {
-        std::lock_guard lock{ddl_worker_mutex};
-        if (!ddl_worker || is_probably_dropped)
-            return false;
-    }
+    /// The worker can be stopped and replaced concurrently (`SYSTEM RESTORE DATABASE REPLICA`, `DROP DATABASE`):
+    /// the reference keeps it alive, and a stopped worker returns from the wait.
+    auto worker = tryGetDDLWorker();
+    if (!worker)
+        return false;
 
     if (mode == SyncReplicaMode::DEFAULT)
-        return ddl_worker->waitForReplicaToProcessAllEntries(timeout_ms);
+        return worker->waitForReplicaToProcessAllEntries(timeout_ms);
 
     Stopwatch elapsed;
     while (true)
@@ -817,14 +855,18 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
         if (elapsed_ms > timeout_ms)
             return false;
 
-        if (ddl_worker->waitForReplicaToProcessAllEntries(timeout_ms - elapsed_ms))
+        if (worker->waitForReplicaToProcessAllEntries(timeout_ms - elapsed_ms))
             return true;
 
-        UInt32 our_log_ptr = ddl_worker->getLogPointer();
+        UInt32 our_log_ptr = worker->getLogPointer();
         UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(fs::path(zookeeper_path) / "max_log_ptr"));
         bool became_synced = our_log_ptr + db_settings[DatabaseReplicatedSetting::max_replication_lag_to_enqueue] >= max_log_ptr;
         if (became_synced)
             return true;
+
+        /// The worker was stopped (e.g. by `SYSTEM RESTORE DATABASE REPLICA` or `DROP DATABASE`), it will not make progress.
+        if (worker->isStopped())
+            return false;
 
         /// max_log_ptr might be increased while we were waiting - retry until replication lag is below the threshold
     }
@@ -998,9 +1040,34 @@ void DatabaseReplicated::initDDLWorkerUnlocked()
     chassert(!is_probably_dropped.load());
     chassert(!ddl_worker_initialized.load());
 
-    ddl_worker = std::make_unique<DatabaseReplicatedDDLWorker>(this, getContext());
+    replaceDDLWorkerUnlocked(std::make_shared<DatabaseReplicatedDDLWorker>(this, getContext()));
     ddl_worker->startup();
     ddl_worker_initialized = true;
+}
+
+std::shared_ptr<DatabaseReplicatedDDLWorker> DatabaseReplicated::tryGetDDLWorker() const
+{
+    std::lock_guard lock{ddl_worker_mutex};
+    if (!ddl_worker || is_probably_dropped)
+        return nullptr;
+    return ddl_worker;
+}
+
+std::shared_ptr<DatabaseReplicatedDDLWorker> DatabaseReplicated::replaceDDLWorkerUnlocked(std::shared_ptr<DatabaseReplicatedDDLWorker> new_worker)
+{
+    std::lock_guard lock{ddl_worker_ptr_mutex};
+    std::swap(ddl_worker, new_worker);
+    return new_worker;
+}
+
+bool DatabaseReplicated::isDDLWorkerCurrentlyActive() const
+{
+    std::shared_ptr<DatabaseReplicatedDDLWorker> worker;
+    {
+        std::lock_guard lock{ddl_worker_ptr_mutex};
+        worker = ddl_worker;
+    }
+    return worker && worker->isCurrentlyActive();
 }
 
 void DatabaseReplicated::restoreDatabaseNodesInKeeper(const ZooKeeperPtr & zookeeper)
@@ -1061,7 +1128,7 @@ void DatabaseReplicated::reinitializeDDLWorker()
         ddl_worker->shutdown();
         {
             ddl_worker_initialized = false;
-            ddl_worker = nullptr;
+            replaceDDLWorkerUnlocked(nullptr);
         }
     }
 
@@ -1226,10 +1293,8 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
 void DatabaseReplicated::assertDigestWithProbability(const ContextPtr & local_context) const
 {
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-    /// Reduce number of debug checks, unless a failpoint forces the check.
-    bool force_check = false;
-    fiu_do_on(FailPoints::database_replicated_force_metadata_digest_check, { force_check = true; });
-    if (!force_check && thread_local_rng() % 16)
+    /// Reduce number of debug checks
+    if (thread_local_rng() % 16)
         return;
 
     if (!checkDigestValid(local_context))
@@ -1284,7 +1349,7 @@ bool DatabaseReplicated::checkDigestValid(const ContextPtr & local_context) cons
     LOG_TEST(log, "Current in-memory metadata digest: {}", tables_metadata_digest);
 
     /// Database is probably being dropped
-    if (!local_context->getZooKeeperMetadataTransaction() && (!ddl_worker || !ddl_worker->isCurrentlyActive()))
+    if (!local_context->getZooKeeperMetadataTransaction() && !isDDLWorkerCurrentlyActive())
         return true;
 
     /// SYSTEM RESTART REPLICA temporarily removes a table from the in-memory tables map
@@ -1339,7 +1404,7 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
     {
         if (ddl_query->getDatabase() != getDatabaseName())
             throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database was renamed");
-        ddl_query->reset(ddl_query->database);
+        ddl_query->database.reset();
 
         if (auto * create = query->as<ASTCreateQuery>())
         {
@@ -1390,13 +1455,12 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (is_readonly)
         throw Exception(ErrorCodes::NO_ZOOKEEPER, "Database is in readonly mode, because it cannot connect to ZooKeeper");
 
-    String host_fqdn_id;
-    {
-        std::lock_guard lock{ddl_worker_mutex};
-        if (!ddl_worker || is_probably_dropped)
-            throw Exception(ErrorCodes::DATABASE_REPLICATION_FAILED, "Database is not initialized or is being dropped");
-        host_fqdn_id = ddl_worker->getCommonHostID();
-    }
+    /// Hold our own reference: `SYSTEM RESTORE DATABASE REPLICA` or `DROP DATABASE` can stop and replace the worker
+    /// while this query waits in `tryEnqueueAndExecuteEntry`. A stopped worker makes it throw instead of executing.
+    auto worker = tryGetDDLWorker();
+    if (!worker)
+        throw Exception(ErrorCodes::DATABASE_REPLICATION_FAILED, "Database is not initialized or is being dropped");
+    String host_fqdn_id = worker->getCommonHostID();
 
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
@@ -1411,7 +1475,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
-    String node_path = ddl_worker->tryEnqueueAndExecuteEntry(entry, query_context, flags.internal);
+    String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags.internal);
 
     Strings hosts_to_wait;
     Strings unfiltered_hosts = getZooKeeper()->getChildren(zookeeper_path + "/replicas");
@@ -1463,7 +1527,6 @@ static UUID getTableUUIDIfReplicated(const String & metadata, ContextPtr context
 
 void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeeper, UInt32 our_log_ptr, UInt32 & max_log_ptr)
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::recoverLostReplica");
     waitDatabaseStarted();
 
     is_recovering = true;
@@ -1558,6 +1621,10 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
         query_context->setCurrentDatabase(getDatabaseName());
         query_context->setCurrentQueryId({});
 
+        /// The CREATE queries below come from metadata this database already stored, so they must be
+        /// accepted as they are: they re-derive tables that exist.
+        query_context->setRecoveryFromStoredMetadata(true);
+
         /// We will execute some CREATE queries for recovery (not ATTACH queries),
         /// so we need to allow experimental features that can be used in a CREATE query
         enableAllExperimentalSettings(query_context);
@@ -1642,7 +1709,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             /// Table probably stores some data. Let's move it to another database.
             String to_name = fmt::format("{}_{}_{}", broken_table_name, max_log_ptr, thread_local_rng() % 1000);
             LOG_DEBUG(log, "Will RENAME TABLE {} TO {}.{}", backQuoteIfNeed(broken_table_name), backQuoteIfNeed(to_database_name), backQuoteIfNeed(to_name));
-            chassert(db_name < to_database_name);
+            assert(db_name < to_database_name);
             DDLGuardPtr to_table_guard = DatabaseCatalog::instance().getDDLGuard(to_database_name, to_name, nullptr);
             auto to_db_ptr = DatabaseCatalog::instance().getDatabase(to_database_name);
 
@@ -1774,8 +1841,6 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             /// Same for table_name_to_metadata and make_query_context
             auto task = [this, &table_id, &table_name_to_metadata, &make_query_context]()
             {
-                /// The task might run on a different thread, so we need to set current component for it
-                auto inner_component_guard = Coordination::setCurrentComponent("DatabaseReplicated::recoverLostReplica");
                 auto table_name = table_id.getTableName();
 
                 auto metadata_it = table_name_to_metadata.find(table_name);
@@ -1790,7 +1855,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
                 const auto & create_query_string = metadata_it->second;
                 if (isTableExist(table_name, getContext()))
                 {
-                    chassert(create_query_string == readMetadataFile(table_name) || getTableUUIDIfReplicated(create_query_string, getContext()) != UUIDHelpers::Nil);
+                    assert(create_query_string == readMetadataFile(table_name) || getTableUUIDIfReplicated(create_query_string, getContext()) != UUIDHelpers::Nil);
                     return;
                 }
 
@@ -1802,14 +1867,8 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
                     /*query=*/create_query_string);
                 auto create_query_context = make_query_context();
 
-                {
-                    SelectIntersectExceptQueryVisitor::Data data{create_query_context->getSettingsRef()[Setting::intersect_default_mode], create_query_context->getSettingsRef()[Setting::except_default_mode]};
-                    SelectIntersectExceptQueryVisitor{data}.visit(query_ast);
-                }
-                {
-                    NormalizeSelectWithUnionQueryVisitor::Data data{create_query_context->getSettingsRef()[Setting::union_default_mode]};
-                    NormalizeSelectWithUnionQueryVisitor{data}.visit(query_ast);
-                }
+                NormalizeSelectWithUnionQueryVisitor::Data data{create_query_context->getSettingsRef()[Setting::union_default_mode]};
+                NormalizeSelectWithUnionQueryVisitor{data}.visit(query_ast);
 
                 /// Check larger comment in DatabaseOnDisk::createTableFromAST
                 /// TL;DR applySettingsFromQuery will move the settings from engine to query level
@@ -2013,7 +2072,7 @@ ASTPtr DatabaseReplicated::parseQueryFromMetadata(
         create.attach = true;
 
     if (create.select && create.isView())
-        ApplyWithSubqueryVisitor(context_).visit(*create.select);
+        ApplyWithSubqueryVisitor::visit(*create.select);
 
     return ast;
 }
@@ -2088,9 +2147,62 @@ void DatabaseReplicated::restoreDatabaseInKeeper(ContextPtr)
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::restoreDatabaseMetadataInKeeper");
     waitDatabaseStarted();
 
+    /// Concurrent restores of the same database would stop and re-create the DDL worker under each other
+    /// and race on the replication state that `initDatabaseReplica` rewrites (e.g. `max_log_ptr_at_creation`).
+    std::lock_guard restore_lock{restore_in_keeper_mutex};
+
     auto zookeeper = getZooKeeper();
     if (!zookeeper)
         throw Exception(ErrorCodes::NO_ZOOKEEPER, "No ZooKeeper");
+
+    /// Stop this replica's DDL worker before the calls below re-initialize replication state:
+    /// its recovery reads `max_log_ptr_at_creation` and compares the Keeper metadata with the
+    /// local table set, which those calls rewrite, and a recovery running against a half-updated
+    /// view detaches local tables into `<db>_broken_replicated_tables`.
+    std::shared_ptr<DatabaseReplicatedDDLWorker> old_worker;
+    {
+        std::lock_guard lock{ddl_worker_mutex};
+        old_worker = ddl_worker;
+    }
+
+    /// Initial queries admitted by the worker execute and commit on their own threads, and `shutdown` does not wait
+    /// for them. Wait for them before rewriting the replication state: otherwise a query could commit its metadata
+    /// while the recovery of the new worker compares the Keeper snapshot with the local tables, and the recovery
+    /// would move the just created table to `<db>_broken_replicated_tables` (or drop it).
+    /// Stop admitting new initial queries, but keep the worker running while waiting: an admitted query may depend
+    /// on it, e.g. an `ALTER` of a `ReplicatedMergeTree` table with `alter_sync` waits for its `ALTER_METADATA` entry,
+    /// which the table executes only while `canExecuteReplicatedMetadataAlter` is true.
+    /// Not under `ddl_worker_mutex`, because these queries may need it.
+    if (old_worker)
+    {
+        LOG_TRACE(log, "Waiting for initial queries before restoring database metadata in Keeper.");
+        old_worker->stopInitialQueries();
+        old_worker->waitForForegroundTasks();
+    }
+
+    {
+        std::lock_guard lock{ddl_worker_mutex};
+        /// Only `restoreDatabaseInKeeper` (serialized by `restore_in_keeper_mutex`) creates a new worker after startup,
+        /// so the worker is either still the same or was removed by a concurrent `DROP DATABASE`.
+        chassert(!ddl_worker || ddl_worker == old_worker);
+        if (ddl_worker)
+        {
+            LOG_TRACE(log, "Stopping DDL worker before restoring database metadata in Keeper.");
+            ddl_worker->shutdown();
+            ddl_worker_initialized = false;
+            replaceDDLWorkerUnlocked(nullptr);
+        }
+    }
+    old_worker.reset();
+
+    /// If the restore fails, reinitialize the DDL worker so the database remains functional.
+    /// SAFE: the body runs while an exception propagates and can itself throw (thread
+    /// creation), which must not replace the restore's own error.
+    bool need_reinitialize_ddl_worker = true;
+    SCOPE_EXIT_SAFE({
+        if (need_reinitialize_ddl_worker)
+            reinitializeDDLWorker();
+    });
 
     try
     {
@@ -2109,6 +2221,8 @@ void DatabaseReplicated::restoreDatabaseInKeeper(ContextPtr)
     /// Force the database to recover to update the restored metadata
     auto current_zookeeper = getZooKeeper();
     current_zookeeper->set(replica_path + "/digest", DatabaseReplicatedDDLWorker::FORCE_AUTO_RECOVERY_DIGEST);
+
+    need_reinitialize_ddl_worker = false;
     reinitializeDDLWorker();
 }
 
@@ -2183,7 +2297,7 @@ void DatabaseReplicated::shutdown()
     {
         std::lock_guard lock{ddl_worker_mutex};
         ddl_worker_initialized = false;
-        ddl_worker = nullptr;
+        replaceDDLWorkerUnlocked(nullptr);
     }
     DatabaseAtomic::shutdown();
 }
@@ -2194,7 +2308,7 @@ void DatabaseReplicated::dropTable(ContextPtr local_context, const String & tabl
     waitDatabaseStarted();
 
     auto txn = local_context->getZooKeeperMetadataTransaction();
-    chassert(!ddl_worker || !ddl_worker->isCurrentlyActive() || txn || startsWith(table_name, ".inner_id.") || startsWith(table_name, ".tmp.inner_id."));
+    assert(txn || !isDDLWorkerCurrentlyActive() || startsWith(table_name, ".inner_id.") || startsWith(table_name, ".tmp.inner_id."));
     if (txn && txn->isInitialQuery() && !txn->isCreateOrReplaceQuery())
     {
         String metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_name);
@@ -2226,7 +2340,7 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
                                      const String & to_table_name, bool exchange, bool dictionary)
 {
     auto txn = local_context->getZooKeeperMetadataTransaction();
-    chassert(txn);
+    assert(txn);
 
     if (this != &to_database)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Moving tables between databases is not supported for Replicated engine");
@@ -2303,19 +2417,10 @@ void DatabaseReplicated::commitCreateTable(const ASTCreateQuery & query, const S
                        ContextPtr query_context)
 {
     auto txn = query_context->getZooKeeperMetadataTransaction();
-    chassert(!ddl_worker->isCurrentlyActive() || txn);
+    assert(txn || !isDDLWorkerCurrentlyActive());
 
     String statement = getObjectDefinitionFromCreateQuery(query.clone());
-
-    /// For CREATE OR REPLACE, the metadata node for the temporary table is intentionally omitted
-    /// from the transaction because renameTable will create it under the final name atomically.
-    /// However, inner tables (`.inner_id.*`) are NOT renamed during the exchange — they keep
-    /// their UUID-based name — so their metadata nodes must still be created here, as part of
-    /// the rename transaction that commits everything. Without this, an explicit DROP TABLE
-    /// after CREATE OR REPLACE would fail with a ZooKeeper "No node" error when trying to
-    /// remove the inner table's metadata node.
-    const bool is_inner_table = query.getTable().starts_with(".inner_id.");
-    if (txn && txn->isInitialQuery() && (!txn->isCreateOrReplaceQuery() || is_inner_table))
+    if (txn && txn->isInitialQuery() && !txn->isCreateOrReplaceQuery())
     {
         String metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(query.getTable());
         /// zk::multi(...) will throw if `metadata_zk_path` exists
@@ -2340,7 +2445,7 @@ void DatabaseReplicated::commitAlterTable(const StorageID & table_id,
                                           const String & statement, ContextPtr query_context)
 {
     auto txn = query_context->getZooKeeperMetadataTransaction();
-    chassert(!ddl_worker || !ddl_worker->isCurrentlyActive() || txn);
+    assert(txn || !isDDLWorkerCurrentlyActive());
     if (txn && txn->isInitialQuery())
     {
         String metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_id.table_name);
@@ -2380,7 +2485,7 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for DETACH TABLE PERMANENTLY is disabled");
 
     auto txn = local_context->getZooKeeperMetadataTransaction();
-    chassert(!ddl_worker->isCurrentlyActive() || txn);
+    assert(txn || !isDDLWorkerCurrentlyActive());
     if (txn && txn->isInitialQuery())
     {
         /// We have to remove metadata from zookeeper, because we do not distinguish permanently detached tables
@@ -2405,7 +2510,7 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
     waitDatabaseStarted();
 
     auto txn = local_context->getZooKeeperMetadataTransaction();
-    chassert(!ddl_worker->isCurrentlyActive() || txn);
+    assert(txn || !isDDLWorkerCurrentlyActive());
     if (txn && txn->isInitialQuery() && attach)
     {
         String metadata_zk_path = zookeeper_path + "/metadata/" + escapeForFileName(table_name);
@@ -2430,15 +2535,6 @@ void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context,
     {
         assertDigestInTransactionOrInline(local_context, txn);
     }
-}
-
-void DatabaseReplicated::adjustDigestOnTableLostFromRestart(const String & table_name)
-{
-    std::lock_guard lock{metadata_mutex};
-    tables_metadata_digest -= getMetadataHash(table_name);
-    LOG_WARNING(log, "Table {} was lost from in-memory tables map due to failed SYSTEM RESTART REPLICA. "
-                     "Adjusted in-memory digest to {}. The table will be restored on server restart or recovery.",
-                table_name, tables_metadata_digest);
 }
 
 String DatabaseReplicated::readMetadataFile(const String & table_name) const
@@ -2537,7 +2633,7 @@ bool DatabaseReplicated::shouldReplicateQuery(const ContextPtr & query_context, 
         auto table_id = query_context->resolveStorageID(ast, Context::ResolveOrdinary);
         StoragePtr table = DatabaseCatalog::instance().getTable(table_id, query_context);
 
-        return table->as<StorageKeeperMap>() != nullptr;
+        return castStorage<StorageKeeperMap>(table, DeferredTable::Load) != nullptr;
     };
 
     const auto is_replicated_table = [&](const ASTPtr & ast)
@@ -2673,6 +2769,12 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         if (engine_define->settings)
             database_replicated_settings.loadFromQuery(*engine_define);
 
+        /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH)
+        /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
+        const bool loading_from_existing_metadata = args.is_metadata_replay
+            || args.create_query.attach_short_syntax
+            || isLoadingFromExistingMetadata(args.mode);
+
         return std::make_shared<DatabaseReplicated>(
             args.database_name,
             args.metadata_path,
@@ -2681,7 +2783,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
-            std::move(database_replicated_settings), args.context);
+            std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
     };
     factory.registerDatabase("Replicated", create_fn, {.supports_arguments = true, .supports_settings = true});
 }

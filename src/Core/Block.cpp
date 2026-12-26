@@ -81,7 +81,16 @@ static ReturnType checkColumnStructure(const ColumnWithTypeAndName & actual, con
     const IColumn * actual_column = actual.column.get();
     const IColumn * expected_column = expected.column.get();
 
-    /// If we allow to materialize columns, omit Const, Replicated and Sparse columns.
+    /// A Sparse column is structurally equal to the full column of the same type it wraps, and every
+    /// consumer can process sparse, so it must compare equal to a non-sparse column even in the
+    /// strict path. Unwrap Sparse on both sides here; Const and Replicated stay strict unless
+    /// allow_materialize.
+    if (const auto * actual_sparse = typeid_cast<const ColumnSparse *>(actual_column))
+        actual_column = &actual_sparse->getValuesColumn();
+    if (const auto * expected_sparse = typeid_cast<const ColumnSparse *>(expected_column))
+        expected_column = &expected_sparse->getValuesColumn();
+
+    /// If we allow to materialize columns, omit Const and Replicated columns too.
     if (allow_materialize)
     {
         actual_column = getActualColumn(actual_column);
@@ -801,6 +810,27 @@ bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs)
 }
 
 
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs)
+{
+    size_t columns = lhs.columns();
+    if (rhs.columns() != columns)
+        return false;
+
+    for (size_t i = 0; i < columns; ++i)
+    {
+        const auto & left = lhs.getByPosition(i);
+        const auto & right = rhs.getByPosition(i);
+
+        if (left.name != right.name
+            || !left.type || !right.type || !left.type->equals(*right.type)
+            || !left.column || !right.column || !left.column->structureEquals(*right.column))
+            return false;
+    }
+
+    return true;
+}
+
+
 void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description)
 {
     checkBlockStructure<void>(lhs, rhs, context_description, false);
@@ -1032,7 +1062,7 @@ String addDummyColumnWithRowCount(Block & block, size_t num_rows)
     {
         if (column.column)
         {
-            chassert(column.column->size() == num_rows);
+            assert(column.column->size() == num_rows);
             has_columns = true;
             break;
         }

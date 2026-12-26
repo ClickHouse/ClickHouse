@@ -3,6 +3,7 @@
 #include <unordered_set>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/FieldToDataType.h>
@@ -23,10 +24,7 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTInterpolateElement.h>
-#include <Core/Streaming/CursorTree.h>
-
 #include <Parsers/ASTSampleRatio.h>
-#include <Parsers/ASTStreamSettings.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTSetQuery.h>
 
@@ -304,10 +302,28 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
             set_query.changes.removeSetting("offset");
         }
 
+        /// A nested `SETTINGS` clause (a subquery, a CTE, a view's inner query) is clamped to the session's
+        /// settings constraints, as done for other settings crossing execution contexts
+        /// (`getSQLSecurityOverriddenContext`, secondary queries, DDL replay): violating changes are dropped,
+        /// out-of-bounds values are clamped, so a view whose inner clause violates the reader's constraints
+        /// keeps working. A top-level clause still throws (`applySettingsFromQuery`). An unknown name or an
+        /// uncastable value throws as for a top-level clause, on every server that executes the query. The
+        /// node records the effective `changes`: the ones that survive, with their clamped values and the
+        /// literals as written, so `toAST`, the tree hash, the `Planner` and the shards receiving the
+        /// subquery see what was applied. `SETTINGS name = DEFAULT` stays ignored here - see #115415.
         if (!set_query.changes.empty())
         {
-            updated_context->applySettingsChanges(set_query.changes);
-            settings_changes = set_query.changes;
+            /// One change at a time, so that each is clamped against the context as the preceding changes
+            /// left it. Clamping the whole clause as a batch checks every change against the context as it
+            /// was before the clause - so `SETTINGS use_query_cache = 1, use_query_cache = 0` could resolve
+            /// differently from the last-wins reading the clause has everywhere else.
+            for (const auto & change : set_query.changes)
+            {
+                SettingsChanges single_change{change};
+                updated_context->clampToSettingsConstraintsRejectingInvalidChanges(single_change, SettingSource::QUERY);
+                updated_context->applySettingsChanges(single_change);
+                settings_changes.insert(settings_changes.end(), single_change.begin(), single_change.end());
+            }
         }
     }
 
@@ -859,7 +875,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
 
     result->setAlias(expression->tryGetAlias());
     result->setOriginalAST(expression);
-    result->setParenthesized(expression->isParenthesized());
 
     return result;
 }
@@ -958,12 +973,11 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
             auto & table_expression = table_element.table_expression->as<ASTTableExpression &>();
             std::optional<TableExpressionModifiers> table_expression_modifiers;
 
-            if (table_expression.final || table_expression.sample_size || table_expression.stream_settings)
+            if (table_expression.final || table_expression.sample_size)
             {
                 bool has_final = table_expression.final;
                 std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
                 std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
-                std::optional<TableExpressionModifiers::StreamSettings> stream_settings;
 
                 if (table_expression.sample_size)
                 {
@@ -977,15 +991,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     }
                 }
 
-                if (table_expression.stream_settings)
-                {
-                    stream_settings = TableExpressionModifiers::StreamSettings{};
-                    const auto & ast_stream_settings = table_expression.stream_settings->as<ASTStreamSettings &>();
-                    if (ast_stream_settings.settings.cursor_tree.has_value())
-                        stream_settings->cursor_tree = buildCursorTree(ast_stream_settings.settings.cursor_tree.value());
-                }
-
-                table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));
+                table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio);
             }
 
             if (table_expression.database_and_table_name)
@@ -1177,7 +1183,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     result_join_strictness,
                     result_join_kind,
                     table_join.using_expression_list != nullptr);
-                join_node->as<JoinNode &>().setNatural(table_join.is_natural);
             }
 
             join_node->setOriginalAST(table_element.table_join);

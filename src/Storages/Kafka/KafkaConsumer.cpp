@@ -11,6 +11,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -98,7 +99,6 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         }
 
         assignment = topic_partitions;
-        waited_for_assignment = 0;
         num_rebalance_assignments++;
     });
 
@@ -128,7 +128,7 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         stalled_status = REBALANCE_HAPPENED;
         last_rebalance_timestamp = timeInSeconds(std::chrono::system_clock::now());
 
-        chassert(!assignment.has_value() || topic_partitions.size() == assignment->size());
+        assert(!assignment.has_value() || topic_partitions.size() == assignment->size());
         cleanAssignment();
         waited_for_assignment = 0;
 
@@ -399,7 +399,7 @@ void KafkaConsumer::resetToLastCommitted(const char * msg)
 
 void KafkaConsumer::doPoll()
 {
-    chassert(current == messages.end());
+    assert(current == messages.end());
 
     while (true)
     {
@@ -555,6 +555,8 @@ void KafkaConsumer::storeLastReadMessageOffset()
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

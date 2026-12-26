@@ -94,6 +94,7 @@ public:
 #endif
     void insertRangeFromFullColumn(const IColumn & src, size_t start, size_t length);
     void insertRangeFromDictionaryEncodedColumn(const IColumn & keys, const IColumn & indexes);
+    static void checkIndexesAreLimited(const IColumn & indexes, UInt64 limit);
 
     void insertData(const char * pos, size_t length) override;
 
@@ -174,7 +175,7 @@ public:
         return ColumnLowCardinality::create(dictionary.getColumnUniquePtr(), getIndexes().replicate(offsets), isSharedDictionary());
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    std::vector<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override
     {

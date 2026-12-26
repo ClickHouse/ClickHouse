@@ -8,6 +8,13 @@
 namespace DB
 {
 
+bool ASTShowColumnsQuery::hasSecretParts() const
+{
+    return (where_expression && where_expression->hasSecretParts())
+        || (limit_length && limit_length->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 ASTPtr ASTShowColumnsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowColumnsQuery>(*this);
@@ -35,7 +42,7 @@ void ASTShowColumnsQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettin
         ostr
 
             << (not_like ? " NOT" : "")
-            << (case_insensitive_like ? " ILIKE " : " LIKE ")
+            << (case_insensitive_like ? " ILIKE " : " LIKE")
             << quoteString(like);
     }
 

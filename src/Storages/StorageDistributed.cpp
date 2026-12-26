@@ -1,5 +1,10 @@
 #include <Storages/StorageDistributed.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
+
 #include <Databases/IDatabase.h>
 
 #include <Disks/IDisk.h>
@@ -114,6 +119,7 @@
 
 #include <memory>
 #include <filesystem>
+#include <cassert>
 
 #include <boost/algorithm/string/find_iterator.hpp>
 #include <boost/algorithm/string/finder.hpp>
@@ -178,6 +184,7 @@ namespace Setting
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
+    extern const SettingsMap additional_table_filters;
 }
 
 namespace DistributedSetting
@@ -275,6 +282,35 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
 }
 
+/// The context to analyze the sharding key of a definition that a user supplies.
+///
+/// The analysis runs the scalar subqueries of the key, replacing them with their results in the definition, and builds
+/// its functions, some of which check the grants when they are built (`joinGet`, `dictGet`). So it is done with
+/// the access rights of the user, and not with the global context the storage holds, which is allowed everything.
+///
+/// The expression that the table keeps is built with the global context, because it lives as long as the table.
+/// The names in the key must mean the same objects in both: a table or a dictionary named without a database is
+/// looked up in the default database of the server, and the temporary tables of the session are not seen. So this is
+/// a copy of the global context with the identity of the user, and not the context of the query: with the latter,
+/// the grant would be checked on one object while the table uses another one with the same name.
+ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_context, const ContextPtr & query_context)
+{
+    auto user_id = query_context->getUserID();
+    if (!user_id)
+        return global_context;
+
+    auto context = Context::createCopy(global_context);
+    context->setUser(*user_id, query_context->getExternalRoles());
+    /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
+    context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
+    /// The limits of the query apply to the subqueries of the key.
+    context->setSettings(query_context->getSettingsRef());
+    /// `setUser` switches the context to the default database of the user, if the user has one.
+    /// Names are looked up as in the stored expression: in the current database of the global context.
+    context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty = */ true);
+    return context;
+}
+
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)
 {
     if (!sharding_key_ast)
@@ -367,9 +403,14 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// NOTE: This is weird.
     /// Most of these virtual columns are part of MergeTree
     /// tables info. But Distributed is general-purpose engine.
-    auto desc = MergeTreeData::createVirtuals(nullptr);
+    StorageInMemoryMetadata metadata;
+    auto desc = MergeTreeData::createVirtuals(metadata);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead");
+
+    /// Add virtual columns from table with Merge engine.
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "The name of database which the row comes from");
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "The name of table which the row comes from");
 
     return desc;
 }
@@ -411,6 +452,8 @@ StorageDistributed::StorageDistributed(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Settings flush_on_detach=0 and background_insert_batch=1 are incompatible");
 
     StorageInMemoryMetadata storage_metadata;
+    /// Only a definition loaded from validated metadata reaches here with no columns; the creators
+    /// infer an omitted structure themselves, under the user's context.
     if (columns_.empty())
     {
         StorageID id = StorageID::createEmpty();
@@ -423,13 +466,18 @@ StorageDistributed::StorageDistributed(
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
+    setVirtuals(createVirtuals());
 
     if (sharding_key_)
     {
-        /// Check that sharding_key exists in the table and has numeric type.
-        checkShardingKeyExistsAndIsNumeric(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical());
+        /// The table functions `remote` and `cluster` create the storage with the context of the query.
+        /// Their sharding key is supplied by the user now, so it is analyzed with the access rights of that user.
+        /// (The `Distributed` engine checks the sharding key in `registerStorageDistributed`.)
+        if (owned_cluster)
+            checkShardingKeyExistsAndIsNumeric(
+                sharding_key_, getContextToAnalyzeShardingKeyOfUser(getContext(), context_), storage_metadata.getColumns().getAllPhysical());
+        /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_column_name = sharding_key_->getColumnName();
         sharding_key_is_deterministic = isExpressionActionsDeterministic(sharding_key_expr);
@@ -509,13 +557,9 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
 
         /// NOTE: distributed_group_by_no_merge=1 does not respect distributed_push_down_limit
         /// (since in this case queries processed separately and the initiator is just a proxy in this case).
-        ///
-        /// We always return Complete here regardless of to_stage, because with
-        /// distributed_group_by_no_merge=1 each shard processes the full query
-        /// independently and the initiator just concatenates results.
-        /// The caller may request a lower stage (e.g. StorageMerge passes
-        /// WithMergeableState when it wraps multiple tables), but that's fine —
-        /// the caller handles storage_stage > processed_stage correctly.
+        if (to_stage != QueryProcessingStage::Complete)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "Queries with distributed_group_by_no_merge=1 should be processed to Complete stage");
         return QueryProcessingStage::Complete;
     }
 
@@ -603,13 +647,7 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
         }
     }
     const auto matches = matchTrees(expression_dag.getOutputs(), sharding_key_dag);
-
-    /// `sharding_key_dag.getOutputs()` contains both the sharding key column and source columns.
-    /// For example, if the sharding key is `intHash64(user_id)`, then `getOutputs() = [intHash64(user_id), user_id]`. The `user_id` column is a source
-    /// column but not a key value, and should be excluded from checks. We need to find the actual sharding key output
-    /// node to check that it depends only on the allowed set of nodes (`irreducible_nodes`).
-    const auto sharding_key_outputs = sharding_key_dag.findInOutputs(Names{sharding_key_column_name});
-    return allOutputsDependsOnlyOnAllowedNodes(sharding_key_outputs, irreducibe_nodes, matches);
+    return allOutputsDependsOnlyOnAllowedNodes(sharding_key_dag, irreducibe_nodes, matches);
 }
 
 std::optional<QueryProcessingStage::Enum> StorageDistributed::getOptimizedQueryProcessingStageAnalyzer(const SelectQueryInfo & query_info, const Settings & settings) const
@@ -753,6 +791,11 @@ std::optional<QueryProcessingStage::Enum> StorageDistributed::getOptimizedQueryP
     return QueryProcessingStage::Complete;
 }
 
+StorageSnapshotPtr StorageDistributed::getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr) const
+{
+    return std::make_shared<StorageSnapshot>(*this, metadata_snapshot);
+}
+
 namespace
 {
 
@@ -892,7 +935,7 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         /// Subquery in table function `view` may reference tables that don't exist on the initiator.
         if (table_function_node->getTableFunctionName() == "view")
         {
-            auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+            auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals();
             auto column_names_and_types = distributed_storage_snapshot->getColumns(get_column_options);
 
             StorageID fake_storage_id = StorageID::createEmpty();
@@ -916,7 +959,7 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
     }
     else
     {
-        auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals();
 
         auto column_names_and_types = distributed_storage_snapshot->getColumns(get_column_options);
 
@@ -986,14 +1029,7 @@ void StorageDistributed::read(
             column.column = column.column->convertToFullColumnIfConst();
         header = std::make_shared<const Block>(std::move(block));
 
-        /// Convert grouping function specializations (e.g. groupingForGroupingSets -> grouping)
-        /// in a separate clone so the AST sent to shards contains the generic function name
-        /// that can be re-resolved by the shard's analyzer.  The original query tree must keep
-        /// the specialized functions because it is reused later for getSampleBlock / plan building
-        /// (the unresolved FunctionGrouping throws on execution, even with 0 rows).
-        auto query_tree_for_ast = query_tree_distributed->clone();
-        removeGroupingFunctionSpecializations(query_tree_for_ast);
-        modified_query_info.query = queryNodeToDistributedSelectQuery(query_tree_for_ast);
+        modified_query_info.query = queryNodeToDistributedSelectQuery(query_tree_distributed);
 
         modified_query_info.query_tree = std::move(query_tree_distributed);
 
@@ -1027,7 +1063,7 @@ void StorageDistributed::read(
             processed_stage);
 
     auto shard_filter_generator = ClusterProxy::getShardFilterGeneratorForCustomKey(
-        *modified_query_info.getCluster(), local_context, getInMemoryMetadataPtr(local_context, false)->columns);
+        *modified_query_info.getCluster(), local_context, getInMemoryMetadataPtr()->columns);
 
     ClusterProxy::executeQuery(
         query_plan,
@@ -1045,10 +1081,9 @@ void StorageDistributed::read(
         shard_filter_generator,
         is_remote_function);
 
-    /// This is possible when skip_unavailable_shards is enabled and all shards were skipped
-    /// (e.g., every shard had a missing table with no remote replicas).
+    /// This is a bug, it is possible only when there is no shards to query, and this is handled earlier.
     if (!query_plan.isInitialized())
-        throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "No available shards to query");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Pipeline is not initialized");
 }
 
 
@@ -1097,7 +1132,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
             TableFunctionFactory::instance().get(src_distributed.remote_table_function_ptr, local_context);
         if (const TableFunctionView * view_function = typeid_cast<const TableFunctionView *>(src_table_function.get()))
         {
-            new_query->setOrReplace(new_query->select, view_function->getSelectQuery().clone());
+            new_query->select = view_function->getSelectQuery().clone();
         }
         else
         {
@@ -1113,7 +1148,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 
             select_with_union_query->list_of_selects->children.push_back(select->clone());
 
-            new_query->setOrReplace(new_query->select, select_with_union_query);
+            new_query->select = select_with_union_query;
         }
     }
     else
@@ -1127,7 +1162,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
 
-        new_query->setOrReplace(new_query->select, select_with_union_query);
+        new_query->select = select_with_union_query;
     }
 
     const auto src_cluster = src_distributed.getCluster();
@@ -1159,7 +1194,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     {
         new_query->table_id = StorageID(getRemoteDatabaseName(), getRemoteTableName());
         /// Reset table function for INSERT INTO remote()/cluster()
-        new_query->reset(new_query->table_function);
+        new_query->table_function.reset();
     }
 
     const auto & shards_info = dst_cluster->getShardsInfo();
@@ -1294,7 +1329,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     {
         new_query->table_id = StorageID(getRemoteDatabaseName(), getRemoteTableName());
         /// Reset table function for INSERT INTO remote()/cluster()
-        new_query->reset(new_query->table_function);
+        new_query->table_function.reset();
     }
 
     String new_query_str;
@@ -1317,7 +1352,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Select query is needed for pruining on virtual columns
     auto extension = src_storage_cluster.getTaskIteratorExtension(
-        predicate, filter.get(), local_context, cluster, src_storage_cluster.getInMemoryMetadataPtr(local_context, false));
+        predicate, filter.get(), local_context, cluster, src_storage_cluster.getInMemoryMetadataPtr());
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
@@ -1371,6 +1406,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
+    bool src_is_table_function = false;
 
     /// Distributed write only works in the most trivial case INSERT ... SELECT
     /// without any unions or joins on the right side
@@ -1380,18 +1416,32 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
         {
             if (local_context->getSettingsRef()[Setting::enable_global_with_statement])
                 ApplyWithAliasVisitor::visit(select.list_of_selects->children.at(0));
-            ApplyWithSubqueryVisitor(local_context).visit(select.list_of_selects->children.at(0));
+            ApplyWithSubqueryVisitor::visit(select.list_of_selects->children.at(0));
 
             JoinedTables joined_tables(Context::createCopy(local_context), *select_query);
 
             if (joined_tables.tablesCount() == 1)
             {
                 src_storage = joined_tables.getLeftTableStorage();
+                src_is_table_function = joined_tables.isLeftTableFunction();
             }
         }
     }
 
     if (!src_storage)
+        return {};
+
+    /// This is the only place source SELECT access is enforced in this case
+    /// (table functions have been already checked in ITableFunction::execute)
+    const auto src_id = src_storage->getStorageID();
+    if (!src_is_table_function
+        && !local_context->getAccess()->isGranted(AccessType::SELECT, src_id.database_name, src_id.table_name))
+        return {};
+    if (auto row_policy_filter = local_context->getRowPolicyFilter(src_id.database_name, src_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+        row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        return {};
+    /// It is not easy to match this table only, analyzer also do not do it
+    if (!settings[Setting::additional_table_filters].value.empty())
         return {};
 
     if (auto src_distributed = std::dynamic_pointer_cast<StorageDistributed>(src_storage))
@@ -1433,7 +1483,7 @@ void StorageDistributed::checkAlterIsPossible(const AlterCommands & commands, Co
         }
     }
 
-    StorageInMemoryMetadata new_metadata = *getInMemoryMetadataPtr(local_context, false);
+    StorageInMemoryMetadata new_metadata = getInMemoryMetadata();
     commands.apply(new_metadata, local_context);
     checkShardingKeyExistsAndIsNumeric(sharding_key, local_context, new_metadata.columns.getAllPhysical());
 }
@@ -1443,7 +1493,7 @@ void StorageDistributed::alter(const AlterCommands & params, ContextPtr local_co
     auto table_id = getStorageID();
 
     checkAlterIsPossible(params, local_context);
-    StorageInMemoryMetadata new_metadata = *getInMemoryMetadataPtr(local_context, false);
+    StorageInMemoryMetadata new_metadata = getInMemoryMetadata();
     params.apply(new_metadata, local_context);
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
     setInMemoryMetadata(new_metadata);
@@ -1952,7 +2002,7 @@ void StorageDistributed::flushClusterNodesAllDataImpl(ContextPtr local_context, 
 
 void StorageDistributed::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
 {
-    chassert(relative_data_path != new_path_to_table_data);
+    assert(relative_data_path != new_path_to_table_data);
     if (!relative_data_path.empty())
         renameOnDisk(new_path_to_table_data);
     renameInMemory(new_table_id);
@@ -1966,7 +2016,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
     for (const auto & shard : shards)
         total_weight += shard.weight;
 
-    chassert(total_weight > 0);
+    assert(total_weight > 0);
 
     size_t res;
     {
@@ -2099,6 +2149,16 @@ void registerStorageDistributed(StorageFactory & factory)
             storage_policy = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
         }
 
+        /// A definition the user supplies now is analyzed with the access rights of that user.
+        /// A definition read back from metadata has no user.
+        const bool is_fresh_definition = !(isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax);
+
+        /// Check that sharding_key exists in the table and has numeric type.
+        checkShardingKeyExistsAndIsNumeric(
+            sharding_key_ast,
+            is_fresh_definition ? getContextToAnalyzeShardingKeyOfUser(context, local_context) : context,
+            args.columns.getAllPhysical());
+
         /// TODO: move some arguments from the arguments to the SETTINGS.
         DistributedSettings distributed_settings = context->getDistributedSettings();
         if (args.storage_def->settings)
@@ -2129,9 +2189,25 @@ void registerStorageDistributed(StorageFactory & factory)
             distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms]
                 = context->getSettingsRef()[Setting::distributed_background_insert_max_sleep_time_ms];
 
+        /// Infer an omitted structure under the user's context, so that the `SHOW_COLUMNS` check for a
+        /// local shard is not made against the global context the constructor holds. Skipped when the
+        /// definition comes from already-validated metadata, which has no user to check against.
+        ColumnsDescription columns = args.columns;
+        if (columns.empty() && is_fresh_definition)
+        {
+            /// Expanded first, so this resolves the same cluster the constructor will: a Replicated
+            /// database's implicit cluster is found by the expanded name only.
+            const String expanded_cluster_name = local_context->getMacros()->expand(cluster_name);
+            columns = getStructureOfRemoteTable(
+                *local_context->getCluster(expanded_cluster_name),
+                StorageID{remote_database, remote_table},
+                local_context,
+                /* table_func_ptr = */ nullptr);
+        }
+
         return std::make_shared<StorageDistributed>(
             args.table_id,
-            args.columns,
+            columns,
             args.constraints,
             args.comment,
             remote_database,

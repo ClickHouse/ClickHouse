@@ -22,6 +22,7 @@
 
 #include <Core/Block.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 #include <Core/TypeId.h>
 
@@ -34,6 +35,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_DATA;
     extern const int ONLY_NULLS_WHILE_READING_SCHEMA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -273,10 +275,16 @@ namespace
         {
             if (WhichDataType(type).isInt64())
             {
-                bool is_negative = json_info && json_info->negative_integers.contains(type.get());
+                bool is_negative = json_info && json_info->isNegativeInteger(*type);
                 have_negative_integers |= is_negative;
                 if (!is_negative)
-                    type = std::make_shared<DataTypeUInt64>();
+                {
+                    auto new_type = std::make_shared<DataTypeUInt64>();
+                    if (json_info && json_info->isNumberParsedFromString(*type))
+                        type = json_info->getNumberParsedFromString(new_type);
+                    else
+                        type = new_type;
+                }
             }
         }
 
@@ -298,9 +306,10 @@ namespace
             if (which.isInt64() || which.isUInt64())
             {
                 auto new_type = std::make_shared<DataTypeFloat64>();
-                if (json_info && json_info->numbers_parsed_from_json_strings.erase(type.get()))
-                    json_info->numbers_parsed_from_json_strings.insert(new_type.get());
-                type = new_type;
+                if (json_info && json_info->isNumberParsedFromString(*type))
+                    type = json_info->getNumberParsedFromString(new_type);
+                else
+                    type = new_type;
             }
         }
 
@@ -391,7 +400,7 @@ namespace
         {
             if (isNumber(type)
                 && (settings.json.read_numbers_as_strings || !json_info
-                    || json_info->numbers_parsed_from_json_strings.contains(type.get())))
+                    || json_info->isNumberParsedFromString(*type)))
                 type = std::make_shared<DataTypeString>();
         }
 
@@ -1042,10 +1051,9 @@ namespace
                 buf.position() = number_start;
                 if (tryReadIntText(tmp_int, buf))
                 {
-                    auto type = std::make_shared<DataTypeInt64>();
                     if (json_info && tmp_int < 0)
-                        json_info->negative_integers.insert(type.get());
-                    return type;
+                        return json_info->getNegativeInt64();
+                    return std::make_shared<DataTypeInt64>();
                 }
 
                 /// In case of Int64 overflow we can try to infer UInt64.
@@ -1070,10 +1078,9 @@ namespace
             Int64 tmp_int;
             if (tryReadIntText(tmp_int, peekable_buf))
             {
-                auto type = std::make_shared<DataTypeInt64>();
                 if (json_info && tmp_int < 0)
-                    json_info->negative_integers.insert(type.get());
-                return type;
+                    return json_info->getNegativeInt64();
+                return std::make_shared<DataTypeInt64>();
             }
             peekable_buf.rollbackToCheckpoint(/* drop= */ true);
 
@@ -1101,10 +1108,9 @@ namespace
             Int64 tmp_int;
             if (tryReadIntText(tmp_int, buf) && buf.eof())
             {
-                auto type = std::make_shared<DataTypeInt64>();
                 if (json_inference_info && tmp_int < 0)
-                    json_inference_info->negative_integers.insert(type.get());
-                return type;
+                    return json_inference_info->getNegativeInt64();
+                return std::make_shared<DataTypeInt64>();
             }
 
             /// We can safely get back to the start of buffer, because we read from a string and we didn't reach eof.
@@ -1157,10 +1163,7 @@ namespace
             if (settings.json.try_infer_numbers_from_strings)
             {
                 if (auto number_type = tryInferNumberFromStringImpl<true>(field, settings, json_info))
-                {
-                    json_info->numbers_parsed_from_json_strings.insert(number_type.get());
-                    return number_type;
-                }
+                    return json_info->getNumberParsedFromString(number_type);
             }
         }
 
@@ -1169,7 +1172,10 @@ namespace
 
     bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const std::vector<String> & path, JSONInferenceInfo * json_info, size_t depth)
     {
-        if (depth > settings.max_parser_depth)
+        /// max_parser_depth is the primary bound but user-tunable; keep a checkStackSize backstop.
+        /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
+        checkStackSize();
+        if (settings.max_parser_depth != 0 && depth > settings.max_parser_depth)
             throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
                 "Maximum parse depth ({}) exceeded. Consider raising max_parser_depth setting.", settings.max_parser_depth);
 
@@ -1339,7 +1345,11 @@ namespace
     template <bool is_json>
     DataTypePtr tryInferDataTypeForSingleFieldImpl(ReadBuffer & buf, const FormatSettings & settings, JSONInferenceInfo * json_info, size_t depth)
     {
-        if (depth > settings.max_parser_depth)
+        /// The max_parser_depth limit below is the primary bound, but it is user-tunable; keep a
+        /// checkStackSize backstop so a raised limit cannot turn deep nesting into a stack overflow.
+        /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
+        checkStackSize();
+        if (settings.max_parser_depth != 0 && depth > settings.max_parser_depth)
             throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
                 "Maximum parse depth ({}) exceeded. Consider raising max_parser_depth setting.", settings.max_parser_depth);
 
@@ -1396,6 +1406,42 @@ namespace
         /// Number
         return tryInferNumber<is_json>(buf, settings, json_info);
     }
+
+    template <typename T>
+    DataTypePtr getOrCreate(DataTypePtr & instance)
+    {
+        if (!instance)
+            instance = std::make_shared<T>();
+        return instance;
+    }
+}
+
+DataTypePtr JSONInferenceInfo::getNegativeInt64()
+{
+    return getOrCreate<DataTypeInt64>(negative_int64);
+}
+
+DataTypePtr JSONInferenceInfo::getNumberParsedFromString(const DataTypePtr & number_type)
+{
+    WhichDataType which(number_type);
+    if (which.isInt64())
+        return getOrCreate<DataTypeInt64>(isNegativeInteger(*number_type) ? negative_int64_from_string : int64_from_string);
+    if (which.isUInt64())
+        return getOrCreate<DataTypeUInt64>(uint64_from_string);
+    if (which.isFloat64())
+        return getOrCreate<DataTypeFloat64>(float64_from_string);
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type {} of a number parsed from a string", number_type->getName());
+}
+
+bool JSONInferenceInfo::isNegativeInteger(const IDataType & type) const
+{
+    return &type == negative_int64.get() || &type == negative_int64_from_string.get();
+}
+
+bool JSONInferenceInfo::isNumberParsedFromString(const IDataType & type) const
+{
+    return &type == int64_from_string.get() || &type == negative_int64_from_string.get() || &type == uint64_from_string.get()
+        || &type == float64_from_string.get();
 }
 
 bool canBeInsideNullableBySchemaSettings(const DataTypePtr & type, const FormatSettings & settings)
@@ -1450,6 +1496,8 @@ void transformInferredJSONTypesFromDifferentFilesIfNeeded(DataTypePtr & first, D
 
 void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, const FormatSettings & settings, JSONInferenceInfo * json_info, bool remain_nothing_types = false)
 {
+    checkStackSize();
+
     if (!data_type)
         return;
 
@@ -1666,6 +1714,10 @@ DataTypePtr tryInferDataTypeForSingleJSONField(std::string_view field, const For
 
 static DataTypePtr adjustNullableRecursively(DataTypePtr type, bool make_nullable, const FormatSettings & settings)
 {
+    /// The inferred type tree can be arbitrarily deep (e.g. a deeply nested Array/Map/Tuple from a
+    /// crafted input). This walk runs after the per-format schema reader, so guard the native stack.
+    checkStackSize();
+
     if (!type)
         return nullptr;
 
@@ -1762,6 +1814,8 @@ NamesAndTypesList getNamesAndRecursivelyNullableTypes(const Block & header, cons
 
 bool checkIfTypeIsComplete(const DataTypePtr & type)
 {
+    checkStackSize();
+
     if (!type)
         return false;
 

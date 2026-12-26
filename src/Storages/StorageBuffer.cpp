@@ -1,6 +1,10 @@
 #include <Storages/StorageBuffer.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
+#include <Columns/ColumnConst.h>
+#include <Common/CurrentThread.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
@@ -13,6 +17,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -30,23 +35,20 @@
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
 #include <Processors/Transforms/ReverseTransform.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageValues.h>
 #include <Storages/ReadInOrderOptimizer.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
-#include <Storages/VirtualColumnsDescription.h>
 #include <base/getThreadId.h>
 #include <base/range.h>
+#include <base/scope_guard.h>
 #include <Columns/IColumn.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/FieldVisitorConvertToNumber.h>
-#include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -54,6 +56,10 @@
 #include <Common/typeid_cast.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
+
+#include <Poco/Net/SocketAddress.h>
+
+#include <tuple>
 
 
 namespace ProfileEvents
@@ -86,6 +92,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool allow_ddl;
+    extern const SettingsBool allow_introspection_functions;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 readonly;
@@ -93,12 +101,108 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int INFINITE_LOOP;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int ACCESS_ENTITY_NOT_FOUND;
+    extern const int FAULT_INJECTED;
+    extern const int FUNCTION_NOT_ALLOWED;
+    extern const int QUERY_IS_PROHIBITED;
+    extern const int READONLY;
+}
+
+namespace FailPoints
+{
+    extern const char storage_buffer_fail_capturing_flush_identity[];
+}
+
+/// The identity of the user who inserted rows into a `Buffer`, restored onto the context their flush runs in: otherwise the
+/// flush runs in the buffer context, which has full access.
+struct BufferWriteIdentity
+{
+    std::optional<UUID> user_id;
+    std::vector<UUID> current_roles;
+    std::vector<UUID> external_roles;
+    String current_user;
+    String initial_user;
+    String authenticated_user;
+    String quota_key;
+    /// Not compared: a batch is flushed with those of its first insert.
+    std::optional<Poco::Net::SocketAddress> current_address;
+    std::optional<Poco::Net::SocketAddress> initial_address;
+    String forwarded_for;
+
+    [[nodiscard]] bool hasSameFlushIdentity(const BufferWriteIdentity & other) const
+    {
+        return std::tie(user_id, current_roles, external_roles, current_user, initial_user, authenticated_user, quota_key)
+            == std::tie(other.user_id, other.current_roles, other.external_roles, other.current_user, other.initial_user,
+                        other.authenticated_user, other.quota_key);
+    }
+};
+
+namespace
+{
+
+std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr & context)
+{
+    auto identity = std::make_shared<BufferWriteIdentity>();
+    identity->user_id = context->getUserID();
+    if (identity->user_id)
+    {
+        identity->current_roles = context->getCurrentRoles();
+        identity->external_roles = context->getExternalRoles();
+    }
+    const auto & client_info = context->getClientInfo();
+    identity->current_user = client_info.current_user;
+    identity->initial_user = client_info.initial_user;
+    identity->authenticated_user = client_info.authenticated_user;
+    identity->quota_key = client_info.quota_key;
+    if (client_info.current_address)
+        identity->current_address = *client_info.current_address;
+    if (client_info.initial_address)
+        identity->initial_address = *client_info.initial_address;
+    identity->forwarded_for = client_info.forwarded_for;
+    return identity;
+}
+
+void restoreWriteIdentity(const ContextMutablePtr & insert_context, const BufferWriteIdentity & identity)
+{
+    /// An internal insert keeps the buffer context.
+    if (!identity.user_id)
+        return;
+
+    const String database = insert_context->getCurrentDatabase();
+    Settings settings = insert_context->getSettingsCopy();
+    insert_context->setUser(*identity.user_id, identity.external_roles);
+    /// External roles are not granted locally.
+    insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
+    /// `setUser` switches to the default database of the user; keep the one of the buffer context, which may be none.
+    if (database != insert_context->getCurrentDatabase())
+        insert_context->setCurrentDatabaseUnchecked(database, /*allow_empty=*/ true);
+    /// `setUser` also applies the profile of the user, from which a flush takes only the settings the access check reads
+    /// (`ContextAccessParams`): the others stay those of the buffer context (`buffer_profile`).
+    const auto & user_settings = insert_context->getSettingsRef();
+    settings[Setting::readonly] = user_settings[Setting::readonly];
+    settings[Setting::allow_ddl] = user_settings[Setting::allow_ddl];
+    settings[Setting::allow_introspection_functions] = user_settings[Setting::allow_introspection_functions];
+    insert_context->setSettings(settings);
+
+    insert_context->setCurrentUserName(identity.current_user);
+    insert_context->setInitialUserName(identity.initial_user);
+    insert_context->setAuthenticatedUserName(identity.authenticated_user);
+    insert_context->setQuotaClientKey(identity.quota_key);
+    if (identity.current_address)
+        insert_context->setCurrentAddress(*identity.current_address);
+    if (identity.initial_address)
+        insert_context->setInitialAddress(*identity.initial_address);
+    if (!identity.forwarded_for.empty())
+        insert_context->setForwardedFor(identity.forwarded_for);
+}
+
 }
 
 std::unique_lock<std::mutex> StorageBuffer::Buffer::lockForReading() const
@@ -174,17 +278,18 @@ StorageBuffer::StorageBuffer(
     , bg_pool(getContext()->getBufferFlushSchedulePool())
 {
     StorageInMemoryMetadata storage_metadata;
+    /// Reached when loading already-validated metadata, which stores no column list for this engine.
+    /// A freshly created table infers its structure in `registerStorageBuffer` under the user's context.
     if (columns_.empty())
     {
         auto dest_table = DatabaseCatalog::instance().getTable(destination_id, context_);
-        storage_metadata.setColumns(dest_table->getInMemoryMetadataPtr(context_, false)->getColumns());
+        storage_metadata.setColumns(dest_table->getInMemoryMetadataPtr()->getColumns());
     }
     else
         storage_metadata.setColumns(columns_);
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 
     if (num_shards > 1)
@@ -198,34 +303,16 @@ StorageBuffer::StorageBuffer(
     LOG_TRACE(log, "Buffer(flush: ({}), min: ({}), max: ({}))", flush_thresholds.toString(), min_thresholds.toString(), max_thresholds.toString());
 }
 
-VirtualColumnsDescription StorageBuffer::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    return desc;
-}
 
 /// Reads from one buffer (from one block) under its mutex.
-class BufferSource final : public ISource
+class BufferSource : public ISource
 {
-    ColumnPtr fillVirtualColumn(const String & name, const DataTypePtr & type, size_t num_rows) const
-    {
-        if (name == "_table")
-            return type->createColumnConst(num_rows, storage_id.getTableName())->convertToFullColumnIfConst();
-
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual column: '{}'", name);
-    }
-
 public:
-    BufferSource(
-        const Names & column_names_,
-        StorageBuffer::Buffer & buffer_,
-        const StorageSnapshotPtr & storage_snapshot,
-        const StorageID & storage_id_)
+    BufferSource(const Names & column_names_, StorageBuffer::Buffer & buffer_, const StorageSnapshotPtr & storage_snapshot)
         : ISource(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names_)))
+        , column_names_and_types(storage_snapshot->getColumnsByNames(
+            GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column_names_))
         , buffer(buffer_)
-        , storage_id(storage_id_)
-        , metadata(storage_snapshot->metadata)
         , metadata_version(storage_snapshot->metadata->metadata_version) {}
 
     String getName() const override { return "Buffer"; }
@@ -245,27 +332,20 @@ protected:
             return res;
 
         Columns columns;
-        columns.reserve(getPort().getHeader().columns());
-        for (const auto & packed : getPort().getHeader().getNamesAndTypes())
-        {
-            const auto & [name, type] = packed;
+        columns.reserve(column_names_and_types.size());
 
-            if (metadata->isVirtualColumn(name))
-                columns.push_back(fillVirtualColumn(name, type, buffer.data.rows()));
-            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::All, name)))
-                columns.push_back(std::move(physical_column));
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Column or subcolumn '{}' not found in Buffer table", name);
-        }
+        for (const auto & elem : column_names_and_types)
+            columns.emplace_back(getColumnFromBlock(buffer.data, elem));
 
-        res.setColumns(std::move(columns), buffer.data.rows());
+        UInt64 size = columns.at(0)->size();
+        res.setColumns(std::move(columns), size);
+
         return res;
     }
 
 private:
+    NamesAndTypesList column_names_and_types;
     StorageBuffer::Buffer & buffer;
-    StorageID storage_id;
-    StorageMetadataPtr metadata;
     int32_t metadata_version;
     bool has_been_read = false;
 };
@@ -279,7 +359,7 @@ QueryProcessingStage::Enum StorageBuffer::getQueryProcessingStage(
 {
     if (auto destination = getDestinationTable())
     {
-        const auto destination_metadata = destination->getInMemoryMetadataPtr(local_context, false);
+        const auto & destination_metadata = destination->getInMemoryMetadataPtr();
         return destination->getQueryProcessingStage(local_context, to_stage, destination->getStorageSnapshot(destination_metadata, local_context), query_info);
     }
 
@@ -302,9 +382,8 @@ void StorageBuffer::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    storage_snapshot->check(column_names);
-
     bool enable_analyzer = local_context->getSettingsRef()[Setting::allow_experimental_analyzer];
+
     if (enable_analyzer && processed_stage > QueryProcessingStage::FetchColumns)
     {
         /** For query processing stages after FetchColumns, we do not allow using the same table more than once in the query.
@@ -330,19 +409,23 @@ void StorageBuffer::read(
 
     if (auto destination = getDestinationTable())
     {
-        local_context->checkAccess(AccessType::SELECT, destination->getStorageID(), column_names);
+        local_context->checkAccess(
+            AccessType::SELECT,
+            destination->getStorageID(),
+            destination->getInMemoryMetadataPtr()->getColumns().getColumnNamesForSelectAccessCheck(
+                column_names, local_context, destination->getStorageID()));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-        auto destination_metadata_snapshot = destination->getInMemoryMetadataPtr(local_context, false);
+        auto destination_metadata_snapshot = destination->getInMemoryMetadataPtr();
         auto destination_snapshot = destination->getStorageSnapshot(destination_metadata_snapshot, local_context);
-        auto destination_columns = destination_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All));
-        auto our_columns = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All));
 
-        const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
+        const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [metadata_snapshot, destination_metadata_snapshot](const String& column_name)
         {
-            auto dest_column = destination_columns.tryGetByName(column_name);
-            return dest_column && dest_column->type->equals(*our_columns.tryGetByName(column_name)->type);
+            const auto & dest_columns = destination_metadata_snapshot->getColumns();
+            const auto & our_columns = metadata_snapshot->getColumns();
+            auto dest_columm = dest_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+            return dest_columm && dest_columm->type->equals(*our_columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name).type);
         });
 
         if (dst_has_same_structure)
@@ -361,20 +444,22 @@ void StorageBuffer::read(
             const Block header = metadata_snapshot->getSampleBlock();
             Names columns_intersection = column_names;
             Block header_after_adding_defaults = header;
+            const auto & dest_columns = destination_metadata_snapshot->getColumns();
+            const auto & our_columns = metadata_snapshot->getColumns();
             for (const String & column_name : column_names)
             {
-                auto dest_column = destination_columns.tryGetByName(column_name);
-                if (!dest_column)
+                if (!dest_columns.hasPhysical(column_name))
                 {
                     LOG_WARNING(log, "Destination table {} doesn't have column {}. The default values are used.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name));
                     std::erase(columns_intersection, column_name);
                     continue;
                 }
-                auto our_column = our_columns.tryGetByName(column_name);
-                if (!dest_column->type->equals(*our_column->type))
+                const auto & dst_col = dest_columns.getPhysical(column_name);
+                const auto & col = our_columns.getPhysical(column_name);
+                if (!dst_col.type->equals(*col.type))
                 {
-                    LOG_WARNING(log, "Destination table {} has different type of column {} ({} != {}). Data from destination table are converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name), dest_column->type->getName(), our_column->type->getName());
-                    header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(dest_column->type, column_name);
+                    LOG_WARNING(log, "Destination table {} has different type of column {} ({} != {}). Data from destination table are converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name), dst_col.type->getName(), col.type->getName());
+                    header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(dst_col.type, column_name);
                 }
             }
 
@@ -471,7 +556,7 @@ void StorageBuffer::read(
         Pipes pipes_from_buffers;
         pipes_from_buffers.reserve(num_shards);
         for (auto & buf : buffers)
-            pipes_from_buffers.emplace_back(std::make_shared<BufferSource>(column_names, buf, storage_snapshot, getStorageID()));
+            pipes_from_buffers.emplace_back(std::make_shared<BufferSource>(column_names, buf, storage_snapshot));
 
         pipe_from_buffers = Pipe::unitePipes(std::move(pipes_from_buffers));
         if (query_info.input_order_info)
@@ -495,16 +580,21 @@ void StorageBuffer::read(
     /// TODO: Find a way to support projections for StorageBuffer
     if (processed_stage > QueryProcessingStage::FetchColumns)
     {
+        /// The buffers plan is united with the table plan in the same process, where nothing
+        /// unmarshalls its blocks, so `BlocksMarshallingStep` must not be added to it.
+        auto buffers_select_query_options = SelectQueryOptions(processed_stage);
+        buffers_select_query_options.is_local_plan_for_distributed_query = true;
+
         if (enable_analyzer)
         {
             auto storage = std::make_shared<StorageValues>(
                     getStorageID(),
                     storage_snapshot->getAllColumnsDescription(),
                     std::move(pipe_from_buffers),
-                    storage_snapshot->metadata->virtuals);
+                    *getVirtualsPtr());
 
             auto interpreter
-                = InterpreterSelectQueryAnalyzer(query_info.query, local_context, SelectQueryOptions(processed_stage), storage);
+                = InterpreterSelectQueryAnalyzer(query_info.query, local_context, buffers_select_query_options, storage);
             interpreter.addStorageLimits(*query_info.storage_limits);
             buffers_plan = std::move(interpreter).extractQueryPlan();
         }
@@ -512,7 +602,7 @@ void StorageBuffer::read(
         {
             auto interpreter = InterpreterSelectQuery(
                     query_info.query, local_context, std::move(pipe_from_buffers),
-                    SelectQueryOptions(processed_stage));
+                    buffers_select_query_options);
             interpreter.addStorageLimits(*query_info.storage_limits);
             interpreter.buildQueryPlan(buffers_plan);
         }
@@ -703,7 +793,7 @@ static void appendBlock(LoggerPtr log, const Block & from, Block & to)
 }
 
 
-class BufferSink final : public SinkToStorage, WithContext
+class BufferSink : public SinkToStorage, WithContext
 {
 public:
     explicit BufferSink(
@@ -716,6 +806,7 @@ public:
     {
         // Check table structure.
         metadata_snapshot->check(getHeader(), true);
+        write_identity = captureWriteIdentity(getContext());
     }
 
     String getName() const override { return "BufferSink"; }
@@ -748,7 +839,7 @@ public:
             if (destination)
             {
                 LOG_DEBUG(storage.log, "Writing block with {} rows, {} bytes directly.", rows, bytes);
-                storage.writeBlockToDestination(block, destination);
+                storage.writeBlockToDestination(block, destination, write_identity);
             }
             return;
         }
@@ -759,9 +850,11 @@ public:
         /// We loop through the buffers, trying to lock mutex. No more than one lap.
         auto shard_num = start_shard_num;
 
+        /// Prefer a shard that is empty or holds rows of the same identity, which need not be flushed first.
+        StorageBuffer::Buffer * chosen_buffer = nullptr;
+        std::unique_lock<std::mutex> chosen_lock;
         StorageBuffer::Buffer * least_busy_buffer = nullptr;
         std::unique_lock<std::mutex> least_busy_lock;
-        size_t least_busy_shard_rows = 0;
 
         for (size_t try_no = 0; try_no < storage.num_shards; ++try_no)
         {
@@ -769,32 +862,49 @@ public:
 
             if (lock.owns_lock())
             {
-                size_t num_rows = storage.buffers[shard_num].data.rows();
-                if (!least_busy_buffer || num_rows < least_busy_shard_rows)
+                auto & candidate = storage.buffers[shard_num];
+                size_t num_rows = candidate.data.rows();
+                const bool same_identity = !candidate.write_identity
+                    || candidate.write_identity->hasSameFlushIdentity(*write_identity);
+                if (same_identity)
                 {
-                    least_busy_buffer = &storage.buffers[shard_num];
+                    if (!chosen_buffer || num_rows < chosen_buffer->data.rows())
+                    {
+                        chosen_buffer = &candidate;
+                        chosen_lock = std::move(lock);
+                    }
+                }
+                else if (!least_busy_buffer || num_rows < least_busy_buffer->data.rows())
+                {
+                    least_busy_buffer = &candidate;
                     least_busy_lock = std::move(lock);
-                    least_busy_shard_rows = num_rows;
                 }
             }
 
             shard_num = (shard_num + 1) % storage.num_shards;
         }
 
+        StorageBuffer::Buffer * buffer_to_use = chosen_buffer ? chosen_buffer : least_busy_buffer;
+        std::unique_lock<std::mutex> & lock_to_use = chosen_buffer ? chosen_lock : least_busy_lock;
+        /// Do not hold the other shard through a possible flush of the selected one.
+        if (chosen_buffer && least_busy_lock.owns_lock())
+            least_busy_lock.unlock();
+
         /// If you still can not lock anything at once, then we'll wait on mutex.
-        if (!least_busy_buffer)
+        if (!buffer_to_use)
         {
-            least_busy_buffer = &storage.buffers[start_shard_num];
-            least_busy_lock = least_busy_buffer->lockForWriting();
+            buffer_to_use = &storage.buffers[start_shard_num];
+            lock_to_use = buffer_to_use->lockForWriting();
         }
-        insertIntoBuffer(block, *least_busy_buffer, metadata_snapshot->metadata_version);
-        least_busy_lock.unlock();
+        insertIntoBuffer(block, *buffer_to_use, metadata_snapshot->metadata_version);
+        lock_to_use.unlock();
 
         storage.reschedule(0);
     }
 private:
     StorageBuffer & storage;
     StorageMetadataPtr metadata_snapshot;
+    std::shared_ptr<const BufferWriteIdentity> write_identity;
 
     void insertIntoBuffer(const Block & block, StorageBuffer::Buffer & buffer, int32_t metadata_version)
     {
@@ -803,8 +913,13 @@ private:
         /// Sort the columns in the block. This is necessary to make it easier to concatenate the blocks later.
         Block sorted_block = block.sortColumns();
 
+        /// Each block is flushed under one identity. A destinationless `Buffer` would just discard the earlier rows.
+        const bool identity_changed = static_cast<bool>(storage.destination_id)
+            && buffer.write_identity && !buffer.write_identity->hasSameFlushIdentity(*write_identity);
+
         if (storage.checkThresholds(buffer, /* direct= */true, current_time, sorted_block.rows(), sorted_block.bytes()) ||
-            buffer.metadata_version != metadata_version)
+            buffer.metadata_version != metadata_version ||
+            identity_changed)
         {
             /** If, after inserting the buffer, the constraints are exceeded, then we will reset the buffer.
               * This also protects against unlimited consumption of RAM, since if it is impossible to write to the table,
@@ -823,6 +938,9 @@ private:
         size_t old_bytes = buffer.data.allocatedBytes();
 
         appendBlock(storage.log, sorted_block, buffer.data);
+
+        if (!buffer.write_identity)
+            buffer.write_identity = write_identity;
 
         storage.total_writes.rows += (buffer.data.rows() - old_rows);
         storage.total_writes.bytes += (buffer.data.allocatedBytes() - old_bytes);
@@ -856,7 +974,7 @@ void StorageBuffer::flushAndPrepareForShutdown()
 
     try
     {
-        optimize(nullptr /*query*/, getInMemoryMetadataPtr(getContext(), false), {} /*partition*/, false /*final*/, false /*deduplicate*/, {}, false /*cleanup*/, getContext());
+        optimize(nullptr /*query*/, getInMemoryMetadataPtr(), {} /*partition*/, false /*final*/, false /*deduplicate*/, {}, false /*cleanup*/, getContext());
     }
     catch (...)
     {
@@ -906,6 +1024,13 @@ bool StorageBuffer::supportsPrewhere() const
 {
     if (auto destination = getDestinationTable())
         return destination->supportsPrewhere();
+    return false;
+}
+
+bool StorageBuffer::hasBucketedMapSerialization() const
+{
+    if (auto destination = getDestinationTable())
+        return destination->hasBucketedMapSerialization();
     return false;
 }
 
@@ -1021,6 +1146,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 
     buffer.data.swap(block_to_write);
     buffer.first_write_time = 0;
+    auto block_identity = std::exchange(buffer.write_identity, nullptr);
 
     size_t block_rows = block_to_write.rows();
     size_t block_bytes = block_to_write.bytes();
@@ -1029,10 +1155,26 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
     CurrentMetrics::sub(CurrentMetrics::StorageBufferRows, block_rows);
     CurrentMetrics::sub(CurrentMetrics::StorageBufferBytes, block_bytes);
 
+    /// Put the block back on any exit unless it was delivered or discarded. Nothing above may throw.
+    bool block_settled = false;
+    SCOPE_EXIT(
+    {
+        if (!block_settled)
+        {
+            CurrentMetrics::add(CurrentMetrics::StorageBufferRows, block_to_write.rows());
+            CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, block_to_write.bytes());
+            buffer.data.swap(block_to_write);
+            if (!buffer.first_write_time)
+                buffer.first_write_time = current_time;
+            buffer.write_identity = std::move(block_identity);
+        }
+    });
+
     ProfileEvents::increment(ProfileEvents::StorageBufferFlush);
 
     if (!destination_id)
     {
+        block_settled = true;
         total_writes.rows -= block_rows;
         total_writes.bytes -= block_allocated_bytes_delta;
 
@@ -1047,29 +1189,56 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         * - this could lead to infinite memory growth.
         */
 
+    const bool flushed_under_user_identity = block_identity && block_identity->user_id.has_value();
+
+    /// An operation of another identity that triggers the flush does not get its exception.
+    const auto triggering_context = CurrentThread::tryGetQueryContext();
+    bool flushed_for_other_identity = false;
+    if (flushed_under_user_identity && triggering_context)
+    {
+        fiu_do_on(FailPoints::storage_buffer_fail_capturing_flush_identity,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while capturing the identity that triggered a flush");
+        });
+        flushed_for_other_identity = !block_identity->hasSameFlushIdentity(*captureWriteIdentity(triggering_context));
+    }
+
     Stopwatch watch;
     try
     {
-        writeBlockToDestination(block_to_write, getDestinationTable());
+        writeBlockToDestination(block_to_write, getDestinationTable(), block_identity);
     }
     catch (...)
     {
         ProfileEvents::increment(ProfileEvents::StorageBufferErrorOnFlush);
 
-        /// Return the block to its place in the buffer.
+        /// A denied block is dropped rather than retried forever, which would also block the shard for other identities.
+        const int code = getCurrentExceptionCode();
+        const bool denied = code == ErrorCodes::ACCESS_DENIED || code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND
+            || code == ErrorCodes::READONLY || code == ErrorCodes::QUERY_IS_PROHIBITED || code == ErrorCodes::FUNCTION_NOT_ALLOWED;
+        if (flushed_under_user_identity && denied)
+        {
+            block_settled = true;
+            total_writes.rows -= block_rows;
+            total_writes.bytes -= block_allocated_bytes_delta;
+            tryLogCurrentException(
+                log,
+                fmt::format(
+                    "Discarding {} rows ({} bytes) buffered for destination table {}: writing them was denied",
+                    block_rows, block_bytes, destination_id.getNameForLogs()));
+            return true;
+        }
 
-        CurrentMetrics::add(CurrentMetrics::StorageBufferRows, block_to_write.rows());
-        CurrentMetrics::add(CurrentMetrics::StorageBufferBytes, block_to_write.bytes());
+        if (flushed_for_other_identity)
+            throw Exception(
+                getCurrentExceptionCode(),
+                "Could not flush a buffered batch to destination table {}; it is retained for retry.",
+                destination_id.getNameForLogs());
 
-        buffer.data.swap(block_to_write);
-
-        if (!buffer.first_write_time)
-            buffer.first_write_time = current_time;
-
-        /// After a while, the next write attempt will happen.
         throw;
     }
 
+    block_settled = true;
     total_writes.rows -= block_rows;
     total_writes.bytes -= block_allocated_bytes_delta;
 
@@ -1079,19 +1248,36 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 }
 
 
-void StorageBuffer::writeBlockToDestination(const Block & block, StoragePtr table)
+void StorageBuffer::writeBlockToDestination(
+    const Block & block,
+    StoragePtr table,
+    const std::shared_ptr<const BufferWriteIdentity> & write_identity)
 {
-    if (!destination_id || block.empty())
+    /// Columns without rows have no identity to be flushed under.
+    if (!destination_id || block.rows() == 0)
         return;
+
+    if (!write_identity)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A Buffer block of {} rows has no identity to be flushed under", block.rows());
 
     if (!table)
     {
         LOG_ERROR(log, "Destination table {} doesn't exist. Block of data is discarded.", destination_id.getNameForLogs());
         return;
     }
-    auto destination_metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
-
     MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+
+    auto insert_context = Context::createCopy(getContext());
+    insert_context->makeQueryContext();
+    /// Keeps AI functions rejected in it, as in merges and mutations.
+    insert_context->setBackgroundOperation();
+    restoreWriteIdentity(insert_context, *write_identity);
+
+    /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
+    /// absent ones.
+    insert_context->checkAccess(AccessType::INSERT, destination_id);
+
+    auto destination_metadata_snapshot = table->getInMemoryMetadataPtr();
 
     auto insert = make_intrusive<ASTInsertQuery>();
     insert->table_id = destination_id;
@@ -1133,9 +1319,6 @@ void StorageBuffer::writeBlockToDestination(const Block & block, StoragePtr tabl
     list_of_columns->children.reserve(block_to_write.columns());
     for (const auto & column : block_to_write)
         list_of_columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
-
-    auto insert_context = Context::createCopy(getContext());
-    insert_context->makeQueryContext();
 
     InterpreterInsertQuery interpreter(
         insert,
@@ -1276,7 +1459,7 @@ void StorageBuffer::alter(const AlterCommands & params, ContextPtr local_context
 {
     auto table_id = getStorageID();
     checkAlterIsPossible(params, local_context);
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    auto metadata_snapshot = getInMemoryMetadataPtr();
 
     /// Flush buffers to the storage because BufferSource skips buffers with old metadata_version.
     optimize({} /*query*/, metadata_snapshot, {} /*partition_id*/, false /*final*/, false /*deduplicate*/, {}, false /*cleanup*/, local_context);
@@ -1383,9 +1566,22 @@ void registerStorageBuffer(StorageFactory & factory)
             destination_id.table_name = destination_table;
         }
 
+        /// An omitted structure is inferred here, under the user's context: `StorageBuffer` holds only
+        /// a long-lived context and would read the destination's columns with no user at all. Loading
+        /// of already-validated metadata has no user either, so it keeps inferring in the constructor.
+        ColumnsDescription columns = args.columns;
+        if (columns.empty() && !destination_id.empty()
+            && !(isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax))
+        {
+            args.getLocalContext()->checkAccess(AccessType::SHOW_COLUMNS, destination_id);
+            auto destination = DatabaseCatalog::instance().getTable(destination_id, args.getLocalContext());
+            auto destination_metadata = destination->getInMemoryMetadataPtr();
+            columns = destination_metadata->getColumns();
+        }
+
         return std::make_shared<StorageBuffer>(
             args.table_id,
-            args.columns,
+            columns,
             args.constraints,
             args.comment,
             args.getContext(),

@@ -152,13 +152,11 @@ void RabbitMQProducer::setupChannel()
 
 void RabbitMQProducer::removeRecord(UInt64 received_delivery_tag, bool multiple, bool republish)
 {
-    auto record_iter = delivery_record.find(received_delivery_tag);
-    chassert(record_iter != delivery_record.end());
-
+    /// The delivery tag comes from the broker, so it may refer to a message that is not (or no longer) in `delivery_record`.
     if (multiple)
     {
         /// If multiple is true, then all delivery tags up to and including current are confirmed (with ack or nack).
-        ++record_iter;
+        auto record_iter = delivery_record.upper_bound(received_delivery_tag);
 
         if (republish)
             for (auto record = delivery_record.begin(); record != record_iter; ++record)
@@ -170,6 +168,13 @@ void RabbitMQProducer::removeRecord(UInt64 received_delivery_tag, bool multiple,
     }
     else
     {
+        auto record_iter = delivery_record.find(received_delivery_tag);
+        if (record_iter == delivery_record.end())
+        {
+            LOG_WARNING(log, "Received {} for unknown delivery tag {}, ignoring it", republish ? "nack" : "ack", received_delivery_tag);
+            return;
+        }
+
         if (republish)
             if (!returned.push(record_iter->second))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not push to returned queue");
@@ -275,20 +280,35 @@ void RabbitMQProducer::startProducingTaskLoop()
         LOG_TEST(log, "Waiting for pending callbacks to finish (count: {}, try: {})", res, try_num);
     }
 
+    /// Shared flag so that a late-dispatched close() callback becomes a no-op if we stop waiting
+    /// on timeout, mirroring the setup/cleanup paths in StorageRabbitMQ.
+    auto abandoned = std::make_shared<bool>(false);
     producer_channel->close()
-    .onSuccess([&]()
+    .onSuccess([this, abandoned]()
     {
+        if (*abandoned)
+            return;
         LOG_TRACE(log, "Successfully closed producer channel");
         connection.getHandler().stopBlockingLoop();
     })
-    .onError([&](const char * message)
+    .onError([this, abandoned](const char * message)
     {
+        if (*abandoned)
+            return;
         LOG_ERROR(log, "Failed to close producer channel: {}", message);
         connection.getHandler().stopBlockingLoop();
     });
 
-    int active = connection.getHandler().startBlockingLoop();
-    LOG_DEBUG(log, "Producer on channel completed (not finished events: {})", active);
+    /// If the connection is dead the close() callbacks never fire. Bound the wait so that INSERT
+    /// producer shutdown (and therefore server shutdown) cannot block indefinitely.
+    if (!connection.getHandler().startBlockingLoopWithTimeout(BLOCKING_LOOP_TIMEOUT_MS))
+    {
+        /// Make any late-dispatched callback above a no-op before we return.
+        *abandoned = true;
+        LOG_WARNING(log, "Timed out waiting for producer channel to close - connection may be dead");
+    }
+    else
+        LOG_DEBUG(log, "Producer on channel completed");
 }
 
 

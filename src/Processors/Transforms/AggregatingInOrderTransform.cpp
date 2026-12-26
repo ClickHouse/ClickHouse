@@ -1,31 +1,38 @@
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
-#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
-#include <Common/MemoryTracker.h>
 #include <Interpreters/sortBlock.h>
 #include <base/range.h>
 
 namespace DB
 {
 
+namespace FailPoints
+{
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
+}
+
 AggregatingInOrderTransform::AggregatingInOrderTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     const SortDescription & sort_description_for_merging,
     const SortDescription & group_by_description_,
-    size_t max_block_size_, size_t max_block_bytes_,
-    RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
+    size_t max_block_size_, size_t max_block_bytes_)
     : AggregatingInOrderTransform(std::move(header), std::move(params_),
         sort_description_for_merging, group_by_description_,
         max_block_size_, max_block_bytes_,
-        std::make_unique<ManyAggregatedData>(1), 0,
-        std::move(dataflow_cache_updater_))
+        std::make_unique<ManyAggregatedData>(1), 0)
 {
 }
 
@@ -34,8 +41,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     const SortDescription & sort_description_for_merging,
     const SortDescription & group_by_description_,
     size_t max_block_size_, size_t max_block_bytes_,
-    ManyAggregatedDataPtr many_data_, size_t current_variant,
-    RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
+    ManyAggregatedDataPtr many_data_, size_t current_variant)
     : IProcessor({std::move(header)}, {params_->getCustomHeader(false)})
     , max_block_size(max_block_size_)
     , max_block_bytes(max_block_bytes_)
@@ -45,7 +51,6 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     , aggregate_columns(params->params.aggregates_size)
     , many_data(std::move(many_data_))
     , variants(*many_data->variants[current_variant])
-    , dataflow_cache_updater(std::move(dataflow_cache_updater_))
 {
     /// We won't finalize states in order to merge same states (generated due to multi-thread execution) in AggregatingSortedTransform
     res_header = params->getCustomHeader(/* final_= */ false);
@@ -121,7 +126,17 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         for (size_t i = 0; i < params->params.keys_size; ++i)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
-        params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+        if (group_by_key)
+        {
+            params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
+        else
+        {
+            params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
@@ -201,7 +216,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             }
 
             /// We create a new state for the new key and update res_key_columns
-            params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_end, res_key_columns);
+            /// Record the new key in res_key_columns; only full-key mode also creates its state
+            if (group_by_key)
+                params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_end, res_key_columns);
+            else
+                params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_end, res_key_columns);
             ++cur_block_size;
         }
 
@@ -337,14 +356,6 @@ void AggregatingInOrderTransform::generate()
     if (!to_push_chunk.getNumRows())
         return;
 
-    if (dataflow_cache_updater)
-    {
-        dataflow_cache_updater->recordAggregationKeySizes(
-            to_push_chunk, params->aggregator.getKeysPositions(), params->aggregator.getKeyTypes());
-        dataflow_cache_updater->recordAggregationStateColumnSizes(
-            to_push_chunk, params->aggregator.getKeysPositions(), res_header);
-    }
-
     /// Clear arenas to allow to free them, when chunk will reach the end of pipeline.
     /// It's safe clear them here, because columns with aggregate functions already holds them.
     variants.aggregates_pools = { std::make_shared<Arena>() };
@@ -371,7 +382,7 @@ void FinalizeAggregatedTransform::transform(Chunk & chunk)
 {
     if (params->final)
     {
-        finalizeChunk(chunk, aggregates_mask);
+        finalizeChunk(chunk, aggregates_mask, getOutputPort().getHeader());
     }
     else if (!chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {

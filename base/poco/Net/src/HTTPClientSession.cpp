@@ -351,28 +351,26 @@ std::istream& HTTPClientSession::receiveResponse(HTTPResponse& response)
 	flushRequest();
 	if (!_responseReceived)
 	{
-		do
+		try
 		{
-			response.clear();
-			HTTPHeaderInputStream his(*this);
-			try
-			{
-				response.read(his);
-			}
-			catch (Exception&)
-			{
-				close();
-				if (networkException())
-					networkException()->rethrow();
-				else
-					throw;
-				throw;
-			}
+			readFinalResponseHeader(response);
 		}
-		while (response.getStatus() == HTTPResponse::HTTP_CONTINUE);
+		catch (Exception&)
+		{
+			close();
+			if (networkException())
+				networkException()->rethrow();
+			else
+				throw;
+			throw;
+		}
 	}
 
 	_mustReconnect = getKeepAlive() && !response.getKeepAlive();
+	/// A response that is not final, such as a `101 Switching Protocols`, ends the HTTP exchange on
+	/// the connection: what follows it is not a response to the next request.
+	if (response.getStatus() < 200)
+		_mustReconnect = true;
 
     if (!_mustReconnect)
     {
@@ -426,8 +424,26 @@ bool HTTPClientSession::peekResponse(HTTPResponse& response)
 }
 
 
+void HTTPClientSession::readFinalResponseHeader(HTTPResponse& response)
+{
+	for (int interim = 0;; ++interim)
+	{
+		response.clear();
+		HTTPHeaderInputStream his(*this);
+		response.read(his);
+		if (!response.isInterim())
+			return;
+		if (interim == HTTPResponse::MAX_INTERIM_RESPONSES)
+			throw MalformedMessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+	}
+}
+
+
 void HTTPClientSession::reset()
 {
+	/// The unread bytes came from the socket that is closed here, and the next request goes over
+	/// another one: a pooled session gets it with `assign`, which refuses a session with buffered data.
+	consumeBuffered(buffered());
 	close();
 }
 

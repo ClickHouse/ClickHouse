@@ -38,6 +38,10 @@ namespace
             if (left.full_name.size() != right.full_name.size())
                 return left.full_name.size() < right.full_name.size();
 
+            /// Wildcards before exact names: `db*` covers `db`, so its element must be applied first.
+            if (left.wildcard != right.wildcard)
+                return left.wildcard;
+
             /// Grants before partial revokes.
             if (left.is_partial_revoke != right.is_partial_revoke)
                 return right.is_partial_revoke; /// if left is grant, right is partial revoke, we assume left < right
@@ -541,6 +545,25 @@ public:
         return true;
     }
 
+    /// Like `isGranted`, but for the last name returns what that name inherits from its enclosing level, ignoring
+    /// a grant or revoke made on this exact name. A grant or revoke on a name changes only its leaf, while the parent
+    /// node of the leaf keeps the inherited flags.
+    template <typename... Args>
+    bool isGrantedInherited(const AccessFlags & flags_, std::string_view name, const Args &... subnames) const
+    {
+        const auto next_level = static_cast<Level>(level + 1);
+        if constexpr (sizeof...(Args) == 0)
+        {
+            const auto node = tryGetLeaf(name, next_level, /* return_parent_node= */ true);
+            return node.flags.contains(flags_);
+        }
+        else
+        {
+            const auto node = tryGetLeaf(name, next_level);
+            return node.isGrantedInherited(flags_, subnames...);
+        }
+    }
+
     friend bool operator ==(const Node & left, const Node & right)
     {
         if (left.node_name != right.node_name)
@@ -974,7 +997,9 @@ private:
         auto grants = flags - parent_fl - grants_go;
 
         /// Inserts into result only meaningful nodes (e.g. wildcards or leafs).
-        if (target_node && (target_node->isLeaf() || target_node->wildcard_grant))
+        const bool node_meaningful = node && (node->isLeaf() || node->wildcard_grant);
+        const bool node_go_meaningful = node_go && (node_go->isLeaf() || node_go->wildcard_grant);
+        if (node_meaningful || node_go_meaningful)
         {
             boost::container::small_vector<String, 3> new_full_name = full_name;
 
@@ -990,17 +1015,25 @@ private:
                 }
             }
 
-            if (node && revokes)
+            if (node_meaningful && revokes)
                 res.push_back(ProtoElement{revokes, new_full_name, false, true, node->wildcard_grant});
 
-            if (node_go && revokes_go)
+            if (node_go_meaningful && revokes_go)
                 res.push_back(ProtoElement{revokes_go, new_full_name, true, true, node_go->wildcard_grant});
 
-            if (node && grants)
+            if (node_meaningful && grants)
                 res.push_back(ProtoElement{grants, new_full_name, false, false, node->wildcard_grant});
 
-            if (node_go && grants_go)
+            if (node_go_meaningful && grants_go)
                 res.push_back(ProtoElement{grants_go, new_full_name, true, false, node_go->wildcard_grant});
+        }
+
+        /// The two tries compress child names independently: a child of one can be a strict name
+        /// prefix of a child of the other, and only exactly-named pairs can be walked together.
+        if (node && node_go && node_go->children)
+        {
+            for (auto & child_go : *node_go->children)
+                node->getLeaf(child_go.node_name, child_go.level, !child_go.isLeaf());
         }
 
         if (node && node->children)
@@ -1022,19 +1055,8 @@ private:
         {
             for (auto & child : *node_go->children)
             {
-                if (node && node->children)
-                {
-                    auto starts_with = [&child](const Node & n)
-                    {
-                        if (child.isLeaf())
-                            return n.isLeaf();
-
-                        return !n.isLeaf() && child.node_name[0] == n.node_name[0];
-                    };
-
-                    if (auto it = std::find_if(node->children->begin(), node->children->end(), starts_with); it != node->children->end())
-                        continue; /// already processed
-                }
+                if (node && node->tryGetChildNode(child.node_name))
+                    continue; /// already processed
 
                 String new_path = path;
                 new_path.append(child.node_name);
@@ -1358,8 +1380,8 @@ void AccessRights::grantImpl(const AccessFlags & flags, const Args &... args)
 template <bool with_grant_option, bool wildcard>
 void AccessRights::grantImplHelper(const AccessRightsElement & element)
 {
-    chassert(!element.is_partial_revoke);
-    chassert(!element.grant_option || with_grant_option);
+    assert(!element.is_partial_revoke);
+    assert(!element.grant_option || with_grant_option);
 
     if (element.isGlobalWithParameter())
     {
@@ -1461,7 +1483,7 @@ void AccessRights::revokeImpl(const AccessFlags & flags, const Args &... args)
 template <bool grant_option, bool wildcard>
 void AccessRights::revokeImplHelper(const AccessRightsElement & element)
 {
-    chassert(!element.grant_option || grant_option);
+    assert(!element.grant_option || grant_option);
     if (element.isGlobalWithParameter())
     {
         if (element.anyParameter())
@@ -1562,7 +1584,11 @@ AccessRights AccessRights::getGrantableRights() const
             continue;
 
         if (element.is_partial_revoke)
+        {
+            /// A right with a revoked grant option is not grantable, so remove the right itself.
+            element.grant_option = false;
             result.revoke(element);
+        }
         else
             result.grant(element);
     }
@@ -1606,7 +1632,7 @@ bool AccessRights::containsImpl(const AccessRights & other) const
 template <bool grant_option, bool wildcard>
 bool AccessRights::isGrantedImplHelper(const AccessRightsElement & element) const
 {
-    chassert(!element.grant_option || grant_option);
+    assert(!element.grant_option || grant_option);
     if (element.isGlobalWithParameter())
     {
         if (element.anyParameter())
@@ -1658,6 +1684,13 @@ bool AccessRights::isGranted(const AccessFlags & flags, std::string_view databas
 bool AccessRights::isGranted(const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return isGrantedImpl<false, false>(flags, database, table, columns); }
 bool AccessRights::isGranted(const AccessRightsElement & element) const { return isGrantedImpl<false, false>(element); }
 bool AccessRights::isGranted(const AccessRightsElements & elements) const { return isGrantedImpl<false, false>(elements); }
+
+bool AccessRights::isGrantedInherited(const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const
+{
+    if (!root)
+        return flags.isEmpty();
+    return root->isGrantedInherited(flags, database, table, column);
+}
 
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags) const { return isGrantedImpl<false, true>(flags); }
 bool AccessRights::isGrantedWildcard(const AccessFlags & flags, std::string_view database) const { return isGrantedImpl<false, true>(flags, database); }

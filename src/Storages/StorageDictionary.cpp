@@ -2,8 +2,6 @@
 #include <Access/ContextAccess.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
@@ -13,17 +11,16 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
-#include <Core/UUID.h>
 #include <QueryPipeline/Pipe.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
-#if CLICKHOUSE_CLOUD
-#include <Dictionaries/SystemDictionaryUUIDs.h>
-#endif
 #include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Core/ServerSettings.h>
+
+#include <unordered_map>
 
 
 namespace DB
@@ -46,6 +43,7 @@ namespace ErrorCodes
     extern const int DICTIONARY_ALREADY_EXISTS;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -113,21 +111,12 @@ StorageDictionary::StorageDictionary(
     const String & comment,
     Location location_,
     ContextPtr context_)
-    : StorageWithCommonVirtualColumns(table_id_), WithContext(context_->getGlobalContext()), dictionary_name(dictionary_name_), location(location_)
+    : IStorage(table_id_), WithContext(context_->getGlobalContext()), dictionary_name(dictionary_name_), location(location_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
-}
-
-VirtualColumnsDescription StorageDictionary::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
 }
 
 
@@ -160,10 +149,6 @@ StorageDictionary::StorageDictionary(
         Location::SameDatabaseAndNameAsDictionary,
         context_)
 {
-#if CLICKHOUSE_CLOUD
-    if (table_id.database_name == "system")
-        SystemDictionaryUUIDs::instance().add(table_id.uuid);
-#endif
     configuration = dictionary_configuration;
 
     auto repository = std::make_unique<ExternalLoaderDictionaryStorageConfigRepository>(*this);
@@ -172,10 +157,6 @@ StorageDictionary::StorageDictionary(
 
 StorageDictionary::~StorageDictionary()
 {
-#if CLICKHOUSE_CLOUD
-    if (getStorageID().database_name == "system")
-        SystemDictionaryUUIDs::instance().remove(getStorageID().uuid);
-#endif
     removeDictionaryConfigurationFromRepository();
 }
 
@@ -207,27 +188,33 @@ Pipe StorageDictionary::read(
     const size_t max_block_size,
     const size_t threads)
 {
-    auto registered_dictionary_name = location == Location::SameDatabaseAndNameAsDictionary ? getStorageID().getInternalDictionaryName() : dictionary_name;
-    auto dictionary = getContext()->getExternalDictionariesLoader().getDictionary(registered_dictionary_name, local_context);
+    auto dictionary = getDictionary(local_context);
+    return dictionary->read(column_names, max_block_size, threads);
+}
 
+void StorageDictionary::checkDictionaryAccess(const StorageID & dictionary_id, const ContextPtr & local_context)
+{
     /**
      * For backward compatibility reasons we require either SELECT or dictGet permission to read directly from the dictionary.
      * If none of these conditions are met - we ask to grant a dictGet.
      */
-    bool has_dict_get = local_context->getAccess()->isGranted(
-        AccessType::dictGet, dictionary->getDatabaseOrNoDatabaseTag(), dictionary->getDictionaryID().getTableName());
-    bool has_select = local_context->getAccess()->isGranted(
-        AccessType::SELECT, dictionary->getDatabaseOrNoDatabaseTag(), dictionary->getDictionaryID().getTableName());
-    if (!has_dict_get && !has_select)
-        local_context->checkAccess(AccessType::dictGet, dictionary->getDatabaseOrNoDatabaseTag(), dictionary->getDictionaryID().getTableName());
-
-    return dictionary->read(column_names, max_block_size, threads);
+    auto dictionary_database = IDictionary::getDatabaseOrNoDatabaseTag(dictionary_id);
+    const auto & access = local_context->getAccess();
+    if (!access->isGranted(AccessType::dictGet, dictionary_database, dictionary_id.getTableName())
+        && !access->isGranted(AccessType::SELECT, dictionary_database, dictionary_id.getTableName()))
+        local_context->checkAccess(AccessType::dictGet, dictionary_database, dictionary_id.getTableName());
 }
 
-std::shared_ptr<const IDictionary> StorageDictionary::getDictionary() const
+std::shared_ptr<const IDictionary> StorageDictionary::getDictionary(const ContextPtr & query_context) const
 {
     auto registered_dictionary_name = location == Location::SameDatabaseAndNameAsDictionary ? getStorageID().getInternalDictionaryName() : dictionary_name;
-    return getContext()->getExternalDictionariesLoader().getDictionary(registered_dictionary_name, getContext());
+    const auto & external_loader = getContext()->getExternalDictionariesLoader();
+
+    /// Check access before loading the dictionary, because loading contacts the dictionary source,
+    /// and load the dictionary that passed the check.
+    auto dictionary = external_loader.resolveDictionary(registered_dictionary_name, query_context);
+    checkDictionaryAccess(dictionary.id, query_context);
+    return external_loader.getDictionary(dictionary, query_context);
 }
 
 void StorageDictionary::shutdown(bool)
@@ -265,7 +252,7 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
     auto old_table_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
 
-    chassert((location == Location::SameDatabaseAndNameAsDictionary) == (getConfiguration().get() != nullptr));
+    assert((location == Location::SameDatabaseAndNameAsDictionary) == (getConfiguration().get() != nullptr));
     if (location != Location::SameDatabaseAndNameAsDictionary)
         return;
 
@@ -273,7 +260,7 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 
     bool move_to_atomic = old_table_id.uuid == UUIDHelpers::Nil && new_table_id.uuid != UUIDHelpers::Nil;
     bool move_to_ordinary = old_table_id.uuid != UUIDHelpers::Nil && new_table_id.uuid == UUIDHelpers::Nil;
-    chassert(old_table_id.uuid == new_table_id.uuid || move_to_atomic || move_to_ordinary);
+    assert(old_table_id.uuid == new_table_id.uuid || move_to_atomic || move_to_ordinary);
 
     /// It's better not to update an associated `IDictionary` directly here because it can be not loaded yet or
     /// it can be in the process of loading or reloading right now.
@@ -335,7 +322,7 @@ void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_con
     if (location == Location::Custom)
         return;
 
-    auto new_comment = getInMemoryMetadataPtr(alter_context, false)->comment;
+    auto new_comment = getInMemoryMetadataPtr()->comment;
 
     /// It's better not to update an associated `IDictionary` directly here because it can be not loaded yet or
     /// it can be in the process of loading or reloading right now.
@@ -350,6 +337,41 @@ void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_con
 
     const auto & external_dictionaries_loader = getContext()->getExternalDictionariesLoader();
     external_dictionaries_loader.reloadConfig(getStorageID().getInternalDictionaryName());
+}
+
+namespace
+{
+
+/// The keys of a named collection that choose where a dictionary source sends the stored credentials.
+const NamedCollectionDestinationKeys & getDictionarySourceDestinationKeys(const String & source_type)
+{
+    static const std::unordered_map<String, NamedCollectionDestinationKeys> destination_keys{
+        {"clickhouse", {"host", "port", "secure"}},
+        {"http", {"url", "endpoint", "headers"}},
+        {"mongodb", {"uri", "host", "port"}},
+        {"mysql", {"host", "port"}},
+        {"postgresql", {"host", "port"}},
+        {"ytsaurus", {"http_proxy_urls"}},
+    };
+    static const NamedCollectionDestinationKeys no_destination_keys;
+    const auto it = destination_keys.find(source_type);
+    return it == destination_keys.end() ? no_destination_keys : it->second;
+}
+
+/// The keys of a named collection that choose which data a dictionary source reads.
+/// SQL added to the source over a collection that stores one of them requires `SHOW NAMED COLLECTIONS SECRETS`.
+const NamedCollectionDataKeys & getDictionarySourceDataKeys(const String & source_type)
+{
+    static const std::unordered_map<String, NamedCollectionDataKeys> data_keys{
+        {"clickhouse", {"db", "database", "table", "query", "where"}},
+        {"mysql", {"db", "database", "table", "query", "where"}},
+        {"postgresql", {"db", "database", "schema", "table", "query", "where"}},
+    };
+    static const NamedCollectionDataKeys no_data_keys;
+    const auto it = data_keys.find(source_type);
+    return it == data_keys.end() ? no_data_keys : it->second;
+}
+
 }
 
 void registerStorageDictionary(StorageFactory & factory)
@@ -372,6 +394,25 @@ void registerStorageDictionary(StorageFactory & factory)
 
             /// Create dictionary storage that owns underlying dictionary
             auto abstract_dictionary_configuration = getDictionaryConfigurationFromAST(args.query, local_context, dictionary_id.database_name);
+
+            /// The overrides of stored keys of a named collection need the same privilege as in table engines.
+            /// The dictionary is loaded later with the global context, so the user's privileges are checked here.
+            Poco::Util::AbstractConfiguration::Keys source_keys;
+            abstract_dictionary_configuration->keys("dictionary.source", source_keys);
+            if (source_keys.empty() || source_keys.size() > 2)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Expected one or two child elements in the source of dictionary {}",
+                    dictionary_id.getNameForLogs());
+            /// The source type is chosen as in `DictionarySourceFactory::create`.
+            const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
+            checkNamedCollectionOverridesInDictionarySource(
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                getDictionarySourceDestinationKeys(source_type),
+                getDictionarySourceDataKeys(source_type),
+                /* applies_dictionary_settings= */ source_type == "clickhouse");
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
             bool lazy_load = local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load];
@@ -396,7 +437,13 @@ void registerStorageDictionary(StorageFactory & factory)
 
         if (args.mode <= LoadingStrictnessLevel::CREATE)
         {
-            const auto & dictionary = args.getContext()->getExternalDictionariesLoader().getDictionary(dictionary_name, args.getContext());
+            /// The user creating the table must be allowed to read the dictionary. Check it before loading the dictionary,
+            /// because loading contacts the dictionary source. The name is resolved with the query context,
+            /// like when the table is read.
+            const auto & external_loader = local_context->getExternalDictionariesLoader();
+            auto resolved_dictionary = external_loader.resolveDictionary(dictionary_name, local_context);
+            StorageDictionary::checkDictionaryAccess(resolved_dictionary.id, local_context);
+            const auto & dictionary = external_loader.getDictionary(resolved_dictionary, local_context);
             const DictionaryStructure & dictionary_structure = dictionary->getStructure();
             checkNamesAndTypesCompatibleWithDictionary(dictionary_name, args.columns, dictionary_structure);
         }

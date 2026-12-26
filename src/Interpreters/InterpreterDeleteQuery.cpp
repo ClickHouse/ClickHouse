@@ -6,21 +6,23 @@
 #include <Core/ServerSettings.h>
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
-#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
 #include <Storages/MutationCommands.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
 
@@ -33,9 +35,6 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsLightweightDeleteMode lightweight_delete_mode;
     extern const SettingsBool enable_lightweight_update;
-    extern const SettingsUInt64 max_parser_depth;
-    extern const SettingsUInt64 max_parser_backtracks;
-    extern const SettingsBool validate_mutation_query;
 }
 
 namespace MergeTreeSetting
@@ -74,6 +73,17 @@ BlockIO InterpreterDeleteQuery::execute()
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
+
+    /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        {delete_query.predicate},
+        table_id,
+        delete_query.cluster.empty() ? table : nullptr,
+        getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is read-only");
@@ -91,11 +101,10 @@ BlockIO InterpreterDeleteQuery::execute()
     }
 
     auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-    /// For DataLake tables with lazy initialization (e.g. from DatabaseDataLake / REST catalog),
-    /// metadata is not loaded until the first access.  Initialize it now so that
-    /// supportsDelete() and subsequent mutation checks see valid metadata.
-    table->updateExternalDynamicMetadataIfExists(getContext());
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
+    /// A lazily loaded table reports only its columns, so the checks below would see no projections
+    /// and validate the mutation against metadata that has no keys.
+    auto resolved_table = resolveStorageProxyLoading(table);
+    auto metadata_snapshot = resolved_table->getInMemoryMetadataPtr();
 
     if (table->supportsDelete())
     {
@@ -104,27 +113,16 @@ BlockIO InterpreterDeleteQuery::execute()
         MutationCommand mut_command;
 
         mut_command.type = MutationCommand::Type::DELETE;
-        auto alter_command = make_intrusive<ASTAlterCommand>();
-        alter_command->type = ASTAlterCommand::DELETE;
-        alter_command->predicate = alter_command->children.emplace_back(delete_query.predicate->clone()).get();
-        mut_command.ast_text = alter_command->formatWithSecretsOneLine();
-        mut_command.max_parser_depth = settings[Setting::max_parser_depth];
-        mut_command.max_parser_backtracks = settings[Setting::max_parser_backtracks];
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do.
+        mut_command.predicate = delete_query.predicate->clone();
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        visitor.visit(mut_command.predicate);
 
         mutation_commands.emplace_back(mut_command);
 
         table->checkMutationIsPossible(mutation_commands, getContext()->getSettingsRef());
-        /// Replicated-storage non-determinism check must always run, even when
-        /// `validate_mutation_query=0` — bypassing it would let nondeterministic mutations
-        /// diverge replicas.  The heavier query-shape validation that constructs a full
-        /// `MutationsInterpreter` is gated by the setting, since invalid mutations may
-        /// reference not-yet-existing objects when the user opts out of validation.
-        MutationsInterpreter::validateNonDeterministicMutationsForStorage(table, mutation_commands, getContext());
-        if (getContext()->getSettingsRef()[Setting::validate_mutation_query])
-        {
-            MutationsInterpreter::Settings mutation_settings(false);
-            MutationsInterpreter(table, metadata_snapshot, mutation_commands, getContext(), mutation_settings).validate();
-        }
+        MutationsInterpreter::Settings mutation_settings(false);
+        MutationsInterpreter(table, metadata_snapshot, mutation_commands, getContext(), mutation_settings).validate();
         table->mutate(mutation_commands, getContext());
         return {};
     }
@@ -137,7 +135,8 @@ BlockIO InterpreterDeleteQuery::execute()
 
         if (metadata_snapshot->hasProjections())
         {
-            if (const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(table.get()))
+            /// `MutateTask` treats THROW like DROP, so missing this check drops the projections.
+            if (const auto * merge_tree_data = castStorage<MergeTreeData>(resolved_table, DeferredTable::Load).get())
                 if ((*merge_tree_data->getSettings())[MergeTreeSetting::lightweight_mutation_projection_mode] == LightweightMutationProjectionMode::THROW)
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                         "DELETE query is not allowed for table {} because as it has projections and setting "

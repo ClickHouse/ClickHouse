@@ -36,8 +36,12 @@ namespace ErrorCodes
 }
 
 
-NativeReader::NativeReader(ReadBuffer & istr_, UInt64 server_revision_, std::optional<FormatSettings> format_settings_)
-    : istr(istr_), server_revision(server_revision_), format_settings(format_settings_)
+NativeReader::NativeReader(
+    ReadBuffer & istr_,
+    UInt64 server_revision_,
+    std::optional<FormatSettings> format_settings_,
+    ISerialization::KindSet allowed_kinds_)
+    : istr(istr_), server_revision(server_revision_), format_settings(format_settings_), allowed_kinds(allowed_kinds_)
 {
 }
 
@@ -46,12 +50,14 @@ NativeReader::NativeReader(
     const Block & header_,
     UInt64 server_revision_,
     std::optional<FormatSettings> format_settings_,
-    BlockMissingValues * block_missing_values_)
+    BlockMissingValues * block_missing_values_,
+    ISerialization::KindSet allowed_kinds_)
     : istr(istr_)
     , header(header_)
     , server_revision(server_revision_)
     , format_settings(std::move(format_settings_))
     , block_missing_values(block_missing_values_)
+    , allowed_kinds(allowed_kinds_)
 {
 }
 
@@ -69,13 +75,34 @@ NativeReader::NativeReader(ReadBuffer & istr_, UInt64 server_revision_,
         return;
 
     index_column_it = index_block_it->columns.begin();
+    setHeaderFromIndex();
+}
 
-    /// Initialize header from the index.
-    for (const auto & column : index_block_it->columns)
+void NativeReader::setHeaderFromIndex()
+{
+    /// The blocks of a file with an index do not always have the same types of columns: for example, the data file
+    /// of a `StripeLog` table can contain blocks restored from a backup of a table with another definition,
+    /// and the backup of a `Memory` table contains its blocks as they are. So the header describes the current block,
+    /// and the reader of the file converts the blocks to the types it needs.
+    const auto & index_columns = index_block_it->columns;
+
+    bool is_same = header.columns() == index_columns.size();
+    for (size_t i = 0; is_same && i < index_columns.size(); ++i)
+    {
+        const auto & header_column = header.getByPosition(i);
+        is_same = header_column.name == index_columns[i].name && header_column.type->getName() == index_columns[i].type;
+    }
+
+    if (is_same)
+        return;
+
+    Block new_header;
+    for (const auto & column : index_columns)
     {
         auto type = DataTypeFactory::instance().get(column.type);
-        header.insert(ColumnWithTypeAndName{ type, column.name });
+        new_header.insert(ColumnWithTypeAndName{ type, column.name });
     }
+    header = std::move(new_header);
 }
 
 void NativeReader::resetParser()
@@ -170,12 +197,20 @@ Block NativeReader::read()
     }
     else
     {
+        setHeaderFromIndex();
         columns = index_block_it->num_columns;
         rows = index_block_it->num_rows;
     }
 
     if (columns == 0 && header.empty() && rows != 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Zero columns but {} rows in Native format.", rows);
+
+    /// `rows` comes from the block header, and the limit it is checked against is deliberately
+    /// generous, so it must not be used to preallocate the columns: a header declaring a huge row
+    /// count would reserve that much per column before a single byte of column data is read.
+    /// Reserving is only an optimization here - deserialization appends to the column anyway - so
+    /// bound it by a plausible block size and let the column grow past that on its own.
+    const size_t rows_to_reserve = std::min<size_t>(rows, DEFAULT_INSERT_BLOCK_SIZE);
 
     for (size_t i = 0; i < columns; ++i)
     {
@@ -217,18 +252,18 @@ Block NativeReader::read()
             UInt8 has_custom;
             readBinary(has_custom, istr);
             if (has_custom)
-                info->deserializeFromKindsBinary(istr);
+                info->deserializeFromKindsBinary(istr, allowed_kinds);
 
             serialization = column.type->getSerialization(*info);
             auto new_column = column.type->createColumn(*serialization);
-            new_column->reserve(rows);
+            new_column->reserve(rows_to_reserve);
             read_column = std::move(new_column);
         }
         else
         {
             serialization = column.type->getDefaultSerialization();
             auto new_column = column.type->createColumn(*serialization);
-            new_column->reserve(rows);
+            new_column->reserve(rows_to_reserve);
             read_column = std::move(new_column);
         }
 
@@ -262,16 +297,7 @@ Block NativeReader::read()
 
                 if (!header_column.type->equals(*column.type))
                 {
-                    /// In the event of the same aggregate function but of a different variant (e.g. Window vs Aggregate),
-                    /// we should try to convert and read, since the difference in `Window` vs `Aggregate` is not a
-                    /// user-facing type difference but rather an internal implementation detail.
-                    /// This can happen when external sort spills blocks to disk: the header carries the Window variant from the query plan,
-                    /// but `NativeReader` deserializes the type name and resolves it via `AggregateFunctionFactory`, which always produces the
-                    /// Aggregation variant.
-                    const auto * header_agg_type = typeid_cast<const DataTypeAggregateFunction *>(header_column.type.get());
-                    bool convertible_agg_variant = header_agg_type && header_agg_type->equalsIgnoringVariant(*column.type);
-
-                    if ((format_settings && format_settings->native.allow_types_conversion) || convertible_agg_variant)
+                    if (format_settings && format_settings->native.allow_types_conversion)
                     {
                         try
                         {
@@ -346,7 +372,7 @@ Block NativeReader::read()
     }
 
     if (res.rows() != rows)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Row count mismatch after deserialization, got: {}, expected: {}", res.rows(), rows);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Row count mismatch after deserialization, got: {}, expected: {}", res.rows(), rows);
 
     return res;
 }

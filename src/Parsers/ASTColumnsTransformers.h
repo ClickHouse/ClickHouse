@@ -51,6 +51,9 @@ public:
     void appendColumnName(WriteBuffer & ostr) const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
+    /// `parameters` and `lambda` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
     // Case 1  APPLY (quantile(0.9))
     String func_name;
     ASTPtr parameters;

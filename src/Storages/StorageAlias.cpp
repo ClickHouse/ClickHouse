@@ -1,4 +1,5 @@
 #include <Storages/StorageAlias.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -9,11 +10,17 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/BlockIO.h>
+#include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Core/Settings.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/AccessRightsElement.h>
+#include <Common/Exception.h>
+#include <Common/quoteString.h>
+
+#include <unordered_set>
 
 
 namespace DB
@@ -22,12 +29,14 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsBool allow_experimental_alias_table_engine;
 }
 
 namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -51,6 +60,24 @@ StorageAlias::StorageAlias(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Alias table cannot refer to another Alias table");
 }
 
+std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
+{
+    std::vector<std::pair<String, String>> chain;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    const StorageAlias * alias = this;
+    /// Owns the storage `alias` points into, from the second hop on.
+    StoragePtr alias_holder;
+
+    while (alias && visited.emplace(alias->target_database, alias->target_table).second)
+    {
+        chain.emplace_back(alias->target_database, alias->target_table);
+        alias_holder = alias->tryGetTargetTable();
+        alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
+    }
+
+    return chain;
+}
+
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
 {
     if (access_check)
@@ -61,12 +88,23 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
             access_check->context->checkAccess(access_check->access_type, target_database, target_table, access_check->column_names);
     }
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    auto target = DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+
+    /// The `SELECT` check classifies the names with the target's columns, which are known only once it is resolved.
+    if (access_check && access_check->access_type == AccessType::SELECT && !access_check->column_names.empty())
+        access_check->context->checkAccess(
+            AccessType::SELECT,
+            target_database,
+            target_table,
+            target->getInMemoryMetadataPtr()->getColumns().getColumnNamesForSelectAccessCheck(
+                access_check->column_names, access_check->context, StorageID(target_database, target_table)));
+
+    return target;
 }
 
 /// AliasSink: Writes data to the target table using full INSERT pipeline
 /// which triggers materialized views on the target table.
-class AliasSink final : public SinkToStorage, WithContext
+class AliasSink : public SinkToStorage, WithContext
 {
 public:
     AliasSink(
@@ -82,31 +120,6 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
-    void onStart() override
-    {
-        StoragePtr target = storage.getTargetTable();
-
-        std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
-        insert->table_id = target->getStorageID();
-        ASTPtr query_ptr(insert.release());
-
-        auto insert_context = Context::createCopy(getContext());
-        insert_context->makeQueryContext();
-        addInterpreterContext(insert_context);
-
-        InterpreterInsertQuery interpreter(
-            query_ptr,
-            insert_context,
-            /* allow_materialized */ false,
-            /* no_squash */ false,
-            /* no_destination */ false,
-            /* async_insert */ false);
-
-        block_io = interpreter.execute();
-        executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
-        executor->start();
-    }
-
     void consume(Chunk & chunk) override
     {
         if (chunk.getNumRows() == 0)
@@ -118,34 +131,34 @@ public:
         for (const auto & col : non_materialized_header)
             non_materialized_block.insert(block.getByName(col.name));
 
-        Chunk non_materialized_chunk(non_materialized_block.getColumns(), non_materialized_block.rows());
-        non_materialized_chunk.setChunkInfos(chunk.getChunkInfos().clone());
-        executor->push(std::move(non_materialized_chunk));
-    }
+        StoragePtr target = storage.getTargetTable();
+        StorageID target_id = target->getStorageID();
 
-    void onFinish() override
-    {
-        executor->finish();
-        executor.reset();
+        std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
+        insert->table_id = target_id;
+        ASTPtr query_ptr(insert.release());
 
-        block_io.onFinish();
-        block_io = {};
-    }
+        auto insert_context = Context::createCopy(getContext());
+        insert_context->makeQueryContext();
 
-    void onException(std::exception_ptr) override
-    {
-        if (executor)
-            executor->cancel();
-        executor.reset();
-        block_io.onException();
-        block_io = {};
+        InterpreterInsertQuery interpreter(
+            query_ptr,
+            insert_context,
+            /* allow_materialized */ false,
+            /* no_squash */ false,
+            /* no_destination */ false,
+            /* async_insert */ false);
+
+        BlockIO block_io = interpreter.execute();
+        PushingPipelineExecutor executor(block_io.pipeline);
+        executor.start();
+        executor.push(std::move(non_materialized_block));
+        executor.finish();
     }
 
 private:
     StorageAlias & storage;
     Block non_materialized_header;
-    BlockIO block_io;
-    std::unique_ptr<PushingPipelineExecutor> executor;
 };
 
 void StorageAlias::read(
@@ -163,7 +176,7 @@ void StorageAlias::read(
         local_context->getCurrentQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
 
     target_storage->read(
@@ -187,11 +200,31 @@ SinkToStoragePtr StorageAlias::write(
     bool /*async_insert*/)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::INSERT});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
 
     /// Use AliasSink which executes full INSERT pipeline on target
     /// Therefore it will trigger the MV on the target
     return std::make_shared<AliasSink>(*this, local_context, target_metadata);
+}
+
+void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
+{
+    /// `InterpreterAlterQuery` checks the export grants (`SELECT` on the table and its row policy) on the name in the query,
+    /// which is the alias, not the target. The refusal does not need the user, so it also holds on the hosts of `ON CLUSTER`.
+    for (const auto & command : commands)
+    {
+        if (command.type == AlterCommand::MODIFY_SETTING && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes).empty())
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Changing the settings that send the data of a table elsewhere through an alias is not supported. "
+                "Execute the ALTER directly on the target table: {}.{}",
+                backQuoteIfNeed(target_database),
+                backQuoteIfNeed(target_table));
+        }
+    }
+
+    getTargetTable()->checkAlterIsPossible(commands, local_context);
 }
 
 void StorageAlias::alter(
@@ -200,26 +233,6 @@ void StorageAlias::alter(
     AlterLockHolder & table_lock_holder)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-
-    /// ALTER through alias on a table in a Replicated database is not supported
-    /// when the alias and target are in different databases. This is because the
-    /// DDL worker path is bypassed and metadata changes won't be replicated to
-    /// other replicas in ZooKeeper. If both are in the same Replicated database,
-    /// the DDL worker handles the ALTER correctly.
-    auto target_storage_id = target_storage->getStorageID();
-    if (getStorageID().database_name != target_storage_id.database_name)
-    {
-        auto target_db = DatabaseCatalog::instance().tryGetDatabase(target_storage_id.database_name);
-        if (target_db && target_db->getEngineName() == "Replicated")
-        {
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "ALTER through alias is not supported when the target table is in a different Replicated database. "
-                "Execute the ALTER directly on the target table: {}",
-                target_storage_id.getNameForLogs());
-        }
-    }
-
     target_storage->alter(params, local_context, table_lock_holder);
 }
 
@@ -230,7 +243,7 @@ void StorageAlias::truncate(
     TableExclusiveLockHolder & table_lock_holder)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     target_storage->truncate(query, target_metadata, local_context, table_lock_holder);
 }
 
@@ -245,7 +258,7 @@ bool StorageAlias::optimize(
     ContextPtr local_context)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::OPTIMIZE});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
@@ -256,7 +269,7 @@ Pipe StorageAlias::alterPartition(
     ContextPtr local_context)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     return target_storage->alterPartition(target_metadata, commands, local_context);
 }
 
@@ -267,7 +280,7 @@ void StorageAlias::checkAlterPartitionIsPossible(
     ContextPtr local_context) const
 {
     auto target_storage = getTargetTable();
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     target_storage->checkAlterPartitionIsPossible(commands, target_metadata, settings, local_context);
 }
 
@@ -280,7 +293,20 @@ void StorageAlias::mutate(const MutationCommands & commands, ContextPtr local_co
 QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands, ContextPtr local_context)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-    return target_storage->updateLightweight(commands, local_context);
+    auto lock = target_storage->lockForShare(
+        local_context->getCurrentQueryId(),
+        local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+
+    auto pipeline = target_storage->updateLightweight(commands, local_context);
+
+    /// The caller locks the alias, not the target, so the target needs its own share lock held
+    /// until the pipeline has committed the patch part.
+    QueryPlanResourceHolder target_resources;
+    target_resources.storage_holders.emplace_back(target_storage);
+    target_resources.table_locks.emplace_back(std::move(lock));
+    pipeline.addResources(std::move(target_resources));
+
+    return pipeline;
 }
 
 CancellationCode StorageAlias::killMutation(const String & mutation_id)
@@ -336,7 +362,7 @@ QueryProcessingStage::Enum StorageAlias::getQueryProcessingStage(
     SelectQueryInfo & query_info) const
 {
     auto target_storage = getTargetTable();
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    auto target_metadata = target_storage->getInMemoryMetadataPtr();
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
     return target_storage->getQueryProcessingStage(local_context, to_stage, target_snapshot, query_info);
 }
@@ -352,6 +378,11 @@ void registerStorageAlias(StorageFactory & factory)
         //  CREATE TABLE t2 ENGINE = Alias('db', 't')
 
         auto local_context = args.getLocalContext();
+
+        // Compatible with existing Alias tables
+        if (args.mode == LoadingStrictnessLevel::CREATE && !local_context->getSettingsRef()[Setting::allow_experimental_alias_table_engine])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED, "Experimental Alias table engine is not enabled (turn on setting 'allow_experimental_alias_table_engine')");
 
         String target_database;
         String target_table;

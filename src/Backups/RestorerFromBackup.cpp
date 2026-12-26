@@ -1,8 +1,11 @@
 #include <Access/AccessBackup.h>
+#include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/Role.h>
+#include <Access/SettingsProfile.h>
+#include <Access/SettingsProfileElement.h>
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupMetadataFinder.h>
 #include <Backups/BackupSettings.h>
@@ -14,7 +17,6 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
 #include <Databases/DDLDependencyVisitor.h>
-#include <Databases/DatabaseFactory.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -25,6 +27,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageFactory.h>
 #include <base/insertAtEnd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
@@ -55,6 +58,7 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
+    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool restore_replace_external_engines_to_null;
 }
 
@@ -148,6 +152,7 @@ void RestorerFromBackup::run(Mode mode_)
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
     checkAccessForObjectsFoundInBackup();
+    checkSettingsOfAccessEntitiesToRestore();
 
     if (mode == Mode::CHECK_ACCESS_ONLY)
         return;
@@ -278,6 +283,7 @@ void RestorerFromBackup::loadSystemAccessTables()
 void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
+    AccessRights required_access_rights;
 
     {
         std::lock_guard lock{mutex};
@@ -312,7 +318,23 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 continue;
             }
 
-            if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
+            const bool is_temporary = (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE);
+
+            /// The definition comes from the backup, and the table is created by an internal query that checks
+            /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
+            /// An external engine replaced by `Null` sends nothing, but temporary tables keep their engine.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
+                && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
+                required_access.append_range(StorageFactory::instance().getExportAccess(create));
+
+            /// The dictionary is loaded with the global context, so the grants on the files in `user_files` that it reads
+            /// and writes are required here, as for `CREATE`. A source replaced by `Null` reads nothing.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
+                required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(
+                    create, context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]));
+
+            if (is_temporary)
             {
                 if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
                     required_access.emplace_back(AccessType::CREATE_TEMPORARY_TABLE);
@@ -320,7 +342,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             }
 
             AccessFlags flags;
-            const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
 
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
@@ -348,15 +369,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             required_access.emplace_back(flags, table_name.database, table_name.table);
         }
 
+        required_access_rights = AccessRights{required_access};
+        /// Partial revokes in restored grants must not remove the rights required to restore other objects.
         if (access_restorer)
-            insertAtEnd(required_access, access_restorer->getRequiredAccess());
+            required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
 
-    /// We convert to AccessRights to check if we have the rights contained in our current access.
-    /// This handles the situation when restoring partial revoked grants:
-    /// GRANT SELECT ON *.*
-    /// REVOKE SELECT FROM systems.*
-    const auto & required_access_rights = AccessRights{required_access};
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
         return;
@@ -410,6 +428,31 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     return entities;
 }
 
+void RestorerFromBackup::checkSettingsOfAccessEntitiesToRestore() const
+{
+    std::lock_guard lock{mutex};
+    if (!access_restorer)
+        return;
+
+    auto & access_control = context->getAccessControl();
+
+    /// References must be resolved by name first: the backup's UUIDs are unknown here, and a profile the check cannot read is skipped.
+    auto restorer_copy = access_restorer->makeCopyForChecking();
+    restorer_copy.generateRandomIDsAndResolveDependencies(access_control);
+
+    /// An entity existing here may not exist on another host of `RESTORE ON CLUSTER`, so it is checked too.
+    auto entities = restorer_copy.getEntitiesFromBackup();
+    for (const auto & [id, entity] : entities)
+    {
+        if (const auto * user = typeid_cast<const User *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{user->settings}, SettingSource::USER);
+        else if (const auto * role = typeid_cast<const Role *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{role->settings}, SettingSource::ROLE);
+        else if (const auto * profile = typeid_cast<const SettingsProfile *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{profile->elements}, SettingSource::PROFILE);
+    }
+}
+
 void RestorerFromBackup::createAndCheckDatabases()
 {
     Strings database_names;
@@ -433,28 +476,6 @@ void RestorerFromBackup::createAndCheckDatabase(const String & database_name)
 void RestorerFromBackup::createAndCheckDatabaseImpl(const String & database_name)
 {
     checkIsQueryCancelled();
-
-    /// Skip external database engines (e.g. MySQL, PostgreSQL, S3, DataLakeCatalog) when
-    /// restore_replace_external_engines_to_null is set - there is no meaningful way to
-    /// replace a database engine with Null, so we skip both creation and verification.
-    if (context->getSettingsRef()[Setting::restore_replace_external_engines_to_null])
-    {
-        std::lock_guard lock{mutex};
-        const auto & database_info = database_infos.at(database_name);
-        if (database_info.create_database_query)
-        {
-            const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
-            if (create.storage && create.storage->engine
-                && DatabaseFactory::instance().isDatabaseExternal(create.storage->engine->name))
-            {
-                LOG_TRACE(log, "Skipping external database {} with engine {} because restore_replace_external_engines_to_null is set",
-                    backQuoteIfNeed(database_name), create.storage->engine->name);
-                skipped_databases.emplace(database_name);
-                return;
-            }
-        }
-    }
-
     createDatabase(database_name);
     checkDatabase(database_name);
 }
@@ -693,19 +714,6 @@ void RestorerFromBackup::createAndCheckTable(const QualifiedTableName & table_na
 void RestorerFromBackup::createAndCheckTableImpl(const QualifiedTableName & table_name)
 {
     checkIsQueryCancelled();
-
-    /// Skip tables belonging to databases that were skipped during restore
-    /// (external database engines when restore_replace_external_engines_to_null is set).
-    {
-        std::lock_guard lock{mutex};
-        if (skipped_databases.contains(table_name.database))
-        {
-            LOG_TRACE(log, "Skipping table {}.{} because its database was skipped",
-                backQuoteIfNeed(table_name.database), backQuoteIfNeed(table_name.table));
-            return;
-        }
-    }
-
     createTable(table_name);
     checkTable(table_name);
 }
@@ -882,12 +890,6 @@ void RestorerFromBackup::insertDataToTable(const QualifiedTableName & table_name
     if (restore_settings.structure_only)
         return;
 
-    {
-        std::lock_guard lock{mutex};
-        if (skipped_databases.contains(table_name.database))
-            return;
-    }
-
     StoragePtr storage;
     String data_path_in_backup;
     std::optional<ASTs> partitions;
@@ -969,11 +971,8 @@ void RestorerFromBackup::finalizeTables()
     {
         std::lock_guard lock{mutex};
         tables.reserve(table_infos.size());
-        for (const auto & [table_name, info] : table_infos)
-        {
-            if (!skipped_databases.contains(table_name.database) && info.storage)
-                tables.push_back(info.storage);
-        }
+        for (const auto & [_, info] : table_infos)
+            tables.push_back(info.storage);
     }
 
     for (const auto & storage : tables)

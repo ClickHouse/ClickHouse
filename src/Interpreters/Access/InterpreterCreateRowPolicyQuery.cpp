@@ -57,19 +57,21 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     auto & query = updated_query_ptr->as<ASTCreateRowPolicyQuery &>();
     auto required_access = getRequiredAccess();
 
+    /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
+    query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
+
     if (!query.cluster.empty())
     {
         query.replaceCurrentUserTag(getContext()->getUserName());
+        required_access.replaceEmptyDatabase(getContext()->getCurrentDatabase());
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
         return executeDDLQueryOnCluster(updated_query_ptr, getContext(), params);
     }
 
-    chassert(query.names->cluster.empty());
+    assert(query.names->cluster.empty());
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(required_access);
-
-    query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
@@ -96,10 +98,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<RowPolicy>(names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<RowPolicy>(names), update_func);
+            access_control.update(storage->getIDs<RowPolicy>(names), update_func);
     }
     else
     {
@@ -142,7 +146,15 @@ AccessRightsElements InterpreterCreateRowPolicyQuery::getRequiredAccess() const
 {
     const auto & query = query_ptr->as<const ASTCreateRowPolicyQuery &>();
     AccessRightsElements res;
-    auto access_type = (query.alter ? AccessType::ALTER_ROW_POLICY : AccessType::CREATE_ROW_POLICY);
+
+    /// `CREATE ROW POLICY OR REPLACE` throws away an existing policy of the same name - including which
+    /// roles it applies to - so it is a drop followed by a create and requires the privileges of both.
+    /// `DROP ROW POLICY` is required whether or not the policy currently exists, mirroring `REPLACE
+    /// TABLE`, so that the check does not reveal which policies exist either.
+    AccessFlags access_type = query.alter ? AccessType::ALTER_ROW_POLICY : AccessType::CREATE_ROW_POLICY;
+    if (query.or_replace)
+        access_type |= AccessType::DROP_ROW_POLICY;
+
     for (const auto & row_policy_name : query.names->full_names)
         res.emplace_back(access_type, row_policy_name.database, row_policy_name.table_name);
     return res;

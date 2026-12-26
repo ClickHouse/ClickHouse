@@ -39,7 +39,7 @@ public:
 
     static void updateStructureAndFormatArgumentsIfNeeded(ASTs & args, const String & structure_, const String & format_, const ContextPtr & context, bool with_structure)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlDestinationKeys()))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -83,7 +83,7 @@ protected:
     StorageURL::Configuration configuration;
 
 private:
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
+    std::vector<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,

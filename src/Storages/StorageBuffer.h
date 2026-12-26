@@ -2,8 +2,9 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/BackgroundSchedulePool.h>
+#include <Core/NamesAndTypes.h>
 #include <Storages/IStorage.h>
-#include <Common/ThreadPool_fwd.h>
+#include <Common/ThreadPool.h>
 
 #include <Poco/Event.h>
 
@@ -16,6 +17,8 @@ namespace Poco { class Logger; }
 
 namespace DB
 {
+
+struct BufferWriteIdentity;
 
 
 /** During insertion, buffers the data in the RAM until certain thresholds are exceeded.
@@ -44,8 +47,6 @@ class StorageBuffer final : public IStorage, WithContext
 {
 friend class BufferSource;
 friend class BufferSink;
-
-    static VirtualColumnsDescription createVirtuals();
 
 public:
     struct Thresholds
@@ -92,6 +93,7 @@ public:
     bool supportsParallelInsert() const override { return true; }
 
     bool supportsSubcolumns() const override { return true; }
+    bool hasBucketedMapSerialization() const override;
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -140,6 +142,9 @@ private:
     {
         time_t first_write_time = 0;
         Block data;
+
+        /// The identity the shard's rows are flushed under; null while the shard holds no rows.
+        std::shared_ptr<const BufferWriteIdentity> write_identity;
 
         /// Schema version, checked to avoid mixing blocks with different sets of columns, from
         /// before and after an ALTER. There are some remaining mild problems if an ALTER happens
@@ -191,7 +196,7 @@ private:
     bool checkThresholdsImpl(bool direct, size_t rows, size_t bytes, time_t time_passed) const;
 
     /// `table` argument is passed, as it is sometimes evaluated beforehand. It must match the `destination`.
-    void writeBlockToDestination(const Block & block, StoragePtr table);
+    void writeBlockToDestination(const Block & block, StoragePtr table, const std::shared_ptr<const BufferWriteIdentity> & write_identity);
 
     void backgroundFlush();
     void reschedule(size_t min_delay);

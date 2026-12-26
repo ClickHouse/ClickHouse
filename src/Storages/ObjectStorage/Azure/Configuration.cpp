@@ -44,7 +44,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int LOGICAL_ERROR;
 }
 
 const std::unordered_set<std::string_view> required_configuration_keys = {
@@ -67,9 +66,14 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "tenant_id",
 };
 
+const std::vector<String> & StorageAzureConfiguration::getNamedCollectionDestinationKeys() const
+{
+    return azureDestinationKeys();
+}
+
 void StorageAzureConfiguration::check(ContextPtr context)
 {
-    auto url = Poco::URI(connection_params.getConnectionURL());
+    auto url = Poco::URI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
     StorageObjectStorageConfiguration::check(context);
 }
@@ -92,6 +96,7 @@ StorageObjectStorageQuerySettings StorageAzureConfiguration::getQuerySettings(co
 ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback /*refresh_credentials_callback*/) /// NOLINT
 {
     assertInitialized();
+    check(context);
 
     auto settings = AzureBlobStorage::getRequestSettings(context->getSettingsRef());
     auto client = AzureBlobStorage::getContainerClient(connection_params, is_readonly);
@@ -142,9 +147,6 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
 
         connection_params.endpoint.storage_account_url = connection_url;
         connection_params.endpoint.container_name = container_name;
-        connection_params.endpoint.account_name = account_name.value_or("");
-        connection_params.endpoint.account_key = account_key.value_or("");
-        connection_params.endpoint.add_account_name_to_url = false;
         connection_params.auth_method = std::make_shared<Azure::Storage::StorageSharedKeyCredential>(*account_name, *account_key);
     }
 
@@ -165,9 +167,9 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
     if (pos_container != std::string::npos)
     {
-        String container_blob_path = connection_url.substr(pos_container+5);
-        connection_url = connection_url.substr(0,pos_container+4);
-        container_name = connection_url.substr(pos_container+4);
+        size_t host_end = pos_container + suffix.size();
+        String container_blob_path = host_end < connection_url.size() ? connection_url.substr(host_end + 1) : "";
+        connection_url.resize(host_end);
         auto pos_blob_path = container_blob_path.find('/');
 
         if (pos_blob_path != std::string::npos)
@@ -187,9 +189,9 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
         auto pos_net = connection_url.find(suffix);
 
         if (pos_slash == std::string::npos || pos_at == std::string::npos|| pos_dot == std::string::npos || pos_net == std::string::npos
-            || pos_at-pos_slash-3 <= 0 || pos_dot-pos_at-1 <= 0)
+            || pos_at <= pos_slash + 3 || pos_dot <= pos_at + 1)
         {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Incorrect url format for a abfss url {}", connection_url);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect url format for a abfss url {}", connection_url);
         }
         auto container_name_abfss = connection_url.substr(pos_slash+3, pos_at-pos_slash-3);
         auto name = connection_url.substr(pos_at+1, pos_dot-pos_at-1);
@@ -327,12 +329,7 @@ bool AzureStorageParsedArguments::collectCredentials(
 
 void AzureStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr context, bool with_structure)
 {
-    auto object_storage = disk->getObjectStorage();
-    /// Unwrap decorator object storages (e.g. `CachedObjectStorage`) before the cast.
-    /// See `S3StorageParsedArguments::fromDisk` and issue #89300 for the rationale.
-    while (auto inner = object_storage->getUnderlying())
-        object_storage = std::move(inner);
-    const auto & azure_object_storage = assert_cast<const AzureObjectStorage &>(*object_storage);
+    const auto & azure_object_storage = assert_cast<const AzureObjectStorage &>(*disk->getObjectStorage());
 
     connection_params = azure_object_storage.getConnectionParameters();
     ParseFromDiskResult parsing_result = parseFromDisk(args, with_structure, context, disk->getPath());
@@ -347,14 +344,15 @@ void AzureStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
         structure = *parsing_result.structure;
 }
 
-void AzureStorageParsedArguments::initializeForOneLake(ASTs & args, ContextPtr context)
+void AzureStorageParsedArguments::initializeForOneLake(ASTs & args, ContextPtr context, bool use_blob_endpoint)
 {
     if (args.size() != 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only one argument should be provided in OneLake catalog");
 
     String connection_url = checkAndGetLiteralArgument<String>(args[0], "connection_string/storage_account_url");
 
-    fillBlobsFromURLCommon(connection_url, ".com", ".dfs.fabric.microsoft.com");
+    const String full_suffix = use_blob_endpoint ? ".blob.fabric.microsoft.com" : ".dfs.fabric.microsoft.com";
+    fillBlobsFromURLCommon(connection_url, ".com", full_suffix);
 
     connection_params.endpoint.container_already_exists = true;
 
@@ -663,7 +661,7 @@ void addStructureAndFormatToArgsIfNeededAzure(
     ContextPtr context,
     bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureDestinationKeys()))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
@@ -870,7 +868,7 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
     AzureStorageParsedArguments parsed_arguments;
     if (!onelake_client_id.empty())
     {
-        parsed_arguments.initializeForOneLake(engine_args, context);
+        parsed_arguments.initializeForOneLake(engine_args, context, onelake_use_blob_endpoint);
         parsed_arguments.connection_params.auth_method = std::make_shared<Azure::Identity::ClientSecretCredential>(
             onelake_tenant_id,
             onelake_client_id,

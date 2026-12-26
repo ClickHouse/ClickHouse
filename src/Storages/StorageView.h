@@ -1,25 +1,23 @@
 #pragma once
 
-#include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/IAST_fwd.h>
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 
 
 namespace DB
 {
 
-class StorageView final : public StorageWithCommonVirtualColumns
+class StorageView final : public IStorage
 {
-    static VirtualColumnsDescription createVirtuals();
-
 public:
     StorageView(
         const StorageID & table_id_,
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool converts_query_result_to_columns_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
@@ -34,9 +32,7 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
-    StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
-
-    void readImpl(
+    void read(
         QueryPlan & query_plan,
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
@@ -59,10 +55,12 @@ public:
     static void replaceWithSubquery(ASTSelectQuery & outer_query, ASTPtr view_query, ASTPtr & view_name, bool parameterized_view);
     static ASTPtr restoreViewName(ASTSelectQuery & select_query, const ASTPtr & view_name);
 
-    static ContextPtr getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot);
-
 protected:
     bool is_parameterized_view;
+    /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
+      * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
+      */
+    const bool converts_query_result_to_columns;
 };
 
 }

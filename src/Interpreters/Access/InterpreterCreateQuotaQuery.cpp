@@ -88,7 +88,16 @@ BlockIO InterpreterCreateQuotaQuery::execute()
     auto & query = updated_query_ptr->as<ASTCreateQuotaQuery &>();
 
     auto & access_control = getContext()->getAccessControl();
-    getContext()->checkAccess(query.alter ? AccessType::ALTER_QUOTA : AccessType::CREATE_QUOTA);
+
+    /// `CREATE QUOTA OR REPLACE` throws away an existing quota of the same name - including which roles
+    /// it applies to - so it is a drop followed by a create and requires the privileges of both. `DROP
+    /// QUOTA` is required whether or not the quota currently exists, mirroring `REPLACE TABLE`, so that
+    /// the check does not reveal which quotas exist either.
+    AccessFlags required_access = query.alter ? AccessType::ALTER_QUOTA : AccessType::CREATE_QUOTA;
+    if (query.or_replace)
+        required_access |= AccessType::DROP_QUOTA;
+
+    getContext()->checkAccess(required_access);
 
     if (!query.cluster.empty())
     {
@@ -120,10 +129,12 @@ BlockIO InterpreterCreateQuotaQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<Quota>(query.names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<Quota>(query.names), update_func);
+            access_control.update(storage->getIDs<Quota>(query.names), update_func);
     }
     else
     {

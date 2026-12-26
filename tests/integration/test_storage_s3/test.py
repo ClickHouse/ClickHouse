@@ -58,7 +58,10 @@ def started_cluster():
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
             "restricted_dummy",
-            main_configs=["configs/config_for_test_remote_host_filter.xml"],
+            main_configs=[
+                "configs/config_for_test_remote_host_filter.xml",
+                "configs/remote_servers.xml",
+            ],
             with_minio=True,
         )
         cluster.add_instance(
@@ -690,21 +693,21 @@ def test_multipart(started_cluster, maybe_auth, positive):
 def test_remote_host_filter(started_cluster):
     instance = started_cluster.instances["restricted_dummy"]
     format = "column1 UInt32, column2 UInt32, column3 UInt32"
-
-    query = "select *, column1*column2*column3 from s3('http://{}:{}/{}/test.csv', 'CSV', '{}')".format(
-        "invalid_host", MINIO_INTERNAL_PORT, started_cluster.minio_bucket, format
-    )
-    assert "not allowed in configuration file" in instance.query_and_get_error(query)
-
     other_values = "(1, 1, 1), (1, 1, 1), (11, 11, 11)"
-    query = "insert into table function s3('http://{}:{}/{}/test.csv', 'CSV', '{}') values {}".format(
-        "invalid_host",
-        MINIO_INTERNAL_PORT,
-        started_cluster.minio_bucket,
-        format,
-        other_values,
+    blocked_url = f"http://invalid_host:{MINIO_INTERNAL_PORT}/{started_cluster.minio_bucket}"
+    queries = (
+        f"DESCRIBE TABLE s3('{blocked_url}/test.csv', 'CSV')",
+        f"SELECT count() FROM s3Cluster('cluster', '{blocked_url}/test.csv', 'CSV')",
+        f"DESCRIBE TABLE icebergS3('{blocked_url}/')",
+        f"SELECT count() FROM icebergS3('{blocked_url}/')",
+        f"SELECT count() FROM icebergS3Cluster('cluster', '{blocked_url}/')",
+        f"CREATE TABLE remote_host_filter_iceberg (x UInt32) ENGINE = IcebergS3('{blocked_url}/')",
+        f"SELECT *, column1 * column2 * column3 FROM s3('{blocked_url}/test.csv', 'CSV', '{format}')",
+        f"INSERT INTO TABLE FUNCTION s3('{blocked_url}/test.csv', 'CSV', '{format}') VALUES {other_values}",
     )
-    assert "not allowed in configuration file" in instance.query_and_get_error(query)
+
+    for query in queries:
+        assert "UNACCEPTABLE_URL" in instance.query_and_get_error(query), query
 
 
 def test_wrong_s3_syntax(started_cluster):
@@ -2680,6 +2683,41 @@ def test_page_cache(started_cluster):
     assert 0 < int(gets)
 
 
+def test_cache_key_includes_storage(started_cluster):
+    # The same key with the same content, so the same ETag, in another bucket or behind another endpoint:
+    # the filesystem cache and the page cache must not serve it the entry filled by the first object.
+    instance = started_cluster.instances["dummy"]
+    table_name = f"test_cache_key_includes_storage-{uuid.uuid4()}"
+    host = f"{started_cluster.minio_host}:{started_cluster.minio_port}"
+    ip = f"{started_cluster.minio_ip}:{started_cluster.minio_port}"
+
+    for bucket in [started_cluster.minio_bucket, started_cluster.minio_bucket_2]:
+        instance.query(
+            f"insert into function s3('http://{host}/{bucket}/{table_name}.tsv', auto, 'x UInt64') select number from numbers(100) SETTINGS s3_truncate_on_insert=1"
+        )
+
+    urls = [
+        f"http://{host}/{started_cluster.minio_bucket}/{table_name}.tsv",
+        f"http://{ip}/{started_cluster.minio_bucket}/{table_name}.tsv",
+        f"http://{host}/{started_cluster.minio_bucket_2}/{table_name}.tsv",
+    ]
+    for settings in ["filesystem_cache_name = 'cache1', enable_filesystem_cache=1", "use_page_cache_for_object_storage=1"]:
+        for url in urls:
+            query_id = f"{table_name}-{uuid.uuid4()}"
+            assert "100\n" == instance.query(
+                f"select sum(ignore(*) + 1) from s3('{url}', 'TSV', 'x UInt64') SETTINGS {settings}",
+                query_id=query_id,
+            )
+
+            instance.query("SYSTEM FLUSH LOGS")
+
+            assert 0 < int(
+                instance.query(
+                    f"SELECT ProfileEvents['S3GetObject'] FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+                )
+            )
+
+
 def test_archive(started_cluster):
     id = uuid.uuid4()
     bucket = started_cluster.minio_bucket
@@ -2690,11 +2728,7 @@ def test_archive(started_cluster):
     node = started_cluster.instances["dummy"]
     node2 = started_cluster.instances["dummy2"]
     node_old = started_cluster.instances["dummy_old"]
-    try:
-        need_restart = "25.3" not in node_old.query("SELECT version()")
-    except Exception:
-        need_restart = True
-    if need_restart:
+    if "25.3" not in node_old.query("SELECT version()"):
         node_old.restart_with_original_version(clear_data_dir=True)
 
     assert (
@@ -2826,7 +2860,7 @@ def test_key_value_args(started_cluster):
     )
 
     # Check structure
-    assert "CANNOT_PARSE_DATETIME" in node.query_and_get_error(
+    assert "Cannot parse DateTime" in node.query_and_get_error(
         f"select a from s3('{url}', format = TSVRaw, access_key_id = 'minio', secret_access_key = '{minio_secret_key}', structure = 'a Int32, b DateTime') where b = '2'"
     )
 
@@ -3004,11 +3038,7 @@ def test_file_pruning_with_hive_style_partitioning(started_cluster):
 
     query_id = f"{table_name}_query_6"
     node_old = started_cluster.instances["dummy_old"]
-    try:
-        need_restart = "25.3" not in node_old.query("SELECT version()")
-    except Exception:
-        need_restart = True
-    if need_restart:
+    if "25.3" not in node_old.query("SELECT version()"):
         node_old.restart_with_original_version(clear_data_dir=True)
 
     node_old.query(
@@ -3182,11 +3212,7 @@ def test_file_pruning_with_hive_style_partitioning_2(started_cluster):
         )
 
     node_old = started_cluster.instances["dummy_old"]
-    try:
-        need_restart = "25.3" not in node_old.query("SELECT version()")
-    except Exception:
-        need_restart = True
-    if need_restart:
+    if "25.3" not in node_old.query("SELECT version()"):
         node_old.restart_with_original_version(clear_data_dir=True)
 
     node_old.query(
@@ -3267,97 +3293,3 @@ def test_gcs_decompressive_transcoding(started_cluster):
         "'http://resolver:8084/bucket/data.jsonl', NOSIGN, 'LineAsString', 'line String')"
     )
     assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
-
-def test_query_condition_cache(started_cluster):
-    instance = started_cluster.instances["dummy"]
-    bucket = started_cluster.minio_bucket
-    table_name = f"test_qcc_{generate_random_string()}"
-    url = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{table_name}.parquet"
-
-    instance.query(
-        f"""
-        CREATE TABLE {table_name} (id Int64, val String)
-        ENGINE = S3('{url}', 'minio', '{minio_secret_key}', 'Parquet')
-        SETTINGS output_format_parquet_row_group_size = 1
-        """
-    )
-
-    instance.query(
-        f"""
-        INSERT INTO {table_name}
-        SELECT number AS id, toString(number) AS val
-        FROM numbers(1000)
-        """
-    )
-
-    instance.query("SYSTEM DROP QUERY CONDITION CACHE")
-
-    select_query = f"SELECT * FROM {table_name} WHERE id < 100 ORDER BY id"
-    settings = {
-        "use_query_condition_cache": 1,
-        "allow_experimental_analyzer": 1,
-    }
-
-    query_id_first = f"qcc_s3_first_{generate_random_string()}"
-    result_first = instance.query(select_query, query_id=query_id_first, settings=settings)
-
-    instance.query("SYSTEM FLUSH LOGS")
-
-    misses_first = int(
-        instance.query(
-            f"SELECT ProfileEvents['QueryConditionCacheMisses'] "
-            f"FROM system.query_log "
-            f"WHERE query_id = '{query_id_first}' AND type = 'QueryFinish'"
-        )
-    )
-    hits_first = int(
-        instance.query(
-            f"SELECT ProfileEvents['QueryConditionCacheHits'] "
-            f"FROM system.query_log "
-            f"WHERE query_id = '{query_id_first}' AND type = 'QueryFinish'"
-        )
-    )
-    assert misses_first > 0, f"Expected cache misses on first run, got {misses_first}"
-    assert hits_first == 0, f"Expected no cache hits on first run, got {hits_first}"
-
-    query_id_second = f"qcc_s3_second_{generate_random_string()}"
-    result_second = instance.query(select_query, query_id=query_id_second, settings=settings)
-    assert result_second == result_first
-
-    instance.query("SYSTEM FLUSH LOGS")
-
-    hits_second = int(
-        instance.query(
-            f"SELECT ProfileEvents['QueryConditionCacheHits'] "
-            f"FROM system.query_log "
-            f"WHERE query_id = '{query_id_second}' AND type = 'QueryFinish'"
-        )
-    )
-    assert hits_second > 0, f"Expected cache hits on second run, got {hits_second}"
-
-    instance.query("SYSTEM DROP QUERY CONDITION CACHE")
-
-    query_id_after_drop = f"qcc_s3_after_drop_{generate_random_string()}"
-    instance.query(select_query, query_id=query_id_after_drop, settings=settings)
-
-    instance.query("SYSTEM FLUSH LOGS")
-
-    misses_after_drop = int(
-        instance.query(
-            f"SELECT ProfileEvents['QueryConditionCacheMisses'] "
-            f"FROM system.query_log "
-            f"WHERE query_id = '{query_id_after_drop}' AND type = 'QueryFinish'"
-        )
-    )
-    hits_after_drop = int(
-        instance.query(
-            f"SELECT ProfileEvents['QueryConditionCacheHits'] "
-            f"FROM system.query_log "
-            f"WHERE query_id = '{query_id_after_drop}' AND type = 'QueryFinish'"
-        )
-    )
-    assert misses_after_drop > 0, f"Expected cache misses after drop, got {misses_after_drop}"
-    assert hits_after_drop == 0, f"Expected no hits after drop, got {hits_after_drop}"
-
-    instance.query(f"DROP TABLE {table_name}")
-

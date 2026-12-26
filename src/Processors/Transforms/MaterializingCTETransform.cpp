@@ -1,6 +1,5 @@
 #include <Processors/Transforms/MaterializingCTETransform.h>
 
-#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/Logger.h>
 #include <Processors/Port.h>
@@ -24,10 +23,6 @@ MaterializingCTETransform::MaterializingCTETransform(
     : IAccumulatingTransform(input_header_, output_header_)
     , materialized_cte(std::move(materialized_cte_))
 {
-    auto storage = materialized_cte->storage;
-    table_out = QueryPipeline(storage->write({}, storage->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false), nullptr, /*async_insert=*/false));
-    executor = std::make_unique<PushingPipelineExecutor>(table_out);
-    executor->start();
 }
 
 MaterializingCTETransform::~MaterializingCTETransform()
@@ -43,6 +38,14 @@ MaterializingCTETransform::~MaterializingCTETransform()
             tryLogCurrentException(getLogger("MaterializingCTETransform"), "Failed to cancel PushingPipelineExecutor");
         }
     }
+}
+
+void MaterializingCTETransform::work()
+{
+    if (!is_initialized)
+        init();
+
+    IAccumulatingTransform::work();
 }
 
 void MaterializingCTETransform::consume(Chunk chunk)
@@ -62,6 +65,18 @@ Chunk MaterializingCTETransform::generate()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "CTE is already built");
 
     return {};
+}
+
+/// The writer starts on the thread of the outer executor, not while the pipeline is built:
+/// then it runs on the CPU lease of that thread instead of taking a CPU slot of its own.
+void MaterializingCTETransform::init()
+{
+    is_initialized = true;
+
+    auto storage = materialized_cte->storage;
+    table_out = QueryPipeline(storage->write({}, storage->getInMemoryMetadataPtr(), nullptr, /*async_insert=*/false));
+    executor = std::make_unique<PushingPipelineExecutor>(table_out);
+    executor->start();
 }
 
 }

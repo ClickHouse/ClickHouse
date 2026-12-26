@@ -16,6 +16,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 
 #include <Functions/Regexps.h>
@@ -225,6 +226,13 @@ void RegExpTreeDictionary::initRegexNodes(Block & block)
 
         Array keys = (*keys_column)[i].safeGet<Array>();
         Array values = (*values_column)[i].safeGet<Array>();
+
+        /// Unlike the YAML source, a source table does not guarantee that every key has a value.
+        if (keys.size() != values.size())
+            throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION,
+                "The sizes of `keys` ({}) and `values` ({}) are different for the regexp tree node with id {}",
+                keys.size(), values.size(), id);
+
         size_t keys_size = keys.size();
         for (size_t j = 0; j < keys_size; j++)
         {
@@ -303,6 +311,7 @@ void RegExpTreeDictionary::initGraph()
 
 void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTracking<UInt64> & visited, UInt64 & topology_id)
 {
+    checkStackSize();
     visited.insert(node_idx);
     for (UInt64 child_idx : regex_nodes[node_idx]->children)
         /// there is a cycle when dfs the graph.
@@ -477,7 +486,7 @@ public:
     // Just occupy a space
     void addDefault(const String & attr_name, UnorderedSetWithMemoryTracking<String> * const defaults)
     {
-        chassert(!collect_values_limit);
+        assert (!collect_values_limit);
         if (!this->contains(attr_name) && !defaults->contains(attr_name))
         {
             defaults->insert(attr_name);
@@ -532,6 +541,7 @@ bool RegExpTreeDictionary::setAttributes(
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & defaults,
     size_t key_index) const
 {
+    checkStackSize();
 
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
@@ -581,6 +591,7 @@ bool RegExpTreeDictionary::setAttributesShortCircuit(
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     UnorderedSetWithMemoryTracking<String> * defaults) const
 {
+    checkStackSize();
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
     visited_nodes.emplace(id);
@@ -690,7 +701,7 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
     std::optional<size_t> collect_values_limit) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
-    chassert(is_short_circuit || std::holds_alternative<RefDefaultMap>(default_or_filter));
+    assert(is_short_circuit || std::holds_alternative<RefDefaultMap>(default_or_filter));
 
 #if USE_VECTORSCAN
     hs_scratch_t * scratch = nullptr;
@@ -924,7 +935,7 @@ Columns RegExpTreeDictionary::getColumnsImpl(
     std::optional<size_t> collect_values_limit) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
-    chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
+    assert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     /// valid check
     if (key_columns.size() != 1)

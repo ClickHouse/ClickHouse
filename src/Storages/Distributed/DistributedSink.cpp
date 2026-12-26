@@ -30,7 +30,6 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -684,7 +683,7 @@ Blocks DistributedSink::splitBlock(const Block & block)
     size_t columns_in_block = block.columns();
     for (size_t col_idx_in_block = 0; col_idx_in_block < columns_in_block; ++col_idx_in_block)
     {
-        auto split_columns = block.getByPosition(col_idx_in_block).column->scatter(num_shards, selector);
+        MutableColumns split_columns = block.getByPosition(col_idx_in_block).column->scatter(num_shards, selector);
         for (size_t shard_idx = 0; shard_idx < num_shards; ++shard_idx)
             split_blocks[shard_idx].getByPosition(col_idx_in_block).column = std::move(split_columns[shard_idx]);
     }
@@ -865,16 +864,20 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             writeStringBinary(query_string, header_buf);
             context->getSettingsRef().write(header_buf);
 
-            if (OpenTelemetry::CurrentContext().isTraceEnabled())
             {
-                // if the distributed tracing is enabled, use the trace context in current thread as parent of next span
                 auto client_info = context->getClientInfo();
-                client_info.client_trace_context = OpenTelemetry::CurrentContext();
+                // if the distributed tracing is enabled, use the trace context in current thread as parent of next span
+                if (OpenTelemetry::CurrentContext().isTraceEnabled())
+                    client_info.client_trace_context = OpenTelemetry::CurrentContext();
+                /// Background contexts (e.g. the ones of `Kafka` / `RabbitMQ` streaming into views) have
+                /// `query_kind = NO_QUERY`, for which `ClientInfo::write` stores nothing but the kind. The
+                /// replayed insert would then reach the shard with an empty `initial_user`, which a shard
+                /// accepting the interserver `<secret>` executes with full access, losing the identity
+                /// (e.g. the definer of a `SQL SECURITY DEFINER` view) that the query is bound to.
+                /// `RemoteInserter` sends the insert as a secondary query anyway, so persist it as such.
+                if (client_info.query_kind == ClientInfo::QueryKind::NO_QUERY)
+                    client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
                 client_info.write(header_buf, DBMS_TCP_PROTOCOL_VERSION);
-            }
-            else
-            {
-                context->getClientInfo().write(header_buf, DBMS_TCP_PROTOCOL_VERSION);
             }
 
             writeVarUInt(block.rows(), header_buf);

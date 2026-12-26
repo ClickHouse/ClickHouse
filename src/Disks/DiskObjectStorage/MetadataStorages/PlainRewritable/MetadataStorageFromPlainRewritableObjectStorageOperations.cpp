@@ -156,7 +156,9 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
 
         std::string data;
         auto read_settings = getReadSettings();
-        read_settings.useForSmallRemoteRead(1024);
+        read_settings.remote_fs_method = RemoteFSReadMethod::threadpool;
+        read_settings.remote_fs_prefetch = false;
+        read_settings.remote_fs_buffer_size = 1024;
 
         auto read_buf = object_storage->readObject(metadata_object, read_settings);
         readStringUntilEOF(data, *read_buf);
@@ -675,11 +677,8 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
 
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 {
-    /// Unfortunately we are able to create merge tree unlinked from database directory.
-    /// In this case during the dropAllData method removeRecursive can be called pointing to the root folder.
-    /// I don't know what to do in this case, so right now it is a no-op.
     if (normalizePath(path).empty())
-        return;
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't remove root folder");
 
     if (fs_tree->existsDirectory(path).first)
     {

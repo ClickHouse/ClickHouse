@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnsCommon.h>
 #include <DataTypes/Serializations/SerializationInfoTuple.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 
 
@@ -26,6 +27,14 @@ namespace ErrorCodes
     extern const int CANNOT_INSERT_VALUE_OF_DIFFERENT_SIZE_INTO_TUPLE;
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
+void ColumnTuple::checkSizeCanGrow(size_t delta) const
+{
+    size_t new_length = 0;
+    if (columns.empty() && common::addOverflow(column_length, delta, new_length))
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many rows in column {}: {} + {}", getName(), column_length, delta);
 }
 
 
@@ -201,6 +210,7 @@ void ColumnTuple::insert(const Field & x)
             tuple.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -217,6 +227,8 @@ bool ColumnTuple::tryInsert(const Field & x)
     const size_t tuple_size = columns.size();
     if (tuple.size() != tuple_size)
         return false;
+
+    checkSizeCanGrow(1);
 
     for (size_t i = 0; i < tuple_size; ++i)
     {
@@ -249,6 +261,7 @@ void ColumnTuple::doInsertFrom(const IColumn & src_, size_t n)
             src.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -271,6 +284,8 @@ void ColumnTuple::doInsertManyFrom(const IColumn & src, size_t position, size_t 
             src_tuple.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(length);
+
     for (size_t i = 0; i < tuple_size; ++i)
         columns[i]->insertManyFrom(*src_tuple.columns[i], position, length);
 
@@ -279,9 +294,25 @@ void ColumnTuple::doInsertManyFrom(const IColumn & src, size_t position, size_t 
 
 void ColumnTuple::insertDefault()
 {
+    /// Must be exception-safe: if some nested column throws (e.g. on a memory limit),
+    /// the already modified nested columns have to be rolled back, otherwise the tuple
+    /// is left with nested columns of different sizes, which later leads to over-popping
+    /// in popBack during rollback of a partially read row.
+    checkSizeCanGrow(1);
+    size_t i = 0;
+    try
+    {
+        for (; i < columns.size(); ++i)
+            columns[i]->insertDefault();
+    }
+    catch (...)
+    {
+        for (size_t rollback = 0; rollback < i; ++rollback)
+            columns[rollback]->popBack(1);
+        throw;
+    }
+
     ++column_length;
-    for (auto & column : columns)
-        column->insertDefault();
 }
 
 void ColumnTuple::popBack(size_t n)
@@ -379,6 +410,7 @@ std::optional<size_t> ColumnTuple::getSerializedValueSize(size_t n, const IColum
 
 void ColumnTuple::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings)
 {
+    checkSizeCanGrow(1);
     ++column_length;
 
     if (columns.empty())
@@ -438,6 +470,7 @@ void ColumnTuple::insertRangeFrom(const IColumn & src, size_t start, size_t leng
 void ColumnTuple::doInsertRangeFrom(const IColumn & src, size_t start, size_t length)
 #endif
 {
+    checkSizeCanGrow(length);
     column_length += length;
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)
@@ -552,16 +585,16 @@ ColumnPtr ColumnTuple::replicate(const Offsets & offsets) const
     return ColumnTuple::create(new_columns);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_columns, const Selector & selector) const
+MutableColumns ColumnTuple::scatter(size_t num_columns, const Selector & selector) const
 {
     if (columns.empty())
     {
         if (column_length != selector.size())
             throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of selector doesn't match size of column");
 
-        auto counts = countColumnsSizeInSelector(num_columns, selector);
+        std::vector<size_t> counts = countColumnsSizeInSelector(num_columns, selector);
 
-        VectorWithMemoryTracking<MutableColumnPtr> res(num_columns);
+        MutableColumns res(num_columns);
         for (size_t i = 0; i < num_columns; ++i)
             res[i] = cloneResized(counts[i]);
 
@@ -569,12 +602,12 @@ VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_colum
     }
 
     const size_t tuple_size = columns.size();
-    VectorWithMemoryTracking<VectorWithMemoryTracking<MutableColumnPtr>> scattered_tuple_elements(tuple_size);
+    std::vector<MutableColumns> scattered_tuple_elements(tuple_size);
 
     for (size_t tuple_element_idx = 0; tuple_element_idx < tuple_size; ++tuple_element_idx)
         scattered_tuple_elements[tuple_element_idx] = columns[tuple_element_idx]->scatter(num_columns, selector);
 
-    VectorWithMemoryTracking<MutableColumnPtr> res(num_columns);
+    MutableColumns res(num_columns);
 
     for (size_t scattered_idx = 0; scattered_idx < num_columns; ++scattered_idx)
     {
@@ -723,12 +756,12 @@ size_t ColumnTuple::capacity() const
     return getColumn(0).capacity();
 }
 
-void ColumnTuple::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
+void ColumnTuple::prepareForSquashing(const Columns & source_columns, size_t factor)
 {
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)
     {
-        VectorWithMemoryTracking<ColumnPtr> nested_columns;
+        Columns nested_columns;
         nested_columns.reserve(source_columns.size() * factor);
         for (const auto & source_column : source_columns)
             nested_columns.push_back(assert_cast<const ColumnTuple &>(*source_column).getColumnPtr(i));
@@ -882,9 +915,9 @@ bool ColumnTuple::dynamicStructureEquals(const IColumn & rhs) const
     }
 }
 
-void ColumnTuple::chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns)
+void ColumnTuple::chooseDynamicStructureForMerge(const Columns & source_columns, std::optional<size_t> max_dynamic_subcolumns)
 {
-    VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnPtr>> nested_source_columns;
+    std::vector<Columns> nested_source_columns;
     nested_source_columns.resize(columns.size());
     for (size_t i = 0; i != columns.size(); ++i)
         nested_source_columns[i].reserve(source_columns.size());
@@ -918,27 +951,14 @@ bool ColumnTuple::hasStatistics() const
     return false;
 }
 
-void ColumnTuple::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnTuple::takeOrCalculateStatisticsFrom(const Columns & source_columns)
 {
     for (size_t i = 0; i != columns.size(); ++i)
     {
-        VectorWithMemoryTracking<ColumnPtr> elem_source_columns;
+        Columns elem_source_columns;
         elem_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
-        {
-            if (!source_column)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is invalid");
-
-            const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
-            if (!source_tuple)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is not Tuple, but {}", source_column->getName());
-
-            elem_source_columns.push_back(source_tuple->columns[i]);
-        }
-
-        if (!columns[i])
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of tuple is invalid", i);
-
+            elem_source_columns.push_back(assert_cast<const ColumnTuple &>(*source_column).columns[i]);
         columns[i]->takeOrCalculateStatisticsFrom(elem_source_columns);
     }
 }

@@ -7,15 +7,13 @@
 #include <Common/DNSResolver.h>
 #include <Common/IO.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/MemoryTrackerDebugBlockerInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/setThreadName.h>
 
 #include <Poco/Message.h>
-
-#if defined(MEMORY_SANITIZER)
-#include <sanitizer/msan_interface.h>
-#endif
 
 
 namespace ProfileEvents
@@ -31,6 +29,39 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
+}
+
+/// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
+/// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
+static void maskLogMessage(Poco::Message & msg)
+{
+    const auto & masker = SensitiveDataMasker::getInstance();
+
+    /// The arguments of the format string go to `text_log`.
+    if (masker || std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
+    {
+        Strings args = msg.getFormatStringArgs();
+        for (auto & arg : args)
+        {
+            if (masker)
+                masker->wipeSensitiveDataThrow(arg);
+            maskSecretsInText(arg);
+        }
+        msg.setFormatStringArgs(args);
+    }
+
+    std::optional<String> wiped;
+    if (masker)
+    {
+        String text = msg.getText();
+        if (masker->wipeSensitiveDataThrow(text) > 0)
+            wiped = std::move(text);
+    }
+    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
+    if (masked)
+        msg.setText(*masked);
+    else if (wiped)
+        msg.setText(*wiped);
 }
 
 void OwnSplitChannel::open()
@@ -50,33 +81,15 @@ void OwnSplitChannel::log(const Poco::Message & msg)
 
 void OwnSplitChannel::log(Poco::Message && msg)
 {
-#if defined(MEMORY_SANITIZER)
-    {
-        auto fmt = msg.getFormatString();
-        __msan_check_mem_is_initialized(&fmt, sizeof(fmt));
-        if (fmt.data())
-            __msan_check_mem_is_initialized(fmt.data(), fmt.size());
-    }
-#endif
     if (stop_logging)
         return;
 
     const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
-    if (channels.empty() && (logs_queue == nullptr && !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
+    if (channels.empty() && !text_log_max_priority.load(std::memory_order_relaxed)
+        && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
         return;
 
-    if (const auto & masker = SensitiveDataMasker::getInstance())
-    {
-        auto message_text = msg.getText();
-        auto matches = masker->wipeSensitiveDataThrow(message_text);
-        if (matches > 0)
-        {
-            msg.setText(message_text);
-            logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
-            return;
-        }
-    }
-
+    maskLogMessage(msg);
     logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
 }
 
@@ -304,13 +317,7 @@ public:
         , msg_ext(ExtendedLogMessage::getFrom(msg))
         , msg_thread_name(getThreadName())
     {
-        if (const auto & masker = SensitiveDataMasker::getInstance())
-        {
-            auto message_text = msg.getText();
-            auto matches = masker->wipeSensitiveDataThrow(message_text);
-            if (matches > 0)
-                msg.setText(message_text);
-        }
+        maskLogMessage(msg);
     }
 
     Message msg; /// Need to keep a copy until we finish logging
@@ -409,16 +416,6 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
 {
     try
     {
-#if defined(MEMORY_SANITIZER)
-        /// Catch which LOG call produces a message with uninitialized format string bytes.
-        /// STID 1478-2063: arm_msan stress test reports use-of-uninitialized-value in TextLog
-        {
-            auto fmt = msg.getFormatString();
-            __msan_check_mem_is_initialized(&fmt, sizeof(fmt));
-            if (fmt.data())
-                __msan_check_mem_is_initialized(fmt.data(), fmt.size());
-        }
-#endif
         /// Based on logger_useful.h this won't be called if the message is not needed
         /// so we can create the AsyncLogMessage as it won't penalize performance by being unused
         auto msg_priority = msg.getPriority();

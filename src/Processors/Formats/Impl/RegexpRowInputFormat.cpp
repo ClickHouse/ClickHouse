@@ -22,9 +22,6 @@ RegexpFieldExtractor::RegexpFieldExtractor(const FormatSettings & format_setting
     if (regexp_str.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The regular expression is not set for the `Regexp` format. It requires setting the value of the `format_regexp` setting.");
 
-    if (!regexp.ok())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid regular expression '{}' for the `Regexp` format: {}", regexp_str, regexp.error());
-
     size_t fields_count = regexp.NumberOfCapturingGroups();
     matched_fields.resize(fields_count);
     re2_arguments.resize(fields_count);
@@ -157,7 +154,9 @@ std::optional<DataTypes> RegexpSchemaReader::readRowAndGetDataTypes()
     if (buf.eof())
         return {};
 
-    field_extractor.parseRow(buf);
+    /// A skipped row determines no types: the extractor still holds the previous row's fields, which may point to reused memory.
+    if (!field_extractor.parseRow(buf))
+        return DataTypes(field_extractor.getMatchedFieldsSize());
 
     DataTypes data_types;
     data_types.reserve(field_extractor.getMatchedFieldsSize());

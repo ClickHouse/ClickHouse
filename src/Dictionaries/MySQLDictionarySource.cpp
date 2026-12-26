@@ -7,6 +7,7 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Dictionaries/DictionarySourceFactory.h>
+#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Core/Settings.h>
@@ -48,6 +49,7 @@ static const size_t default_num_tries_on_connection_loss = 3;
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
 }
@@ -64,6 +66,29 @@ static const ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> dictionary_allow
     "enable_local_infile", "opt_reconnect",
     "connect_timeout", "mysql_connect_timeout",
     "mysql_rw_timeout", "rw_timeout"};
+
+#if USE_MYSQL
+/// `enable_local_infile` sets `MYSQL_OPT_LOCAL_INFILE`, which lets the MySQL endpoint ask the client
+/// for the contents of a file of its choosing, read with the server's own privileges: the option is
+/// off by default because it is insecure (`mysqlxx/Connection.h`). The source configuration of a
+/// dictionary created with a DDL query comes from the query itself, so it may not reach it.
+/// `fallback_prefix` is the parent prefix a `<replica>` inherits the value from, resolved in the same
+/// order as `Pool::Pool`, so what is checked is the value the connection will actually use.
+static void checkNoLocalInfile(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & prefix,
+    const std::string & fallback_prefix = {})
+{
+    const bool inherited
+        = !fallback_prefix.empty() && config.getBool(fallback_prefix + ".enable_local_infile", false);
+
+    if (config.getBool(prefix + ".enable_local_infile", inherited))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "`enable_local_infile` cannot be enabled in a dictionary created with a DDL query. "
+            "It is only accepted in a dictionary defined in a server configuration file");
+}
+#endif
 
 void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 {
@@ -122,6 +147,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false),
+                .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
             });
 
             const auto & settings = global_context->getSettingsRef();
@@ -154,6 +180,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 .update_field = config.getString(settings_config_prefix + ".update_field", ""),
                 .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
                 .bg_reconnect = config.getBool(settings_config_prefix + ".background_reconnect", false),
+                .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
             });
 
             if (created_from_ddl)
@@ -167,6 +194,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                         if (replica_key.starts_with("replica"))
                         {
                             const auto replica_prefix = settings_config_prefix + "." + replica_key;
+                            checkNoLocalInfile(config, replica_prefix, settings_config_prefix);
                             global_context->getRemoteHostFilter().checkHostAndPort(
                                 config.getString(replica_prefix + ".host"),
                                 toString(config.getInt(replica_prefix + ".port", 3306)));
@@ -175,6 +203,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 }
                 else
                 {
+                    checkNoLocalInfile(config, settings_config_prefix);
                     global_context->getRemoteHostFilter().checkHostAndPort(
                         config.getString(settings_config_prefix + ".host"),
                         toString(config.getInt(settings_config_prefix + ".port", 3306)));
@@ -223,6 +252,11 @@ MySQLDictionarySource::MySQLDictionarySource(
     , load_all_query(query_builder.composeLoadAllQuery())
     , settings(settings_)
 {
+    if (configuration.check_queries_are_select)
+    {
+        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "MySQL");
+        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "MySQL");
+    }
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -271,6 +305,8 @@ BlockIO MySQLDictionarySource::loadAll()
 BlockIO MySQLDictionarySource::loadUpdatedAll()
 {
     std::string load_update_query = getUpdateFieldAndDate();
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(load_update_query, "Update query for MySQL dictionary", "Only SELECT query can be used as a dictionary source");
     LOG_TRACE(log, fmt::runtime(load_update_query));
     BlockIO io;
     io.pipeline = loadFromQuery(load_update_query);
@@ -347,6 +383,9 @@ std::string MySQLDictionarySource::quoteForLike(const std::string & value)
 
 std::string MySQLDictionarySource::doInvalidateQuery(const std::string & request) const
 {
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for MySQL dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));

@@ -61,7 +61,7 @@ Poco::JSON::Array::Ptr IcebergPositionDeleteTransform::getSchemaFields()
 void IcebergPositionDeleteTransform::initializeDeleteSources()
 {
     /// Create filter on the data object to get interested rows
-    auto iceberg_data_path = iceberg_object_info->info.data_object_file_path_key.serialize();
+    auto iceberg_data_path = iceberg_object_info->info.data_object_file_path_key;
     ASTPtr where_ast = makeASTFunction(
         "equals",
         make_intrusive<ASTIdentifier>(IcebergPositionDeleteTransform::data_file_path_column_name),
@@ -69,12 +69,6 @@ void IcebergPositionDeleteTransform::initializeDeleteSources()
 
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
-        if (position_deletes_object.reference_data_file_path.has_value()
-            && position_deletes_object.reference_data_file_path != iceberg_data_path)
-        {
-            continue;
-        }
-
 
         auto object_path = position_deletes_object.file_path;
         auto object_metadata = object_storage->getObjectMetadata(object_path, /*with_tags=*/ false);
@@ -148,16 +142,14 @@ size_t IcebergPositionDeleteTransform::filterChunkToCurrentDataFile(Chunk & chun
         return 0;
 
     const auto & filename_column = *chunk.getColumns()[filename_column_index];
-    const auto iceberg_uri = iceberg_object_info->info.data_object_file_path_key.serialize();
-    const auto storage_path = iceberg_object_info->getPath();
+    const auto & current_data_file_path = iceberg_object_info->info.data_object_file_path_key;
 
     IColumn::Filter filter(num_rows, 0);
     size_t num_matched = 0;
     for (size_t i = 0; i < num_rows; ++i)
     {
         const auto file_to_delete = filename_column.getDataAt(i);
-        if (file_to_delete == iceberg_uri || file_to_delete == "/" + iceberg_uri
-            || file_to_delete == storage_path || file_to_delete == "/" + storage_path)
+        if (file_to_delete == current_data_file_path || file_to_delete == "/" + current_data_file_path)
         {
             filter[i] = 1;
             ++num_matched;

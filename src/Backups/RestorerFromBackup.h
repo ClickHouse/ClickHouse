@@ -9,7 +9,6 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 #include <filesystem>
-#include <unordered_set>
 
 
 namespace DB
@@ -88,6 +87,9 @@ private:
     void loadSystemAccessTables();
     void checkAccessForObjectsFoundInBackup() const;
 
+    /// Applies the settings constraints check of `CREATE [OR REPLACE] USER/ROLE/SETTINGS PROFILE` to the entities to restore.
+    void checkSettingsOfAccessEntitiesToRestore() const;
+
     void createAndCheckDatabases();
     void createAndCheckDatabase(const String & database_name);
     void createAndCheckDatabaseImpl(const String & database_name);
@@ -122,10 +124,6 @@ private:
 
     std::vector<DataRestoreTask> data_restore_tasks TSA_GUARDED_BY(mutex);
     std::unique_ptr<AccessRestorerFromBackup> access_restorer TSA_GUARDED_BY(mutex);
-
-    /// Databases skipped during restore because they use external engines
-    /// and restore_replace_external_engines_to_null is set.
-    std::unordered_set<String> skipped_databases TSA_GUARDED_BY(mutex);
 };
 
 }

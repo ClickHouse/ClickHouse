@@ -12,6 +12,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -19,9 +20,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <IO/ReadBufferFromString.h>
 
 namespace DB
 {
@@ -39,6 +37,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 
@@ -124,7 +123,7 @@ Chunk ValuesBlockInputFormat::read()
     {
         try
         {
-            skipWhitespaceAndSQLComments(*buf);
+            skipWhitespaceIfAny(*buf);
             if (buf->eof() || *buf->position() == ';')
                 break;
             if (need_only_count)
@@ -297,7 +296,7 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     try
     {
         bool read = true;
-        if (checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf))
+        if (bool default_value = checkStringByFirstCharacterAndAssertTheRestCaseInsensitive("DEFAULT", *buf); default_value)
         {
             column.insertDefault();
             read = false;
@@ -315,6 +314,7 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
 
         rollback_on_exception = true;
 
+        skipWhitespaceIfAny(*buf);
         assertDelimiterAfterValue(column_idx);
         return read;
     }
@@ -327,35 +327,9 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
         if (rollback_on_exception)
             column.popBack(1);
 
-        buf->rollbackToCheckpoint();
-
-        /// We might hit something like ('{\'key1\':1, \'key2\':10}') which is valid, but escaped text
-        /// for Map/Array/Tuple. Try reading it here rather than falling back to the more expensive
-        /// expression parser.
-        if (!buf->eof() && *buf->position() == '\'')
-        {
-            WhichDataType which(removeNullable(removeLowCardinality(types[column_idx])));
-            if (which.isMap() || which.isArray() || which.isTuple())
-            {
-                String string_value;
-                const bool parsed_string = tryReadQuotedStringWithSQLStyle(string_value, *buf)
-                    && checkDelimiterAfterValue(column_idx);
-
-                if (parsed_string)
-                {
-                    ReadBufferFromString in_buffer(string_value);
-                    if (serializations[column_idx]->tryDeserializeWholeText(column, in_buffer, format_settings))
-                        return true;
-                }
-
-                /// Deserialization failed or delimiter not found after the string
-                /// Rollback and let the SQL parser handle it.
-                buf->rollbackToCheckpoint();
-            }
-        }
-
         /// Switch to SQL parser and don't try to use streaming parser for complex expressions
         /// Note: Throwing exceptions for each expression may be very slow because of stacktraces
+        buf->rollbackToCheckpoint();
         return parseExpression(column, column_idx);
     }
 }
@@ -480,6 +454,27 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
     ++(*token_iterator);
 
+    /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
+      * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
+      * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
+      * to the type of the column without running anything. The check stands before both ways an expression gets
+      * evaluated below (a template and a single evaluation), and neither `input_format_values_interpret_expressions`
+      * nor `input_format_values_deduce_templates_of_expressions` lifts it.
+      * The error code is one of `isParseError`: the value is broken data, and the engines skip it or report it
+      * the way they do with any other record that cannot be parsed.
+      */
+    if (!context->areExpressionsInInputDataAllowed() && !ast->as<ASTLiteral>())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
+
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
         /// It's possible that streaming parsing has failed on some row (e.g. because of '+' sign before integer),
@@ -588,7 +583,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings);
 
     /// Check that we are indeed allowed to insert a NULL.
-    if (value.isNull() && !canContainNull(type))
+    if (value.isNull() && !type.isNullable() && !type.isLowCardinalityNullable())
     {
         if (format_settings.null_as_default)
         {
@@ -751,7 +746,7 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
         first_row = false;
     }
 
-    skipWhitespaceAndSQLComments(buf);
+    skipWhitespaceIfAny(buf);
     if (buf.eof() || end_of_data)
         return {};
 

@@ -129,6 +129,112 @@ TYPED_TEST(CoordinationTest, BufferSerde)
     }
 }
 
+TYPED_TEST(CoordinationTest, CreateRequestDoesNotPreallocateOversizedACLs)
+{
+    /// Invariant: memory must track bytes actually read, not the declared element count.
+    {
+        Coordination::ACLs acls;
+        acls.push_back(Coordination::ACL{Coordination::ACL::All, "world", "anyone"});
+        acls.push_back(Coordination::ACL{Coordination::ACL::Read, "digest", "user:hash"});
+
+        DB::WriteBufferFromNuraftBuffer wbuf;
+        Coordination::write(std::string{"/node"}, wbuf);
+        Coordination::write(std::string{"data"}, wbuf);
+        Coordination::write(acls, wbuf);
+        Coordination::write(static_cast<int32_t>(0), wbuf);
+
+        auto request_read = Coordination::ZooKeeperRequestFactory::instance().get(Coordination::OpNum::Create);
+        DB::ReadBufferFromNuraftBuffer rbuf(wbuf.getBuffer());
+        request_read->readImpl(rbuf);
+        auto & create_read = dynamic_cast<Coordination::ZooKeeperCreateRequest &>(*request_read);
+        ASSERT_EQ(create_read.acls.size(), 2);
+        EXPECT_EQ(create_read.acls[0].permissions, Coordination::ACL::All);
+        EXPECT_EQ(create_read.acls[0].scheme, "world");
+        EXPECT_EQ(create_read.acls[0].id, "anyone");
+        EXPECT_EQ(create_read.acls[1].permissions, Coordination::ACL::Read);
+        EXPECT_EQ(create_read.acls[1].scheme, "digest");
+        EXPECT_EQ(create_read.acls[1].id, "user:hash");
+    }
+
+    {
+        /// Declared ACL count is above the pre-allocation bound, but no element bytes follow.
+        /// The reservation must stay bounded by the cap, not by the declared count.
+        DB::WriteBufferFromNuraftBuffer wbuf;
+        Coordination::write(std::string{"/node"}, wbuf);
+        Coordination::write(std::string{}, wbuf);
+        Coordination::write(static_cast<int32_t>(2 * Coordination::MAX_ARRAY_PREALLOCATION), wbuf);
+
+        auto request_read = Coordination::ZooKeeperRequestFactory::instance().get(Coordination::OpNum::Create);
+        DB::ReadBufferFromNuraftBuffer rbuf(wbuf.getBuffer());
+        EXPECT_THROW(request_read->readImpl(rbuf), DB::Exception);
+        auto & create_read = dynamic_cast<Coordination::ZooKeeperCreateRequest &>(*request_read);
+        EXPECT_LE(create_read.acls.capacity(), static_cast<size_t>(Coordination::MAX_ARRAY_PREALLOCATION));
+    }
+}
+
+TEST(CoordinationSerialization, StringReadDoesNotPreallocateDeclaredSize)
+{
+    /// Invariant: memory must track bytes actually read, not the declared string length.
+    const size_t chunk = Coordination::MAX_STRING_PREALLOCATION;
+
+    auto expect_marshalling_error = [](DB::ReadBuffer & rbuf, std::string & s)
+    {
+        try
+        {
+            Coordination::read(s, rbuf);
+            FAIL() << "Expected ZMARSHALLINGERROR";
+        }
+        catch (const Coordination::Exception & e)
+        {
+            EXPECT_EQ(e.code, Coordination::Error::ZMARSHALLINGERROR);
+        }
+    };
+
+    {
+        /// The largest allowed length is declared, but no payload bytes follow.
+        DB::WriteBufferFromNuraftBuffer wbuf;
+        Coordination::write(Coordination::MAX_STRING_OR_ARRAY_SIZE, wbuf);
+
+        DB::ReadBufferFromNuraftBuffer rbuf(wbuf.getBuffer());
+        std::string s;
+        expect_marshalling_error(rbuf, s);
+        EXPECT_LE(s.capacity(), 2 * chunk);
+    }
+
+    {
+        /// The input ends after one complete chunk.
+        DB::WriteBufferFromNuraftBuffer wbuf;
+        Coordination::write(Coordination::MAX_STRING_OR_ARRAY_SIZE, wbuf);
+        const std::string first_chunk(chunk, 'x');
+        wbuf.write(first_chunk.data(), first_chunk.size());
+
+        DB::ReadBufferFromNuraftBuffer rbuf(wbuf.getBuffer());
+        std::string s;
+        expect_marshalling_error(rbuf, s);
+        EXPECT_LE(s.capacity(), 4 * chunk);
+    }
+
+    {
+        /// A string that needs more than one chunk is read completely, and the next field is aligned.
+        std::string expected(chunk + 1, '\0');
+        for (size_t i = 0; i < expected.size(); ++i)
+            expected[i] = static_cast<char>(i % 251);
+
+        DB::WriteBufferFromNuraftBuffer wbuf;
+        Coordination::write(expected, wbuf);
+        Coordination::write(static_cast<int32_t>(42), wbuf);
+
+        DB::ReadBufferFromNuraftBuffer rbuf(wbuf.getBuffer());
+        std::string s;
+        int32_t next = 0;
+        Coordination::read(s, rbuf);
+        Coordination::read(next, rbuf);
+        EXPECT_EQ(s, expected);
+        EXPECT_EQ(next, 42);
+        EXPECT_TRUE(rbuf.eof());
+    }
+}
+
 template <typename StateMachine>
 struct SimpliestRaftServer
 {
@@ -276,10 +382,11 @@ void testLogAndStateMachine(
         return local_keeper_context;
     };
 
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
 
     auto keeper_context = get_keeper_context();
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, keeper_context, nullptr);
 
     state_machine->init();
     DB::KeeperLogStore changelog(
@@ -326,7 +433,7 @@ void testLogAndStateMachine(
 
     SnapshotsQueue snapshots_queue1{1};
     keeper_context = get_keeper_context();
-    auto restore_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue1, keeper_context, nullptr);
+    auto restore_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue1, keeper_context, nullptr);
     restore_machine->init();
     EXPECT_EQ(restore_machine->last_commit_index(), total_logs - total_logs % (*settings)[DB::CoordinationSetting::snapshot_distance]);
 
@@ -448,9 +555,10 @@ TYPED_TEST(CoordinationTest, TestEphemeralNodeRemove)
     ChangelogDirTest rocks("./rocksdb");
     this->setRocksDBDirectory("./rocksdb");
 
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
 
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, this->keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, this->keeper_context, nullptr);
     state_machine->init();
 
     std::shared_ptr<ZooKeeperCreateRequest> request_c = std::make_shared<ZooKeeperCreateRequest>();
@@ -486,9 +594,10 @@ TYPED_TEST(CoordinationTest, TestCreateNodeWithAuthSchemeForAclWhenAuthIsPrecomm
     ChangelogDirTest rocks("./rocksdb");
     this->setRocksDBDirectory("./rocksdb");
 
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
 
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, this->keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, this->keeper_context, nullptr);
     state_machine->init();
 
     String user_auth_data = "test_user:test_password";
@@ -540,12 +649,13 @@ TYPED_TEST(CoordinationTest, TestPreprocessWhenCloseSessionIsPrecommitted)
 
     ChangelogDirTest rocks("./rocksdb");
     this->setRocksDBDirectory("./rocksdb");
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
     int64_t session_without_auth = 1;
     int64_t session_with_auth = 2;
     size_t term = 0;
 
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, this->keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, this->keeper_context, nullptr);
     state_machine->init();
 
     auto & storage = state_machine->getStorageUnsafe();
@@ -724,12 +834,13 @@ TYPED_TEST(CoordinationTest, TestMultiRequestWithNoAuth)
 
     ChangelogDirTest rocks("./rocksdb");
     this->setRocksDBDirectory("./rocksdb");
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
     int64_t session_without_auth = 1;
     int64_t session_with_auth = 2;
     size_t term = 0;
 
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, this->keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, this->keeper_context, nullptr);
     state_machine->init();
 
     auto & storage = state_machine->getStorageUnsafe();
@@ -778,10 +889,11 @@ TYPED_TEST(CoordinationTest, TestSetACLWithAuthSchemeForAclWhenAuthIsPrecommitte
     ChangelogDirTest rocks("./rocksdb");
     this->setRocksDBDirectory("./rocksdb");
 
+    ResponsesQueue queue(std::numeric_limits<size_t>::max());
     SnapshotsQueue snapshots_queue{1};
 
     using Storage = typename TestFixture::Storage;
-    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(nullptr, snapshots_queue, this->keeper_context, nullptr);
+    auto state_machine = std::make_shared<KeeperStateMachine<Storage>>(queue, snapshots_queue, this->keeper_context, nullptr);
     state_machine->init();
 
     String user_auth_data = "test_user:test_password";
@@ -929,8 +1041,7 @@ TYPED_TEST(CoordinationTest, TestFeatureFlags)
     Storage storage{500, "", this->keeper_context};
     auto request = std::make_shared<ZooKeeperGetRequest>();
     request->path = DB::keeper_api_feature_flags_path;
-    KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = 0, .request = request}};
-    auto responses = storage.processLocalRequests(requests, true);
+    auto responses = storage.processRequest(request, 0, std::nullopt, true, true);
     const auto & get_response = getSingleResponse<ZooKeeperGetResponse>(responses);
     DB::KeeperFeatureFlags feature_flags;
     feature_flags.setFeatureFlags(get_response.data);

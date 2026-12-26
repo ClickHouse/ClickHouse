@@ -1,4 +1,6 @@
 #include <Core/Settings.h>
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
@@ -20,6 +22,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/GatherFunctionQuantileVisitor.h>
+#include <Interpreters/RewriteArrayExistsFunctionVisitor.h>
 #include <Interpreters/RewriteSumFunctionWithSumAndCountVisitor.h>
 #include <Interpreters/OptimizeDateOrDateTimeConverterWithPreimageVisitor.h>
 
@@ -57,6 +60,7 @@ namespace Setting
     extern const SettingsBool optimize_time_filter_with_preimage;
     extern const SettingsBool optimize_using_constraints;
     extern const SettingsBool optimize_redundant_functions_in_order_by;
+    extern const SettingsBool optimize_rewrite_array_exists_to_has;
     extern const SettingsBool optimize_or_like_chain;
 }
 
@@ -151,7 +155,19 @@ void optimizeGroupBy(ASTSelectQuery * select_query, ContextPtr context)
                 const auto & dict_name = dict_name_ast->value.safeGet<String>();
                 const auto & attr_name = attr_name_ast->value.safeGet<String>();
 
-                const auto & dict_ptr = context->getExternalDictionariesLoader().getDictionary(dict_name, context);
+                const auto & external_loader = context->getExternalDictionariesLoader();
+
+                /// Do not load the dictionary for a user without access to it, because loading contacts
+                /// the dictionary source. The query fails later with the proper access error.
+                auto dictionary = external_loader.resolveDictionary(dict_name, context);
+                if (!context->getAccess()->isGranted(
+                        AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName()))
+                {
+                    ++i;
+                    continue;
+                }
+
+                const auto & dict_ptr = external_loader.getDictionary(dictionary, context);
                 if (!dict_ptr->isInjective(attr_name))
                 {
                     ++i;
@@ -531,6 +547,12 @@ void optimizeAggregationFunctions(ASTPtr & query)
     ArithmeticOperationsInAgrFuncVisitor(data).visit(query);
 }
 
+void optimizeArrayExistsFunctions(ASTPtr & query)
+{
+    RewriteArrayExistsFunctionVisitor::Data data = {};
+    RewriteArrayExistsFunctionVisitor(data).visit(query);
+}
+
 void optimizeMultiIfToIf(ASTPtr & query)
 {
     OptimizeMultiIfToIfVisitor::Data data;
@@ -681,6 +703,9 @@ void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
 
     if (settings[Setting::optimize_normalize_count_variants])
         optimizeCountConstantAndSumOne(query, context);
+
+    if (settings[Setting::optimize_rewrite_array_exists_to_has])
+        optimizeArrayExistsFunctions(query);
 
     /// Remove injective functions inside uniq
     if (settings[Setting::optimize_injective_functions_inside_uniq])
