@@ -1,3 +1,6 @@
+#include <Databases/DatabaseAtomic.h>
+#include <Databases/DatabaseOverlay.h>
+#include <base/scope_guard.h>
 #include <Databases/IDatabase.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
@@ -22,6 +25,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTableFunction.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -569,8 +573,27 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
+            /// In `Atomic` (and `Replicated`, including when wrapped by `DatabaseOverlay` in
+            /// `clickhouse-local`) databases, `dropTable` only detaches the table and moves
+            /// its metadata file while deferring `table->drop()` until our `table` handle is released.
+            /// Deferring `flushAndShutdown(true)` until after `dropTable` ensures that if the metadata
+            /// move fails, the still-attached table (e.g. a `ReplicatedMergeTree` replica) is not left
+            /// shut down and read-only. Refreshable materialized views (including `APPEND` ones) must
+            /// still stop their refresh task beforehand so an active refresh is cancelled promptly and
+            /// cannot create or drop inner tables during `dropTable`.
+            StoragePtr table_to_classify = table;
+            while (const auto proxy = std::dynamic_pointer_cast<StorageProxy>(table_to_classify))
+                table_to_classify = proxy->tryGetNested();
+            const auto * mv_storage = typeid_cast<const StorageMaterializedView *>(table_to_classify.get());
+            DatabasePtr drop_database = database;
+            while (const auto * overlay = typeid_cast<const DatabaseOverlay *>(drop_database.get()))
+                drop_database = overlay->tryGetDatabaseForTable(table_id.table_name, context_);
+            const bool shutdown_after_drop = dynamic_cast<const DatabaseAtomic *>(drop_database.get()) != nullptr
+                && (!mv_storage || !mv_storage->isRefreshable());
+
             context_->onQueryExecutionStarted();
-            table->flushAndShutdown(true);
+            if (!shutdown_after_drop)
+                table->flushAndShutdown(true);
 
             TableExclusiveLockHolder table_lock;
             if (database->getUUID() == UUIDHelpers::Nil)
@@ -578,9 +601,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
             FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
 
-            /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
+            /// The dependents are not checked again: `reportRemainingDependents` logs any that were
+            /// registered concurrently after the check above.
             auto [removed_ref_deps, removed_loading_deps, removed_view_deps] = DatabaseCatalog::instance().removeDependencies(
-                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
+                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false,
+                is_drop_or_detach_database, mv_storage != nullptr);
 
             /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
             auto on_table_gone = [&]
@@ -593,6 +618,20 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
                 /// to avoid reading old data if new table with the same name is created
                 if (database->getUUID() == UUIDHelpers::Nil)
                     context_->clearMMappedFileCache();
+
+                if (shutdown_after_drop)
+                {
+                    bool shutdown_succeeded = false;
+                    SCOPE_EXIT({
+                        /// Synchronize writes performed by `flushAndShutdown(true)` with
+                        /// `DatabaseCatalog::dropTableFinally` via `tables_marked_dropped_mutex` before
+                        /// releasing our `table` handle, because `getTablesToDrop` checks
+                        /// `isSharedPtrUnique` using relaxed `use_count()`.
+                        DatabaseCatalog::instance().markDroppedTableShutdown(table, shutdown_succeeded);
+                    });
+                    table->flushAndShutdown(true);
+                    shutdown_succeeded = true;
+                }
 
                 reportRemainingDependents(table_id, check_ref_deps, check_loading_deps, *database, tables_left_to_drop, context_);
             };

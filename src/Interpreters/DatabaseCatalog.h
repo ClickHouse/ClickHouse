@@ -253,6 +253,7 @@ public:
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
         const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
+    void markDroppedTableShutdown(const StoragePtr & table, bool is_shutdown);
     void undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled = {});
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
@@ -293,6 +294,7 @@ public:
         /// must fail close: it must not run `removeRecursive` against disks because
         /// the data is shared with another node that still owns the lease.
         bool skip_disk_cleanup = false;
+        bool is_shutdown = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 

@@ -517,6 +517,7 @@ namespace DB
     REGULAR(datalake_paimon_list_page_size_one) \
     REGULAR(datalake_simulate_missing_table_state) \
     PAUSEABLE_ONCE(drop_database_before_exclusive_ddl_lock) \
+    ONCE(database_atomic_drop_table_before_metadata_move) \
     ONCE(drop_table_fail_before_metadata_drop) \
     ONCE(drop_table_fail_after_metadata_drop) \
     PAUSEABLE_ONCE(rename_database_after_dependency_check) \

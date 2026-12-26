@@ -27,6 +27,8 @@ public:
 
     StoragePtr tryGetTable(const String & table_name, ContextPtr context) const override;
 
+    DatabasePtr tryGetDatabaseForTable(const String & table_name, ContextPtr context) const;
+
     void createTable(ContextPtr context, const String & table_name, const StoragePtr & table, const ASTPtr & query) override;
 
     void dropTable(ContextPtr context, const String & table_name, bool sync) override;
