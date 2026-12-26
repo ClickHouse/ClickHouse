@@ -144,6 +144,20 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 
+/// Whether the `LATERAL` subquery contains a function whose value may differ between two evaluations
+/// within one query (`rand`, `generateUUIDv4`, `rowNumberInAllBlocks`, ...). Decorrelation evaluates the
+/// subquery once per distinct value of the correlated columns, not once per outer row, so two outer rows
+/// with the same correlated values would share one result. Unlike `containsNonDeterministicFunction`, this
+/// uses `isDeterministicInScopeOfQuery`, so `now` and server constants such as `hostName` are accepted.
+/// Table functions that generate random rows (`generateRandom`, `fuzzJSON`, `fuzzQuery`) count as well, and
+/// so do tables with their engines (`GenerateRandom`, `FuzzQuery`, `FuzzJSON`) and script-backed reads
+/// (the `executable` table function, `Executable` and `ExecutablePool` tables).
+bool containsFunctionVolatileInScopeOfQuery(const QueryTreeNodePtr & node);
+
+/// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
+/// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
+bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context);
+
 /// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
 /// `filter_node` unless it is itself one of them, so that `FilterStep` keeps the header as it is. A filter
 /// DAG has inputs only for the columns its expression references, in first-use order, and `FilterStep`
