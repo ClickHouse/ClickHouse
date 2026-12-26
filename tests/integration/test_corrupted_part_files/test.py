@@ -735,12 +735,17 @@ WIDE_PART_SETTINGS = """min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1,
 
 
 def create_wide_part_table(table, columns, order_by, extra_settings=""):
+    # A setting must not be repeated in a table definition, so an extra setting replaces the default of the same name.
+    extra = [s.strip() for s in extra_settings.split(",") if s.strip()]
+    extra_names = {s.split("=")[0].strip() for s in extra}
+    base = [s.strip() for s in WIDE_PART_SETTINGS.split(",") if s.split("=")[0].strip() not in extra_names]
+    settings = ", ".join(base + extra)
     node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
     node1.query(
         f"""
         CREATE TABLE {table} ({columns})
         ENGINE = MergeTree ORDER BY {order_by}
-        SETTINGS {WIDE_PART_SETTINGS}{extra_settings}
+        SETTINGS {settings}
         """
     )
 

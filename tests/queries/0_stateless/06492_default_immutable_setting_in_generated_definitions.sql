@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a refreshable materialized view without `APPEND` requires a replicated target there
+
 -- A table created with `index_granularity = DEFAULT` stores the concrete value of this immutable setting next to the reset.
 -- The definitions that ClickHouse creates from it must not be rejected as repeating the setting.
 

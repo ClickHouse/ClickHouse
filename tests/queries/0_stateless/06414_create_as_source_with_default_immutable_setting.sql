@@ -1,5 +1,6 @@
--- Tags: no-random-merge-tree-settings
+-- Tags: no-random-merge-tree-settings, no-replicated-database
 -- Tag no-random-merge-tree-settings: the test shows the stored settings of the tables
+-- Tag no-replicated-database: `CREATE TABLE ... CLONE AS` is not supported in a `Replicated` database
 
 -- A table created with `index_granularity = DEFAULT` stores the concrete value of this immutable setting next to the reset.
 -- A copy of it inherits the effective value only, so that its definition does not repeat the setting.
