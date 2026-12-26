@@ -1,6 +1,7 @@
 import concurrent.futures
 import logging
 import os
+import random
 import time
 import uuid
 from dataclasses import dataclass
@@ -60,6 +61,19 @@ _TRANSIENT_CREATE_ERRORS = (
     NoSuchNamespaceError,
     requests.exceptions.RequestException,
 )
+
+_RATE_LIMIT_MAX_BACKOFF = 60
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    # pyiceberg maps HTTP 429 to a plain RESTError; the status is on its __cause__.
+    cause = exc.__cause__
+    return (
+        isinstance(cause, requests.exceptions.HTTPError)
+        and cause.response is not None
+        and cause.response.status_code == 429
+    )
+
 
 # The only errors that PROVE a table is gone. wait_for_table_gone treats these
 # as confirmation; any other error from load_table (5xx, connection reset, the
@@ -400,6 +414,7 @@ class BigLakeCatalogManager(CatalogManager):
             table_location = f"{self._warehouse_path()}/{namespace}/{candidate}"
 
             self._refresh_token_if_needed()
+            table = None
             try:
                 table = self.catalog.create_table(
                     identifier=table_identifier,
@@ -413,22 +428,35 @@ class BigLakeCatalogManager(CatalogManager):
                 # raise CommitStateUnknownException after committing). Reconcile
                 # the partial attempt FIRST -- for every exception, transient or
                 # not -- so nothing is leaked untracked, then decide retry vs
-                # re-raise. NoSuchNamespaceError is the exception: only the
-                # create call maps a 404 to it, so no table can exist yet.
-                if not isinstance(exc, NoSuchNamespaceError):
+                # re-raise. The exceptions are NoSuchNamespaceError (only the
+                # create call maps a 404 to it) and a 429 from the create call
+                # (rejected by the quota check): no table can exist yet.
+                rate_limited = _is_rate_limited(exc)
+                create_rejected = isinstance(exc, NoSuchNamespaceError) or (
+                    table is None and rate_limited
+                )
+                if not create_rejected:
                     self._drop_failed_attempt(candidate)
-                if not isinstance(exc, _TRANSIENT_CREATE_ERRORS):
+                if not (rate_limited or isinstance(exc, _TRANSIENT_CREATE_ERRORS)):
                     raise
                 if time.monotonic() >= deadline:
                     raise
+                if rate_limited:
+                    delay = random.uniform(
+                        poll_interval,
+                        min(_RATE_LIMIT_MAX_BACKOFF, poll_interval * 2**attempt),
+                    )
+                else:
+                    delay = poll_interval
                 log.warning(
                     "create_table('%s') transient failure (attempt %d), "
-                    "retrying: %s",
+                    "retrying in %.1fs: %s",
                     table_identifier,
                     attempt,
+                    delay,
                     exc,
                 )
-                time.sleep(poll_interval)
+                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
                 continue
 
             log.info(
