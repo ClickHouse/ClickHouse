@@ -93,7 +93,7 @@ private:
     struct JobReplica;
     NamedJob runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards);
 
-    void waitForJobs();
+    void waitForJobs(size_t scheduled_jobs);
 
     /// Returns the number of blocks was written for each cluster node. Uses during exception handling.
     std::string getCurrentStateDescription();
