@@ -14,7 +14,7 @@ target_link_libraries(clickhouse_parsers PUBLIC clickhouse_common_io clickhouse_
 # Foreign dialects. Each one is a library of its own, so that `clickhouse_parsers` holds only the ClickHouse dialect
 # and nothing in it can call a dialect. `clickhouse_parsers_dialects` links all of them.
 add_library(clickhouse_parsers_dialects INTERFACE)
-foreach (dialect Kusto LogsQL MySQL Polyglot PRQL Prometheus Trino)
+foreach (dialect Kusto LogsQL MySQL Polyglot PRQL Prometheus Q Trino)
     string(TOLOWER ${dialect} dialect_lower)
     set(dialect_library clickhouse_parsers_${dialect_lower})
     add_headers_and_sources(${dialect_library} ./${dialect})
