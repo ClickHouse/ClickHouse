@@ -1,0 +1,40 @@
+-- `full_sorting_merge` returns the `ASOF` rows `hash` returns when the matches span blocks, for left columns of each kind.
+DROP TABLE IF EXISTS asof_blocks_l;
+DROP TABLE IF EXISTS asof_blocks_r;
+
+CREATE TABLE asof_blocks_r (k LowCardinality(String), t Nullable(UInt32), v UInt32, w LowCardinality(String)) ENGINE = Memory;
+INSERT INTO asof_blocks_r SELECT toString(number % 5), intDiv(number, 5) * 4 + number % 3, number, toString(number % 11) FROM numbers(400);
+
+CREATE TABLE asof_blocks_l
+(
+    k LowCardinality(String), t Nullable(UInt32), s String, lc LowCardinality(Nullable(String)), a Array(UInt32),
+    tup Tuple(UInt32, String), m Map(String, UInt32), var Variant(UInt32, String), d Dynamic, j JSON,
+    af AggregateFunction(sum, UInt64)
+) ENGINE = Memory;
+INSERT INTO asof_blocks_l SELECT
+    toString(number % 7), if(number % 13 = 0, NULL, number % 400), toString(number), if(number % 3 = 0, NULL, toString(number % 17)),
+    range(number % 4), (number, toString(number)), map(toString(number % 5), number), if(number % 2 = 0, toUInt32(number)::Variant(UInt32, String), toString(number)::Variant(UInt32, String)),
+    number::Dynamic, ('{"a": ' || toString(number) || '}')::JSON, arrayReduce('sumState', [number])
+FROM numbers(1000);
+
+{% for block in [1, 7, 65409] -%}
+{% for kind in ['', 'LEFT'] -%}
+{% for op in ['>=', '>', '<=', '<'] -%}
+{% for algorithm in ['full_sorting_merge', 'hash'] -%}
+SELECT {{ block }}, '{{ kind }}', '{{ op }}', '{{ algorithm }}', count(),
+    sum(cityHash64(toString((l.k, l.t, l.s, l.lc, l.a, l.tup, l.m, l.var, l.d, l.j, finalizeAggregation(l.af), r.v, r.w))))
+FROM asof_blocks_l AS l ASOF {{ kind }} JOIN asof_blocks_r AS r ON l.k = r.k AND l.t {{ op }} r.t
+SETTINGS join_algorithm = '{{ algorithm }}', max_block_size = {{ block }};
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+
+{% for algorithm in ['full_sorting_merge', 'hash'] -%}
+SELECT 'nothing column', '{{ algorithm }}', count(), sum(cityHash64(toString((l.k, l.t, r.v)))), countIf(isNull(l.n))
+FROM (SELECT k, t, NULL AS n FROM asof_blocks_l) AS l ASOF JOIN asof_blocks_r AS r ON l.k = r.k AND l.t >= r.t
+SETTINGS join_algorithm = '{{ algorithm }}', max_block_size = 7;
+{% endfor -%}
+
+DROP TABLE asof_blocks_l;
+DROP TABLE asof_blocks_r;

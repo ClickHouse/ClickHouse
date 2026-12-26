@@ -43,7 +43,6 @@ struct JoinKeyRow
     JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos);
 
     [[nodiscard]] bool equals(const FullMergeJoinCursor & cursor) const;
-    [[nodiscard]] bool asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const;
 
     void reset();
 
@@ -188,16 +187,16 @@ public:
     void set(const FullMergeJoinCursor & rcursor, size_t rpos);
     void reset();
 
-    [[nodiscard]] bool hasMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const
-    {
-        if (value.empty())
-            return false;
-        return key.asofMatch(cursor, asof_inequality);
-    }
+    [[nodiscard]] bool hasMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const;
 
-    JoinKeyRow key;
     Chunk value;
     size_t value_row = 0;
+
+private:
+    /// The key columns of `value` as the right cursor prepared them, taken once per right block.
+    absl::InlinedVector<ColumnPtr, 4> key_columns;
+    ColumnPtr key_asof_column;
+    size_t value_chunk_number = 0;
 };
 
 /*
@@ -230,6 +229,8 @@ public:
 
     [[nodiscard]] bool empty() const { return rows == 0; }
     [[nodiscard]] size_t getRow() const { return pos; }
+    /// Changes with every `setChunk`.
+    [[nodiscard]] size_t getChunkNumber() const { return chunk_number; }
     [[nodiscard]] bool isLast() const { return pos + 1 >= rows; }
     [[nodiscard]] bool isValid() const { return pos < rows; }
     void next() { ++pos; }
@@ -239,6 +240,7 @@ public:
 
 private:
     Chunk current_chunk;
+    size_t chunk_number = 0;
     bool received_all_blocks = false;
 
     VectorWithMemoryTracking<size_t> key_indices;
