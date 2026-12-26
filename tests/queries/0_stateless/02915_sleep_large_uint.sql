@@ -6,3 +6,7 @@ SELECT sleepEachRow(pow(2, 31)) from numbers(9007199254740992) settings function
 
 -- Another corner case, but it requires lots of memory to run (huge block size)
 -- SELECT sleepEachRow(pow(2, 31)) from numbers(17179869184) settings max_block_size = 17179869184, function_sleep_max_microseconds_per_block = 8589934592000000000; -- { serverError TOO_SLOW }
+
+-- Without a per-block limit, the total sleep time of a block must not wrap around UInt64.
+SELECT sleepEachRow(4294967294) FROM numbers(4295) SETTINGS function_sleep_max_microseconds_per_block = 0, max_block_size = 4295, max_execution_time = 1, timeout_overflow_mode = 'throw'; -- { serverError BAD_ARGUMENTS }
+SELECT sleepEachRow(4294967294) FROM numbers(4294) SETTINGS function_sleep_max_microseconds_per_block = 0, max_block_size = 4294, max_execution_time = 1, timeout_overflow_mode = 'throw'; -- { serverError TIMEOUT_EXCEEDED }

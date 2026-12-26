@@ -5,7 +5,9 @@
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/Pco.h>
 #include <Compression/registerCompressionCodecs.h>
+#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST.h>
@@ -19,10 +21,11 @@
 namespace DB
 {
 
-/// Compression codec that links the `pco` (pcodec) Rust crate — the reference
-/// implementation, patched in the ClickHouse fork to add runtime CPU-feature
-/// dispatch of its hot loops (see contrib/pcodec). pcodec is specialized for
-/// sequences of fixed-width numbers.
+/// Compression codec of the pco (pcodec) format, which is specialized for sequences of fixed-width numbers.
+///
+/// The encoder is the `pco` Rust crate, the reference implementation (see contrib/pcodec).
+/// The decoder is our own, in C++ (see `Pco.h`). The Rust library has a decoder as well: while it is linked
+/// for the encoder, debug and sanitizer builds decode every block with it too and compare the results.
 ///
 /// The block layout written by `doCompressData` mirrors the Gorilla/FPC codecs:
 ///   [1 byte] width-and-flags  [1 byte] bytes_to_skip  [skipped leading bytes]  [payload]
@@ -283,7 +286,7 @@ UInt32 CompressionCodecPco::doDecompressData(const char * source, UInt32 source_
 
     UInt64 payload_len = source_size - 2 - bytes_to_skip;
     UInt64 expected = static_cast<UInt64>(uncompressed_size) - bytes_to_skip;
-    auto * out = reinterpret_cast<uint8_t *>(dest) + bytes_to_skip;
+    char * out = dest + bytes_to_skip;
 
     if (stored)
     {
@@ -298,19 +301,28 @@ UInt32 CompressionCodecPco::doDecompressData(const char * source, UInt32 source_
     }
 
     UInt64 n = expected / width;
+    const char * payload = source + 2 + bytes_to_skip;
     /// A typed instance also pins the exact pcodec number type its blocks embed (`pco_type_byte`), so a
     /// same-width stream of a different type fails closed too; the untyped instance passes 0 (no
     /// expectation) and the stream is validated against the declared width only.
-    int rc = pco_decompress(
-        width,
-        pco_type_byte,
-        reinterpret_cast<const uint8_t *>(source) + 2 + bytes_to_skip,
-        payload_len,
-        out,
-        n,
-        expected);
-    if (rc != PCO_OK)
-        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress PCO-encoded data: the embedded pco stream is corrupt or its type does not match");
+    Pco::decompress(payload, payload_len, out, n, width, pco_type_byte);
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// The stream is decoded. If the decoder of the Rust library reads it as well, the numbers must be the same.
+    if (expected)
+    {
+        PODArray<char> reference(expected);
+        int rc = pco_decompress(
+            width,
+            pco_type_byte,
+            reinterpret_cast<const uint8_t *>(payload),
+            payload_len,
+            reinterpret_cast<uint8_t *>(reference.data()),
+            n,
+            expected);
+        chassert(rc != PCO_OK || 0 == memcmp(reference.data(), out, expected), "The decoders of PCO disagree");
+    }
+#endif
 
     return uncompressed_size;
 }

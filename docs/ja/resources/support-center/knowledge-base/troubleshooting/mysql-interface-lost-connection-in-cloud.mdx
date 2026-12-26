@@ -1,0 +1,93 @@
+---
+title: 'ClickHouse Cloud の MySQL インターフェイスで発生する「Lost connection to MySQL server」のトラブルシューティング'
+sidebarTitle: 'MySQL インターフェイス: Lost connection to MySQL server'
+slug: /resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud
+description: 'MySQL クライアントから ClickHouse Cloud への接続が ERROR 2013「Lost connection to MySQL server」で失敗する場合に確認すべき 4 つのポイント: インターフェイスのスイッチ、ユーザー名、IP Access List、パスワードタイプ。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Native Clients and Interfaces', 'Managing Cloud']
+keywords: ['MySQL interface', 'ERROR 2013', 'Lost connection to MySQL server', 'reading authorization packet', 'double_sha1_password', 'IP access list', 'mysql4']
+---
+
+MySQL クライアントが ClickHouse Cloud サービスとのハンドシェイクを完了できない場合、ClickHouse のエラーメッセージは表示されず、代わりに接続が切断された旨が報告されます。
+
+```text
+ERROR 2013 (HY000): Lost connection to MySQL server at 'reading authorization packet', system error: 54
+```
+
+このメッセージには原因が示されません。次の 4 点を確認してください。サービスで MySQL インターフェイスが有効になっていること、ユーザー名が `mysql4` とサービスのサブドメインで始まっていること、お使いの IP アドレスが IP Access List に含まれていること、ユーザーのパスワードが `double_sha1_password` として保存されていることです。
+
+## メッセージの読み方 {#how-to-read-the-message}
+
+* 引用符で囲まれたテキストは、クライアントが接続を失ったハンドシェイクの段階を示します。`'reading authorization packet'` と `'reading final connect information'` はいずれも、ログインが完了する前に接続が閉じられたことを意味します。
+* `system error` の後の数値はクライアント側のオペレーティングシステムのエラーコードであるため、プラットフォームによって異なります。ピアによる接続リセット (connection reset by peer) は、macOS では `54`、Linux では `104` です。
+* MariaDB クライアントでは、同じエラーが `Lost connection to server at ...` と表示されます。
+
+比較のため、ホスト名が `foobar.us-east1.aws.clickhouse.cloud` のサービスに正常に接続できた場合の例を以下に示します。
+
+```bash
+mysql -h foobar.us-east1.aws.clickhouse.cloud -P 3306 -u mysql4foobar --password
+```
+
+## 1. MySQL インターフェイスは有効になっていますか？ {#is-the-mysql-interface-enabled}
+
+MySQL インターフェイスは、サービスで有効化するまで無効になっています。ClickHouse Cloud コンソールで **接続** を開き、**Connect with** の一覧から `MySQL` を選択して、スイッチをオンにします。これにより、サービスのポート `3306` が公開され、使用する MySQLユーザー名がダイアログに表示されます。詳しくは、[ClickHouse Cloud で MySQL インターフェイスを有効化する](/ja/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#enabling-the-mysql-interface-on-clickhouse-cloud) を参照してください。
+
+## 2. ユーザー名に `mysql4` プレフィックスが付いているか {#does-the-user-name-have-the-mysql4-prefix}
+
+すべてのサービスには、`default` ユーザーと同じパスワードを持つ組み込みユーザー `mysql4<subdomain>` が用意されています。ここで `<subdomain>` はサービスのホスト名の先頭部分です。MySQL インターフェイス用に追加するユーザーには `mysql4<subdomain>_<name>` という名前を付けます。上記のホスト名の場合、たとえば `mysql4foobar` や `mysql4foobar_team1` となります。
+
+このプレフィックスは、クライアントが TLS ハンドシェイクで SNI 情報を送信しない場合に、その接続がどのサービスに属するかを ClickHouse Cloud が判別するために使用されます。`mysql` コンソールクライアントもこのようなクライアントの 1 つです。この形式に従わないユーザー名を使用すると、同じユーザーで `clickhouse-client` からは接続できる場合でも、上記のエラーが発生します。詳しくは [ClickHouse Cloud で複数の MySQL ユーザーを作成する](/ja/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#creating-multiple-mysql-users-in-clickhouse-cloud) を参照してください。
+
+## 3. IPアドレスが IP Access List に含まれているか {#is-your-ip-address-in-the-ip-access-list}
+
+サービスの [IP Access List](/ja/products/cloud/guides/security/connectivity/setting-ip-filters) は、MySQL インターフェイスへの接続にも適用されます。リストに含まれていないアドレスからの接続は切断されます。
+
+MySQL クライアントを実行しているマシンから確認するには、IP Access List ページのテスト機能を使用してください。
+
+```bash
+curl https://foobar.us-east1.aws.clickhouse.cloud:8443
+```
+
+アドレスが許可されている場合は `Ok.` が出力され、許可されていない場合は接続リセットエラーが返されます。クライアントのパブリックアドレスをリストに追加してください。ホスト型の BI ツールを使用している場合は、ベンダーが公開しているアドレスを追加してください。
+
+## 4. パスワードは `double_sha1_password` として保存されていますか？ {#is-the-password-stored-as-double-sha1-password}
+
+MySQL インターフェイスを使用するユーザーのパスワードは、ダブル SHA1 フォーマットである必要があります。`sha256_password` など別の種類を使用している場合、同じユーザーとパスワードでも `clickhouse-client` では接続できますが、MySQL クライアントでは接続に失敗します。通常、ハンドシェイクの 1 段階先で失敗します。
+
+```text
+ERROR 2013 (HY000): Lost connection to MySQL server at 'reading final connect information', system error: 0
+```
+
+パスワードの保存形式を確認します。
+
+```sql
+SELECT name, auth_type
+FROM system.users
+WHERE name LIKE 'mysql4%';
+```
+
+```text
+   ┌─name───────────────┬─auth_type───────────┐
+1. │ mysql4foobar_team1 │ ['sha256_password'] │
+   └────────────────────┴─────────────────────┘
+```
+
+正しい種類でパスワードを再設定します。`<password>` は任意のパスワードに置き換えてください。
+
+```sql
+ALTER USER mysql4foobar_team1 IDENTIFIED WITH double_sha1_password BY '<password>';
+```
+
+`ADD` を指定せずに `IDENTIFIED WITH` を使用すると、そのユーザーのすべての認証方式が置き換えられます。[`ALTER USER`](/ja/reference/statements/alter/user#examples) の例を参照してください。このステートメントの実行後、そのユーザーはどのインターフェイスからも、このパスワードでしかサインインできなくなります。他のアプリケーションが同じユーザーを別のパスワードや認証方式で使用している場合は、それらも同時に変更してください。あるいは、そのユーザーはそのままにして、MySQL インターフェイス用に[別のユーザーを作成](/ja/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#creating-multiple-mysql-users-in-clickhouse-cloud)してください。
+
+## それでも接続できない場合 {#if-the-connection-still-fails}
+
+* サービスが稼働していること、およびネットワークでポート `3306` へのアウトバウンド接続が許可されていることを確認してください。
+* 同じマシンから `clickhouse-client` または `curl` で接続し、問題が MySQL インターフェイス固有のものかどうかを切り分けてください。
+* [ClickHouse Support](https://clickhouse.com/support/program) にお問い合わせください。
+
+## 関連ページ {#related-pages}
+
+* [MySQL インターフェイス](/ja/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql)
+* [ClickHouse Cloud サービスにアクセスできない](/ja/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service)

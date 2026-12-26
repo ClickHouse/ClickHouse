@@ -298,6 +298,75 @@ public:
     }
 };
 
+/// Like `FieldVisitorToString`, but strings are written as MySQL string literals (`writeQuotedStringMySQL`).
+/// MySQL reads a NUL byte written as `\0` back, so there is nothing to reject here.
+class FieldVisitorToStringMySQL : public FieldVisitorToStringForDialect<FieldVisitorToStringMySQL>
+{
+public:
+    static constexpr const char * dialect_name = "MySQL";
+
+    using FieldVisitorToStringForDialect<FieldVisitorToStringMySQL>::operator();
+
+    String operator() (const String & x) const
+    {
+        WriteBufferFromOwnString wb;
+        writeQuotedStringMySQL(x, wb);
+        return wb.str();
+    }
+};
+
+/// Like `FieldVisitorToString`, but for Transact-SQL (Microsoft SQL Server).
+///
+/// A boolean is 1 or 0, because there are no boolean literals.
+///
+/// In a string literal only ' is escaped, as ''; there are no escape sequences. A literal without the `N`
+/// prefix is converted to the code page of the database, which replaces the characters that the code page
+/// does not have, so a string with non-ASCII bytes is written as a Unicode literal N'...'. An ASCII string
+/// is written without the prefix: comparing a `varchar` column with a Unicode literal converts the column,
+/// which may keep SQL Server from using an index.
+///
+/// Two things cannot be written: a NUL byte, and a backslash right before a line break - SQL Server takes
+/// it for a continuation of the literal on the next line and removes both.
+class FieldVisitorToStringMSSQL : public FieldVisitorToStringForDialect<FieldVisitorToStringMSSQL>
+{
+public:
+    static constexpr const char * dialect_name = "SQL Server";
+
+    using FieldVisitorToStringForDialect<FieldVisitorToStringMSSQL>::operator();
+
+    String operator() (const bool & x) const
+    {
+        return x ? "1" : "0";
+    }
+
+    String operator() (const String & x) const
+    {
+        /// Predicates with such literals are normally not pushed down (`isCompatible` rejects them), so
+        /// reaching here means we are about to emit a literal that SQL Server reads as another string:
+        /// fail explicitly rather than silently produce wrong results.
+        if (x.contains('\0') || x.contains("\\\n") || x.contains("\\\r"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot push down a predicate to SQL Server: a string literal contains a NUL byte or a backslash "
+                "before a line break, which cannot be represented in a string literal of SQL Server");
+
+        const bool is_ascii = std::ranges::all_of(x, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+
+        WriteBufferFromOwnString wb;
+        if (!is_ascii)
+            writeChar('N', wb);
+
+        writeChar('\'', wb);
+        for (char c : x)
+        {
+            if (c == '\'')
+                writeChar('\'', wb);
+            writeChar(c, wb);
+        }
+        writeChar('\'', wb);
+        return wb.str();
+    }
+};
+
 namespace
 {
 
@@ -364,23 +433,35 @@ void formatWrappedField(
 void ASTLiteral::formatImplWithoutAlias(
     WriteBuffer & ostr, const FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame) const
 {
-    if (settings.literal_escaping_style == LiteralEscapingStyle::Regular)
+    switch (settings.literal_escaping_style)
     {
-        /// The alias is written right after the literal, so it has to fit on the line too.
-        String alias_text;
-        if (state.formatting && !alias.empty())
+        case LiteralEscapingStyle::Regular:
         {
-            WriteBufferFromOwnString out;
-            out << " AS ";
-            settings.writeIdentifier(out, alias, /*ambiguous=*/false);
-            alias_text = std::move(out.str());
+            /// The alias is written right after the literal, so it has to fit on the line too.
+            String alias_text;
+            if (state.formatting && !alias.empty())
+            {
+                WriteBufferFromOwnString out;
+                out << " AS ";
+                settings.writeIdentifier(out, alias, /*ambiguous=*/false);
+                alias_text = std::move(out.str());
+            }
+            formatWrappedField(value, ostr, state, frame, alias_text);
+            break;
         }
-        formatWrappedField(value, ostr, state, frame, alias_text);
+        case LiteralEscapingStyle::PostgreSQL:
+            ostr << applyVisitor(FieldVisitorToStringPostgreSQL(), value);
+            break;
+        case LiteralEscapingStyle::SQLite:
+            ostr << applyVisitor(FieldVisitorToStringSQLite(), value);
+            break;
+        case LiteralEscapingStyle::MySQL:
+            ostr << applyVisitor(FieldVisitorToStringMySQL(), value);
+            break;
+        case LiteralEscapingStyle::MSSQL:
+            ostr << applyVisitor(FieldVisitorToStringMSSQL(), value);
+            break;
     }
-    else if (settings.literal_escaping_style == LiteralEscapingStyle::PostgreSQL)
-        ostr << applyVisitor(FieldVisitorToStringPostgreSQL(), value);
-    else
-        ostr << applyVisitor(FieldVisitorToStringSQLite(), value);
 }
 
 }

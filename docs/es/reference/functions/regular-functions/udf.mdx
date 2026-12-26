@@ -13,8 +13,12 @@ ClickHouse admite varios tipos de funciones definidas por el usuario (UDFs):
 
 * [UDF ejecutables](#executable-user-defined-functions) inician un programa o script externo (Python, Bash, etc.) y envían bloques de datos a través de STDIN / STDOUT. Úselas para integrar código o herramientas existentes sin recompilar ClickHouse. Tienen una mayor sobrecarga por llamada en comparación con las opciones dentro del proceso y son más adecuadas para lógica más pesada o cuando se requiere un tiempo de ejecución diferente.
 * [SQL UDFs](#sql-user-defined-functions) se definen con `CREATE FUNCTION` únicamente en SQL. Se insertan o expanden en el plan de consulta (sin cambiar de proceso), lo que las hace ligeras e ideales para reutilizar lógica de expresiones o simplificar columnas calculadas complejas.
-* [Experimental WebAssembly UDFs](#webassembly-user-defined-functions) ejecutan código compilado en WebAssembly dentro de un sandbox en el proceso del servidor. Ofrecen una menor sobrecarga por llamada que los ejecutables externos, con mejor aislamiento que las extensiones nativas, lo que las hace adecuadas para algoritmos personalizados escritos en lenguajes que pueden compilarse a WASM (p. ej., C/C++/Rust).
+* [UDF de WebAssembly experimentales](#webassembly-user-defined-functions) ejecutan código compilado en WebAssembly dentro de un sandbox en el proceso del servidor. Ofrecen una menor sobrecarga por llamada que los ejecutables externos, con mejor aislamiento que las extensiones nativas, lo que las hace adecuadas para algoritmos personalizados escritos en lenguajes que pueden compilarse a WASM (p. ej., C/C++/Rust).
 * [UDF ejecutables experimentales basadas en controlador](#driver-based-executable-user-defined-functions) permiten que un &quot;controlador&quot; proporcionado por el operador convierta, en el momento de crear la función, un fragmento de código proporcionado en `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` en una UDF ejecutable (por ejemplo, compilándolo). Se basan en las UDF ejecutables y requieren configuración del controlador del lado del servidor.
+
+<Note>
+  Con la configuración instalada por los paquetes, el servidor se aísla del sistema de archivos del host (consulte [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation)) y la imagen de Docker predeterminada no incluye ningún shell ni intérprete. Las UDF ejecutables que ejecutan scripts y las UDF basadas en controlador requieren configuración adicional. Consulte [UDF ejecutables con aislamiento del sistema de archivos](#filesystem-isolation).
+</Note>
 
 ## Funciones Definidas por el Usuario Ejecutables {#executable-user-defined-functions}
 
@@ -417,6 +421,104 @@ SELECT test_shell(number) FROM numbers(10);
     └────────────────────┘
 ```
 
+## UDF ejecutables con aislamiento del sistema de archivos {#filesystem-isolation}
+
+El ajuste del servidor [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation) hace que el servidor se aísle del sistema de archivos del host durante el inicio. Solo siguen siendo visibles para él las rutas que necesita. El `config.xml` instalado por los paquetes lo establece en `best_effort`, de modo que el aislamiento se aplica siempre que el núcleo lo permita.
+
+Los programas que inicia el servidor se ejecutan dentro del mismo sistema de archivos aislado. Esto incluye las UDF ejecutables, la función de tabla [`executable`](/es/reference/functions/table-functions/executable), los motores de tablas [`Executable` y `ExecutablePool`](/es/reference/engines/table-engines/special/executable) y las fuentes de diccionarios [`executable`](/es/reference/statements/create/dictionary/sources/executable-file) y [`executable_pool`](/es/reference/statements/create/dictionary/sources/executable-pool). Para estos programas:
+
+* El directorio [`user_scripts_path`](/es/reference/settings/server-settings/settings/user#user_scripts_path) es visible, de solo lectura y ejecutable. Se monta completo, por lo que los scripts que se añadan o modifiquen en el host después del inicio también son visibles. El propio servidor no puede modificarlos.
+* Cualquier otra ruta en la que el servidor pueda escribir se monta con `noexec`. Un programa ubicado allí no se puede iniciar.
+* No hay shell, intérprete ni biblioteca compartida aparte de los del propio servidor. Un script con `#!/usr/bin/python3` o `#!/bin/bash` no se puede iniciar, como tampoco un comando con `execute_direct` = `0`, ya que se ejecuta mediante `/bin/sh -c`.
+* `/tmp` es un directorio privado y vacío.
+* Cualquier archivo que un programa lea fuera de las rutas visibles, como un modelo, un conjunto de datos de referencia, un entorno virtual o un archivo de configuración en `/etc`, no es visible.
+
+Cuando un programa no se puede iniciar, la consulta falla con un error como el siguiente, donde el código de retorno `88` indica que no se pudo iniciar el programa:
+
+```text
+Code: 754. DB::Exception: User defined function 'test_function_python' failed. Command: 'test_function.py', Arguments: [].
+Original error: Code: 302. DB::Exception: Child process was exited with return code 88. (CHILD_WAS_NOT_EXITED_NORMALLY),. (UDF_EXECUTION_FAILED)
+```
+
+Para comprobar si el aislamiento está activo, ejecute la siguiente consulta. `disabled` indica que el servidor se ejecuta sin aislamiento:
+
+```sql
+SELECT value FROM system.server_settings WHERE name = 'filesystem_isolation'
+```
+
+El servidor también registra en el log la lista de rutas visibles durante el inicio, en un mensaje que empieza por `Isolated the filesystem of this process`.
+
+### Cómo hacer visibles los intérpretes y los datos {#filesystem-isolation-paths}
+
+Haga visibles el intérprete de los scripts, las bibliotecas que necesita y los archivos que leen los scripts mediante la sección [`filesystem_isolation_paths`](/es/reference/settings/server-settings/settings/other#filesystem_isolation) de la configuración del servidor. Por ejemplo, para scripts de Python y scripts de shell en Debian o Ubuntu:
+
+```xml title="/etc/clickhouse-server/config.d/udf_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <!-- The interpreters (`/bin/sh`, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/env`) and the programs the scripts run. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <!-- The dynamic loader and the shared libraries, and the standard library and packages of Python. -->
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+        <!-- The Python packages installed with `pip`. -->
+        <read_only>/usr/local/lib</read_only>
+        <!-- Data that the scripts read. -->
+        <read_only>/opt/models</read_only>
+        <!-- A directory that the scripts write to. -->
+        <read_write>/mnt/exchange</read_write>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+* Las rutas que no existen, como `/lib64` en AArch64, se omiten.
+* Los enlaces simbólicos que haya en el camino hacia una ruta, como `/bin -> usr/bin`, se recrean dentro, y sus destinos también se vuelven visibles.
+* Una ruta `<read_write>` se monta con `noexec`, igual que las demás rutas con permiso de escritura. Mantenga los programas en `user_scripts_path` o en una ruta `<read_only>`.
+* El aislamiento se aplica una sola vez, durante el inicio. Los cambios en `filesystem_isolation_paths` surten efecto tras reiniciar el servidor.
+
+Cada ruta visible pasa a ser también accesible para un atacante que consiga ejecutar código dentro del servidor. Indique las rutas más acotadas que sigan funcionando. Por ejemplo, indique el directorio de un único entorno virtual en lugar de `/usr` u `/opt`.
+
+Un programa enlazado estáticamente, como uno escrito en Go, en Rust con el destino `musl` o en C enlazado con `-static`, no necesita intérprete ni bibliotecas compartidas. Funciona en `user_scripts_path` sin rutas adicionales y también en la [imagen de Docker](#executable-udfs-in-docker) sin shell. Las [UDFs de WebAssembly](#webassembly-user-defined-functions) se ejecutan dentro del proceso del servidor, por lo que el aislamiento no les afecta en absoluto.
+
+Si nada de esto es posible, desactive el aislamiento. En ese caso, el servidor pierde la protección descrita en [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation):
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+### UDF ejecutables en Docker {#executable-udfs-in-docker}
+
+La imagen predeterminada `clickhouse/clickhouse-server` (las etiquetas sin sufijo) se construye `FROM scratch`. Contiene únicamente el binario `clickhouse` enlazado estáticamente, su configuración y algunos archivos del sistema. No incluye shell, biblioteca de C, Python ni ningún otro programa, por lo que ningún script puede ejecutarse en esta imagen, independientemente del aislamiento.
+
+La imagen usa el mismo `config.xml` que los paquetes, con `filesystem_isolation` establecido en `best_effort`. Los entornos de ejecución de contenedores como Docker no permiten que un proceso cree un espacio de nombres de usuario a menos que tenga `CAP_SYS_ADMIN`. Por eso, de forma predeterminada, el servidor en un contenedor se ejecuta sin aislamiento y registra una advertencia con el motivo. Si el contenedor tiene `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) y su perfil de seguridad permite crear espacios de nombres y montar sistemas de archivos, el servidor aplica el aislamiento y los programas también necesitan las rutas de la sección anterior.
+
+Elija una de estas opciones para ejecutar UDF ejecutables en un contenedor:
+
+* Use programas enlazados estáticamente, que funcionan en la imagen predeterminada. Móntelos en `user_scripts_path`, que en la imagen es `/var/lib/clickhouse/user_scripts/`, y monte la configuración de las funciones en `/etc/clickhouse-server/`. El archivo de configuración debe coincidir con el patrón `*_function.*ml` de [`user_defined_executable_functions_config`](/es/reference/settings/server-settings/settings/user-defined#user_defined_executable_functions_config):
+
+  ```bash
+  docker run -d --name clickhouse-server \
+      -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+      -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+      --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+  ```
+
+* Para scripts, cree una imagen a partir de la imagen con el sufijo `-ubuntu`, que incluye un shell, e instale el intérprete que necesiten los scripts:
+
+  ```dockerfile
+  FROM clickhouse/clickhouse-server:latest-ubuntu
+  RUN apt-get update \
+      && apt-get install --yes --no-install-recommends python3 \
+      && rm -rf /var/lib/apt/lists/*
+  ```
+
+  A continuación, ejecútela con las mismas opciones `-v` indicadas anteriormente.
+
+* Para scripts que solo necesitan `/bin/sh` y sus comandos integrados, monte un shell enlazado estáticamente, como `busybox` del paquete `busybox-static` de Debian y Ubuntu, en la imagen predeterminada con `-v /bin/busybox:/bin/sh:ro`.
+
 ## Manejo de errores {#error-handling}
 
 Algunas funciones pueden lanzar una excepción si los datos no son válidos.
@@ -533,6 +635,40 @@ Las UDF ejecutables basadas en drivers están deshabilitadas de forma predetermi
 
 El registro de drivers se carga al iniciar el servidor y se actualiza con `SYSTEM RELOAD CONFIG`, por lo que se pueden agregar, modificar o eliminar drivers sin reiniciar el servidor.
 
+### Controladores y aislamiento del sistema de archivos {#drivers-and-filesystem-isolation}
+
+Un controlador genera el programa de una función en el directorio de trabajo de esta, dentro de [`dynamic_user_defined_executable_functions_path`](/es/reference/settings/server-settings/settings/other#dynamic_user_defined_executable_functions_path). Con [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation), todas las rutas en las que escribe el servidor se montan con `noexec`, por lo que, de forma predeterminada, ese programa nunca podría iniciarse. Mientras el directorio dinámico no sea ejecutable:
+
+* `CREATE FUNCTION ... ENGINE = DriverName(...)` falla con el error `SUPPORT_IS_DISABLED`.
+* Durante el inicio, no se puede recrear un `ATTACH FUNCTION` persistido cuya configuración generada falte, ya que eso implicaría ejecutar el controlador.
+* Las funciones creadas antes de habilitar el aislamiento se siguen cargando a partir de sus configuraciones generadas, pero las llamadas a ellas fallan, porque sus programas no pueden iniciarse.
+
+Para usar controladores con el aislamiento, declare el directorio dinámico con permiso de escritura y de ejecución mediante `<read_write_executable>` en `filesystem_isolation_paths`, y haga visible el tiempo de ejecución de los controladores. Los controladores se inician con `/usr/bin/env`, y un controlador escrito como script de shell necesita `/bin/sh`:
+
+```xml title="/etc/clickhouse-server/config.d/udf_drivers_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <read_write_executable>/var/lib/clickhouse/dynamic_user_defined_executable_functions</read_write_executable>
+        <!-- The runtime of the drivers and of the programs they generate. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+La ruta debe ser la indicada en `dynamic_user_defined_executable_functions_path`, y el cambio surte efecto tras un reinicio. Una ruta `<read_write_executable>` permite al servidor ejecutar los archivos que escribe en ella, algo que, de lo contrario, el aislamiento impide. Declare de esta forma únicamente el directorio dinámico, no una ruta más amplia. Para usar controladores sin esta configuración, desactive el aislamiento:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+Los controladores son, en sí mismos, programas que necesitan un entorno de tiempo de ejecución. Los [controladores C de ejemplo](#example-c-drivers) son scripts de shell y de Python 3 que ejecutan `docker`, `runsc` o `cc`. Ninguno de ellos está incluido en la imagen de Docker predeterminada, que se construye `FROM scratch`. Para usar controladores en un contenedor, cree una imagen a partir de la imagen con el sufijo `-ubuntu` e instale las herramientas que necesiten los controladores (consulte [UDF ejecutables en Docker](#executable-udfs-in-docker)).
+
 ### Configuración del driver {#driver-configuration}
 
 Un driver se describe mediante un archivo XML (o YAML) con un elemento `<driver>` de nivel superior. Se admiten los siguientes campos:
@@ -603,8 +739,9 @@ La consulta original se almacena como una sentencia `ATTACH FUNCTION ...` en el 
 ### Limitaciones {#driver-limitations}
 
 * La funcionalidad es experimental y está habilitada mediante `allow_experimental_executable_udf_drivers`.
-* Las funciones basadas en drivers no son compatibles con el almacenamiento replicado de funciones definidas por el usuario (`ON CLUSTER` y `<user_defined_zookeeper_path>`), porque solo se replica la consulta original, no los artefactos generados.
-* La operación `RESTORE` de una función basada en drivers incluida en una copia de seguridad conserva la consulta, pero no vuelve a ejecutar el driver; la configuración generada se materializa más adelante durante la recuperación tras el reinicio.
+* Con [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation), que habilita el `config.xml` de los paquetes, los controladores necesitan que `dynamic_user_defined_executable_functions_path` esté declarado como `<read_write_executable>`. Consulte [Controladores y aislamiento del sistema de archivos](#drivers-and-filesystem-isolation).
+* Las funciones basadas en controladores no son compatibles con el almacenamiento replicado de funciones definidas por el usuario (`ON CLUSTER` y `<user_defined_zookeeper_path>`), porque solo se replica la consulta original, no los artefactos generados.
+* La operación `RESTORE` de una función basada en controladores incluida en una copia de seguridad conserva la consulta, pero no vuelve a ejecutar el controlador; la configuración generada se materializa más adelante durante la recuperación tras el reinicio.
 
 ### Ejemplo de drivers de C {#example-c-drivers}
 

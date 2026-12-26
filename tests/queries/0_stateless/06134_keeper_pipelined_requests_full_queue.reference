@@ -1,0 +1,5 @@
+legacy, 64 requests: 64 responses in order
+legacy, 200 requests: 200 responses in order
+pipelined, opt-in: 1 responses in order
+pipelined, 64 requests: 64 responses in order
+pipelined, 200 requests: 200 responses in order

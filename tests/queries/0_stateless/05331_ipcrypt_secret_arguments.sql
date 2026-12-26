@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: `ipcrypt2` is not built in the fast test
-
 -- The key argument of the `ipcrypt*` functions must be hidden in `system.query_log`.
 
 SET enable_ipcrypt = 1;

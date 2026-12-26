@@ -1,5 +1,5 @@
 -- Tags: no-parallel-replicas
--- Random settings limits: enable_join_runtime_filters=(1, 1)
+-- Random settings limits: enable_join_runtime_filters=(1, 1); query_plan_merge_filters=(1, 1)
 
 -- An expression in a subquery's SELECT list must not be evaluated on the rows that the same
 -- subquery's WHERE removes. When the subquery is the probe side of a JOIN that builds a runtime
@@ -84,3 +84,48 @@ SELECT ProfileEvents['RuntimeFilterRowsChecked'] + ProfileEvents['RuntimeFilterR
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05255_rf_probe' AND type = 'QueryFinish'
 ORDER BY event_time_microseconds DESC LIMIT 1;
+
+-- A filter with a stateful function is not split, so an outer filter that computes the outer query's
+-- expressions must not be merged into it: they would run on the rows it removes.
+SELECT z
+FROM (
+    SELECT x, y, intDiv(10, x) AS z
+    FROM (SELECT number AS x, number AS y FROM numbers(2))
+    WHERE x != 0 AND rowNumberInBlock() >= 0
+)
+WHERE y > 0;
+
+SELECT z
+FROM (
+    SELECT x, y, intDiv(10, x) AS z
+    FROM (SELECT c1 AS x, c1 AS y FROM values('c1 UInt64', 0, 1))
+    WHERE x != 0 AND rowNumberInBlock() >= 0
+)
+WHERE y > 0;
+
+SELECT z, n < 2
+FROM (
+    SELECT x, y, n, intDiv(10, x) AS z
+    FROM (SELECT c1 AS x, c1 AS y, rowNumberInBlock() AS n FROM values('c1 UInt64', 0, 1))
+    WHERE x != 0
+)
+WHERE y > 0;
+
+SELECT x
+FROM (SELECT c1 AS x, c1 AS y FROM values('c1 UInt64', 0, 1) WHERE x != 0 AND rowNumberInBlock() >= 0)
+WHERE intDiv(10, y) > 1
+SETTINGS short_circuit_function_evaluation = 'disable';
+
+DROP TABLE IF EXISTS t3;
+CREATE TABLE t3 (c1 UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t3 VALUES (0), (1);
+
+SELECT z
+FROM (
+    SELECT x, y, intDiv(10, x) AS z
+    FROM (SELECT c1 AS x, c1 AS y FROM t3)
+    WHERE x != 0 AND rowNumberInBlock() >= 0
+)
+WHERE y > 0;
+
+DROP TABLE t3;

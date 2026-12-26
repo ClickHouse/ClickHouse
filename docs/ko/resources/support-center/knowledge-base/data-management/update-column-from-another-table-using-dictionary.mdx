@@ -1,0 +1,157 @@
+---
+title: '딕셔너리를 사용하여 다른 테이블의 값으로 컬럼을 UPDATE하는 방법'
+sidebarTitle: '다른 테이블의 값으로 컬럼 UPDATE'
+slug: /resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary
+description: '다른 테이블을 딕셔너리로 로드한 후 ALTER TABLE ... UPDATE에서 dictGet을 호출하여, 해당 테이블에서 조회한 값으로 컬럼을 채우거나 수정합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Functions']
+keywords: ['update', 'dictionary', 'dictGet', 'dictHas', 'mutation', 'ALTER TABLE UPDATE', 'join']
+---
+
+[`ALTER TABLE ... UPDATE`](/ko/reference/statements/alter/update)에는 `FROM` 절이나 `JOIN` 절이 없으며, UPDATE 대상 행을 참조하는 서브쿼리는 `Correlated subqueries in mutation update are not supported` 오류와 함께 거부됩니다. 다른 테이블에 저장된 값으로 컬럼을 설정하려면 해당 테이블을 [딕셔너리](/ko/reference/statements/create/dictionary)로 로드한 다음, UPDATE 표현식에서 [`dictGet`](/ko/reference/functions/regular-functions/ext-dict-functions#dictGet)으로 값을 조회하십시오.
+
+## 예시 {#example}
+
+`orders` 테이블의 `region` 컬럼은 비어 있습니다. 각 고객의 지역 정보는 `customers` 테이블에 저장되어 있습니다.
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE customers
+(
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO orders (order_id, customer_id) VALUES
+    (1, 'c-100'),
+    (2, 'c-200'),
+    (3, 'c-100'),
+    (4, 'c-999');
+
+INSERT INTO customers VALUES
+    ('c-100', 'EMEA'),
+    ('c-200', 'APAC');
+```
+
+`customers` 테이블을 기반으로, 조인에 사용하는 컬럼을 키로 하는 딕셔너리를 생성하세요:
+
+```sql
+CREATE DICTIONARY customers_dict
+(
+    customer_id String,
+    region String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(TABLE 'customers'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+```
+
+컬럼을 UPDATE합니다. `dictHas`는 UPDATE 대상을 일치 항목이 있는 행(rows)으로만 제한합니다:
+
+```sql
+ALTER TABLE orders
+    UPDATE region = dictGet('customers_dict', 'region', customer_id)
+    WHERE dictHas('customers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┐
+1. │        1 │ c-100       │ EMEA   │
+2. │        2 │ c-200       │ APAC   │
+3. │        3 │ c-100       │ EMEA   │
+4. │        4 │ c-999       │        │
+   └──────────┴─────────────┴────────┘
+```
+
+UPDATE가 완료되면 딕셔너리를 삭제하십시오.
+
+```sql
+DROP DICTIONARY customers_dict;
+```
+
+## 여러 테이블을 조인하여 얻은 값 {#values-from-a-join}
+
+딕셔너리는 테이블 대신 쿼리 결과를 로드할 수 있습니다. 조인을 소스의 `QUERY`에 작성하고, 결과의 각 컬럼 이름은 해당 컬럼이 채우는 딕셔너리 속성(Dictionary Attribute)의 이름과 동일하게 지정하십시오. 이 예시에서는 `customers`와 `regions`를 거쳐 주문 담당 매니저를 찾습니다.
+
+```sql
+CREATE TABLE regions
+(
+    region String,
+    manager String
+)
+ENGINE = MergeTree
+ORDER BY region;
+
+INSERT INTO regions VALUES
+    ('EMEA', 'Dana'),
+    ('APAC', 'Kim');
+
+ALTER TABLE orders ADD COLUMN manager String;
+
+CREATE DICTIONARY customer_managers_dict
+(
+    customer_id String,
+    manager String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(QUERY '
+    SELECT c.customer_id AS customer_id, r.manager AS manager
+    FROM default.customers AS c
+    INNER JOIN default.regions AS r ON c.region = r.region
+'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+
+ALTER TABLE orders
+    UPDATE manager = dictGet('customer_managers_dict', 'manager', customer_id)
+    WHERE dictHas('customer_managers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┬─manager─┐
+1. │        1 │ c-100       │ EMEA   │ Dana    │
+2. │        2 │ c-200       │ APAC   │ Kim     │
+3. │        3 │ c-100       │ EMEA   │ Dana    │
+4. │        4 │ c-999       │        │         │
+   └──────────┴─────────────┴────────┴─────────┘
+```
+
+`ALTER TABLE ... UPDATE` 하나로 여러 컬럼을 쉼표로 구분하여 할당할 수 있으므로, 영향을 받는 파트는 한 번만 재작성됩니다.
+
+## 알아 두어야 할 사항 {#things-to-know}
+
+* **일치하는 항목이 없는 행.** 딕셔너리에 없는 키에 대해 `dictGet`은 속성의 기본값(빈 문자열 또는 `0`)을 반환합니다. `WHERE dictHas(...)` 조건이 없으면 UPDATE는 해당 행의 컬럼을 이 기본값으로 덮어씁니다. 현재 값을 그대로 유지하려면 [`dictGetOrDefault`](/ko/reference/functions/regular-functions/ext-dict-functions#dictGetOrDefault)를 사용하십시오: `UPDATE region = dictGetOrDefault('customers_dict', 'region', customer_id, region) WHERE 1`.
+* **키 타입과 레이아웃(layout).** `String` 키 또는 여러 컬럼으로 구성된 키에는 [`COMPLEX_KEY_HASHED`](/ko/reference/statements/create/dictionary/layouts/hashed#complex_key_hashed)를 사용하십시오. 컬럼 하나로 구성된 키는 `dictGet`에 그대로 전달할 수 있으며, 여러 컬럼으로 구성된 키는 튜플로 전달합니다(예: `dictGet('prices_dict', 'price', (sku, currency))`). 단일 `UInt64` 키에는 `HASHED`를 사용하십시오. 자세한 내용은 [딕셔너리 함수에 키 전달하기](/ko/reference/functions/regular-functions/ext-dict-functions#passing-keys)를 참조하십시오.
+* **UPDATE는 뮤테이션입니다.** 일치하는 행이 포함된 데이터 파트를 백그라운드에서 다시 쓰며, 기본적으로 SQL 문은 이 작업이 끝나기 전에 반환됩니다. [`mutations_sync = 1`](/ko/reference/settings/session-settings/mutations#mutations_sync)을 설정하면 SQL 문이 작업 완료까지 대기합니다. 설정하지 않은 경우 [`system.mutations`](/ko/reference/system-tables/mutations)에서 진행 상황을 확인하고, `is_done`이 `1`이 될 때까지 딕셔너리를 삭제하지 마십시오.
+* **딕셔너리는 메모리상의 복사본입니다.** 딕셔너리는 처음 사용할 때 전체가 로드되므로 조회 테이블이 메모리에 모두 들어갈 수 있어야 합니다. 크기는 [`system.dictionaries`](/ko/reference/system-tables/dictionaries)의 `bytes_allocated`에서 확인할 수 있습니다. [`LIFETIME(0)`](/ko/reference/statements/create/dictionary/lifetime)을 사용하면 딕셔너리가 갱신되지 않으므로, 딕셔너리가 로드된 후 원본 테이블을 변경했다면 UPDATE 전에 `SYSTEM RELOAD DICTIONARY customers_dict`를 실행하십시오.
+* **복제된 테이블(Replicated tables).** 딕셔너리 내용은 서버마다 다를 수 있으므로 `dictGet`과 `dictHas`는 비결정적 함수(non-deterministic functions)로 취급됩니다. `ReplicatedMergeTree` 테이블에서는 [`allow_nondeterministic_mutations = 1`](/ko/reference/settings/session-settings/allow-nondeterministic#allow_nondeterministic_mutations)로 허용하지 않으면 SQL 문이 실패합니다:
+
+  ```text
+  Code: 36. DB::Exception: The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic functions. Function 'dictGet' is non-deterministic. (BAD_ARGUMENTS)
+  ```
+
+  이 설정을 활성화하면 딕셔너리가 모든 레플리카에 존재하고 동일한 데이터를 갖도록 보장할 책임은 사용자에게 있습니다. `ON CLUSTER`를 사용하거나 `Replicated` 데이터베이스에서 딕셔너리를 생성하고, 뮤테이션이 완료될 때까지 원본 테이블을 변경하지 마십시오.
+* **ClickHouse Cloud.** ClickHouse 테이블(table)에서 데이터를 읽는 딕셔너리는 소스에 `USER`와 `PASSWORD`를 지정해야 할 수 있습니다. 자세한 내용은 [ClickHouse 딕셔너리 소스](/ko/reference/statements/create/dictionary/sources/clickhouse)의 참고 사항을 확인하십시오.
+
+## 대안 {#alternatives}
+
+* [`Join`](/ko/reference/engines/table-engines/special/join) 엔진을 사용하는 테이블과 [`joinGet`](/ko/reference/functions/regular-functions/other-functions#joinGet) 함수를 사용해도 같은 방식으로 동작합니다: `UPDATE region = joinGet('default.customers_join', 'region', customer_id)`. `Join` 테이블의 이름은 데이터베이스 이름과 함께 지정하십시오. `joinGet` 역시 비결정적 함수이므로 복제된 테이블(replicated tables)에 관한 참고 사항이 동일하게 적용됩니다.
+* 경량 [`UPDATE`](/ko/reference/statements/update) SQL 문에서도 동일한 표현식을 사용할 수 있습니다: `UPDATE orders SET region = dictGet('customers_dict', 'region', customer_id) WHERE dictHas('customers_dict', customer_id)`. 이는 베타 기능이며, 해당 페이지에 설명된 테이블 설정(table settings)이 필요합니다.

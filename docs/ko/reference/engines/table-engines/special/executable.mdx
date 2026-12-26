@@ -10,14 +10,16 @@ doc_type: 'reference'
 
 `Executable` 및 `ExecutablePool` 테이블 엔진을 사용하면 사용자가 정의한 스크립트(**stdout**에 행을 기록하여)가 생성하는 행으로 구성된 테이블을 정의할 수 있습니다. 실행형 스크립트는 `user_scripts` 디렉터리에 저장되며, 임의의 소스에서 데이터를 읽을 수 있습니다.
 
+<Note>
+  패키지와 함께 설치되는 `config.xml`에서 활성화되는 서버 설정 [`filesystem_isolation`](/ko/reference/settings/server-settings/settings/other#filesystem_isolation)이 적용되면, 스크립트는 서버의 격리된 파일 시스템에서 실행됩니다. 스크립트는 `user_scripts_path`에서 시작할 수 있지만, 스크립트의 인터프리터와 필요한 라이브러리, 스크립트가 읽는 파일은 `filesystem_isolation_paths`를 통해 접근할 수 있도록 설정해야 합니다. `FROM scratch`로 빌드된 기본 Docker 이미지에는 셸과 인터프리터가 없습니다. 자세한 내용은 [파일 시스템 격리 환경에서의 실행 가능한 사용자 정의 함수(Executable UDFs)](/ko/reference/functions/regular-functions/udf#filesystem-isolation)를 참조하십시오.
+</Note>
+
 * `Executable` 테이블: 스크립트가 각 쿼리마다 실행됩니다
 * `ExecutablePool` 테이블: 지속적인 프로세스 풀을 유지하고, 읽기 시 풀에서 프로세스를 가져옵니다
 
 선택적으로 하나 이상의 입력 쿼리를 포함할 수 있으며, 해당 쿼리의 결과를 스크립트가 읽을 수 있도록 **stdin**으로 스트리밍할 수 있습니다.
 
-<div id="creating-an-executable-table">
-  ## `Executable` 테이블 생성
-</div>
+## `Executable` 테이블 생성 {#creating-an-executable-table}
 
 `Executable` 테이블 엔진(table engine)에는 두 개의 매개변수가 필요합니다. 스크립트 이름과 입력 데이터의 포맷입니다. 필요에 따라 하나 이상의 입력 쿼리를 전달할 수도 있습니다:
 
@@ -99,9 +101,7 @@ SELECT * FROM my_executable_table
 └───┴────────────┘
 ```
 
-<div id="passing-query-results-to-a-script">
-  ## 쿼리 결과를 스크립트에 전달하기
-</div>
+## 쿼리 결과를 스크립트에 전달하기 {#passing-query-results-to-a-script}
 
 Hacker News 웹사이트 사용자들은 댓글을 남깁니다. Python에는 자연어 처리 툴킷인 `nltk`가 있으며, 여기에는 댓글이 긍정적인지, 부정적인지, 중립적인지를 판별하는 `SentimentIntensityAnalyzer`가 포함되어 있습니다. 또한 -1(매우 부정적인 댓글)부터 1(매우 긍정적인 댓글)까지의 값을 할당할 수 있습니다. `nltk`를 사용해 Hacker News 댓글의 감성을 계산하는 `Executable` 테이블을 만들어 보겠습니다.
 
@@ -200,9 +200,7 @@ FROM sentiment
 └──────────┴───────────┘
 ```
 
-<div id="creating-an-executablepool-table">
-  ## `ExecutablePool` 테이블 생성
-</div>
+## `ExecutablePool` 테이블 생성 {#creating-an-executablepool-table}
 
 `ExecutablePool`의 구문은 `Executable`과 유사하지만, `ExecutablePool` 테이블에만 적용되는 몇 가지 설정이 있습니다:
 

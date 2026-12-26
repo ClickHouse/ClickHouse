@@ -15,9 +15,11 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 ## cluster_for_parallel_replicas {#cluster_for_parallel_replicas}
 
-Кластер сегмента, в котором находится текущий сервер
+Кластер для сегмента, в котором расположен текущий сервер
 
-Значение по умолчанию в Cloud: `default`.
+При использовании [parallel&#95;replicas&#95;plan&#95;based](/ru/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) кластеру требуется `secret`, одинаковый на всех его серверах: реплики принимают фрагменты плана от initiator только по соединению, аутентифицированному с его помощью, если на них не включена настройка сервера `process_query_plan_packet`. Для таблицы `Distributed` или табличных функций `cluster` и `remote`, работающих с именованным кластером, параллельные реплики вместо этого используют реплики этого кластера, и `secret` требуется именно ему.
+
+Значение по умолчанию в облаке: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 
@@ -25,7 +27,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "новая настройка"}]}]} />
 
-Если установлено значение `true`, повышает производительность обработки архивов в кластерных функциях. Для совместимости, а также во избежание ошибок при обновлении до версии 25.7+ при использовании кластерных функций с архивами в более ранних версиях, следует установить значение `false`.
+Если установлено значение `true`, повышает производительность обработки архивов в кластерных функциях. Для совместимости, а также во избежание ошибок при обновлении до версии 25.7+ при использовании кластерных функций с архивами в более ранних версиях, следует установить значение `false`. Не влияет на функцию `fileCluster`, которая считывает все файлы архива на одном узле.
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 

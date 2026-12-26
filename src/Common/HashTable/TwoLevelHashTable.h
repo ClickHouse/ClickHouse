@@ -4,6 +4,7 @@
 #include <vector>
 #include <base/defines.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 /** Two-level hash table.
@@ -99,15 +100,28 @@ public:
 
     Impl impls[NUM_BUCKETS];
 
-    /// Whether the buckets may switch to the Robin Hood mode when they become large. Call it before inserting.
-    void setRobinHoodAllowed(bool allowed) requires GrowerWithRobinHood<Grower>
+    /// When the buckets may switch to the Robin Hood mode. Call it before inserting.
+    /// The buckets share the `budget`, so threads that fill different buckets can ask it at the same time.
+    void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget)
+    requires GrowerWithRobinHood<Grower>
     {
         for (auto & impl : impls)
-            impl.grower.setRobinHoodAllowed(allowed);
+            impl.grower.setRobinHoodMode(mode, budget);
     }
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
+
+    /// Align each bucket's lookup data so it fits in one cache line.
+    struct alignas(32) BucketCells
+    {
+        const Cell * cells;
+        const Cell * cells_end;
+        size_t mask; /// home cell is `cells[hash & mask]`
+        size_t prefix; /// `bucket_cells_prefix` of the bucket
+    };
+
+    DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
 
 
     TwoLevelHashTable() = default;
@@ -439,18 +453,22 @@ public:
         return res;
     }
 
-    /// Prefix sums that `offsetInternal` uses to number cells across all buckets.
-    /// Call it after the last insert and before reading offsets, never while another thread reads them.
+    /// Call after the last insert, before any thread reads `bucket_cells_prefix` or `bucket_cells`.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);
+        bucket_cells.resize(NUM_BUCKETS);
         size_t run = 0;
         for (UInt32 i = 0; i < NUM_BUCKETS; ++i)
         {
+            const size_t cells = impls[i].getBufferSizeInCells();
             bucket_cells_prefix[i] = run;
-            run += impls[i].getBufferSizeInCells();
+            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
+            run += cells;
         }
     }
+
+    [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
 
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.

@@ -70,7 +70,7 @@ public:
         for (ColumnVariant::Discriminator i = 0; i != variants.size(); ++i)
             enum_values.emplace_back(variants[i]->getName(), i);
         enum_values.emplace_back(enum_name_for_null, ColumnVariant::NULL_DISCRIMINATOR);
-        return std::make_shared<DataTypeEnum<Int8>>(enum_values);
+        return make_intrusive<DataTypeEnum<Int8>>(enum_values);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

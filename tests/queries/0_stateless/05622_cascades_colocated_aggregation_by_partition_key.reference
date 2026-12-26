@@ -3,23 +3,25 @@ Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + Projection))
-            MergingAggregated
-              ShuffleExchange
-                Aggregating
-                  Expression ((Before GROUP BY + Change column names to column identifiers))
-                    ReadFromMergeTree (ParallelRead default.t_coloc_agg)
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              MergingAggregated
+                ShuffleExchange
+                  Aggregating
+                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                      ReadFromMergeTree (ParallelRead default.t_coloc_agg)
 -- 2. GROUP BY the key, the setting is on: no exchange below the aggregation
 Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
       GatherExchange
-        Sorting
-          Expression ((Before ORDER BY + Projection))
-            Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
-                ReadFromMergeTree (PartitionedRead default.t_coloc_agg)
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (PartitionedRead default.t_coloc_agg)
 1999	10	109990
 1998	10	109980
 1997	10	109970
@@ -38,14 +40,13 @@ Expression ((Project names + Projection))
 2000	20000
 2000	20000
 -- 4. GROUP BY another column: the nodes send partial results, one row for each group
-Expression (Project names)
-  Expression ((Before ORDER BY + Projection))
-    Sorting
-      MergingAggregated
-        GatherExchange
-          Aggregating
-            Expression ((Before GROUP BY + Change column names to column identifiers))
-              ReadFromMergeTree (ParallelRead default.t_coloc_agg)
+Expression ((Project names + (Before ORDER BY + Projection)))
+  Sorting
+    MergingAggregated
+      GatherExchange
+        Aggregating
+          Expression ((Before GROUP BY + Change column names to column identifiers))
+            ReadFromMergeTree (ParallelRead default.t_coloc_agg)
 a	5000	49990000
 b	5000	49995000
 c	5000	50000000

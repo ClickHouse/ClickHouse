@@ -11,6 +11,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
@@ -27,6 +28,7 @@ class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
 
 class JoinNode;
+class QueryNode;
 struct Settings;
 
 struct IdentifierResolveScope;
@@ -52,8 +54,8 @@ bool isNameOfGlobalInFunction(const std::string & function_name);
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
-/// Add unique suffix to names of duplicate columns in block
-void makeUniqueColumnNamesInBlock(Block & block);
+/// Add unique suffix to names of duplicate columns in block, and of those that carry a name in `taken_names`
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names = {});
 
 /// Returns true, if node is allowed to be a part of expression
 bool isExpressionNodeType(QueryTreeNodeType node_type);
@@ -80,6 +82,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries and the lambda arguments of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -243,8 +250,8 @@ void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const Stri
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node);
 
 /** Return the table or table function that a `PREWHERE` expression's columns come from, or nullptr
-  * when the expression has no such column (a constant `PREWHERE`). Nested `QUERY` / `UNION` / `LAMBDA`
-  * nodes are not visited, so a set subquery does not hide the outer column source.
+  * when the expression has no such column (a constant `PREWHERE`). Nested `QUERY` / `UNION` nodes are
+  * not visited, so a set subquery does not hide the outer column source.
   */
 TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewhere);
 
@@ -284,7 +291,9 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
+/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
+/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.
@@ -339,6 +348,13 @@ bool typeNeedsExactLiteralSerialization(const IDataType & type);
 /// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
 /// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
+
+/// A cheaper exact form for a value in which `Decimal` is the only type without an exact literal: the whole value
+/// as one `Field` with each `Decimal` as its text, to be cast to `type` as a whole (`String` -> `Decimal` reads the
+/// digits exactly). The rest of the value is represented as in `getFieldFromColumnForASTLiteral`.
+/// Returns false when a type that needs the exact form is anything but a `Decimal` or `Nullable(Decimal)` under
+/// `Array`, `Tuple` or `Map`, or when a `Decimal` value has more digits than its precision, which that cast rejects.
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar

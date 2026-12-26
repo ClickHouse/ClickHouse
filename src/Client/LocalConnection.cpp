@@ -34,6 +34,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/FailPoint.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ASTFromJSON.h>
@@ -51,6 +52,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char local_connection_receive_packet_throw[];
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_settings_after_format_in_insert;
@@ -93,6 +99,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
+    extern const int NO_DATA_TO_INSERT;
+    extern const int FAULT_INJECTED;
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
@@ -419,9 +427,9 @@ void LocalConnection::sendQuery(
         CurrentThread::attachInternalProfileEventsQueue(state->profile_queue);
     }
     state->logs_queue = std::make_shared<InternalTextLogsQueue>();
-    const auto client_logs_level = getContext()->getSettingsRef()[Setting::send_logs_level];
+    const auto client_logs_level = query_context->getSettingsRef()[Setting::send_logs_level];
     state->logs_queue->max_priority = Poco::Logger::parseLevel(client_logs_level.toString());
-    state->logs_queue->setSourceRegexp(getContext()->getSettingsRef()[Setting::send_logs_source_regexp]);
+    state->logs_queue->setSourceRegexp(query_context->getSettingsRef()[Setting::send_logs_source_regexp]);
     CurrentThread::attachInternalTextLogsQueue(state->logs_queue, client_logs_level);
 
     if (send_progress)
@@ -567,6 +575,12 @@ void LocalConnection::sendQuery(
         }
 
         chassert(in, "ReadBuffer should be initialized");
+        if (in->isCanceled())
+        {
+            /// Deliver the exception instead of the sample block, otherwise the client sends the data itself.
+            next_packet_type.reset();
+            throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+        }
 
         auto source = context->getInputFormat(
             current_format,
@@ -725,6 +739,28 @@ void LocalConnection::sendCancel()
         state->pushing_executor->cancel();
     if (state->pushing_async_executor)
         state->pushing_async_executor->cancel();
+}
+
+bool LocalConnection::checkConnected(const ConnectionTimeouts &)
+{
+    /// The client calls it to resynchronize after a failed query exchange: end the query it has abandoned.
+    if (state)
+    {
+        if (!state->is_finished && !state->is_cancelled)
+        {
+            try
+            {
+                sendCancel();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch) Ok: the cancellation can rethrow the failure of the abandoned pipeline
+            {
+            }
+        }
+        resetEndedQueryState();
+        next_packet_type.reset();
+        last_sent_snapshots.clear();
+    }
+    return true;
 }
 
 bool LocalConnection::pullBlock(Block & block)
@@ -1021,6 +1057,11 @@ Packet LocalConnection::receivePacket()
         packet.type = Protocol::Server::EndOfStream;
         return packet;
     }
+
+    fiu_do_on(FailPoints::local_connection_receive_packet_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while receiving a packet of a local connection");
+    });
 
     if (!next_packet_type)
         poll(0);

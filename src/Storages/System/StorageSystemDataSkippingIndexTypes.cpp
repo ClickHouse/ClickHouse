@@ -14,12 +14,12 @@ ColumnsDescription StorageSystemDataSkippingIndexTypes::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the data skipping index type, as specified in the TYPE of an INDEX declaration."},
-        {"description", std::make_shared<DataTypeString>(), "A high-level description of what the data skipping index type does."},
-        {"syntax", std::make_shared<DataTypeString>(), "How the index is declared in an INDEX clause of a CREATE TABLE query."},
-        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
-        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the index type was first introduced, in the form major.minor."},
-        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related data skipping index types."},
+        {"name", make_intrusive<DataTypeString>(), "The name of the data skipping index type, as specified in the TYPE of an INDEX declaration."},
+        {"description", make_intrusive<DataTypeString>(), "A high-level description of what the data skipping index type does."},
+        {"syntax", make_intrusive<DataTypeString>(), "How the index is declared in an INDEX clause of a CREATE TABLE query."},
+        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
+        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the index type was first introduced, in the form major.minor."},
+        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related data skipping index types."},
     };
 }
 

@@ -28,8 +28,8 @@ namespace
 {
 
 using IntegerTypes = TypeList<
-    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256>;
+    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
 
 template <typename A, typename B>
 std::optional<typename NumberTraits::ResultOfIntegerDivision<A, B>::Type> tryDivideIntegers(A a, B b)
@@ -154,7 +154,7 @@ public:
         const bool matched = dispatchIntegerTypes(arguments, [&]<typename A, typename B>()
         {
             using Result = typename NumberTraits::ResultOfIntegerDivision<A, B>::Type;
-            result = std::make_shared<DataTypeNumber<Result>>();
+            result = make_intrusive<DataTypeNumber<Result>>();
         });
         if (!matched)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Exact integer division requires two integer arguments");

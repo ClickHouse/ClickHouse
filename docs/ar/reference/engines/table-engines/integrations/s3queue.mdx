@@ -432,10 +432,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## الأعمدة الافتراضية {#virtual-columns}
 
-* `_path` — مسار الملف.
-* `_file` — اسم الملف.
-* `_size` — حجم الملف.
-* `_time` — وقت إنشاء الملف.
+* `_path` (`LowCardinality(String)`) — مسار الملف.
+* `_file` (`LowCardinality(String)`) — اسم الملف.
+* `_size` (`Nullable(UInt64)`) — حجم الملف.
+* `_time` (`Nullable(DateTime)`) — وقت آخر تعديل للملف.
+* `_etag` (`LowCardinality(String)`) — قيمة ETag للملف، إن كانت متاحة من التخزين الكائني.
+* `_tags` (`Map(String, String)`) — وسوم الملف. لا تُجلب الوسوم من التخزين الكائني إلا عند تحديد هذا العمود في الاستعلام.
 
 لمزيد من المعلومات عن الأعمدة الافتراضية، راجع [هذا القسم](/ar/reference/engines/table-engines/index#table_engines-virtual_columns).
 

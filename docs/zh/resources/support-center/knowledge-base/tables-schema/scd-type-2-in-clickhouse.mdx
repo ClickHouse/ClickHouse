@@ -1,0 +1,232 @@
+---
+title: '如何在 ClickHouse 中实现缓慢变化维度（SCD 类型 2）'
+sidebarTitle: '缓慢变化维度（SCD 类型 2）'
+slug: /resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse
+description: '在 append-only 表中保留维度行的所有版本，通过 materialized view 在写入时检测变更，并使用窗口函数或 ASOF JOIN 查询有效时间间隔。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Use Cases']
+keywords: ['SCD', 'SCD2', '缓慢变化维度', '历史表', 'materialized view', 'ReplacingMergeTree', 'ASOF JOIN']
+---
+
+[类型 2 缓慢变化维度](https://en.wikipedia.org/wiki/Slowly_changing_dimension#Type_2:_add_new_row)会保留维度行的所有版本，而不是直接覆盖。在 ClickHouse 中，可以将这些版本存储在 append-only 表中，并由 materialized view 在写入时判断新到达的行是否与当前版本存在差异。有效时间间隔无需存储或更新：既可以使用窗口函数计算得出，也可以通过 `ASOF JOIN` 查找在指定时间点有效的版本。
+
+如果使用 dbt 或 Fivetran 加载数据，它们可以自动维护此类表：请参阅 [dbt 快照](/zh/integrations/connectors/data-ingestion/etl-tools/dbt/materializations#snapshot)和 [Fivetran 历史模式](/zh/integrations/connectors/data-ingestion/etl-tools/fivetran/reference#history-mode)。
+
+## 表与 materialized view {#tables-and-materialized-view}
+
+```sql
+CREATE TABLE customers_input
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    updated_at DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE TABLE customers_history
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    version UInt32,
+    valid_from DateTime('UTC'),
+    row_hash UInt64 MATERIALIZED cityHash64(name, city)
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (customer_id, version);
+
+CREATE MATERIALIZED VIEW customers_history_mv TO customers_history AS
+SELECT
+    i.customer_id AS customer_id,
+    i.name AS name,
+    i.city AS city,
+    c.last_version + 1 AS version,
+    i.updated_at AS valid_from
+FROM customers_input AS i
+LEFT JOIN
+(
+    SELECT
+        customer_id,
+        max(version) AS last_version,
+        argMax(row_hash, version) AS last_hash
+    FROM customers_history
+    WHERE customer_id IN (SELECT customer_id FROM customers_input)
+    GROUP BY customer_id
+) AS c ON i.customer_id = c.customer_id
+WHERE c.last_version = 0 OR c.last_hash != cityHash64(i.name, i.city)
+SETTINGS join_use_nulls = 0;
+```
+
+工作原理：
+
+* 每次加载都会向 `customers_input` 插入数据。该表使用 [`Null`](/zh/reference/engines/table-engines/special/null) 引擎，因此行不会存储在其中，而只是流经 materialized view。
+* `customers_history` 为每个客户的每个版本保存一行。`row_hash` 是需要跟踪变化的那些属性的哈希值。
+* 对于每个插入块，该视图会查找每个传入键的最新版本。对于没有历史记录的键，`LEFT JOIN` 返回默认值，因此 `last_version = 0` 表示新键。该视图保留新键的行，以及哈希值与最新版本哈希值不同的行，并为它们分配版本号 `last_version + 1`。未发生变化的行将被丢弃。
+* 在 materialized view 内部，源表代表插入块，[在子查询中也是如此](/zh/concepts/features/materialized-views/incremental-materialized-view#using-source-table-in-filters-and-joins-in-materialized-views)。因此，条件 `customer_id IN (SELECT customer_id FROM customers_input)` 会将查找范围限定在该块中的键，并借助 `customers_history` 的主键仅读取这些键的历史记录，而无需读取整张表。
+* `SETTINGS join_use_nulls = 0` 确保该视图所依赖的 `LEFT JOIN` 行为保持不变。如果没有该设置，在 [`join_use_nulls = 1`](/zh/reference/settings/session-settings/join#join_use_nulls) 的会话中执行插入时，新键会被静默跳过，因为此时它们的 `last_version` 为 `NULL`。
+* 使用 sorting key `(customer_id, version)` 的 [`ReplacingMergeTree`](/zh/reference/engines/table-engines/mergetree-family/replacingmergetree) 在合并后，每个键的每个版本最多只保留一行。
+
+`valid_from` 取自数据源提供的变更时间。如果数据源未提供该时间，请在视图中使用 `now() AS valid_from` 来记录加载时刻。
+
+## 加载数据 {#load-data}
+
+首次加载会为每个客户创建版本 1：
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-01-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-01-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+再次加载相同的属性不会带来任何变化：
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-02-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-02-01 00:00:00');
+
+SELECT count() FROM customers_history;
+```
+
+```text
+   ┌─count()─┐
+1. │       2 │
+   └─────────┘
+```
+
+如果一次加载包含一个已变更的客户、一个未变更的客户和一个新客户，则会新增两行：
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Madrid', '2026-03-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-03-01 00:00:00'),
+    (3, 'Carol', 'Rome', '2026-03-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+4. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+值即使恢复为先前的状态，也会被视为新版本，因为该视图只与最新版本进行比较：
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-04-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+## 查询历史记录 {#query-the-history}
+
+当前状态即每个键的最新版本：
+
+```sql
+SELECT customer_id, name, city, version, valid_from
+FROM customers_history
+ORDER BY customer_id, version DESC
+LIMIT 1 BY customer_id;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+3. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+有效时间间隔的终点即为下一个版本的起点。[`lead`](/zh/reference/functions/window-functions/lead) 窗口函数会在查询时计算出该值，而当前版本没有终点：
+
+```sql
+SELECT
+    customer_id,
+    name,
+    city,
+    version,
+    valid_from,
+    lead(toNullable(valid_from)) OVER (PARTITION BY customer_id ORDER BY version) AS valid_to
+FROM customers_history
+ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┬────────────valid_to─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │ 2026-03-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │ 2026-04-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │                ᴺᵁᴸᴸ │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │                ᴺᵁᴸᴸ │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │                ᴺᵁᴸᴸ │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┴─────────────────────┘
+```
+
+若要将事实与其发生时有效的维度版本进行连接，请使用 [`ASOF JOIN`](/zh/reference/statements/select/join#asof-join-usage)。它只需要 `valid_from` 一列，且同一键的每个版本的 `valid_from` 值都必须互不相同 (参见[限制](#limitations)) ：
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt32,
+    customer_id UInt32,
+    ordered_at DateTime('UTC')
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO orders VALUES
+    (101, 1, '2026-01-15 10:00:00'),
+    (102, 1, '2026-03-10 12:30:00'),
+    (103, 1, '2026-04-20 09:15:00'),
+    (104, 3, '2026-03-05 18:45:00');
+
+SELECT o.order_id, o.ordered_at, c.name, c.city, c.version
+FROM orders AS o
+ASOF LEFT JOIN customers_history AS c
+    ON o.customer_id = c.customer_id AND o.ordered_at >= c.valid_from
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬──────────ordered_at─┬─name──┬─city───┬─version─┐
+1. │      101 │ 2026-01-15 10:00:00 │ Alice │ Berlin │       1 │
+2. │      102 │ 2026-03-10 12:30:00 │ Alice │ Madrid │       2 │
+3. │      103 │ 2026-04-20 09:15:00 │ Alice │ Berlin │       3 │
+4. │      104 │ 2026-03-05 18:45:00 │ Carol │ Rome   │       1 │
+   └──────────┴─────────────────────┴───────┴────────┴─────────┘
+```
+
+## 限制 {#limitations}
+
+* **同一时间只能有一个写入方。** 该视图先读取 `customers_history`，再向其写入，而插入操作之间不会互相加锁。同一个键的两次并发加载可能读取到同一个最新版本，并都存储相同的下一个编号。之后 `ReplacingMergeTree` 只保留最后插入的那一行 (在合并之后生效，使用 `FINAL` 时则立即生效) ，因此两次变更中会有一次丢失。请依次执行同一维度的各次加载。
+* **一次插入中每个键只能有一行。** 同一次插入中属于同一个键的多行都会与同一个已存储版本进行比较，并获得相同的编号，最终只保留其中最后一行。如果一个批次可能包含某个键的多次变更，请将它们拆分到不同的插入中，按从旧到新的顺序发送。
+* **变更必须按顺序到达。** 该视图会在最新的已存储版本之后追加数据。迟到的行即使 `updated_at` 较旧，也会成为最新版本。
+* **同一个键的两个版本不能具有相同的 `valid_from`。** 使用 `DateTime` 时，如果某个键在一秒内变更两次，就会出现这种情况。此时时间间隔查询会为较早的版本生成一个空时间间隔，但 `ASOF JOIN` 只比较 `valid_from`，可能返回这两个版本中的任意一个。如果数据源可能发送此类变更，请将 `updated_at` 和 `valid_from` 存储为与数据源精度一致的 `DateTime64`，或者通过子查询进行连接，并在子查询中只保留每个 `valid_from` 对应的最新版本：`(SELECT * FROM customers_history ORDER BY version DESC LIMIT 1 BY customer_id, valid_from) AS c`。
+* **被跟踪的属性需要列出两次**，分别位于 `row_hash` 和视图的 `WHERE` 子句中。添加属性时，请确保这两个表达式完全一致。
+* **删除操作不会被记录。** 从数据源中消失的键会保留其最后一个版本。如需跟踪删除操作，可让数据源发送一行带有标志列的数据，并将该列纳入哈希计算。
+* **每次插入都会在 `customers_history` 中查找**插入块中的键。与其进行大量小规模插入，不如采用少量大规模加载。

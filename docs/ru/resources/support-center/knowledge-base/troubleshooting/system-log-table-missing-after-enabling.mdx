@@ -1,0 +1,88 @@
+---
+title: 'Почему системная таблица логов, например system.s3queue_log, отсутствует после её включения?'
+sidebarTitle: 'Системная таблица логов отсутствует после включения'
+slug: /resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling
+description: 'Системные таблицы логов, такие как system.s3queue_log, создаются при первом сбросе на диск, а не при запуске сервера. Создайте их с помощью SYSTEM FLUSH LOGS или настройки prepare_system_log_tables_on_startup.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Server Admin']
+keywords: ['системные таблицы логов', 's3queue_log', 'azure_queue_log', 'SYSTEM FLUSH LOGS', 'prepare_system_log_tables_on_startup', 'UNKNOWN_TABLE']
+---
+
+Сервер не создаёт системные таблицы логов (`system.query_log`, `system.part_log`, `system.s3queue_log`, `system.azure_queue_log` и другие таблицы `*_log`) при запуске. Каждая таблица создаётся в тот момент, когда в неё впервые сбрасываются на диск строки. Пока журналу нечего записывать, его таблицы не существует, даже если соответствующий раздел есть в конфигурации сервера. Чтобы создать таблицы сразу, выполните [`SYSTEM FLUSH LOGS`](/ru/reference/statements/system#flush-logs).
+
+## Пример {#example}
+
+Включите журнал движка таблицы [`S3Queue`](/ru/reference/engines/table-engines/integrations/s3queue) в файле в каталоге `config.d` и перезапустите сервер:
+
+```xml
+<clickhouse>
+    <s3queue_log>
+        <database>system</database>
+        <table>s3queue_log</table>
+    </s3queue_log>
+</clickhouse>
+```
+
+Таблицы пока нет:
+
+```sql
+SELECT count() FROM system.s3queue_log;
+```
+
+```text
+Code: 60. DB::Exception: Unknown table expression identifier 'system.s3queue_log'. In scope SELECT count() FROM system.s3queue_log. (UNKNOWN_TABLE)
+```
+
+Сбросьте журнал на диск и проверьте ещё раз:
+
+```sql
+SYSTEM FLUSH LOGS s3queue_log;
+
+SELECT name, engine
+FROM system.tables
+WHERE database = 'system' AND name = 's3queue_log';
+```
+
+```text
+   ┌─name────────┬─engine────┐
+1. │ s3queue_log │ MergeTree │
+   └─────────────┴───────────┘
+```
+
+Таблица создана и останется пустой, пока таблица `S3Queue` не обработает файлы.
+
+## Почему это происходит {#why-this-happens}
+
+Каждый системный журнал накапливает строки в памяти, а фоновый поток записывает их в таблицу каждые `flush_interval_milliseconds` (по умолчанию 7500). Таблица создаётся при первом сбросе на диск, в котором есть строки для записи:
+
+* `system.query_log` появляется через несколько секунд после первого запроса.
+* В `system.s3queue_log` и `system.azure_queue_log` строки попадают только тогда, когда таблица `S3Queue` или `AzureQueue` обрабатывает файлы, поэтому на сервере без таких таблиц эти журналы сами по себе никогда не появятся.
+
+`SYSTEM FLUSH LOGS` сразу записывает накопленные строки, а также создаёт таблицы всех настроенных журналов, включая пустые. Если указать список имён, например `SYSTEM FLUSH LOGS s3queue_log, query_log`, команда обработает только эти журналы.
+
+## Создание таблиц при запуске {#create-the-tables-at-startup}
+
+Если скрипты или запросы мониторинга рассчитывают, что таблицы существуют с самого начала, включите настройку сервера [`prepare_system_log_tables_on_startup`](/ru/reference/settings/server-settings/settings/other#prepare_system_log_tables_on_startup) и перезапустите сервер:
+
+```xml
+<clickhouse>
+    <prepare_system_log_tables_on_startup>true</prepare_system_log_tables_on_startup>
+</clickhouse>
+```
+
+Затем сервер создаёт все настроенные таблицы `system.*_log`, прежде чем начать принимать запросы. По умолчанию эта настройка отключена. Если настроены `startup_scripts`, а настройка явно не задана, сервер включает её автоматически.
+
+## Если таблица по-прежнему отсутствует {#if-the-table-is-still-missing}
+
+`SYSTEM FLUSH LOGS` создаёт таблицы только для настроенных журналов и никак не сообщает о журнале, раздел которого отсутствует в конфигурации. Если после сброса на диск таблица так и не появилась, значит, сервер не подхватил соответствующий раздел:
+
+* Имя раздела должно совпадать с именем журнала, например `s3queue_log` или `azure_queue_log`, а сам раздел должен быть прямым дочерним элементом корневого элемента.
+* Системные журналы настраиваются при запуске, поэтому после добавления раздела перезапустите сервер.
+* Фактически используемую конфигурацию можно посмотреть в [предварительно обработанном файле конфигурации](/ru/concepts/features/configuration/server-config/configuration-files#implementation-details), который сервер записывает при запуске.
+
+## Связанные страницы {#related-pages}
+
+* [Обзор системных таблиц](/ru/reference/system-tables/overview)
+* [`system.s3queue_log`](/ru/reference/system-tables/s3queue_log) и [`system.azure_queue_log`](/ru/reference/system-tables/azure_queue_log)
+* [`SYSTEM FLUSH LOGS`](/ru/reference/statements/system#flush-logs)

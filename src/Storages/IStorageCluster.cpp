@@ -23,6 +23,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageFile.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
@@ -51,6 +52,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool skip_unavailable_shards;
@@ -58,6 +60,7 @@ namespace Setting
     extern const SettingsBool parallel_replicas_local_plan;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsString input_format_record_errors_file_path;
 }
 
 namespace ErrorCodes
@@ -121,7 +124,7 @@ String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const Unor
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    filter->serialize(out, registry);
+    filter->serialize(out, ActionsDAGSerializationVersion(0), registry);
     QueryPlan::serializeReadySets(registry, out);
     return base64Encode(out.str());
 }
@@ -205,8 +208,11 @@ void IStorageCluster::read(
     removeGroupingFunctionSpecializations(query_tree_to_send);
     ASTPtr query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send);
 
+    /// The query is printed from the resolved query tree: read its table names as written.
     sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        query_to_send, context, SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved());
+        query_to_send,
+        context,
+        SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved().allowCompoundTableIdentifierQualification(false));
 
     /// The nodes that will run the query are the nodes of this storage's own cluster.
     updateQueryToSendIfNeeded(query_to_send, storage_snapshot, context, getClusterName(), /*add_structure_and_format=*/true);
@@ -264,6 +270,7 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
     ProfileEvents::increment(ProfileEvents::Shards, max_replicas_to_use);
 
     const auto table_read_on_replicas = storage->getTableReadOnReplicas();
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
 
     for (const auto & shard_info : cluster->getShardsInfo())
     {
@@ -305,6 +312,7 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
             connection = std::move(try_results.front());
         }
 
+        min_worker_protocol_version = std::min(min_worker_protocol_version, connection->getWorkerClusterFunctionProtocolVersion());
         IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
 
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -343,6 +351,9 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
     if (pipes.empty())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot connect to any replica for query execution");
 
+    if (extension->min_worker_cluster_function_protocol_version)
+        extension->min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
+
     auto pipe = Pipe::unitePipes(std::move(pipes));
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -370,13 +381,16 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
 
     /// Cluster table functions should always skip unavailable shards.
     new_settings[Setting::skip_unavailable_shards] = true;
-    new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    new_settings[Setting::allow_archive_path_syntax] = settings[Setting::allow_archive_path_syntax].value;
 
     /// Strip the initiator-only settings (the query-shaping settings, the result-serialisation
     /// settings, and `database`): they are materialized on the initiator and must not be forwarded
     /// to the remote servers, where they would re-shape the per-shard subquery a second time or
     /// break it (e.g. `format = 'Null'`). This mirrors the `Distributed` fan-out.
     ClusterProxy::stripInitiatorOnlySettings(new_settings);
+    /// Must stay after the strip, which resets this setting.
+    new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
 
     auto new_context = Context::createCopy(context);
     new_context->setSettings(new_settings);
@@ -388,6 +402,12 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
 ClusterPtr IStorageCluster::getCluster(ContextPtr context) const
 {
     return context->getCluster(cluster_name)->getClusterWithReplicasAsShards(context->getSettingsRef());
+}
+
+void IStorageCluster::checkWriteAccessIfErrorsAreRecorded(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::input_format_record_errors_file_path].value.empty())
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }

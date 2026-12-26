@@ -21,6 +21,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Processors/Formats/Impl/ArrowOpaqueColumn.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <algorithm>
 
@@ -32,7 +33,7 @@ namespace
 
 /// The largest `n <= end - begin` for which the non-decreasing `offsets` grow by at most `limit` over
 /// rows [begin, begin + n).
-size_t maxRowsByOffsets(const IColumn::Offsets & offsets, size_t begin, size_t end, UInt64 limit)
+size_t maxRowsByOffsets(IColumn::OffsetsView offsets, size_t begin, size_t end, UInt64 limit)
 {
     const UInt64 base = offsets[static_cast<ssize_t>(begin) - 1];
     const auto * first = offsets.data() + begin;
@@ -191,6 +192,8 @@ size_t maxRowsFittingOneArrowBatch(
     UInt64 max_batch_bytes,
     const FormatSettings * variant_json_settings)
 {
+    checkStackSize();
+
     const size_t num_rows = end - begin;
     if (num_rows == 0)
         return 0;

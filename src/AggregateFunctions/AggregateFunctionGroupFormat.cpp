@@ -79,7 +79,7 @@ public:
         UInt64 serialization_protocol_version_,
         FormatSettings format_settings_)
         : IAggregateFunctionDataHelper<GroupFormatData, AggregateFunctionGroupFormat>(
-              argument_types_, parameters_, std::make_shared<DataTypeString>())
+              argument_types_, parameters_, make_intrusive<DataTypeString>())
         , format_name(std::move(format_name_))
         , format_settings(std::move(format_settings_))
         , serialization_protocol_version(serialization_protocol_version_)

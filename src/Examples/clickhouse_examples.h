@@ -70,7 +70,6 @@ int mainEntryExampleLzmaBuffers(int argc, char ** argv);
 int mainEntryExampleLimitReadBuffer(int argc, char ** argv);
 int mainEntryExampleLimitReadBuffer2(int argc, char ** argv);
 int mainEntryExampleParseDateTimeBestEffort(int argc, char ** argv);
-int mainEntryExampleZlibNgBug(int argc, char ** argv);
 int mainEntryExampleZstdBuffers(int argc, char ** argv);
 int mainEntryExampleSnappyReadBuffer(int argc, char ** argv);
 int mainEntryExampleHadoopSnappyReadBuffer(int argc, char ** argv);

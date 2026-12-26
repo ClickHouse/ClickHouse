@@ -1,0 +1,210 @@
+---
+title: 'كيفية تقليل حجم النسخ الاحتياطية'
+sidebarTitle: 'تقليل حجم النسخ الاحتياطية'
+slug: /resources/support-center/knowledge-base/data-management/reduce-backup-size
+description: 'ما الذي يُضخِّم حجم النسخ الاحتياطية في ClickHouse وكيفية تقليصه: مدة الاحتفاظ، والبيانات غير المستخدمة، وأجزاء البيانات التي أُعيدت كتابتها بفعل عمليات التعديل والدمج، ومرمِّزات الأعمدة، مع أمثلة مدعومة بالقياسات.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices', 'Performance and Optimizations']
+keywords: ['backup', 'incremental backup', 'retention', 'mutation', 'merge', 'compression', 'codec', 'Delta', 'T64']
+---
+
+تساوي مساحة التخزين التي تستهلكها النسخ الاحتياطية تقريبًا حاصلَ ضرب ثلاثة عوامل: حجم البيانات، ومدة الاحتفاظ بالنسخ الاحتياطية، ومقدار البيانات التي تُعاد كتابتها بين نسختين احتياطيتين متتاليتين. عالج هذه العوامل بدءًا بالأقل جهدًا: فالاحتفاظ مجرد إعداد، وإزالة البيانات غير المستخدمة مسألة قرار، وتقليل إعادة الكتابة يستلزم تغيير طريقة الحذف والتحديث، أما تحسين الضغط فيتطلب إجراء قياسات.
+
+## الاحتفاظ بعدد أقل من النسخ الاحتياطية {#keep-fewer-backups}
+
+* في ClickHouse Cloud، يمكن تهيئة مدة الاحتفاظ بالنسخ الاحتياطية ووتيرة تكرارها في مستويات Scale وEnterprise. راجع [النسخ الاحتياطية القابلة للتهيئة](/ar/products/cloud/features/backups/overview#configurable-backups) للاطلاع على القيم المسموح بها، و[فهم تكلفة النسخ الاحتياطي](/ar/products/cloud/guides/backups/review-and-restore-backups#understanding-backup-cost). تُشكّل النسخ الاحتياطية سلاسل تتألف كل منها من نسخة احتياطية كاملة واحدة والنسخ الاحتياطية التزايدية التي تليها، ويُحتفظ بالسلسلة ما دامت إحدى نقاط الاستعادة فيها ضمن مدة الاحتفاظ.
+* إذا [صدّرت النسخ الاحتياطية إلى حاوية التخزين الخاصة بك](/ar/products/cloud/features/backups/overview#byob)، فإن ClickHouse Cloud يواصل افتراضيًا إنشاء نسخه الاحتياطية الخاصة. والنسخ الاحتياطية إلى حاويتك التي تُهيَّأ من وحدة تحكم ClickHouse Cloud هي نسخ احتياطية كاملة، أما النسخ التزايدية فتتطلب استخدام عبارة `BACKUP` مع الإعداد `base_backup`.
+* عند استخدام عبارة [`BACKUP`](/ar/concepts/features/backup-restore/overview)، تتولى إدارة السلسلة بنفسك. فلإنشاء نسخة احتياطية تزايدية، لا يقرأ ClickHouse سوى ملف `.backup` الخاص بالنسخة الاحتياطية الأساسية. أما عند استعادتها، فإنه يقرأ ملفات البيانات الخاصة بالسلسلة بأكملها وصولًا إلى النسخة الاحتياطية الكاملة؛ لذا لا تحذف أي نسخة احتياطية إلا مع النسخ الاحتياطية المبنية عليها.
+
+## تقليل حجم البيانات المنسوخة احتياطيًا {#back-up-less-data}
+
+تُنسخ الجداول والتقسيمات غير المستخدمة احتياطيًا كغيرها من البيانات. يستعرض هذا الاستعلام الجداول التي لم يُكتب فيها أي جزء بيانات خلال آخر 30 يومًا، ما يكشف عن النسخ المهجورة والجداول المتبقية من عمليات الترحيل:
+
+```sql
+SELECT
+    database,
+    table,
+    formatReadableSize(sum(bytes_on_disk)) AS size,
+    max(modification_time) AS last_modified
+FROM system.parts
+WHERE active AND database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+GROUP BY database, table
+HAVING last_modified < now() - INTERVAL 30 DAY
+ORDER BY sum(bytes_on_disk) DESC;
+```
+
+جمّع البيانات حسب `partition` لجدول واحد لمعرفة حجم البيانات القديمة التي يحتفظ بها. احذف ما لا تحتاج إليه، أو اعتمد على [TTL](/ar/concepts/features/operations/delete/ttl) لحذف الصفوف القديمة أو تجميعها. ويمكن أيضًا استبعاد بعض الجداول من عبارة `BACKUP` باستخدام `EXCEPT TABLES`.
+
+## تجنّب إعادة كتابة البيانات بين النسخ الاحتياطية {#avoid-rewriting-data-between-backups}
+
+تخزّن النسخة الاحتياطية التزايدية كل ملف لا يوجد في النسخة الاحتياطية الأساسية بالحجم نفسه وقيمة التحقق نفسها. لا تتغير أجزاء البيانات أبدًا، لكن عمليات الدمج والتعديل تستبدل بها أجزاء بيانات جديدة، فتُخزَّن هذه الأجزاء من جديد. يوضّح الاختبار التالي تكلفة كل نوع من التغييرات. يكتب الاختبار إلى قرص باسم `backups` تمّت تهيئته كما هو موضّح في [`BACKUP` / `RESTORE` إلى قرص](/ar/concepts/features/backup-restore/local-disk#configure-a-backup-destination). يجعل إعدادا الجدول المثالَ الصغير يتصرف كجدول كبير: إذ تُخزَّن الأعمدة في ملفات منفصلة، ويكون المرمِّز هو `ZSTD(3)`، وهو المرمِّز الذي تحصل عليه افتراضيًا أجزاء البيانات التي يبلغ حجمها 100 MiB فأكثر.
+
+```sql
+CREATE TABLE readings
+(
+    ts DateTime,
+    sensor_id UInt32,
+    value Float32,
+    status LowCardinality(String)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (sensor_id, ts)
+SETTINGS min_bytes_for_wide_part = 0, default_compression_codec = 'ZSTD(3)';
+
+INSERT INTO readings
+SELECT
+    toDateTime('2026-01-01 00:00:00') + number * 2 + cityHash64(number) % 600,
+    number % 1000,
+    round(20 + 10 * sin(number / 1000) + (cityHash64(number, 2) % 100) / 100, 2),
+    ['ok', 'ok', 'ok', 'warn'][cityHash64(number, 1) % 4 + 1]
+FROM numbers(4000000);
+
+OPTIMIZE TABLE readings FINAL;
+
+BACKUP TABLE readings TO Disk('backups', 'full');
+```
+
+بعد ذلك، أُنشئت نسخة احتياطية تزايدية تستند إلى النسخة الاحتياطية السابقة عقب كل تغيير من التغييرات التالية، على سبيل المثال `BACKUP TABLE readings TO Disk('backups', 'inc_2_insert') SETTINGS base_backup = Disk('backups', 'inc_1_no_change')`. أما النسخة الأولى، `inc_1_no_change`، فقد أُنشئت قبل إجراء أي تغيير:
+
+```sql
+-- inc_2_insert: 1% more rows
+INSERT INTO readings
+SELECT toDateTime('2026-04-03 00:00:00') + number, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+-- inc_3_lightweight_delete
+DELETE FROM readings WHERE sensor_id = 8;
+-- inc_4_update_one_column: a mutation that changes one column in every row
+ALTER TABLE readings UPDATE value = value + 1 WHERE 1 SETTINGS mutations_sync = 1;
+-- inc_5_delete_in_one_month: a mutation that deletes one sensor in one partition
+ALTER TABLE readings DELETE WHERE sensor_id = 7 AND ts < '2026-02-01' SETTINGS mutations_sync = 1;
+-- inc_6_delete_in_all_months: a mutation that deletes one sensor everywhere
+ALTER TABLE readings DELETE WHERE sensor_id = 9 SETTINGS mutations_sync = 1;
+-- inc_7_insert_and_merge: 1% more rows in every month, then a merge
+INSERT INTO readings
+SELECT toDateTime('2026-01-01 00:00:00') + number * 200, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+OPTIMIZE TABLE readings FINAL;
+```
+
+يمثّل `total_size` حجم البيانات التي تعيدها عملية الاستعادة، بينما يمثّل `compressed_size` حجم ما كتبته النسخة الاحتياطية في الوجهة:
+
+```sql
+SELECT
+    name,
+    formatReadableSize(total_size) AS restores,
+    formatReadableSize(compressed_size) AS written
+FROM system.backups
+ORDER BY start_time;
+```
+
+```text
+   ┌─name──────────────────────────────────────────┬─restores──┬─written────┐
+1. │ Disk('backups', 'full')                       │ 22.04 MiB │ 22.05 MiB  │
+2. │ Disk('backups', 'inc_1_no_change')            │ 22.04 MiB │ 14.39 KiB  │
+3. │ Disk('backups', 'inc_2_insert')               │ 22.15 MiB │ 128.88 KiB │
+4. │ Disk('backups', 'inc_3_lightweight_delete')   │ 22.15 MiB │ 30.36 KiB  │
+5. │ Disk('backups', 'inc_4_update_one_column')    │ 22.15 MiB │ 8.87 MiB   │
+6. │ Disk('backups', 'inc_5_delete_in_one_month')  │ 22.14 MiB │ 7.38 MiB   │
+7. │ Disk('backups', 'inc_6_delete_in_all_months') │ 22.10 MiB │ 22.12 MiB  │
+8. │ Disk('backups', 'inc_7_insert_and_merge')     │ 22.34 MiB │ 22.35 MiB  │
+   └───────────────────────────────────────────────┴───────────┴────────────┘
+```
+
+* يخزّن الأمر `ALTER TABLE ... UPDATE` العمود المُحدَّث مرة أخرى (`inc_4`). أما الأمر `ALTER TABLE ... DELETE` فيعيد تخزين كل جزء بيانات يحتوي على صف مطابق بالكامل: تقسيمًا واحدًا في `inc_5`، والجدول بأكمله في `inc_6`. ومع أن عملية الحذف تلك لم تُزل سوى 0.1% من الصفوف، فإن كل جزء بيانات يحتوي على صفوف من ذلك المستشعر.
+* ينشئ الدمج جزء بيانات جديدًا، لذا تُخزَّن جميع صفوف أجزاء البيانات المدمجة مرة أخرى (`inc_7`). وتفعل عمليات الدمج في الخلفية الشيء نفسه مع البيانات المُدرجة حديثًا.
+* لم يُضف `DELETE` الخفيف سوى قناع صغير إلى كل جزء بيانات (`inc_3`). أما إزالة الصفوف وإعادة كتابة جزء البيانات فتتمّان لاحقًا عبر عملية دمج.
+
+لإبقاء النسخ الاحتياطية التزايدية صغيرة الحجم، احذف البيانات على مستوى التقسيم (`DROP PARTITION`، TTL) بدلًا من الحذف صفًّا صفًّا كلما أمكن، واقصر أي تعديل على التقسيمات التي تحتاج إليه فقط باستخدام شرط على مفتاح التقسيم أو باستخدام `IN PARTITION`، ونفّذ عمليات الحذف على مستوى الصف في دفعات كبيرة قليلة بدلًا من دفعات صغيرة كثيرة، ولا تشغّل [`OPTIMIZE ... FINAL`](/ar/concepts/best-practices/avoid-optimize-final) وفق جدول زمني. ولأن أجزاء البيانات التابعة لتقسيمات مختلفة لا تُدمج أبدًا، فإن التقسيم الذي لم يعد يستقبل بيانات يتوقف عن التغيّر.
+
+## تحسين ضغط الأعمدة الأكبر حجمًا {#compress-the-largest-columns-better}
+
+حدِّد أولاً أين تتركز البايتات:
+
+```sql
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed,
+    formatReadableSize(sum(column_data_uncompressed_bytes)) AS uncompressed,
+    round(sum(column_data_uncompressed_bytes) / sum(column_data_compressed_bytes), 1) AS ratio
+FROM system.parts_columns
+WHERE active AND database = currentDatabase()
+GROUP BY table, column
+ORDER BY sum(column_data_compressed_bytes) DESC
+LIMIT 20;
+```
+
+بالنسبة إلى الجدول `readings` كما كان قبل إجراء التغييرات المذكورة أعلاه:
+
+```text
+   ┌─table────┬─column────┬─compressed─┬─uncompressed─┬─ratio─┐
+1. │ readings │ ts        │ 12.47 MiB  │ 15.26 MiB    │   1.2 │
+2. │ readings │ value     │ 8.82 MiB   │ 15.26 MiB    │   1.7 │
+3. │ readings │ status    │ 704.05 KiB │ 3.82 MiB     │   5.6 │
+4. │ readings │ sensor_id │ 26.01 KiB  │ 15.26 MiB    │ 600.7 │
+   └──────────┴───────────┴────────────┴──────────────┴───────┘
+```
+
+للأعمدة الثلاثة الحجم غير المضغوط نفسه، غير أن أحجامها المضغوطة تتفاوت بما يقارب 500 ضعف. والعامل الحاسم هو موضع العمود في مفتاح الفرز: فالعمود `sensor_id`، وهو العمود الأول في المفتاح، يتألف من تتابعات طويلة من القيم المتساوية. أما `ts`، وهو العمود الأخير في المفتاح، فيتزايد داخل كل مستشعر، وهو نمط لا يكاد مرمّز للأغراض العامة يستفيد منه. ولا يستحق العناء سوى العمودين `ts` و`value`.
+
+قِس أداء المرمِّز المرشّح على عينة قبل تعديل الجدول. يحافظ `CREATE TABLE ... AS` على مفتاح الفرز والتقسيم والإعدادات دون تغيير، بحيث يكون المرمِّز هو الفرق الوحيد:
+
+```sql
+CREATE TABLE codec_test_default AS readings;
+CREATE TABLE codec_test_delta AS readings;
+CREATE TABLE codec_test_t64 AS readings;
+
+ALTER TABLE codec_test_delta
+    MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(Gorilla, ZSTD(3));
+ALTER TABLE codec_test_t64
+    MODIFY COLUMN ts DateTime CODEC(T64, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(FPC, ZSTD(3));
+
+INSERT INTO codec_test_default SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_delta SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_t64 SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+
+OPTIMIZE TABLE codec_test_default FINAL;
+OPTIMIZE TABLE codec_test_delta FINAL;
+OPTIMIZE TABLE codec_test_t64 FINAL;
+
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed
+FROM system.parts_columns
+WHERE active AND database = currentDatabase() AND table LIKE 'codec_test_%' AND column IN ('ts', 'value')
+GROUP BY table, column
+ORDER BY column, table;
+```
+
+```text
+   ┌─table──────────────┬─column─┬─compressed─┐
+1. │ codec_test_default │ ts     │ 3.82 MiB   │
+2. │ codec_test_delta   │ ts     │ 2.07 MiB   │
+3. │ codec_test_t64     │ ts     │ 2.30 MiB   │
+4. │ codec_test_default │ value  │ 2.68 MiB   │
+5. │ codec_test_delta   │ value  │ 3.69 MiB   │
+6. │ codec_test_t64     │ value  │ 3.52 MiB   │
+   └────────────────────┴────────┴────────────┘
+```
+
+[`Delta`](/ar/reference/statements/create/table/codec#delta) يقلّص حجم عمود المفتاح المتزايد بنسبة 46%. أما `value`، الذي تتغير قيمته من صف إلى آخر، فأداء كلا المرمّزين المتخصصين معه أسوأ من `ZSTD(3)` العادي، لذا يُترك هذا العمود دون تغيير. هذه الأرقام خاصة بهذه البيانات: قِس على بياناتك أنت، وقارن بالمرمّز للأغراض العامة الذي تستخدمه أجزاء البيانات لديك فعلياً (`default_compression_codec` في `system.parts`). تُكتب أجزاء البيانات التي يقل حجمها عن 100 MiB باستخدام `LZ4` افتراضياً، لذا فإن جدول اختبار أداء صغيراً بلا مرمّزات محددة صراحةً لا يعكس سلوك جزء بيانات كبير.
+
+لا يؤدي تغيير مرمِّز column إلا إلى تغيير البيانات الوصفية للجدول:
+
+```sql
+ALTER TABLE readings MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3));
+```
+
+لا تتأثر أجزاء البيانات الموجودة وتحتفظ بحجمها، بينما تستخدم عمليات الإدراج والدمج الجديدة المرمِّز الجديد. لإعادة ضغط البيانات الموجودة، أعِد كتابتها تقسيمًا تلو الآخر:
+
+* بالنسبة إلى العمود الذي لا يدخل ضمن مفتاح الفرز أو مفتاح التقسيم، تعيد العبارة `ALTER TABLE ... UPDATE value = value IN PARTITION 202602 WHERE 1` كتابة ذلك العمود وحده.
+* لا يمكن تحديث عمود المفتاح (`Cannot UPDATE key column`)، لذا يجب إعادة كتابة أجزاء البيانات بالكامل: `OPTIMIZE TABLE readings PARTITION 202601 FINAL`. في هذا المثال، أدى ذلك إلى تقليص حجم التقسيم من 7.42 MiB إلى 5.50 MiB. وكتبت النسخة الاحتياطية التزايدية التالية 2.30 MiB، أي ما يقارب حجم العمود المُعاد ضغطه، لأن التقسيم كان يتكون من جزء بيانات واحد وبقيت ملفات أعمدته الأخرى دون تغيير.
+
+يختلف تغيير نوع العمود عن تغيير مرمِّزه، إذ إنه [يعيد كتابة العمود](/ar/reference/statements/alter/index#execution-cost-and-completion) في جميع أجزاء البيانات.
+
+انظر أيضًا [الضغط في ClickHouse](/ar/guides/clickhouse/data-modelling/compression/compression-in-clickhouse)، ومرجع [خوارزميات ترميز ضغط الأعمدة](/ar/reference/statements/create/table/codec)، و[تجنّب عمليات التعديل](/ar/concepts/best-practices/avoid-mutations).

@@ -1,0 +1,165 @@
+---
+title: 'Cómo agregar datos en varios buckets de tiempo con una sola vista materializada'
+sidebarTitle: 'Varios buckets de tiempo con una vista materializada'
+slug: /resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view
+description: 'Use ARRAY JOIN en una sola vista materializada para escribir agregaciones de 5 minutos, por hora y diarias en una única tabla AggregatingMergeTree, y compárelas con la tabla de origen.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Use Cases']
+keywords: ['vista materializada', 'buckets de tiempo', 'agregación', 'ARRAY JOIN', 'AggregatingMergeTree', 'avgState', 'submuestreo']
+---
+
+No necesita una vista materializada y una tabla de destino por cada tamaño de bucket, ni una cadena de vistas en cascada. Una sola vista materializada puede replicar cada fila insertada con `ARRAY JOIN`, una vez por cada tamaño de bucket, y escribir todos los buckets en una única tabla [`AggregatingMergeTree`](/es/reference/engines/table-engines/mergetree-family/aggregatingmergetree) cuya clave de ordenación empieza por el tamaño del bucket.
+
+## Crear las tablas y la vista {#create-the-tables-and-the-view}
+
+```sql
+CREATE TABLE requests
+(
+    ts DateTime('UTC'),
+    duration_ms UInt32
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+CREATE TABLE requests_by_bucket
+(
+    resolution Enum8('5 minutes' = 1, '1 hour' = 2, '1 day' = 3),
+    bucket_start DateTime('UTC'),
+    requests SimpleAggregateFunction(sum, UInt64),
+    avg_duration_ms AggregateFunction(avg, UInt32)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (resolution, bucket_start);
+
+CREATE MATERIALIZED VIEW requests_by_bucket_mv TO requests_by_bucket AS
+SELECT
+    resolution,
+    bucket_start,
+    count() AS requests,
+    avgState(duration_ms) AS avg_duration_ms
+FROM requests
+ARRAY JOIN
+    ['5 minutes', '1 hour', '1 day'] AS resolution,
+    [toStartOfFiveMinutes(ts), toStartOfHour(ts), toStartOfDay(ts)] AS bucket_start
+GROUP BY
+    resolution,
+    bucket_start;
+```
+
+Cómo funciona:
+
+* [`ARRAY JOIN`](/es/reference/statements/select/array-join) aplicado sobre dos arrays de la misma longitud los recorre en paralelo. Cada fila de origen se convierte en tres filas, una por resolución, cada una con el inicio de su bucket.
+* A continuación, `GROUP BY resolution, bucket_start` agrega cada bucket de cada resolución.
+* `avgState` almacena un estado intermedio en lugar de un promedio final, de modo que los buckets escritos por distintas inserciones puedan fusionarse correctamente. Un recuento, en cambio, se puede sumar, así que basta con `SimpleAggregateFunction(sum, UInt64)`.
+* `ts` tiene una zona horaria explícita, ya que los límites de los buckets calculados por `toStartOfDay` y `toStartOfHour` dependen de la zona horaria de la columna.
+
+## Insertar datos y leer una resolución {#insert-data-and-read-one-resolution}
+
+Inserte dos días de datos, a razón de una solicitud cada diez segundos:
+
+```sql
+INSERT INTO requests
+SELECT
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number * 10 AS ts,
+    50 + intDiv(number, 360) * 3 + number % 6 AS duration_ms
+FROM numbers(17280);
+```
+
+Lea una resolución filtrando por ella y finalizando la agregación con [`-Merge`](/es/reference/functions/aggregate-functions/combinators#-merge) y `sum`. El filtro sobre `resolution` y `bucket_start` aprovecha la clave primaria de la tabla de destino:
+
+```sql
+SELECT
+    bucket_start,
+    sum(requests) AS requests,
+    avgMerge(avg_duration_ms) AS avg_duration_ms
+FROM requests_by_bucket
+WHERE resolution = '1 hour'
+    AND bucket_start >= '2026-01-02 00:00:00'
+    AND bucket_start < '2026-01-02 04:00:00'
+GROUP BY bucket_start
+ORDER BY bucket_start;
+```
+
+```text
+   ┌────────bucket_start─┬─requests─┬─avg_duration_ms─┐
+1. │ 2026-01-02 00:00:00 │      360 │           124.5 │
+2. │ 2026-01-02 01:00:00 │      360 │           127.5 │
+3. │ 2026-01-02 02:00:00 │      360 │           130.5 │
+4. │ 2026-01-02 03:00:00 │      360 │           133.5 │
+   └─────────────────────┴──────────┴─────────────────┘
+```
+
+La misma agregación sobre la tabla de origen devuelve las mismas cuatro filas:
+
+```sql
+SELECT
+    toStartOfHour(ts) AS bucket_start,
+    count() AS requests,
+    avg(duration_ms) AS avg_duration_ms
+FROM requests
+WHERE ts >= '2026-01-02 00:00:00'
+    AND ts < '2026-01-02 04:00:00'
+GROUP BY bucket_start
+ORDER BY bucket_start;
+```
+
+## Obtener el bucket más reciente de cada resolución {#get-the-latest-bucket-of-every-resolution}
+
+`LIMIT 1 BY` conserva la primera fila de cada resolución, que, gracias al orden descendente, corresponde al bucket más reciente del día:
+
+```sql
+SELECT
+    resolution,
+    bucket_start,
+    sum(requests) AS requests,
+    avgMerge(avg_duration_ms) AS avg_duration_ms
+FROM requests_by_bucket
+WHERE bucket_start >= '2026-01-02 00:00:00'
+    AND bucket_start < '2026-01-03 00:00:00'
+GROUP BY
+    resolution,
+    bucket_start
+ORDER BY
+    resolution ASC,
+    bucket_start DESC
+LIMIT 1 BY resolution;
+```
+
+```text
+   ┌─resolution─┬────────bucket_start─┬─requests─┬─avg_duration_ms─┐
+1. │ 5 minutes  │ 2026-01-02 23:55:00 │       30 │           193.5 │
+2. │ 1 hour     │ 2026-01-02 23:00:00 │      360 │           193.5 │
+3. │ 1 day      │ 2026-01-02 00:00:00 │     8640 │             159 │
+   └────────────┴─────────────────────┴──────────┴─────────────────┘
+```
+
+## Costes y límites {#costs-and-limits}
+
+* La vista agrega cada fila insertada una vez por resolución; en este ejemplo, tres veces.
+* Cada bloque insertado añade a la tabla de destino una fila por cada combinación de resolución y bucket que abarca, y `AggregatingMergeTree` combina en segundo plano las filas del mismo bucket. Hasta que esto ocurre, un bucket puede tener varias filas, por lo que las consultas anteriores siempre usan `GROUP BY` con `sum` y `avgMerge`.
+* Todas las resoluciones comparten una misma tabla, una misma clave de ordenación y un mismo conjunto de columnas. Si los distintos tamaños de bucket requieren otros diferentes, utilice en su lugar [vistas materializadas en cascada](/es/concepts/features/materialized-views/cascading-materialized-views), con una tabla de destino por cada tamaño de bucket.
+
+## Conservar los buckets de granularidad fina durante menos tiempo {#keep-fine-buckets-for-a-shorter-time}
+
+Una sola tabla puede hacer que cada resolución caduque por separado mediante un [TTL](/es/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) de tabla con una condición para cada resolución:
+
+```sql
+ALTER TABLE requests_by_bucket
+    MODIFY TTL
+        bucket_start + INTERVAL 7 DAY DELETE WHERE resolution = '5 minutes',
+        bucket_start + INTERVAL 90 DAY DELETE WHERE resolution = '1 hour';
+```
+
+`MODIFY TTL` cambia la regla; las partes existentes se eliminan durante las fusiones de TTL posteriores. Para aplicar de inmediato la nueva regla a los datos existentes, materialice el TTL:
+
+```sql
+ALTER TABLE requests_by_bucket MATERIALIZE TTL;
+```
+
+Los datos de ejemplo son más antiguos que ambos límites, por lo que, una vez materializado el TTL, solo se conservan los buckets diarios.
+
+## Páginas relacionadas {#related-pages}
+
+* [Crea una agregación con vistas materializadas para una analítica rápida de time-series](/es/guides/use-cases/real-time-analytics/time-series/materialized-view-rollup)
+* [Vistas materializadas incrementales](/es/concepts/features/materialized-views/incremental-materialized-view)

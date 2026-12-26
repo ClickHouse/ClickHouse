@@ -1,12 +1,14 @@
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Settings.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
+#include <Processors/QueryPlan/QueryPlanShapeHash.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
@@ -60,18 +62,24 @@ ExplainPlanOptions planExplainOptions()
     };
 }
 
-void maskMetrics(MetricList & metrics, const SensitiveDataMasker & masker)
+void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
 {
     for (auto & metric : metrics)
+    {
         if (auto * text = std::get_if<std::string>(&metric.value))
-            masker.wipeSensitiveData(*text);
+        {
+            if (masker)
+                masker->wipeSensitiveData(*text);
+            maskCredentialsInText(*text);
+        }
+    }
 }
 
-/// Applies `query_masking_rules` to the text the statistics hold, as `CapturedPlan::capture` does
+/// Applies `query_masking_rules` and `maskCredentialsInText` to the text the statistics hold, as `CapturedPlan::capture` does
 /// for the rest of the plan. Some of it comes from the query: a join reports the columns of its
 /// inputs, and a constant column is named by its value. Only values are masked -- the keys of the
 /// document are fixed names, given by the renderer.
-void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker & masker)
+void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker * masker)
 {
     for (auto & group : statistics.step_metric_groups)
         maskMetrics(group.metrics, masker);
@@ -185,6 +193,16 @@ void QueryPlanLogCapture::dropCapturedPlan()
     captured.reset();
 }
 
+void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
+{
+    /// Only the child plans already built, so that hashing does not add work to the query.
+    const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ true);
+    if (walk.steps.empty())
+        return;
+
+    shape_hash = hashQueryPlanShape(walk);
+}
+
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)
 {
     /// One plan per query, and nothing is asked of this before it.
@@ -193,6 +211,8 @@ void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const Pret
     /// Without statistics: the query has not run yet. They are filled in by `captureStatistics`.
     captured = CapturedPlan::capture(walk, planExplainOptions(), max_description_length, /*steps_to_stats=*/ nullptr, &pretty_names);
     captured->collected = collected;
+
+    captured->shape_hash = shape_hash;
 }
 
 void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)
@@ -224,8 +244,8 @@ void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)
         for (auto & node : captured->nodes)
         {
             node.statistics = stats.analyzeStep(node.id);
-            if (masker && node.statistics)
-                maskStatistics(*node.statistics, *masker);
+            if (node.statistics)
+                maskStatistics(*node.statistics, masker.get());
         }
 
         captured->execution_time_ns = stats.getExecutionTimeNs();

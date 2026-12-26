@@ -1,0 +1,13 @@
+2
+kept
+"Function": "equals",
+"Function": "greater",
+"Need filter": true,
+"Prewhere filter column": "equals(id, 7_UInt8)",
+"Prewhere filter expression": {
+"Prewhere filter remove filter column": true,
+"Prewhere filter": {
+"Prewhere info": {
+"Row level filter column": "greater(id, 0_UInt8)",
+"Row level filter expression": {
+"Row level filter": {

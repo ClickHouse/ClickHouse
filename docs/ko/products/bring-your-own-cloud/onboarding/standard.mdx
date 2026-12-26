@@ -47,7 +47,7 @@ doc_type: 'reference'
   </Step>
 
   <Step title="계정/프로젝트/subscription 준비" id="account-setup">
-    초기 BYOC 설정은 [CloudFormation 템플릿(AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), [Terraform 모듈(GCP)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp) 또는 [Terraform 모듈(Azure)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure)을 사용하여 수행할 수 있습니다. 이 과정에서 높은 권한을 가진 아이덴티티(IAM role/service account/service principal)가 생성되며, ClickHouse Cloud의 BYOC 컨트롤러가 인프라를 관리할 수 있게 됩니다.
+    초기 BYOC 설정은 [CloudFormation 템플릿(AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), [Terraform 모듈(GCP)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) 또는 [Terraform 모듈(Azure)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm)을 사용하여 수행할 수 있습니다. 이 과정에서 높은 권한을 가진 아이덴티티(IAM role/service account/service principal)가 생성되며, ClickHouse Cloud의 BYOC 컨트롤러가 인프라를 관리할 수 있게 됩니다.
 
     <Warning>
       **온보딩 아티팩트는 제공된 그대로 적용하십시오.** ClickHouse의 명시적 승인 없이 리소스 이름을 변경하거나 `PermissionsBoundary`와 같은 매개변수를 추가하는 것을 포함해 CloudFormation 템플릿 또는 Terraform 모듈의 어떤 내용도 변경하지 마십시오. ClickHouse 자동화는 이러한 아티팩트가 생성하는 정확한 리소스에 의존하며, 지원되는 사용자 지정 옵션은 매개변수로 제공됩니다. 특히 AWS에서는 ClickHouse가 사전에 다른 이름을 명시적으로 승인하지 않는 한 IAM role은 접두사나 접미사 없이 기본 이름인 `ClickHouseManagementRole`을 유지해야 합니다. Terraform 모듈은 기술적으로 `role_name` 입력을 제공하지만, 이에 맞게 ClickHouse 자동화도 구성해야 합니다. 따라서 조율 없이 이를 변경하거나(또는 이러한 매개변수가 없는 CloudFormation 템플릿에서 role 이름을 변경하면) 스택은 성공적으로 적용되지만, ClickHouse가 예상된 role을 assume할 수 없어 인프라 프로비저닝에 실패합니다.
@@ -63,23 +63,28 @@ doc_type: 'reference'
       ClickHouse 실행에 필요한 스토리지 버킷, VPC/VNet, Kubernetes 클러스터 및 컴퓨트 리소스는 이 초기 설정에 포함되지 않습니다. 다음 단계에서 프로비저닝됩니다.
     </Note>
 
+    <Note>
+      `v3.0.0` 이전에는 모든 클라우드용 Terraform 모듈이 단일 리포지토리인 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding)에서 `modules/aws`, `modules/gcp`, `modules/azure`로 배포되었습니다. 이제는 클라우드별로 Terraform Registry에 별도의 모듈이 제공되며([`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws), [`ClickHouse/byoc-onboarding/google`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google), [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm)), `v3.0.0`은 `v2.5.1`과 동일한 리소스를 생성합니다. 전환하려면 기존 모듈 블록의 `source`를 레지스트리 주소로 대체하고 `version` 인수를 추가한 다음 `terraform init`을 실행하세요. Terraform 상태의 리소스 주소가 그대로 유지되도록 모듈 블록 이름은 변경하지 마십시오. Terraform Registry에 접근할 수 없다면 각 모듈의 README에서 GitHub에서 모듈을 가져오는 방법을 확인하세요.
+    </Note>
+
 #### AWS용 Terraform 모듈 {#terraform-module-aws}
 
-    AWS 배포에서 CloudFormation 대신 Terraform을 사용하려면 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 모듈을 사용하십시오:
+    AWS 배포에서 CloudFormation 대신 Terraform을 사용하려면 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 모듈을 사용하십시오:
 
     ```hcl
     module "clickhouse_onboarding" {
-      source      = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source      = "ClickHouse/byoc-onboarding/aws"
+      version     = "<version>"
       external_id = "<external-id-provided-by-clickhouse>"
     }
     ```
 
-    `<version>`을 모듈의 [릴리스 페이지](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)에서 확인할 수 있는 최신 태그로 바꾸십시오. 항상 최신 릴리스를 사용하십시오.
+    `<version>`을 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 또는 모듈의 [릴리스 페이지](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)에서 확인할 수 있는 최신 버전으로 바꾸십시오. 항상 최신 릴리스를 사용하십시오.
 
     모듈은 `clickhouse_management_role_arn`을 출력합니다. 표준 절차에서는 별도로 처리할 필요가 없으며 온보딩은 ClickHouse Cloud 콘솔에서 계속 진행됩니다. 다만 기본 설정과 다른 구성을 사용하는 경우(예: 조율된 사용자 지정 역할 이름) ClickHouse에서 이를 요청하므로 보관해 두십시오.
 
     <Note>
-      이 모듈은 이전에 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`에서 tarball 형태로 배포되었습니다. 해당 URL은 계속 사용할 수 있지만 더 이상 사용되지 않으므로 위의 GitHub 모듈을 사용하십시오.
+      이 모듈은 이전에 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`에서 tarball 형태로 배포되었습니다. 해당 URL은 계속 사용할 수 있지만 더 이상 사용되지 않으므로 위의 Terraform Registry 모듈을 사용하십시오.
     </Note>
 
 #### AWS 외부 ID {#aws-external-id}

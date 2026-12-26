@@ -1,0 +1,148 @@
+---
+title: 'Как преобразовать массив объектов из JSON-ответа в строки таблицы'
+sidebarTitle: 'Массив объектов JSON в строки'
+slug: /resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows
+description: 'Как прочитать JSON-документ, записи которого вложены в массив объектов (например, ответ REST API), и с помощью ARRAY JOIN развернуть массив так, чтобы каждому объекту соответствовала одна строка таблицы.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Data Ingestion']
+keywords: ['JSON', 'ARRAY JOIN', 'array of objects', 'url table function', 'REST API', 'JSONEachRow', 'nested JSON']
+---
+
+REST API часто возвращает один JSON-документ, в котором записи вложены в массив — например, под ключом `results`. Прочитайте документ в формате `JSONEachRow` с помощью табличной функции, например [`url`](/ru/reference/functions/table-functions/url) или [`file`](/ru/reference/functions/table-functions/file), и разверните массив с помощью [`ARRAY JOIN`](/ru/reference/statements/select/array-join): каждый объект массива станет строкой, а его ключи — столбцами.
+
+## Пример {#example}
+
+Сохраните этот документ в файл `response.json`:
+
+```json
+{
+    "status": 200,
+    "request_id": "req-0001",
+    "results": [
+        {"id": 1, "name": "apple", "price": 1.5},
+        {"id": 2, "name": "banana", "price": 0.25},
+        {"id": 3, "name": "cherry", "price": 12}
+    ]
+}
+```
+
+Автоматическое определение схемы интерпретирует весь документ как одну строку, а массив `results` — как массив именованных кортежей:
+
+```sql
+DESCRIBE file('response.json', 'JSONEachRow')
+SETTINGS describe_compact_output = 1;
+```
+
+```text
+   ┌─name───────┬─type───────────────────────────────────────────────────────────────────────────────────────┐
+1. │ status     │ Nullable(Int64)                                                                            │
+2. │ request_id │ Nullable(String)                                                                           │
+3. │ results    │ Array(Nullable(Tuple(id Nullable(Int64), name Nullable(String), price Nullable(Float64)))) │
+   └────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`ARRAY JOIN results` возвращает по одной строке на каждый элемент массива. Внутри запроса `results.id` — это ключ `id` текущего элемента. Столбцы вне массива, например `request_id`, повторяются в каждой строке:
+
+```sql
+SELECT
+    request_id,
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM file('response.json', 'JSONEachRow')
+ARRAY JOIN results;
+```
+
+```text
+   ┌─request_id─┬─id─┬─name───┬─price─┐
+1. │ req-0001   │  1 │ apple  │   1.5 │
+2. │ req-0001   │  2 │ banana │  0.25 │
+3. │ req-0001   │  3 │ cherry │    12 │
+   └────────────┴────┴────────┴───────┘
+```
+
+## Чтение ответа от HTTP-конечной точки {#read-from-an-http-endpoint}
+
+Тот же запрос работает и с ответом, получаемым в реальном времени. Замените `file` на табличную функцию `url` и передайте заголовки запроса (например, токен авторизации) в `headers(...)`:
+
+```sql
+SELECT
+    results.id AS id,
+    results.name AS name,
+    results.price AS price
+FROM url(
+    'https://example.com/api/products',
+    'JSONEachRow',
+    headers('Authorization' = 'Bearer <token>'))
+ARRAY JOIN results;
+```
+
+Чтобы многократно обращаться к конечной точке, создайте таблицу с движком таблицы [`URL`](/ru/reference/engines/table-engines/special/url) и выполняйте к ней тот же запрос `SELECT ... ARRAY JOIN results`. Каждый `SELECT` отправляет новый запрос:
+
+```sql
+CREATE TABLE api_products
+(
+    results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))
+)
+ENGINE = URL('https://example.com/api/products', 'JSONEachRow', headers('Authorization' = 'Bearer <token>'));
+```
+
+## Вставка строк в таблицу {#insert-the-rows-into-a-table}
+
+Используйте `INSERT ... SELECT` с тем же `ARRAY JOIN`. Передайте structure массива в качестве третьего аргумента табличной функции, чтобы значения считывались с типами вашей таблицы, а не с выведенными типами `Nullable`:
+
+```sql
+CREATE TABLE products
+(
+    id UInt32,
+    name String,
+    price Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO products
+SELECT
+    results.id,
+    results.name,
+    results.price
+FROM file(
+    'response.json',
+    'JSONEachRow',
+    'results Array(Tuple(id UInt32, name String, price Decimal(10, 2)))')
+ARRAY JOIN results;
+
+SELECT * FROM products ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name───┬─price─┐
+1. │  1 │ apple  │   1.5 │
+2. │  2 │ banana │  0.25 │
+3. │  3 │ cherry │    12 │
+   └────┴────────┴───────┘
+```
+
+Без явного указания structure этот `INSERT` завершится с ошибкой:
+
+```text
+Code: 47. DB::Exception: Unknown expression identifier `results`. In scope SELECT results.id, results.name, results.price FROM file('response.json', 'JSONEachRow') ARRAY JOIN results. (UNKNOWN_IDENTIFIER)
+```
+
+Если список `SELECT` в запросе `INSERT ... SELECT` содержит только имена столбцов, ClickHouse не определяет схему автоматически по данным. Вместо этого он формирует structure табличной функции на основе столбцов целевой таблицы, поэтому файл читается так, будто в нём есть top-level столбцы `results.id`, `results.name` и `results.price`, а столбца `results`, который можно было бы развернуть, в нём нет. Либо передайте structure, как показано выше, либо добавьте в запрос `SETTINGS use_structure_from_insertion_table_in_table_functions = 0`. См. раздел [Использование структуры таблицы для вставки](/ru/concepts/features/operations/insert/schema-inference#using-structure-from-insertion-table).
+
+## Что нужно знать {#things-to-know}
+
+* Ключ, отсутствующий в части объектов, при автоматически определённой схеме возвращается как `NULL`.
+* `ARRAY JOIN` не возвращает ни одной строки для документа с пустым массивом. Чтобы сохранить такой документ в виде одной строки, используйте `LEFT ARRAY JOIN`.
+* Если массив вложен глубже, укажите полный путь и псевдоним: `ARRAY JOIN data.results AS r`, а затем выбирайте `r.id`, `r.name`.
+* Если ответ представляет собой массив на верхнем уровне, например `[{"id": 1}, {"id": 2}]`, `JSONEachRow` уже возвращает по одной строке на каждый объект, и `ARRAY JOIN` не нужен.
+* Если у объектов нет общего фиксированного набора ключей, объявите столбец как массив типа [`JSON`](/ru/reference/data-types/newjson): передайте `'results Array(JSON)'` в качестве structure. Тогда при `ARRAY JOIN results AS r` поле `r.id` будет иметь тип `Dynamic`; там, где нужен конкретный тип, выполните приведение, например `r.id::UInt32`.
+
+## Связанные страницы {#related-pages}
+
+* [Предложение `ARRAY JOIN`](/ru/reference/statements/select/array-join)
+* [Табличная функция `url`](/ru/reference/functions/table-functions/url)
+* [Автоматическое определение схемы для форматов JSON](/ru/concepts/features/operations/insert/schema-inference#json-formats)
+* [Импорт JSON-массивов объектов и выполнение запросов к ним](/ru/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects)

@@ -12,19 +12,15 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 Эти настройки задают конфигурацию сервера ClickHouse и автоматически генерируются из исходного кода ClickHouse.
 
-<div id="max_prefixes_deserialization_thread_pool_free_size">
-  ## max_prefixes_deserialization_thread_pool_free_size
-</div>
+## max_prefixes_deserialization_thread_pool_free_size {#max_prefixes_deserialization_thread_pool_free_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
 
 Если количество **бездействующих** потоков в пуле потоков десериализации префиксов превышает `max_prefixes_deserialization_thread_pool_free_size`, ClickHouse освободит ресурсы, занятые бездействующими потоками, и уменьшит размер пула. При необходимости потоки будут созданы снова.
 
-<div id="max_prefixes_deserialization_thread_pool_size">
-  ## max_prefixes_deserialization_thread_pool_size
-</div>
+## max_prefixes_deserialization_thread_pool_size {#max_prefixes_deserialization_thread_pool_size}
 
-<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="Да" />
+<SettingsInfoBlock type="NonZeroUInt64" default_value="100" changeable_without_restart="Yes" />
 
 ClickHouse использует потоки из пула потоков десериализации префиксов для параллельного чтения метаданных столбцов и подстолбцов из префиксов файлов в частях Wide движка MergeTree. `max_prefixes_deserialization_thread_pool_size` ограничивает максимальное число потоков в этом пуле.
 

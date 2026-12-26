@@ -53,14 +53,15 @@ Expression ((Project names + Projection))
     GatherExchange
       Aggregating
         Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
-          Aggregating
-            Expression (Before GROUP BY)
-              ShuffleExchange
-                JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
-                  Expression (Change column names to column identifiers)
-                    ReadFromMergeTree (PartitionedRead default.t_coloc_chain_events)
-                  Expression (Change column names to column identifiers)
-                    ReadFromMergeTree (PartitionedRead default.t_coloc_chain_groups)
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression (Before GROUP BY)
+                  JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
+                    Expression (Change column names to column identifiers)
+                      ReadFromMergeTree (PartitionedRead default.t_coloc_chain_events)
+                    Expression (Change column names to column identifiers)
+                      ReadFromMergeTree (PartitionedRead default.t_coloc_chain_groups)
 1001	20000	10000
 1001	20000	10000
 -- 5. LEFT join and GROUP BY the key of the left table

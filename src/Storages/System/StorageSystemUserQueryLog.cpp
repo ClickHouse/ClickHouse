@@ -272,6 +272,12 @@ void ReadFromUserQueryLog::initializePipeline(QueryPipelineBuilder & pipeline, c
     settings_changes.removeSetting("additional_result_filter");
     inner_context->applySettingsChanges(settings_changes);
 
+    /// This context has full access, but a query sent to another server runs there as the user,
+    /// who may have no access to `system.query_log`. So, as for the body of a `SQL SECURITY NONE` view,
+    /// only plan-based parallel replicas are allowed: the plan is built here, and the replicas execute it as is.
+    inner_context->setSQLSecurityOverriddenBody(true);
+    inner_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
+
     String select_columns;
     for (const auto & name : requiredSourceColumns())
     {
@@ -411,8 +417,8 @@ void StorageSystemUserQueryLog::read(
     std::optional<StorageID> log_table_id;
     if (query_log)
         log_table_id = query_log->getTableID();
-    else if (context->getConfigRef().has("query_log"))
-        log_table_id = StorageID("system", context->getConfigRef().getString("query_log.table", "query_log"));
+    else if (context->getConfigRefSlow().has("query_log"))
+        log_table_id = StorageID("system", context->getConfigRefSlow().getString("query_log.table", "query_log"));
 
     StoragePtr source_table = log_table_id ? DatabaseCatalog::instance().tryGetTable(*log_table_id, context) : nullptr;
     if (!source_table)

@@ -1,0 +1,25 @@
+Output: sum(number) OVER (ORDER BY number ASC)
+
+┌───────────────────────────────────────────────────┐
+│ Window (Window step for window 'ORDER             │
+│ BY                                                │
+│ identifier_of_exactly_forty_columns_wide          │
+│ ASC')                                             │
+├───────────────────────────────────────────────────┤
+│ Window: (ORDER BY number ASC)                     │
+│ Functions: sum(number) OVER (ORDER BY number ASC) │
+└─────────────────────────▲─────────────────────────┘
+                          │
+    ┌─────────────────────┴────────────────────┐
+    │ Sorting (Sorting for window 'ORDER BY    │
+    │ identifier_of_exactly_forty_columns_wide │
+    │ ASC')                                    │
+    ├──────────────────────────────────────────┤
+    │ Sort description: number ASC             │
+    └─────────────────────▲────────────────────┘
+                          │
+              ┌───────────┴───────────┐
+              │ ReadFromSystemNumbers │
+              ├───────────────────────┤
+              │ Output: number        │
+              └───────────────────────┘

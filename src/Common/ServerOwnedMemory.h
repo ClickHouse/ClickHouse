@@ -43,7 +43,13 @@ struct ServerOwnedAllocator
     void deallocate(T * p, size_t n) noexcept
     {
         ServerOwnedMemoryScope scope;
+#if defined(__cpp_sized_deallocation)
         ::operator delete(p, n * sizeof(T));
+#else
+        /// Windows has no sized `operator delete`, see `AllocationInterceptors.cpp`.
+        (void)n;
+        ::operator delete(p);
+#endif
     }
 
     template <typename U>

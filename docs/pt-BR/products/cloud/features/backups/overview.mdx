@@ -38,6 +38,12 @@ Atualmente, os serviços têm por padrão um backup diário com retenção de 24
 
 Consulte [&quot;Revisar e restaurar backups&quot;](/pt-BR/products/cloud/guides/backups/review-and-restore-backups) para mais detalhes.
 
+### Backups e exclusão de serviço {#backups-and-service-deletion}
+
+Os backups mantidos no armazenamento gerenciado pelo ClickHouse Cloud ficam vinculados ao respectivo serviço de origem. Depois que o serviço é excluído, esses backups deixam de estar disponíveis pelo fluxo de trabalho normal de restauração. O período de retenção de backups configurado não garante a recuperação após a exclusão do serviço. Não conte com esses backups para recuperar um serviço excluído.
+
+Para manter backups independentemente de um serviço, [exporte os backups para o seu próprio bucket](#byob) antes de excluir o serviço, quando houver suporte. O gerenciamento do ciclo de vida dos objetos de backup no seu bucket é de sua responsabilidade. Um backup completo e acessível pode ser restaurado em um novo Serviço do ClickHouse Cloud compatível.
+
 ## Backups configuráveis {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Backups configuráveis" linking_verb_are="True" />
@@ -81,7 +87,7 @@ Também compartilhamos comandos de backup / restauração que permitem exportar 
 <Warning>
   **Serviços que não podem exportar backups para o seu próprio bucket**
 
-  Backups para o seu próprio bucket não estão disponíveis para serviços criados com o tipo de região **compatível com a HIPAA** ou **Em conformidade com PCI** (serviços regulados), nem para serviços que usam [Criptografia Transparente de Dados (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  Backups para o seu próprio bucket não estão disponíveis para serviços criados com o tipo de conformidade **HIPAA** ou **PCI** (serviços regulados), nem para serviços que usam [Criptografia Transparente de Dados (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 
   Para serviços regulados, trata-se de um controle de segurança do ambiente regulado, e não de uma configuração: a opção **Set up external backup** fica desabilitada no console e o privilégio `BACKUP` não é concedido; portanto, também não é permitido usar `BACKUP ... TO` para um bucket externo. Backups gerenciados pelo ClickHouse, agendamentos de backups configuráveis e restaurações para um novo serviço na mesma região continuam disponíveis. Consulte [Integração inicial HIPAA](/pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding#backups) e [Integração inicial PCI](/pt-BR/products/cloud/guides/security/compliance/pci-onboarding#backups).
 </Warning>

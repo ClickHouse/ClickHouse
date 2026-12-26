@@ -1,0 +1,36 @@
+-- an empty result over HTTP
+19
+x	UInt8
+s	String
+0
+-- the setting disabled, or an older compatibility: no output, as before
+0
+0
+-- a result with rows is unchanged
+22
+1	a
+-- WITH TOTALS over no rows: only the header
+k	UInt8
+c	UInt64
+0
+-- an exception before any row: only the error
+Code:
+-- clickhouse-client
+x	UInt8
+s	String
+0
+-- a Native file written without rows
+x	UInt8
+s	String
+0
+-- some of the columns, in another order, from a Native file written without rows
+0	0	0
+0	0	0
+-- a File(Native) table with an empty INSERT between two others
+10	1
+30	3
+x
+z
+-- the input of an executable script for an empty input query: nothing, with or without send_chunk_header
+0
+0

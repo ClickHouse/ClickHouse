@@ -38,7 +38,7 @@ public:
     using Lazy = std::function<ColumnPtr()>;
 
     ColumnCompressed(size_t rows_, size_t bytes_, Lazy lazy_, Columns parts_ = {})
-        : rows(rows_), bytes(bytes_), lazy(lazy_), parts(std::move(parts_))
+        : rows(rows_), bytes(bytes_), lazy(std::move(lazy_)), parts(std::move(parts_))
     {
     }
 
@@ -82,8 +82,12 @@ public:
     /// Note: shared_ptr is to allow to be captured by std::function.
     static std::shared_ptr<Memory<>> compressBuffer(const void * data, size_t data_size, bool force_compression);
 
+    /// `compressed_data` must come from `compressBuffer`,
+    /// and `decompressed_data` must have `decompress_padding_bytes` writable bytes after its end.
     static void decompressBuffer(
         const void * compressed_data, void * decompressed_data, size_t compressed_size, size_t decompressed_size);
+
+    static constexpr size_t decompress_padding_bytes = 64;
 
     /// All other methods throw exception.
 
@@ -111,10 +115,10 @@ public:
     void updateHashWithValue(size_t, SipHash &) const override { throwMustBeDecompressed(); }
     void computeHashInto(size_t, size_t, UInt32 *, bool) const override { throwMustBeDecompressed(); }
     void updateHashFast(SipHash &) const override { throwMustBeDecompressed(); }
-    ColumnPtr filter(const Filter &, ssize_t) const override { throwMustBeDecompressed(); }
-    void filter(const Filter &) override { throwMustBeDecompressed(); }
-    void expand(const Filter &, bool) override { throwMustBeDecompressed(); }
-    ColumnPtr permute(const Permutation &, size_t) const override { throwMustBeDecompressed(); }
+    ColumnPtr filter(FilterView, ssize_t) const override { throwMustBeDecompressed(); }
+    void filter(FilterView) override { throwMustBeDecompressed(); }
+    void expand(FilterView, bool) override { throwMustBeDecompressed(); }
+    ColumnPtr permute(PermutationView, size_t) const override { throwMustBeDecompressed(); }
     ColumnPtr index(const IColumn &, size_t) const override { throwMustBeDecompressed(); }
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t, size_t, const IColumn &, int) const override { throwMustBeDecompressed(); }
@@ -133,8 +137,8 @@ public:
                         size_t, int, Permutation &) const override { throwMustBeDecompressed(); }
     void updatePermutation(IColumn::PermutationSortDirection, IColumn::PermutationSortStability,
                         size_t, int, Permutation &, EqualRanges &) const override { throwMustBeDecompressed(); }
-    ColumnPtr replicate(const Offsets &) const override { throwMustBeDecompressed(); }
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const Selector &) const override { throwMustBeDecompressed(); }
+    ColumnPtr replicate(OffsetsView) const override { throwMustBeDecompressed(); }
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, SelectorView) const override { throwMustBeDecompressed(); }
     void gather(ColumnGathererStream &) override { throwMustBeDecompressed(); }
     void getExtremes(Field &, Field &, size_t, size_t) const override { throwMustBeDecompressed(); }
     size_t byteSizeAt(size_t) const override { throwMustBeDecompressed(); }

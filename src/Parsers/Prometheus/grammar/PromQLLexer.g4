@@ -95,6 +95,8 @@ GE  : '>=';
 LE  : '<=';
 RE  : '=~';
 NRE : '!~';
+TRIM_LOWER : '>/';
+TRIM_UPPER : '</';
 
 // Aggregation modifiers
 
@@ -156,10 +158,14 @@ FUNCTION options {
     | 'deriv'
     | 'exp'
     | 'floor'
+    | 'histogram_avg'
     | 'histogram_count'
     | 'histogram_sum'
     | 'histogram_fraction'
     | 'histogram_quantile'
+    | 'histogram_quantiles'
+    | 'histogram_stddev'
+    | 'histogram_stdvar'
     | 'holt_winters'
     | 'double_exponential_smoothing'
     | 'hour'
@@ -208,6 +214,7 @@ FUNCTION options {
     | 'ts_of_last_over_time'
     | 'ts_of_first_over_time'
     | 'mad_over_time'
+    | 'integral'
     | 'acos'
     | 'acosh'
     | 'asin'

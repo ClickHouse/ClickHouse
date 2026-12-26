@@ -1,0 +1,164 @@
+---
+title: 'حل الخطأ "Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop"'
+sidebarTitle: 'تعذّر حذف جدول أو تقسيم كبير'
+slug: /resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop
+description: 'لماذا يرفض ClickHouse حذف جدول MergeTree أو تقسيم كبير أو اقتطاعه ويُظهر الخطأ 359، وكيفية رفع هذا الحد لاستعلام واحد، أو على مستوى الخادم، أو باستخدام ملف علامة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Settings']
+keywords: ['max_table_size_to_drop', 'max_partition_size_to_drop', 'TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT', 'DROP TABLE', 'DROP PARTITION', 'force_drop_table']
+---
+
+يرفض ClickHouse حذف أي جدول `MergeTree` أو تقسيم يتجاوز حجمه حدًا معينًا، حمايةً لك من حذف كمية كبيرة من البيانات عن طريق الخطأ. إذا كنت تريد حذفه فعلًا، فحدّد قيمة الحد ضمن الاستعلام نفسه: أضف `SETTINGS max_table_size_to_drop = 0` إلى `DROP TABLE`، أو `SETTINGS max_partition_size_to_drop = 0` إلى `ALTER TABLE ... DROP PARTITION`. تعني القيمة `0` إلغاء الحد.
+
+## الـ error {#the-error}
+
+```text
+Code: 359. DB::Exception: Table or Partition in db.events was not dropped.
+Reason:
+1. Size (24.23 MB) is greater than max_[table/partition]_size_to_drop (1.00 MB)
+2. File '/var/lib/clickhouse/flags/force_drop_table' intended to force DROP doesn't exist
+How to fix this:
+1. Either increase (or set to zero) max_[table/partition]_size_to_drop in server config
+2. Either pass a bigger (or set to zero) max_[table/partition]_size_to_drop through query settings
+3. Either create forcing file /var/lib/clickhouse/flags/force_drop_table and make sure that ClickHouse has write permission for it.
+Example:
+sudo touch '/var/lib/clickhouse/flags/force_drop_table' && sudo chmod 666 '/var/lib/clickhouse/flags/force_drop_table'. (TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+```
+
+تستخدم الأحجام الواردة في الرسالة الوحدات العشرية، ولذلك يظهر الحد الافتراضي بالصيغة `50.00 GB`.
+
+## العبارات التي يشملها الفحص {#which-statements-are-checked}
+
+| الحد الأقصى                  | القيمة الافتراضية          | يُقارَن بـ                               | العبارات                                                                                                      |
+| ---------------------------- | -------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `max_table_size_to_drop`     | 50 GB (`50000000000` بايت) | حجم جميع أجزاء البيانات النشطة في الجدول | `DROP TABLE`، `TRUNCATE TABLE`، `DROP DATABASE` (كل جدول فيها)، `CREATE OR REPLACE TABLE` (الجدول المُستبدَل) |
+| `max_partition_size_to_drop` | 50 GB (`50000000000` بايت) | حجم التقسيم أو جزء البيانات              | `ALTER TABLE ... DROP PARTITION`، `DETACH PARTITION`، `DROP PART`، `REPLACE PARTITION`                        |
+
+يتوفر كلا الحدين بوصفهما إعدادًا للخادم ([الجدول](/ar/reference/settings/server-settings/settings/max-table#max_table_size_to_drop)، [التقسيم](/ar/reference/settings/server-settings/settings/max#max_partition_size_to_drop)) وبوصفهما إعدادًا على مستوى الاستعلام يحمل الاسم نفسه ([الجدول](/ar/reference/settings/session-settings/max#max_table_size_to_drop)، [التقسيم](/ar/reference/settings/session-settings/max#max_partition_size_to_drop)). وعند تغيير الإعداد على مستوى الاستعلام (في الاستعلام نفسه، أو في الـ session، أو في ملف تعريف الإعدادات)، فإنه يُستخدم بدلًا من إعداد الخادم، سواء كانت قيمته أكبر منه أو أصغر.
+
+في ClickHouse Cloud، تبلغ القيمة الافتراضية 1 تيرابايت؛ راجع [`max_table_size_to_drop`](/ar/products/cloud/guides/cloud-compatibility#max_table_size_to_drop-1000000000000).
+
+## مثال {#example}
+
+لإعادة إنتاج الـ error دون الحاجة إلى إنشاء 50 GB من البيانات، يخفّض هذا المثال كلا الحدّين إلى 1 MB على مستوى الـ session:
+
+```sql
+CREATE DATABASE db;
+
+CREATE TABLE db.events
+(
+    event_date Date,
+    id UInt64,
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id;
+
+INSERT INTO db.events
+SELECT
+    toDate('2026-01-01') + number % 90,
+    number,
+    toString(cityHash64(number))
+FROM numbers(1000000);
+
+SET max_table_size_to_drop = 1000000, max_partition_size_to_drop = 1000000;
+
+DROP TABLE db.events;
+```
+
+يفشل الأمر `DROP TABLE` بالـ error الموضّح أعلاه. تحقّق من أحجام التقسيمات:
+
+```sql
+SELECT
+    partition,
+    count() AS parts,
+    formatReadableSize(sum(bytes_on_disk)) AS size
+FROM system.parts
+WHERE database = 'db' AND table = 'events' AND active
+GROUP BY partition
+ORDER BY partition;
+```
+
+```text
+   ┌─partition─┬─parts─┬─size─────┐
+1. │ 202601    │     1 │ 7.96 MiB │
+2. │ 202602    │     1 │ 7.19 MiB │
+3. │ 202603    │     1 │ 7.96 MiB │
+   └───────────┴───────┴──────────┘
+```
+
+يتجاوز حجم كل تقسيم قيمة `max_partition_size_to_drop`، لذا يفشل الأمر `ALTER TABLE db.events DROP PARTITION 202601` بالـ error نفسه، مُبلِغًا عن `Size (8.34 MB)`. أما عند تمرير الحد ضمن الاستعلام، فيُحذف التقسيم:
+
+```sql
+ALTER TABLE db.events DROP PARTITION 202601 SETTINGS max_partition_size_to_drop = 0;
+```
+
+## طرق رفع هذا الحد {#ways-to-lift-the-limit}
+
+### لاستعلام واحد أو session واحدة {#for-one-query-or-session}
+
+أضف `SETTINGS max_partition_size_to_drop = 0` أو `SETTINGS max_table_size_to_drop = 0` إلى العبارة، أو نفّذ `SET` قبلها. ويمكنك بدلاً من `0` تمرير قيمة بالبايتات تتجاوز حجم الجدول. وهذه هي الطريقة المعتمدة في ClickHouse Cloud. ويعمل الإعداد على مستوى الجدول بالطريقة نفسها مع `TRUNCATE TABLE` و`DROP TABLE` و`DROP DATABASE`:
+
+```sql
+TRUNCATE TABLE db.events SETTINGS max_table_size_to_drop = 0;
+
+DROP TABLE db.events SETTINGS max_table_size_to_drop = 0;
+```
+
+تتوفر الإعدادات على مستوى الاستعلام بدءًا من الإصدار 23.12 من ClickHouse.
+
+### على مستوى الخادم بأكمله {#for-the-whole-server}
+
+في الخادم المُدار ذاتيًا، اضبط الحدود في المستوى الأعلى من تكوين الخادم. يُطبَّق التغيير دون الحاجة إلى إعادة التشغيل:
+
+```xml
+<clickhouse>
+    <max_table_size_to_drop>0</max_table_size_to_drop>
+    <max_partition_size_to_drop>0</max_partition_size_to_drop>
+</clickhouse>
+```
+
+### لعملية حذف واحدة، باستخدام ملف علامة {#for-one-drop-with-a-flag-file}
+
+على خادم مُدار ذاتيًا، يمكنك إنشاء الملف الوارد اسمه في رسالة الخطأ. يحذف ClickHouse هذا الملف عندما يسمح بعملية حذف، ولذلك لا يتيح الملف سوى تنفيذ عبارة واحدة فقط، ويلزمك إنشاؤه مجددًا للعبارة التالية:
+
+```bash
+sudo touch '/var/lib/clickhouse/flags/force_drop_table' && sudo chmod 666 '/var/lib/clickhouse/flags/force_drop_table'
+```
+
+الدليل هو `flags` داخل مسار البيانات في ClickHouse، لذا استخدم المسار الظاهر في رسالة الخطأ التي تلقيتها.
+
+### دون رفع الحد {#without-lifting-the-limit}
+
+إذا كان حجم الجدول يتجاوز `max_table_size_to_drop` بينما كل تقسيم أصغر من `max_partition_size_to_drop`، فيمكنك حذف التقسيمات واحدًا تلو الآخر باستخدام [`ALTER TABLE ... DROP PARTITION`](/ar/reference/statements/alter/partition#drop-partitionpart)، ثم حذف الجدول بعد أن يصبح فارغًا. لاستعراض التقسيمات وأحجامها، استخدم الاستعلام على `system.parts` الوارد أعلاه.
+
+## العروض المُجسَّدة {#materialized-views}
+
+يخزّن العرض المُجسَّد الذي يُنشأ دون عبارة `TO` بياناته في جدول داخلي مخفي، ويؤدي حذف العرض إلى حذف ذلك الجدول. وإذا تجاوز حجم الجدول الداخلي الحد المسموح به، فإن رسالة الخطأ تذكر اسم الجدول الداخلي:
+
+```sql
+CREATE TABLE db.src (id UInt64, payload String) ENGINE = MergeTree ORDER BY id;
+
+CREATE MATERIALIZED VIEW db.events_mv ENGINE = MergeTree ORDER BY id AS SELECT id, payload FROM db.src;
+
+INSERT INTO db.src SELECT number, toString(cityHash64(number)) FROM numbers(1000000);
+
+DROP VIEW db.events_mv;
+```
+
+```text
+Code: 359. DB::Exception: Table or Partition in db.`.inner_id.e86282b9-3af3-42e5-8db2-a1f22dbae1c3` was not dropped.
+Reason:
+1. Size (24.19 MB) is greater than max_[table/partition]_size_to_drop (1.00 MB)
+...
+```
+
+مرِّر الإعداد عند حذف العرض:
+
+```sql
+DROP VIEW db.events_mv SETTINGS max_table_size_to_drop = 0;
+```
+
+أُصلحت معالجة حدود الحجم للجداول الداخلية في ClickHouse 25.11. وإذا ظلّت العبارة أعلاه تفشل في إصدار أقدم، فشغّل أولاً `DROP TABLE ... SETTINGS max_table_size_to_drop = 0` على الجدول الداخلي، بعد نسخ اسمه من رسالة الخطأ وإحاطته بعلامات backticks، ثم احذف العرض.

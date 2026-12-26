@@ -27,7 +27,7 @@ Expression ((Project names + Projection))
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + ))
+        Expression ((Before GROUP BY + WHERE))
           JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8))  swapped)
             Expression ((WHERE + Change column names to column identifiers))
               ReadFromMergeTree (PartitionedRead default.t_coloc_events)
@@ -44,9 +44,8 @@ Expression ((Project names + Projection))
           JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
             Expression (Change column names to column identifiers)
               ReadFromMergeTree (PartitionedRead default.t_coloc_events)
-            Expression ((Change column names to column identifiers + (Project names + Projection)))
-              Expression ((WHERE + Change column names to column identifiers))
-                ReadFromMergeTree (PartitionedRead default.t_coloc_groups)
+            Expression (((Change column names to column identifiers + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
+              ReadFromMergeTree (PartitionedRead default.t_coloc_groups)
 3330	34961670
 3330	34961670
 -- 5. the key column has another name in the right table

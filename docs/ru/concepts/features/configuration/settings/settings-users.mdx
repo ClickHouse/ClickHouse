@@ -82,7 +82,7 @@ doc_type: 'reference'
 
 ### user_name/password {#user-namepassword}
 
-Пароль можно указать в открытом виде или в виде SHA256 (в шестнадцатеричном формате).
+Пароль можно указать в открытом виде или в виде хэша SHA256, SCRAM-SHA-256, двойного хэша SHA1 или хэша bcrypt.
 
 * Чтобы задать пароль в открытом виде (**не рекомендуется**), укажите его в элементе `password`.
 
@@ -115,6 +115,20 @@ doc_type: 'reference'
   ```
 
   Первая строка результата — пароль. Вторая строка — соответствующий двойной хэш SHA1.
+
+<a id="password_bcrypt_hash" />
+
+* Чтобы задать пароль с использованием его хэша bcrypt, укажите его в элементе `password_bcrypt_hash`.
+
+  Например: `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  Пример генерации пароля в оболочке (требуется пакет Python `bcrypt`):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  Первая строка результата — пароль. Вторая строка — соответствующий хэш bcrypt.
 
 ### Конфигурация аутентификации TOTP {#totp-authentication-configuration}
 
@@ -229,7 +243,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-**Пример: сочетание разных способов аутентификации**
+**Пример: сочетание разных типов аутентификации**
 
 ```xml
 <users>
@@ -257,6 +271,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 * **`password_sha256_hex`** — хэш пароля SHA256
 * **`password_scram_sha256_hex`** — хэш пароля SCRAM-SHA-256
 * **`password_double_sha1_hex`** — двойной хэш SHA1 пароля
+* **`password_bcrypt_hash`** - хэш пароля bcrypt
 * **`ldap`** — аутентификация через LDAP-сервер
 * **`kerberos`** — аутентификация Kerberos
 * **`ssl_certificates`** — аутентификация по SSL-сертификатам
@@ -292,7 +307,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-В этом примере проверка TOTP применяется к методу на основе пароля (`<password>`), а метод LDAP независимо выполняет аутентификацию через внешний server.
+В этом примере проверка TOTP применяется к методу на основе пароля (`<password>`), а метод LDAP независимо выполняет аутентификацию через внешний сервер.
 
 ### access_management
 
