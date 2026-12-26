@@ -1609,6 +1609,8 @@ public:
         /// A null map belongs to an in-process plan, which createDistributedQueryExecutor routes to
         /// the local executor instead.
         chassert(task_to_host_map);
+        /// The tasks of the query that this server runs as a stateless worker join the query.
+        QuerySchedulingGroup::registerGroup(context->getSchedulingGroup());
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
             getTaskSettingsChanges(context, distributed_query_plan.formats_version), distributed_query_plan.formats_version, context,
