@@ -875,7 +875,7 @@ class ThrowAfterNBytesWriteBuffer : public WriteBufferFromFileBase
 {
 public:
     explicit ThrowAfterNBytesWriteBuffer(size_t throw_after_bytes_)
-        : WriteBufferFromFileBase(DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0)
+        : WriteBufferFromFileBase(4096, nullptr, 0)
         , throw_after_bytes(throw_after_bytes_)
     {
     }
@@ -902,7 +902,7 @@ private:
 /// propagate through C library code like libarchive).
 TEST_P(ArchiveReaderAndWriterTest, WriteErrorProducesException)
 {
-    /// Allow writing some data so the archive header gets created, then fail.
+    /// Fail during compression, before `finalize`, so LeakSanitizer checks cleanup of fatal writers.
     auto failing_buffer = std::make_unique<ThrowAfterNBytesWriteBuffer>(1024);
     auto writer = createArchiveWriter(getPathToArchive(), std::move(failing_buffer));
 
