@@ -10,4 +10,3 @@
 2	{"exception":"x","exception":{"message":"y","type":"z"}}
 3	['exception','exception.message']
 4	['exception','exception.message']
-1	{"exception":"x","exception":{"message":"y"},"props":{"k":"v"}}

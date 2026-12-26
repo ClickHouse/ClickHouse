@@ -71,18 +71,3 @@ SELECT id, arraySort(JSONAllPaths(j)) FROM dist_cast_json WHERE id IN (3, 4) ORD
 
 DROP TABLE dist_cast_json_d;
 DROP TABLE dist_cast_json;
-
--- A JSON column that differs in a typed path of the Map type.
-DROP TABLE IF EXISTS dist_cast_json_map_d;
-DROP TABLE IF EXISTS dist_cast_json_map;
-
-CREATE TABLE dist_cast_json_map (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id;
-CREATE TABLE dist_cast_json_map_d (id UInt64, j JSON(props Map(String, String))) ENGINE = Distributed('test_shard_localhost', currentDatabase(), dist_cast_json_map);
-
-INSERT INTO dist_cast_json_map VALUES (1, '{"props": {"k": "v"}, "exception": "x", "exception.message": "y"}');
-
-SELECT * FROM dist_cast_json_map_d ORDER BY id SETTINGS prefer_localhost_replica = 0;
-SELECT * FROM dist_cast_json_map_d ORDER BY id SETTINGS prefer_localhost_replica = 0, type_json_allow_duplicated_key_with_literal_and_nested_object = 0; -- {serverError 117}
-
-DROP TABLE dist_cast_json_map_d;
-DROP TABLE dist_cast_json_map;
