@@ -124,7 +124,15 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0)))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(
+            args,
+            context,
+            urlSecretArguments(0),
+            /* throw_unknown_collection= */ true,
+            nullptr,
+            nullptr,
+            nullptr,
+            /* is_replayed_definition= */ isClusterFunction() && isSecondaryQueryAuthenticatedByClusterSecret(context)))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
 
@@ -381,6 +389,7 @@ StoragePtr TableFunctionURL::getStorage(
 
     if (can_use_parallel_replicas && !context->isSQLSecurityOverriddenBody())
     {
+        const bool send_not_overridable = sendNotOverridableAutoToCluster(context, parallel_replicas_cluster_name);
         return std::make_shared<StorageURLCluster>(
             context,
             parallel_replicas_cluster_name,
@@ -388,9 +397,10 @@ StoragePtr TableFunctionURL::getStorage(
             format_,
             compression_method_,
             StorageID(getDatabaseName(), table_name),
-            is_structure_not_overridable ? ColumnsDescription{} : columns,
+            is_structure_not_overridable && !send_not_overridable ? ColumnsDescription{} : columns,
             ConstraintsDescription{},
-            configuration);
+            configuration,
+            send_not_overridable);
     }
 
     if (use_web_wildcard)

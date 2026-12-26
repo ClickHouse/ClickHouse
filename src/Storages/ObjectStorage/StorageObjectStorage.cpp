@@ -1436,7 +1436,8 @@ bool hasPartitionStrategyArgument(const ASTs & args)
 
 void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const ContextPtr & context) const
 {
-    configuration->addStructureAndFormatToArgsIfNeeded(args, "", configuration->format, context, /*with_structure=*/false);
+    configuration->addStructureAndFormatToArgsIfNeeded(
+        args, "", configuration->format, context, /*with_structure=*/false, /*replace_not_overridable=*/true);
 
     /// On `ATTACH`, `RESTORE` or replicated-DDL replay the strategy was derived from the stored definition, and
     /// every later load derives it the same way, so the definition is kept as it is (`RESTORE` compares it

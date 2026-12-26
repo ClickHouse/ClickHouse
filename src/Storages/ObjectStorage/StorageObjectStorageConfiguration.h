@@ -156,7 +156,8 @@ public:
 
     /// Add/replace structure and format arguments in the AST arguments if they have 'auto' values.
     virtual void addStructureAndFormatToArgsIfNeeded(
-        ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure) = 0;
+        ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure,
+        bool replace_not_overridable) = 0;
 
     [[nodiscard]] bool isNamespaceWithGlobs() const;
 
@@ -478,6 +479,14 @@ public:
     /// and unknown HDFS and Local named collection overrides are then accepted, and a forbidden S3 header does not stop
     /// the load. Unlike `is_replayed_definition`, it exempts no other check.
     bool arguments_from_stored_definition = false;
+
+    /// Set by a `*Cluster` table function on a node for a query authenticated by the cluster secret: the inferred `format`
+    /// or `structure` the initiator sends over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
+    bool accept_sent_not_overridable_auto = false;
+
+    /// Whether the structure is a `NOT OVERRIDABLE` `'auto'` of a named collection: the nodes of a cluster without a secret
+    /// then infer it, so the initiator does as well.
+    bool is_structure_not_overridable = false;
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
