@@ -21,4 +21,5 @@ any join	1	1
 any join, greedy	1	1
 semi join	1
 written, with a semi join	0
+constant next to a key, greedy	1
 100000

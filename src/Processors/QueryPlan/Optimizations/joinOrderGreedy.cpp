@@ -37,10 +37,11 @@ bool joinsByPartOfKey(
     if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
         return false;
 
-    auto is_equality = [](const JoinActionRef & edge)
+    /// An equality of two constant columns is no part of a key: it holds for every pair of rows or for none.
+    auto is_key_equality = [&](const JoinActionRef & edge)
     {
         const auto op = std::get<0>(edge.asBinaryPredicate());
-        return op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals;
+        return (op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals) && query_graph.constantSides(edge) < 2;
     };
 
     auto connected_by_equivalence = [&](const JoinActionRef & edge)
@@ -70,7 +71,7 @@ bool joinsByPartOfKey(
     bool has_part_of_key = false;
     for (const auto * edge : edges)
     {
-        if (!connects(edge, left, right) || !is_equality(*edge))
+        if (!connects(edge, left, right) || !is_key_equality(*edge))
             continue;
 
         const size_t op_index = query_graph.edge_conflict_ops[static_cast<size_t>(edge - query_graph.edges.data())];
@@ -82,7 +83,7 @@ bool joinsByPartOfKey(
         {
             const auto & other = query_graph.edges[i];
             is_part = other && query_graph.edge_conflict_ops[i] == op_index && !isSubsetOf(other.getSourceRelations(), joined)
-                && connects(&other, op.left, op.right) && is_equality(other) && !connected_by_equivalence(other);
+                && connects(&other, op.left, op.right) && is_key_equality(other) && !connected_by_equivalence(other);
         }
 
         if (!is_part)

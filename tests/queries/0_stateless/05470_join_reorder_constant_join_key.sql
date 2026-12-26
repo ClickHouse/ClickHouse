@@ -9,9 +9,11 @@ SET enable_parallel_replicas = 0;
 SET automatic_parallel_replicas_mode = 0;
 
 CREATE TABLE tp (id UInt64, k String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tp_small (id UInt64, k String) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE tw (src String, k String, brand String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE tc (src String, id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tp SELECT number % 1000, 'k' || toString(number % 1000) FROM numbers(100000);
+INSERT INTO tp_small SELECT number, '' FROM numbers(10000);
 INSERT INTO tw SELECT 'wlr', 'k' || toString(number), 'b' FROM numbers(1000);
 INSERT INTO tc SELECT 'wlr', number, number FROM numbers(1000);
 
@@ -156,6 +158,13 @@ SELECT 'written, with a semi join', count() FROM (EXPLAIN PLAN
     SETTINGS enable_join_transitive_predicates = 0)
 WHERE explain ILIKE '%Join conditions: materialize(\'wlr\') = materialize(\'wlr\')';
 
+-- `w.src = p.src` is no part of the key of `r` and `w`: `w.n = r.x` alone joins them, so the two small tables are joined first.
+SELECT 'constant next to a key, greedy', count() FROM (EXPLAIN PLAN
+    SELECT count() FROM (SELECT materialize('wlr') AS src, id FROM tp_small) AS p JOIN r ON r.src = p.src AND r.id = p.id
+    JOIN (SELECT materialize('wlr') AS src, toUInt64(substring(k, 2)) AS n FROM tw) AS w ON w.src = p.src AND w.n = r.x
+    SETTINGS query_plan_optimize_join_order_algorithm = 'greedy', query_plan_join_swap_table = 'auto', use_statistics = 0)
+WHERE explain ILIKE '%p[%] ⋈ (%';
+
 SELECT count() FROM p JOIN w ON w.src = p.src AND w.k = p.k JOIN r ON r.src = p.src AND r.id = p.id;
 
 DROP VIEW p_limit_by;
@@ -168,4 +177,5 @@ DROP VIEW w;
 DROP VIEW p;
 DROP TABLE tc;
 DROP TABLE tw;
+DROP TABLE tp_small;
 DROP TABLE tp;
