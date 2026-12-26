@@ -57,7 +57,8 @@ skill:
    warns when the choice was not unique.
 7. Downloads both binaries from `clickhouse-builds`:
    - Right: `PRs/<pr>/<sha>/pr/build_{amd,arm}_release/clickhouse`
-   - Left:  `REFs/master/<ref-sha>/masterci/build_{amd,arm}_release/clickhouse`
+   - Left:  `REFs/master/<ref-sha>/masterci/build_{amd,arm}_release_performance_reference/clickhouse`,
+     or `build_{amd,arm}_release` when MasterCI has none for that commit (same fallback as CI)
 8. Starts two local `clickhouse-server` processes (ports 9001 + 19001, the
    same ports `CHServer` uses in `ci/jobs/performance_tests.py`).
 9. Reruns **only** the affected query indices via
@@ -73,6 +74,12 @@ skill:
   Must match the layout of `ci/tmp/perf_wd/db0`. If omitted, the script
   probes `ci/tmp/perf_wd/db0`.
 - `--pr N`, `--reference-sha SHA`: override auto-detection.
+- `--reference-build auto|performance|official` selects the master baseline.
+  `auto` (default) prefers the performance reference build and falls back to
+  the official build if the performance reference is missing. The metrics
+  record only the reference SHA. If the CI job log shows that CI fell back
+  before the performance reference was uploaded, pass `--reference-build official`
+  to reproduce that run. Both explicit choices disable fallback.
 - `--runs N`: minimum measurements per query. Unset by default, as in CI —
   `perf.py`'s adaptive policy decides the counts from its `--min-runs` /
   `--tau` precision stop. Passing a value only widens that policy and
@@ -159,10 +166,9 @@ Working directory defaults to `tmp/double_check_perf/` in the cwd (per
 `CLAUDE.md`: don't use `/tmp`). It contains:
 
 - `left/clickhouse`, `right/clickhouse` — downloaded binaries, each with
-  a `.identity` file recording the SHA it was built from. The work dir is
-  shared across runs, so a cached binary is reused only when it is the one
-  the current invocation asked for; a different commit or
-  `--reference-sha` re-downloads.
+  a `.identity` file recording the SHA and build type. A matching cached
+  binary is reused without checking S3. In `auto` mode, the helper checks
+  for a performance reference before reusing a cached official build.
 - `left/db/`, `right/db/` — hardlinked dataset copies
 - `left/server.log`, `right/server.log` — server logs
 - `raw/<test>-raw.tsv` — `perf.py` output per test
@@ -291,7 +297,7 @@ treated as CI noise.
   finished uploading), pass `--reference-sha` explicitly. The CI sets this
   field from `SELECT value FROM system.build_options WHERE name='GIT_HASH'`
   on the reference binary itself, so the resulting SHA is guaranteed to
-  match a buildable commit under `REFs/master/<sha>/masterci/build_*_release/`.
+  match a buildable commit under `REFs/master/<sha>/masterci/build_*_release*/`.
 - Datasets are intentionally not downloaded automatically — they are large
   and the user should opt in. Existing data is hardlinked into both server
   dirs via `cp -al` (same trick `performance_tests.py` uses), so disk usage
