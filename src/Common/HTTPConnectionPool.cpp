@@ -532,6 +532,15 @@ private:
             std::istream & result = Session::receiveResponse(response);
             chassert(result.exceptions() & std::ios::badbit);
 
+            /// `Poco::Net::HTTPClientSession::receiveResponse` returns a `101` for the `WebSocket`
+            /// handshake, but the requests sent over the pool never ask for a protocol upgrade.
+            if (response.getStatus() == Poco::Net::HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
+            {
+                reset();
+                throw Poco::Net::MalformedMessageException(
+                    "Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
+            }
+
             response_stream = &result;
             response_stream_completed = false;
 

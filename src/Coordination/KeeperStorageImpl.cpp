@@ -848,7 +848,7 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperL
 /// EXISTS Request ///
 template <typename Storage>
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t /*session_id*/, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t session_id, bool check_acl)
 {
     ProfileEvents::increment(ProfileEvents::KeeperExistsRequest);
     auto response = std::make_shared<Coordination::ZooKeeperExistsResponse>();
@@ -861,6 +861,12 @@ processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & 
     }
     else
     {
+        if (check_acl && !storage.checkACL(node->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+        {
+            response->error = Coordination::Error::ZNOAUTH;
+            return response;
+        }
+
         node->stats.setResponseStat(response->stat);
         response->error = Coordination::Error::ZOK;
     }
@@ -960,7 +966,9 @@ processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, Keeper
     ProfileEvents::increment(ProfileEvents::KeeperCheckWatchRequest);
     auto response = zk_request.makeResponse();
 
-    if (!storage.containsWatch(zk_request.getPath(), zk_request.type))
+    if (!magic_enum::enum_contains(zk_request.type))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type))
         response->error = Coordination::Error::ZNOWATCHER;
     return response;
 }
@@ -979,7 +987,9 @@ processLocal(const Coordination::ZooKeeperRemoveWatchRequest & zk_request, Keepe
     ProfileEvents::increment(ProfileEvents::KeeperRemoveWatchRequest);
     auto response = zk_request.makeResponse();
 
-    if (!storage.removePersistentWatch(zk_request.path, zk_request.type, session_id))
+    if (!magic_enum::enum_contains(zk_request.type))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else if (!storage.removePersistentWatch(zk_request.path, zk_request.type, session_id))
         response->error = Coordination::Error::ZNOWATCHER;
 
     return response;
@@ -999,7 +1009,10 @@ processLocal(const Coordination::ZooKeeperAddWatchRequest & zk_request, KeeperSt
     ProfileEvents::increment(ProfileEvents::KeeperAddWatchRequest);
     auto response = zk_request.makeResponse();
 
-    storage.addPersistentWatch(zk_request.path, zk_request.mode, session_id);
+    if (!magic_enum::enum_contains(zk_request.mode))
+        response->error = Coordination::Error::ZBADARGUMENTS;
+    else
+        storage.addPersistentWatch(zk_request.path, zk_request.mode, session_id);
     return response;
 }
 

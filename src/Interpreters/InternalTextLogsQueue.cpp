@@ -40,7 +40,10 @@ void InternalTextLogsQueue::pushBlock(Block && log_block)
 {
     static Block sample_block = getSampleBlock();
 
-    if (blocksHaveEqualStructure(sample_block, log_block))
+    /// The block is laid out by another server, and the columns of the queue are appended to each other
+    /// when they are sent to the client, so even the representation of every column has to be the expected
+    /// one. That is why it is not `blocksHaveEqualStructure`, for which a sparse column is equal to an ordinary one.
+    if (blocksHaveIdenticalStructure(sample_block, log_block))
         (void)(emplace(log_block.mutateColumns()));
     else
         LOG_WARNING(getLogger("InternalTextLogsQueue"), "Log block have different structure");

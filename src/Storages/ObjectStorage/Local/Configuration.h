@@ -59,10 +59,11 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return "Local"; }
+    std::vector<String> getNamedCollectionDestinationKeys() const override { return {}; }
 
     Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    const String & getRawURI() const override { return path.path; }
+    [[nodiscard]] String getRawURI() const override { return path.path; }
 
     const Paths & getPaths() const override { return paths; }
     void setPaths(const Paths & paths_) override

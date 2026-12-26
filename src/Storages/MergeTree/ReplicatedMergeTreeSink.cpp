@@ -50,6 +50,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool async_insert_use_deduplication_cache;
     extern const SettingsFloat insert_keeper_fault_injection_probability;
     extern const SettingsUInt64 insert_keeper_fault_injection_seed;
     extern const SettingsUInt64 insert_keeper_max_retries;
@@ -913,7 +914,7 @@ std::vector<DeduplicationHash> ReplicatedMergeTreeSink::commitPart(
             }
         }
 
-        if (is_async_insert)
+        if (is_async_insert && settings[Setting::async_insert_use_deduplication_cache])
         {
             /// prefilter by cache
             auto conflicts = detectConflictsInCache(deduplication_hashes);

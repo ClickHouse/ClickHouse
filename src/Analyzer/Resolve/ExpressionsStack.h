@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/FunctionNode.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -19,13 +20,13 @@ public:
             alias_name_to_expressions[node_alias].push_back(node);
         }
 
-        if (const auto * function = node->as<FunctionNode>())
-        {
-            if (isAggregateOrGroupingFunction(*function))
-                ++aggregate_or_grouping_functions_counter;
-        }
+        const auto * function = node->as<FunctionNode>();
+        bool is_aggregate_or_grouping_function = function && isAggregateOrGroupingFunction(*function);
+        if (is_aggregate_or_grouping_function)
+            ++aggregate_or_grouping_functions_counter;
 
         expressions.emplace_back(node);
+        expression_is_aggregate_or_grouping_function.push_back(is_aggregate_or_grouping_function);
     }
 
     void pop()
@@ -43,13 +44,26 @@ public:
                 alias_name_to_expressions.erase(it);
         }
 
-        if (const auto * function = top_expression->as<FunctionNode>())
-        {
-            if (isAggregateOrGroupingFunction(*function))
-                --aggregate_or_grouping_functions_counter;
-        }
+        if (expression_is_aggregate_or_grouping_function.back())
+            --aggregate_or_grouping_functions_counter;
 
         expressions.pop_back();
+        expression_is_aggregate_or_grouping_function.pop_back();
+    }
+
+    /** The function on the top of the stack has the name of an aggregate function, but it is a lambda with this name:
+      *
+      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * Its arguments are not the arguments of an aggregate function.
+      */
+    void setTopIsNotAggregateOrGroupingFunction()
+    {
+        if (expression_is_aggregate_or_grouping_function.back())
+        {
+            expression_is_aggregate_or_grouping_function.back() = false;
+            --aggregate_or_grouping_functions_counter;
+        }
     }
 
     [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
@@ -136,7 +150,7 @@ public:
         return buffer.str();
     }
 
-private:
+    /// Whether the function has the name of an aggregate function or of the `grouping` function, see above.
     static bool isAggregateOrGroupingFunction(const FunctionNode & function)
     {
         /// The parser always lowercases the `grouping` function name (see `getFunctionLayer`
@@ -145,7 +159,10 @@ private:
             || function.getFunctionName() == "grouping";
     }
 
+private:
     QueryTreeNodes expressions;
+    /// For every expression in the stack, whether it is counted in `aggregate_or_grouping_functions_counter`.
+    VectorWithMemoryTracking<bool> expression_is_aggregate_or_grouping_function;
     size_t aggregate_or_grouping_functions_counter = 0;
     std::unordered_map<std::string, QueryTreeNodes> alias_name_to_expressions;
 };

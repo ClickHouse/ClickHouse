@@ -45,6 +45,9 @@ public:
 
     String getFrom() const;
 
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
 protected:
     void formatLike(WriteBuffer & ostr, const FormatSettings & settings) const;
     void formatLimit(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const;
