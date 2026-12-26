@@ -8,6 +8,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/Serializations/SerializationTuple.h>
+#include <Common/typeid_cast.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
@@ -29,6 +31,14 @@ namespace ErrorCodes
     extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+}
+
+SerializationArray::SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_)
+    : nested(nested_), nested_type(nested_type_), nested_supports_pooling(nested->supportsPooling())
+    , nested_has_fast_binary_range(nested->hasFastSerializeBinaryRange())
+{
+    const auto * tuple = typeid_cast<const SerializationTuple *>(nested.get());
+    elements_are_empty_tuples = tuple && tuple->elementsAreEmptyTuples();
 }
 
 UInt128 SerializationArray::getHash(const SerializationPtr & nested_)
@@ -113,6 +123,9 @@ void SerializationArray::serializeBinary(const IColumn & column, size_t row_num,
     }
 
     const IColumn & nested_column = column_array.getData();
+    if (elements_are_empty_tuples)
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeBinary(nested_column, i, ostr, settings);
 }
@@ -163,6 +176,9 @@ void SerializationArray::serializeForHashCalculation(const IColumn & column, siz
     writeVarUInt(size, ostr);
 
     const IColumn & nested_column = column_array.getData();
+    if (elements_are_empty_tuples)
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeForHashCalculation(nested_column, i, ostr);
 }
