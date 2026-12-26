@@ -1291,13 +1291,17 @@ void StorageDistributed::read(
 
     SelectQueryInfo modified_query_info = query_info;
 
+    /// `parseArguments` rewrites a table function's arguments in place, so the AST handed to it must
+    /// belong to one operation. This member outlives the query and is read by every concurrent one.
+    ASTPtr table_function_for_query = remote_table_function_ptr ? remote_table_function_ptr->clone() : nullptr;
+
     {
         StorageID remote_storage_id = StorageID{remote_database, remote_table};
 
         auto query_tree_distributed = buildQueryTreeDistributed(modified_query_info,
             query_info.initial_storage_snapshot ? query_info.initial_storage_snapshot : storage_snapshot,
             remote_storage_id,
-            remote_table_function_ptr);
+            table_function_for_query);
         Block block = *InterpreterSelectQueryAnalyzer::getSampleBlock(query_tree_distributed, local_context, SelectQueryOptions(processed_stage).analyze());
         /** For distributed tables we do not need constants in header, since we don't send them to remote servers.
           * Moreover, constants can break some functions like `hostName` that are constants only for local queries.
@@ -1346,7 +1350,7 @@ void StorageDistributed::read(
         header,
         processed_stage,
         remote_storage,
-        remote_table_function_ptr,
+        table_function_for_query,
         select_stream_factory,
         log,
         local_context,
