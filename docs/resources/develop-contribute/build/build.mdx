@@ -1,7 +1,6 @@
 ---
 description: 'Step-by-step guide for building ClickHouse from source on Linux systems'
 sidebarTitle: 'Build on Linux'
-slug: /development/build
 title: 'How to Build ClickHouse on Linux'
 doc_type: 'guide'
 ---
@@ -59,19 +58,15 @@ chmod +x llvm.sh
 sudo ./llvm.sh 23
 ```
 
-<Note>
-`apt.llvm.org` provides Clang 23 packages for Ubuntu 24.04 (Noble) and newer and for Debian 12 (Bookworm) and newer.
-There is no Clang 23 repository for Ubuntu 22.04 (Jammy); on Jammy, install Clang 21 instead with `sudo ./llvm.sh 21`.
-</Note>
-
 For other Linux distributions, check if you can install any of LLVM's [prebuild packages](https://releases.llvm.org/download.html).
 
-As of February 2026, Clang 21 or higher is required.
+Clang 22 or higher is required.
 GCC or other compilers are not supported.
 
 <Tip>
 ClickHouse CI compiles with a build of the same Clang release that is optimized with PGO and BOLT and compiles ClickHouse faster.
 On Linux with glibc 2.38 or newer, `eval "$(utils/download-ci-toolchain.sh)"` downloads that compiler with `curl` and `zstd` and sets `CC` and `CXX` to it for configuring a new build directory.
+A build with this compiler can also [reuse the compiler cache of CI](#reuse-ci-compiler-cache).
 </Tip>
 
 ## Install the Rust compiler (optional) {#install-the-rust-compiler-optional}
@@ -103,8 +98,15 @@ rustup target add --toolchain nightly-2026-11-02 "$(uname -m)-unknown-linux-musl
 A build with `-DUSE_MUSL=OFF` (glibc) uses the `*-unknown-linux-gnu` target, which `rustup` installs by default.
 
 <Tip>
-ccache does not cache Rust, so a new build directory compiles all Rust crates again.
-With `-DRUST_BUILD_CACHE_DIR=<path>`, Cargo keeps the compiled crates in that directory and new build directories of the same checkout and configuration reuse them (except delta-kernel-rs). It takes about 7 GB per checkout and configuration, is not size-limited, and can be deleted at any time.
+ccache does not cache Rust.
+Without sccache, Debug builds keep the compiled Rust crates in `contrib/target`, and a new build directory of the same checkout and configuration reuses them.
+Builds with sccache (which caches Rust itself) or `ENABLE_BUILD_PATH_MAPPING` (on except in Debug builds) keep them in the build directory.
+
+`-DRUST_BUILD_CACHE_DIR=<path>` moves the cache, `-DRUST_BUILD_CACHE_DIR=` turns it off.
+An existing build directory keeps its setting.
+
+The cache takes about 8 GB per configuration.
+A configure that uses the cache removes configurations that no build directory has used for a week, and you can delete the whole directory at any time.
 </Tip>
 
 ## Build ClickHouse {#build-clickhouse}
@@ -200,6 +202,41 @@ Rust requires an internet connection. To disable Rust support:
 ```sh
 cmake -DENABLE_RUST=OFF
 ```
+
+### Reusing the compiler cache of CI {#reuse-ci-compiler-cache}
+
+Since version 27.1, a build can read the compiler cache that ClickHouse CI writes to S3.
+It needs [sccache](https://github.com/mozilla/sccache) and the CMake options `-DCOMPILER_CACHE=sccache -DENABLE_SCCACHE_CI_CACHE=ON`.
+The build reads this cache anonymously and never writes to it.
+
+A compile finds an entry of CI only when all of these hold:
+
+- The sccache version is the one of CI (`SCCACHE_VERSION` in `ci/docker/fasttest/Dockerfile`), because another version can use other cache keys.
+  Download it from the [sccache releases](https://github.com/mozilla/sccache/releases), and add `-DCCACHE_EXECUTABLE=<path>/sccache` if another version is in `PATH`.
+- The compiler is the one of `utils/download-ci-toolchain.sh`, in a new build directory.
+- The CMake options are those of a CI build type (`BUILD_TYPE_TO_CMAKE` in `ci/jobs/build_clickhouse.py`).
+- The CPU architecture is the one of the CI machines that build this type, because the compiler binary is part of the cache key.
+  On x86_64, that is `amd_release`.
+  On aarch64, that is `arm_release` and the sanitizer types.
+- The build type is not a Debug one (`amd_debug`, `arm_debug`): Debug builds do not map build paths (`ENABLE_BUILD_PATH_MAPPING` is off), so their entries match only the checkout and build paths of CI.
+
+For example, on x86_64, with the options of `amd_release` as CI builds it for pull requests:
+
+```bash
+eval "$(utils/download-ci-toolchain.sh)"
+cmake -S . -B build-ci -G Ninja -DCOMPILER_CACHE=sccache -DENABLE_SCCACHE_CI_CACHE=ON \
+    -DCMAKE_BUILD_TYPE=None -DENABLE_THINLTO=1 -DSANITIZE= -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/linux/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 \
+    -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_INSTALL_PREFIX=/usr \
+    -DENABLE_STARTUP_SYMBOL_ORDER_TRACING=1 -DSPLIT_DEBUG_SYMBOLS=ON -DSYMBOL_SECTIONS=both -DDISABLE_ALL_DEBUG_SYMBOLS=1
+ninja -C build-ci clickhouse
+```
+
+Leave out `-DENABLE_CHECK_HEAVY_BUILDS=1`: an sccache server started by a compile under its limits keeps them.
+Rust code does not get entries of CI.
+
+The build uses an sccache server of its own, with the socket `sccache-ci.sock` and the local cache `sccache-ci/` in the build directory.
+Its statistics: `SCCACHE_SERVER_UDS=build-ci/sccache-ci.sock sccache --show-stats`.
 
 ### Running the ClickHouse Executable {#running-the-clickhouse-executable-1}
 

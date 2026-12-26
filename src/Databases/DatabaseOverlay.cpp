@@ -28,6 +28,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -40,6 +41,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -109,6 +111,42 @@ void DatabaseOverlay::dropTable(ContextPtr context_, const String & table_name, 
         table_name,
         getDatabaseName(),
         getEngineName());
+}
+
+ASTPtr DatabaseOverlay::tryGetCreateQueryOfTableFailedToLoad(const String & name) const
+{
+    for (const auto & db : databases)
+    {
+        if (auto create_query = db->tryGetCreateQueryOfTableFailedToLoad(name))
+            return create_query;
+    }
+    return nullptr;
+}
+
+void DatabaseOverlay::dropTableFailedToLoad(ContextPtr context_, const String & name, bool sync)
+{
+    for (auto & db : databases)
+    {
+        if (db->tryGetCreateQueryOfTableFailedToLoad(name))
+        {
+            db->dropTableFailedToLoad(context_, name, sync);
+            return;
+        }
+    }
+    throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(name));
+}
+
+void DatabaseOverlay::detachTableFailedToLoad(ContextPtr context_, const String & name, bool permanently)
+{
+    for (auto & db : databases)
+    {
+        if (db->tryGetCreateQueryOfTableFailedToLoad(name))
+        {
+            db->detachTableFailedToLoad(context_, name, permanently);
+            return;
+        }
+    }
+    throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(name));
 }
 
 void DatabaseOverlay::attachTable(
@@ -662,10 +700,32 @@ namespace
 /// A missing source contributes no tables. An `Overlay` source is rejected, because it could form a cycle.
 DatabasePtr tryGetOverlaySource(const String & name)
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never a source. It is refused when the database is created,
+    /// and a database that already has it as a source gets no tables from it.
+    if (name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     auto database = DatabaseCatalog::instance().tryGetDatabase(name);
     if (typeid_cast<const DatabaseOverlayReadOnly *>(database.get()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "An Overlay database cannot use another Overlay database {} as a source", backQuoteIfNeed(name));
     return database;
+}
+
+/// Whether the caller can see the table of the source database, i.e. has `SHOW_TABLES` on it.
+bool isSourceTableVisible(const String & source, const String & table_name, const ContextPtr & context)
+{
+    return context->getAccess()->isGranted(AccessType::SHOW_TABLES, source, table_name);
+}
+
+/// The caller's filter narrowed to the tables of the source that the caller can see. A source waits for the tables
+/// that pass its filter to load and reports a load failure to the caller, so an invisible table is excluded here, not after.
+IDatabase::FilterByNameFunction sourceFilter(const String & source, const IDatabase::FilterByNameFunction & filter_by_table_name, const ContextPtr & context)
+{
+    return [source, filter_by_table_name, context](const String & table_name)
+    {
+        return isSourceTableVisible(source, table_name, context) && (!filter_by_table_name || filter_by_table_name(table_name));
+    };
 }
 
 }
@@ -673,11 +733,6 @@ DatabasePtr tryGetOverlaySource(const String & name)
 DatabaseOverlayReadOnly::DatabaseOverlayReadOnly(const String & name_, Strings source_databases_, ContextPtr context_)
     : IDatabase(name_), WithContext(context_->getGlobalContext()), source_databases(std::move(source_databases_))
 {
-}
-
-bool DatabaseOverlayReadOnly::isSourceTableVisible(const String & source, const String & table_name, const ContextPtr & context_)
-{
-    return context_->getAccess()->isGranted(AccessType::SHOW_TABLES, source, table_name);
 }
 
 String DatabaseOverlayReadOnly::findSourceDatabase(const String & table_name, ContextPtr context_) const
@@ -726,8 +781,10 @@ DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIteratorWithHint(
         auto database = tryGetOverlaySource(source);
         if (!database)
             continue;
-        for (auto it = database->getTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter); it->isValid(); it->next())
+        auto source_filter = sourceFilter(source, filter_by_table_name, context_);
+        for (auto it = database->getTablesIteratorWithHint(context_, source_filter, skip_not_loaded, tables_filter); it->isValid(); it->next())
         {
+            /// Re-checked in case the source ignored the filter.
             const String & name = it->name();
             if (isSourceTableVisible(source, name, context_) && seen.insert(name).second)
                 tables.emplace(name, std::make_shared<StorageAlias>(StorageID(getDatabaseName(), name), getContext(), source, name));
@@ -753,8 +810,10 @@ std::vector<LightWeightTableDetails> DatabaseOverlayReadOnly::getLightweightTabl
         auto database = tryGetOverlaySource(source);
         if (!database)
             continue;
-        for (auto & table : database->getLightweightTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter))
+        auto source_filter = sourceFilter(source, filter_by_table_name, context_);
+        for (auto & table : database->getLightweightTablesIteratorWithHint(context_, source_filter, skip_not_loaded, tables_filter))
         {
+            /// Re-checked in case the source ignored the filter.
             if (isSourceTableVisible(source, table.name, context_) && seen.insert(table.name).second)
                 result.push_back(std::move(table));
         }
@@ -816,6 +875,12 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_overlay])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Overlay` database engine is disabled. Enable the setting `enable_database_overlay` to use it");
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -825,10 +890,18 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (sources.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE)
+        if (isFreshDefinition(args.mode))
+        {
             for (const auto & source : sources)
+            {
+                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
+                if (source.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
+                DatabaseCatalog::assertNotTemporaryDatabase(source);
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
+            }
+        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };

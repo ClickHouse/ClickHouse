@@ -61,20 +61,17 @@ void rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept
 }
 
 /// The commit's Keeper reply was lost. The transaction log's updating thread resolves the transaction once
-/// it knows whether the csn entry exists; a commit that never reached Keeper passes through UnknownCSN on its
-/// way to RolledBackCSN.
+/// it knows whether the csn entry exists.
 CSN waitForLostCommitReply(const MergeTreeTransactionPtr & txn, std::string_view kind)
 {
-    /// TODO(unique-key): KILL QUERY and a cancelled background task cannot interrupt this wait.
-    if (txn->waitStateChange(Tx::CommittingCSN) && txn->getCSN() == Tx::UnknownCSN)
-        txn->waitStateChange(Tx::UnknownCSN);
+    txn->waitForCommitOutcome();
 
     if (txn->getState() == MergeTreeTransaction::ROLLED_BACK)
         throw Exception(ErrorCodes::ABORTED,
             "UNIQUE KEY {}: transaction {} lost its commit reply and was rolled back, retry the query", kind, txn->tid);
     if (txn->getState() != MergeTreeTransaction::COMMITTED)
         throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
-            "UNIQUE KEY {}: transaction {} lost its commit reply and is unresolved at shutdown", kind, txn->tid);
+            "UNIQUE KEY {}: transaction {} lost its commit reply and is unresolved, will finalize it later", kind, txn->tid);
     return txn->getCSN();
 }
 
@@ -104,7 +101,6 @@ void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::stri
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation)
 {
     throwIfInsideTransaction(current, operation);
-
     return MergeTreeTransactionHolder(TransactionManager::instance().beginTransaction(), /*autocommit=*/false);
 }
 
@@ -126,14 +122,18 @@ CSN UniqueKeyTxnManager::commitTransaction(
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
 
-    LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
-        kind, partition_id, txn->tid);
-
-    /// Outside the `try`, so a failed write is rolled back before the next writer probes the partition.
-    std::optional<PartitionWriteGuard> write_guard(std::in_place, partitionLock(partition_id));
+    /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
+    /// probes the partition only after.
+    std::optional<PartitionWriteGuard> write_guard;
 
     try
     {
+        commit.prepare();
+
+        LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
+            kind, partition_id, txn->tid);
+        write_guard.emplace(partitionLock(partition_id));
+
         /// Before staging, it needs to see the latest state.
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
         throwIfUnresolvedPart(partition_id, kind);

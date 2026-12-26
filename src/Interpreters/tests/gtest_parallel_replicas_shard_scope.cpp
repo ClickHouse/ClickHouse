@@ -5,6 +5,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <Poco/AutoPtr.h>
@@ -145,8 +146,7 @@ ClusterPtr makeConfigCluster(
     }
     xml << "</" << name << "></remote_servers></clickhouse>";
 
-    std::istringstream stream(xml.str());
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml.str());
     return std::make_shared<Cluster>(*config, settings, "remote_servers", name);
 }
 
@@ -161,7 +161,7 @@ ContextMutablePtr makeContextWithScalar(const Block & shard_num_scalar)
 Block singleColumnShardNum(UInt32 shard_num)
 {
     ColumnPtr column = DataTypeUInt32().createColumnConst(1, shard_num);
-    return Block{{column, std::make_shared<DataTypeUInt32>(), "_shard_num"}};
+    return Block{{column, DB::make_intrusive<DataTypeUInt32>(), "_shard_num"}};
 }
 
 /// The wire values of `ShardScopeKind`, so a kind can be compared without naming the enumerators

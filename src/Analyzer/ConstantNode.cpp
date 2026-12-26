@@ -25,6 +25,10 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <DataTypes/DataTypeTuple.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
+#include <IO/WriteBufferFromString.h>
 
 #include <limits>
 #include <mutex>
@@ -75,25 +79,193 @@ bool isPlainElement(const Field & value, const IDataType & type)
     }
 }
 
-bool canDeferColumn(const Field & value, const IDataType & type)
+/// The values of the tuple `value` of `type` as one column with a row per element (see `ConstantNode::tryGetDeferredValues`),
+/// if the column of `type` built from `value` holds exactly them: there are many elements, each is plain, and either
+/// all are strings, or all are integers that are unsigned or fit `Int64`. Else nullptr.
+ColumnPtr tryMakeDeferredValues(const Field & value, const IDataType & type)
 {
     if (value.getType() != Field::Types::Tuple)
-        return false;
+        return nullptr;
 
     const auto & elements = value.safeGet<Tuple>();
     if (elements.size() < min_deferred_tuple_size)
-        return false;
+        return nullptr;
 
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type);
     if (!tuple_type || tuple_type->hasCustomName() || tuple_type->getElements().size() != elements.size())
-        return false;
+        return nullptr;
 
     const auto & element_types = tuple_type->getElements();
+    bool has_string = false;
+    bool has_integer = false;
+    bool has_signed = false;
+    bool has_unsigned_above_int64 = false;
     for (size_t i = 0; i < elements.size(); ++i)
-        if (!isPlainElement(elements[i], *element_types[i]))
-            return false;
+    {
+        const auto & element = elements[i];
+        if (!isPlainElement(element, *element_types[i]))
+            return nullptr;
 
-    return true;
+        if (element.getType() == Field::Types::String)
+        {
+            has_string = true;
+            continue;
+        }
+
+        has_integer = true;
+        if (element.getType() == Field::Types::Int64)
+            has_signed = true;
+        else if (element.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+            has_unsigned_above_int64 = true;
+    }
+
+    /// Such mixed lists are rare: their column is built right away.
+    if ((has_string && has_integer) || (has_signed && has_unsigned_above_int64))
+        return nullptr;
+
+    if (has_string)
+    {
+        size_t total_size = 0;
+        for (const auto & element : elements)
+            total_size += element.safeGet<String>().size();
+
+        auto column = ColumnString::create();
+        column->getOffsets().reserve(elements.size());
+        column->getChars().reserve(total_size);
+        for (const auto & element : elements)
+        {
+            const auto & string = element.safeGet<String>();
+            column->insertData(string.data(), string.size());
+        }
+        return column;
+    }
+
+    if (!has_signed)
+    {
+        auto column = ColumnUInt64::create();
+        auto & data = column->getData();
+        data.reserve(elements.size());
+        for (const auto & element : elements)
+            data.push_back(element.safeGet<UInt64>());
+        return column;
+    }
+
+    auto column = ColumnInt64::create();
+    auto & data = column->getData();
+    data.reserve(elements.size());
+    for (const auto & element : elements)
+    {
+        if (element.getType() == Field::Types::Int64)
+            data.push_back(element.safeGet<Int64>());
+        else
+            data.push_back(static_cast<Int64>(element.safeGet<UInt64>()));
+    }
+    return column;
+}
+
+/// Calls `f(i, element)` for every element `i` of the deferred `values`, with the element as the C++ type of
+/// `element_types[i]` (`std::string_view` for `String`).
+template <typename F>
+void forEachDeferredElement(const IColumn & values, const DataTypes & element_types, F && f)
+{
+    chassert(values.size() == element_types.size());
+
+    if (const auto * strings = typeid_cast<const ColumnString *>(&values))
+    {
+        for (size_t i = 0; i < element_types.size(); ++i)
+            f(i, strings->getDataAt(i));
+        return;
+    }
+
+    auto for_each_integer = [&](const auto & data)
+    {
+        for (size_t i = 0; i < element_types.size(); ++i)
+        {
+            switch (element_types[i]->getTypeId())
+            {
+                case TypeIndex::UInt8: f(i, static_cast<UInt8>(data[i])); break;
+                case TypeIndex::UInt16: f(i, static_cast<UInt16>(data[i])); break;
+                case TypeIndex::UInt32: f(i, static_cast<UInt32>(data[i])); break;
+                case TypeIndex::UInt64: f(i, static_cast<UInt64>(data[i])); break;
+                case TypeIndex::Int8: f(i, static_cast<Int8>(data[i])); break;
+                case TypeIndex::Int16: f(i, static_cast<Int16>(data[i])); break;
+                case TypeIndex::Int32: f(i, static_cast<Int32>(data[i])); break;
+                case TypeIndex::Int64: f(i, static_cast<Int64>(data[i])); break;
+                default:
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR, "Unexpected element type {} of a deferred constant", element_types[i]->getName());
+            }
+        }
+    };
+
+    if (const auto * unsigned_values = typeid_cast<const ColumnUInt64 *>(&values))
+        for_each_integer(unsigned_values->getData());
+    else
+        for_each_integer(assert_cast<const ColumnInt64 &>(values).getData());
+}
+
+template <typename T>
+constexpr bool is_string_element = std::is_same_v<T, std::string_view>;
+
+const DataTypes & getElementTypes(const DataTypePtr & type)
+{
+    return assert_cast<const DataTypeTuple &>(*type).getElements();
+}
+
+/// The `Tuple` `Field` of the parsed literal: an unsigned element is a `UInt64`, a signed one an `Int64`.
+Field deferredValuesToField(const IColumn & values, const DataTypePtr & type)
+{
+    Tuple elements;
+    elements.reserve(values.size());
+    forEachDeferredElement(values, getElementTypes(type), [&]<typename T>(size_t, T element)
+    {
+        if constexpr (is_string_element<T>)
+            elements.emplace_back(element);
+        else if constexpr (std::is_unsigned_v<T>)
+            elements.emplace_back(static_cast<UInt64>(element));
+        else
+            elements.emplace_back(static_cast<Int64>(element));
+    });
+    return elements;
+}
+
+/// The same text as `FieldVisitorToString` of `deferredValuesToField`.
+String deferredValuesToString(const IColumn & values, const DataTypePtr & type)
+{
+    chassert(values.size() > 1);
+    WriteBufferFromOwnString buf;
+    buf << '(';
+    forEachDeferredElement(values, getElementTypes(type), [&]<typename T>(size_t i, T element)
+    {
+        if (i != 0)
+            buf << ", ";
+        if constexpr (is_string_element<T>)
+            writeQuoted(element, buf);
+        else if constexpr (std::is_unsigned_v<T>)
+            writeQuoted(static_cast<UInt64>(element), buf);
+        else
+            writeQuoted(static_cast<Int64>(element), buf);
+    });
+    buf << ')';
+    return buf.str();
+}
+
+/// The `ColumnConst(ColumnTuple)` with a size-1 column per element, as `createColumnConst` of `deferredValuesToField` builds it.
+ConstantValue materializeDeferredValues(const IColumn & values, const DataTypePtr & type)
+{
+    const auto & element_types = getElementTypes(type);
+    MutableColumns columns;
+    columns.reserve(element_types.size());
+    forEachDeferredElement(values, element_types, [&]<typename T>(size_t i, T element)
+    {
+        auto column = element_types[i]->createColumn();
+        if constexpr (is_string_element<T>)
+            column->insertData(element.data(), element.size());
+        else
+            assert_cast<ColumnVector<T> &>(*column).getData().push_back(element);
+        columns.push_back(std::move(column));
+    });
+    return ConstantValue{ColumnConst::create(ColumnTuple::create(std::move(columns)), 1), type};
 }
 
 template <typename T>
@@ -102,54 +274,59 @@ void updateHashWithBytes(SipHash & hash, T value)
     hash.update(reinterpret_cast<const char *>(&value), sizeof(value));
 }
 
-/// Feeds `hash` exactly what `updateHashFast` of the size-1 column of `type` holding the plain element `value`
-/// feeds: the value bytes for `ColumnVector`, the offset and the characters for `ColumnString`.
-void updateHashAsColumn(SipHash & hash, const Field & value, const IDataType & type)
+/// Feeds `hash` exactly what `updateHashFast` of the materialized column feeds: it hashes its size-1 element columns
+/// in order, the value bytes for `ColumnVector`, the offset and the characters for `ColumnString`.
+void updateHashOfDeferredValues(SipHash & hash, const IColumn & values, const DataTypePtr & type)
 {
-    switch (type.getTypeId())
+    forEachDeferredElement(values, getElementTypes(type), [&]<typename T>(size_t, T element)
     {
-        case TypeIndex::UInt8: updateHashWithBytes(hash, static_cast<UInt8>(value.safeGet<UInt64>())); return;
-        case TypeIndex::UInt16: updateHashWithBytes(hash, static_cast<UInt16>(value.safeGet<UInt64>())); return;
-        case TypeIndex::UInt32: updateHashWithBytes(hash, static_cast<UInt32>(value.safeGet<UInt64>())); return;
-        case TypeIndex::UInt64: updateHashWithBytes(hash, value.safeGet<UInt64>()); return;
-        case TypeIndex::Int8: updateHashWithBytes(hash, static_cast<Int8>(value.safeGet<Int64>())); return;
-        case TypeIndex::Int16: updateHashWithBytes(hash, static_cast<Int16>(value.safeGet<Int64>())); return;
-        case TypeIndex::Int32: updateHashWithBytes(hash, static_cast<Int32>(value.safeGet<Int64>())); return;
-        case TypeIndex::Int64: updateHashWithBytes(hash, value.safeGet<Int64>()); return;
-        case TypeIndex::String:
+        if constexpr (is_string_element<T>)
         {
-            const auto & string = value.safeGet<String>();
-            updateHashWithBytes(hash, static_cast<IColumn::Offset>(string.size()));
-            hash.update(string.data(), string.size());
-            return;
+            updateHashWithBytes(hash, static_cast<IColumn::Offset>(element.size()));
+            hash.update(element.data(), element.size());
         }
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected element type {} of a deferred constant", type.getName());
+        else
+            updateHashWithBytes(hash, element);
+    });
+}
+
+/// For values of equal tuple types: they have the same column type, and each element the same type.
+bool deferredValuesEqual(const IColumn & lhs, const IColumn & rhs)
+{
+    if (lhs.size() != rhs.size())
+        return false;
+    if (const auto * lhs_strings = typeid_cast<const ColumnString *>(&lhs))
+    {
+        const auto & rhs_strings = assert_cast<const ColumnString &>(rhs);
+        return lhs_strings->getOffsets() == rhs_strings.getOffsets() && lhs_strings->getChars() == rhs_strings.getChars();
     }
+    if (const auto * lhs_unsigned = typeid_cast<const ColumnUInt64 *>(&lhs))
+        return lhs_unsigned->getData() == assert_cast<const ColumnUInt64 &>(rhs).getData();
+    return assert_cast<const ColumnInt64 &>(lhs).getData() == assert_cast<const ColumnInt64 &>(rhs).getData();
 }
 
 }
 
 struct ConstantNode::DeferredValue
 {
-    DeferredValue(Field && value_, DataTypePtr type_)
-        : type(std::move(type_)), value(std::make_shared<const Field>(std::move(value_)))
+    DeferredValue(ColumnPtr values_, DataTypePtr type_)
+        : type(std::move(type_)), values(std::move(values_))
     {}
 
-    std::shared_ptr<const Field> getValue()
+    ColumnPtr getValues()
     {
         std::lock_guard lock(mutex);
-        return value;
+        return values;
     }
 
-    /// Builds the column on the first call and drops the `Field`, for every node sharing this value.
+    /// Builds the column on the first call and drops the values, for every node sharing them.
     const ConstantValue & getMaterialized()
     {
         std::lock_guard lock(mutex);
         if (!materialized)
         {
-            materialized.emplace(*value, type);
-            value.reset();
+            materialized.emplace(materializeDeferredValues(*values, type));
+            values.reset();
         }
         return *materialized;
     }
@@ -158,12 +335,12 @@ struct ConstantNode::DeferredValue
 
 private:
     std::mutex mutex;
-    std::shared_ptr<const Field> value TSA_GUARDED_BY(mutex);
+    ColumnPtr values TSA_GUARDED_BY(mutex);
     std::optional<ConstantValue> materialized TSA_GUARDED_BY(mutex);
 };
 
     ConstantNode::ConstantNode(ConstantValue constant_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(constant_value_))
     , is_deterministic(is_deterministic_)
 {
@@ -171,7 +348,7 @@ private:
 }
 
 ConstantNode::ConstantNode(ConstantValue constant_value_)
-    : ConstantNode(constant_value_, nullptr /*source_expression*/)
+    : ConstantNode(std::move(constant_value_), nullptr /*source_expression*/)
 {}
 
 ConstantNode::ConstantNode(ColumnConstPtr constant_column_, DataTypePtr value_data_type_)
@@ -183,17 +360,17 @@ ConstantNode::ConstantNode(ColumnConstPtr constant_column_)
 {}
 
 ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_)))
 {}
 
 ConstantNode::ConstantNode(Field value_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_)))
 {}
 
 ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(deferred_value_))
     , source_expression(std::move(source_expression_))
     , is_deterministic(is_deterministic_)
@@ -201,8 +378,8 @@ ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, Query
 
 ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, DataTypePtr value_data_type)
 {
-    if (canDeferColumn(value, *value_data_type))
-        return std::make_shared<DeferredValue>(std::move(value), std::move(value_data_type));
+    if (auto values = tryMakeDeferredValues(value, *value_data_type))
+        return std::make_shared<DeferredValue>(std::move(values), std::move(value_data_type));
     return ConstantValue{convertFieldToTypeOrThrow(value, *value_data_type), std::move(value_data_type)};
 }
 
@@ -212,11 +389,18 @@ ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value)
     return makeConstantValue(std::move(value), std::move(value_data_type));
 }
 
-std::shared_ptr<const Field> ConstantNode::tryGetDeferredField() const
+ColumnPtr ConstantNode::tryGetDeferredValues() const
 {
     if (const auto * deferred = std::get_if<std::shared_ptr<DeferredValue>>(&constant_value))
-        return (*deferred)->getValue();
+        return (*deferred)->getValues();
     return nullptr;
+}
+
+Field ConstantNode::getValue() const
+{
+    if (const auto deferred_values = tryGetDeferredValues())
+        return deferredValuesToField(*deferred_values, getResultType());
+    return getConstantValue().getField();
 }
 
 const ConstantValue & ConstantNode::materializeDeferred() const
@@ -233,8 +417,8 @@ DataTypePtr ConstantNode::getResultType() const
 
 String ConstantNode::getValueStringRepresentation() const
 {
-    if (const auto deferred_field = tryGetDeferredField())
-        return applyVisitor(FieldVisitorToString(), *deferred_field);
+    if (const auto deferred_values = tryGetDeferredValues())
+        return deferredValuesToString(*deferred_values, getResultType());
 
     // Special handling for Bool literals that are stored as UInt64 internally
     // Check if this is a Bool constant based on the data type
@@ -255,6 +439,18 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
         return true;
 
     return field_type->getTypeId() != data_type->getTypeId();
+}
+
+DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
+{
+    if (value.getType() == Field::Types::Int64)
+    {
+        const Int64 signed_value = value.safeGet<Int64>();
+        if (signed_value >= 0)
+            return applyVisitor(FieldToDataType(), Field(static_cast<UInt64>(signed_value)));
+    }
+
+    return applyVisitor(FieldToDataType(), value);
 }
 
 bool ConstantNode::receivedFromInitiatorServer() const
@@ -352,11 +548,10 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     if (!getResultType()->equals(*rhs_typed.getResultType()))
         return false;
 
-    /// With equal types, the elements of two deferred values are `Field`s of the same types.
-    const auto field = tryGetDeferredField();
-    const auto rhs_field = rhs_typed.tryGetDeferredField();
-    if (field && rhs_field)
-        return field == rhs_field || *field == *rhs_field;
+    const auto values = tryGetDeferredValues();
+    const auto rhs_values = rhs_typed.tryGetDeferredValues();
+    if (values && rhs_values)
+        return values == rhs_values || deferredValuesEqual(*values, *rhs_values);
 
     return getColumn()->compareAt(0, 0, *rhs_typed.getColumn(), 1) == 0;
 }
@@ -365,21 +560,20 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
 {
     const DataTypePtr type = getResultType();
 
-    if (const auto deferred_field = tryGetDeferredField())
+    if (const auto deferred_values = tryGetDeferredValues())
     {
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-        /// A temporary column: `getColumn` would drop the values of every node sharing them.
-        HashState column_hash_state = hash_state;
-        type->createColumnConst(1, *deferred_field)->updateHashFast(column_hash_state);
-#endif
-        /// `updateHashFast` of a `ColumnConst(ColumnTuple)` hashes its size-1 element columns in order.
-        const auto & elements = deferred_field->safeGet<Tuple>();
-        const auto & element_types = assert_cast<const DataTypeTuple &>(*type).getElements();
-        for (size_t i = 0; i < elements.size(); ++i)
-            updateHashAsColumn(hash_state, elements[i], *element_types[i]);
-#if defined(DEBUG_OR_SANITIZER_BUILD)
+        /// Temporary columns: `getColumn` would drop the values of every node sharing them.
         HashState field_hash_state = hash_state;
-        if (getSipHash128AsPair(field_hash_state) != getSipHash128AsPair(column_hash_state))
+        type->createColumnConst(1, deferredValuesToField(*deferred_values, type))->updateHashFast(field_hash_state);
+        HashState column_hash_state = hash_state;
+        materializeDeferredValues(*deferred_values, type).getColumn()->updateHashFast(column_hash_state);
+#endif
+        updateHashOfDeferredValues(hash_state, *deferred_values, type);
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        HashState values_hash_state = hash_state;
+        const auto values_hash = getSipHash128AsPair(values_hash_state);
+        if (values_hash != getSipHash128AsPair(field_hash_state) || values_hash != getSipHash128AsPair(column_hash_state))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Hash of a deferred constant differs from the hash of its column");
 #endif
     }
@@ -423,17 +617,32 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// A deferred value has plain elements only, which the column would give back as the same `Field`.
     static const auto from_column = [](const ConstantNode &node)
     {
-        if (const auto deferred_field = node.tryGetDeferredField())
-            return make_intrusive<ASTLiteral>(*deferred_field);
+        if (const auto deferred_values = node.tryGetDeferredValues())
+            return make_intrusive<ASTLiteral>(deferredValuesToField(*deferred_values, node.getResultType()));
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/true));
     };
     static const auto from_column_date_time_as_text = [](const ConstantNode &node)
     {
-        if (const auto deferred_field = node.tryGetDeferredField())
-            return make_intrusive<ASTLiteral>(*deferred_field);
+        if (const auto deferred_values = node.tryGetDeferredValues())
+            return make_intrusive<ASTLiteral>(deferredValuesToField(*deferred_values, node.getResultType()));
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/false));
     };
     static const auto from_field = [](const ConstantNode &node){ return make_intrusive<ASTLiteral>(node.getValue()); };
+    /// A literal with a `Null` value stands for a constant that has no such form. A value of this form is never `Null`.
+    static const auto decimals_as_text = [](const ConstantNode & node)
+    {
+        Field field;
+        if (!tryGetFieldWithDecimalsAsText(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/true, field))
+            field = Field();
+        return make_intrusive<ASTLiteral>(std::move(field));
+    };
+    static const auto decimals_as_text_date_time_as_text = [](const ConstantNode & node)
+    {
+        Field field;
+        if (!tryGetFieldWithDecimalsAsText(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/false, field))
+            field = Field();
+        return make_intrusive<ASTLiteral>(std::move(field));
+    };
 
     if (options.use_source_expression_for_constants && source_expression)
         return source_expression->toAST(options);
@@ -451,6 +660,20 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// filter on rounded constants.
     if (typeNeedsExactLiteralSerialization(*constant_value_type))
     {
+        /// One function call per element is slow to build, copy and destroy for a large `Array`, `Tuple` or `Map`,
+        /// and it is built again for every use of the AST. When `Decimal` is the only type in it that needs the
+        /// exact form, send the whole value as one cached literal with the decimals as text and let the cast to
+        /// the type of the constant read them: `String` -> `Decimal` is exact.
+        if (options.add_cast_for_constants
+            && (isArray(constant_value_type) || isTuple(constant_value_type) || isMap(constant_value_type)))
+        {
+            auto literal = options.date_time_constants_as_numbers
+                ? getCachedAST(decimals_as_text)
+                : getCachedAST(decimals_as_text_date_time_as_text);
+            if (!literal->value.isNull())
+                return makeASTFunction("_CAST", std::move(literal), make_intrusive<ASTLiteral>(constant_value_type->getName()));
+        }
+
         auto exact_ast = columnConstantToExactLiteralAST(
             getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers);
         if (!options.add_cast_for_constants)
@@ -473,10 +696,13 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
 
     auto requires_cast = [this]()
     {
+        /// The literal of a deferred value is a tuple, which always needs a cast; do not build its `Field` for that.
+        if (std::holds_alternative<std::shared_ptr<DeferredValue>>(constant_value))
+            return true;
+
         try
         {
-            auto field_type = applyVisitor(FieldToDataType(), getValue());
-            return requiresCastCall(field_type, getResultType());
+            return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
         }
         catch (...)
         {

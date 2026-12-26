@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 ## 옵션 {#clickhouse-keeper-client}
 
-* `-q QUERY`, `--query=QUERY` — 실행할 쿼리입니다. 이 매개변수를 지정하지 않으면 `clickhouse-keeper-client`가 대화형 모드로 시작됩니다.
+* `-q QUERY`, `--query=QUERY` — 실행할 쿼리입니다. 쿼리는 위치 인수로도 전달할 수 있습니다. 이 매개변수를 지정하지 않으면 `clickhouse-keeper-client`가 대화형 모드로 시작됩니다.
 * `-h HOST`, `--host=HOST` — 서버 호스트입니다. 기본값: `localhost`.
 * `-p N`, `--port=N` — 서버 포트입니다. 기본값: 9181
 * `-c FILE_PATH`, `--config-file=FILE_PATH` — 연결 문자열을 가져올 설정 파일의 경로를 설정합니다. 기본적으로 현재 디렉터리에 존재하는 `config.xml`, `config.yaml`, `config.yml` 중 첫 번째 파일이 사용됩니다.
@@ -77,24 +77,34 @@ keeper foo bar
 2
 ```
 
+## 일시적 노드 유지하기 {#clickhouse-keeper-client-ephemeral-node}
+
+일시적 노드(ephemeral node)는 이를 생성한 세션이 유지되는 동안에만 존재합니다. 셸 스크립트에서 일시적 노드를 유지하려면 쿼리 끝에 `watch`를 추가하십시오. 그러면 감시(watch)가 발생할 때까지 실행이 차단된 상태로 대기합니다. 프로세스가 종료되고 세션이 만료되면 노드가 제거됩니다.
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 --query "create /my_lock 'owner' EPHEMERAL; exists /my_lock w; watch w"
+```
+
+다른 클라이언트가 노드를 변경하거나 제거하면 감시(watch)가 트리거되며, 이때 명령도 함께 종료됩니다.
+
 ## 명령어 {#clickhouse-keeper-client-commands}
 
-* `ls '[path]' [watch_id]` -- 지정한 경로의 노드를 나열합니다(기본값: cwd). 필요에 따라 `watch_id`로 식별되는 자식 watch를 설정합니다
+* `ls '[path]' [watch_id]` -- 지정한 경로의 노드를 나열합니다(기본값: cwd). 필요에 따라 `watch_id`로 식별되는 자식 감시(watch)를 설정합니다
 * `cd '[path]'` -- 작업 경로를 변경합니다(기본값 `.`)
 * `cp '<src>' '<dest>'`  -- &#39;src&#39; 노드를 &#39;dest&#39; 경로로 복사합니다
 * `cpr '<src>' '<dest>'`  -- &#39;src&#39; 노드의 하위 트리를 &#39;dest&#39; 경로로 복사합니다
 * `mv '<src>' '<dest>'`  -- &#39;src&#39; 노드를 &#39;dest&#39; 경로로 이동합니다
 * `mvr '<src>' '<dest>'`  -- &#39;src&#39; 노드의 하위 트리를 &#39;dest&#39; 경로로 이동합니다
-* `exists '<path>' [watch_id]` -- 노드가 존재하면 `1`을, 그렇지 않으면 `0`을 반환합니다. 필요에 따라 `watch_id`로 식별되는 watch를 설정합니다
+* `exists '<path>' [watch_id]` -- 노드가 존재하면 `1`을, 그렇지 않으면 `0`을 반환합니다. 필요에 따라 `watch_id`로 식별되는 감시(watch)를 설정합니다
 * `set '<path>' <value> [version]` -- 노드의 값을 업데이트합니다. version이 일치할 때만 업데이트합니다(기본값: -1)
 * `create '<path>' <value> [mode]` -- 지정한 값으로 새 노드를 생성합니다
 * `touch '<path>'` -- 값을 빈 문자열로 하는 새 노드를 생성합니다. 노드가 이미 존재하더라도 예외를 발생시키지 않습니다
-* `get '<path>' [watch_id]` -- 노드의 값을 반환합니다. 필요에 따라 `watch_id`로 식별되는 데이터 watch를 설정합니다
-* `watch <watch_id> [timeout_seconds]` -- `watch_id`로 식별되는 watch 이벤트를 기다린 후 이벤트 유형과 경로를 출력합니다. `timeout_seconds`를 지정하면 해당 타임아웃 후 오류를 반환합니다
+* `get '<path>' [watch_id]` -- 노드의 값을 반환합니다. 필요에 따라 `watch_id`로 식별되는 데이터 감시(watch)를 설정합니다
+* `watch <watch_id> [timeout_seconds]` -- `watch_id`로 식별되는 감시(watch) 이벤트를 기다린 후 이벤트 유형과 경로를 출력합니다. `timeout_seconds`를 지정하면 해당 타임아웃 후 오류를 반환합니다
 * `rm '<path>' [version]` -- version이 일치할 때만 노드를 삭제합니다(기본값: -1)
 * `rmr '<path>' [limit]` -- 하위 트리 크기가 limit보다 작으면 해당 경로를 재귀적으로 삭제합니다. 확인이 필요합니다(기본 limit = 100)
 * `flwc <command>` -- four-letter-word 명령을 실행합니다
-* `help` -- 이 메시지를 출력합니다
+* `help [command]` -- 이 메시지 또는 지정한 명령의 도움말을 출력합니다
 * `get_direct_children_number '[path]'` -- 특정 경로 아래의 직접 자식 노드 수를 가져옵니다
 * `get_all_children_number '[path]'` -- 특정 경로 아래의 전체 자식 노드 수를 가져옵니다
 * `get_stat '[path]'` -- 노드의 stat을 반환합니다(기본값 `.`)

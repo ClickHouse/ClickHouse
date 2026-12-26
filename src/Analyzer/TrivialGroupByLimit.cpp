@@ -35,7 +35,7 @@ std::optional<UInt64> tryGetNonNegativeUInt64(const ConstantNode * node)
 {
     if (!node)
         return std::nullopt;
-    ColumnPtr converted = convertColumnToTypeOrNull(*node->getColumn(), node->getResultType(), std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*node->getColumn(), node->getResultType(), make_intrusive<DataTypeUInt64>());
     if (!converted)
         return std::nullopt;
     return converted->getUInt(0);
@@ -100,6 +100,10 @@ std::optional<UInt64> getTrivialGroupByLimit(const QueryNode & query, const Sett
     if (!query.hasGroupBy() || !query.hasLimit() || query.hasHaving() || query.hasOrderBy() || query.isShuffle() || query.hasWindow()
         || query.hasQualify() || query.hasLimitBy() || query.isDistinct() || query.isGroupByWithTotals()
         || query.isGroupByWithRollup() || query.isGroupByWithCube() || query.isGroupByWithGroupingSets())
+        return std::nullopt;
+
+    /// Decorrelation aggregates all evaluations of a correlated query together, so the first `LIMIT + OFFSET` keys are not per evaluation.
+    if (query.isCorrelated())
         return std::nullopt;
 
     /// `LIMIT n AFTER cond` / `LIMIT n UNTIL cond` select a window of `n` rows around a boundary
