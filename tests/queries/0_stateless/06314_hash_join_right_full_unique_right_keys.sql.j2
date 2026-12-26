@@ -1,0 +1,84 @@
+-- A RIGHT or FULL hash join whose right keys are all unique runs as `RightAny` and keeps a used flag per right row,
+-- so the pass after the probe reads the stored right blocks instead of the hash table. The results must not change.
+-- `parallel_hash` builds the parallel layout here, where several streams return the unmatched rows of different blocks.
+
+SET join_use_nulls = 1, query_plan_join_swap_table = 0, max_threads = 4, max_block_size = 1000, parallel_non_joined_rows_processing = 1;
+
+DROP TABLE IF EXISTS l06314;
+DROP TABLE IF EXISTS r06314;
+CREATE TABLE l06314 (a Nullable(Int64), b Int64, s String, v UInt64) ENGINE = Memory;
+CREATE TABLE r06314 (a Nullable(Int64), b Int64, s String, w UInt64, x UInt8) ENGINE = Memory;
+INSERT INTO l06314 SELECT if(number % 97 = 0, NULL, number % 3000), number % 7, toString(number % 500), number FROM numbers(10000);
+-- Four inserts, so that the right table has several blocks for the streams to share.
+{% for first in [0, 500, 1000, 1500] -%}
+INSERT INTO r06314 SELECT if(number % 89 = 0, NULL, number * 3), number % 7, toString(number * 2), number, number % 10 FROM numbers({{ first }}, 500);
+{% endfor %}
+{% for alg in ['hash', 'parallel_hash', 'grace_hash'] -%}
+{% set layout = ', parallel_hash_join_threshold = 0' if alg == 'parallel_hash' else '' -%}
+{% for kind in ['RIGHT', 'FULL'] -%}
+SELECT '{{ alg }}', '{{ kind }}', 'two keys', count(), countIf(l.a IS NULL), countIf(r.a IS NULL), sum(l.v), sum(r.w)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
+SELECT '{{ alg }}', '{{ kind }}', 'string key', count(), countIf(l.s = ''), sum(l.v), sum(r.w)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.s = r.s
+SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
+SELECT '{{ alg }}', '{{ kind }}', 'right condition', count(), countIf(l.a IS NULL), sum(l.v), sum(r.w)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b AND r.x > 4
+SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{% if alg != 'grace_hash' %}, log_comment = '06314_cond_{{ alg }}_{{ kind }}'{% endif %}{{ layout }};
+SELECT '{{ alg }}', '{{ kind }}', 'unmatched', arraySlice(arraySort(groupArrayIf(r.w, l.v IS NULL)), 1, 5), arraySlice(arraySort(groupArrayIf(l.v, r.w IS NULL)), 1, 5)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
+{% endfor -%}
+{% endfor -%}
+
+-- AMAC lookups mark the right rows too.
+{% for alg in ['hash', 'parallel_hash'] -%}
+{% set layout = ', parallel_hash_join_threshold = 0' if alg == 'parallel_hash' else '' -%}
+{% for kind in ['RIGHT', 'FULL'] -%}
+SELECT 'amac', '{{ alg }}', '{{ kind }}', 'two keys', count(), countIf(l.a IS NULL), countIf(r.a IS NULL), sum(l.v), sum(r.w)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = '{{ alg }}', enable_amac_in_hash_join = 'on', log_comment = '06314_amac_{{ alg }}_{{ kind }}'{{ layout }};
+SELECT 'amac', '{{ alg }}', '{{ kind }}', 'unmatched', arraySlice(arraySort(groupArrayIf(r.w, l.v IS NULL)), 1, 5), arraySlice(arraySort(groupArrayIf(l.v, r.w IS NULL)), 1, 5)
+FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = '{{ alg }}', enable_amac_in_hash_join = 'on'{{ layout }};
+{% endfor -%}
+{% endfor %}
+
+-- Every right row is matched: nothing is left for the pass after the probe.
+SELECT 'all matched', count(), countIf(l.v IS NULL), countIf(r.w IS NULL)
+FROM l06314 AS l FULL JOIN (SELECT a, b, min(v) AS w FROM l06314 GROUP BY a, b) AS r ON l.a = r.a AND l.b = r.b;
+
+-- With unique right keys the join never walks the hash table for unmatched rows, with either layout.
+{% for layout in ['serial', 'parallel'] -%}
+SELECT count() FROM l06314 AS l FULL JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = 'hash', hash_join_layout = '{{ layout }}', log_comment = '06314_unique_right_keys_{{ layout }}' FORMAT Null;
+{% endfor -%}
+
+-- The pass after the probe stops at `max_block_size` inside a stored right block.
+CREATE TABLE r06314_one (k UInt64, w UInt64) ENGINE = Memory;
+INSERT INTO r06314_one SELECT number, number FROM numbers(10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+{% for layout in ['serial', 'parallel'] -%}
+SELECT 'unmatched block size', '{{ layout }}', max(bs) <= 100, count(), countIf(ln IS NULL)
+FROM (SELECT blockSize() AS bs, l.number AS ln FROM numbers(10) AS l FULL JOIN r06314_one AS r ON l.number = r.k)
+SETTINGS join_algorithm = 'hash', hash_join_layout = '{{ layout }}', max_block_size = 100, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+{% endfor -%}
+SYSTEM FLUSH LOGS query_log;
+SELECT 'hash table scans', ProfileEvents['HashJoinBuiltWithParallelLayout'], ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_unique_right_keys_%'
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY log_comment DESC;
+SELECT 'amac lookups', substring(log_comment, 7), ProfileEvents['JoinProbeAmacRows'] > 0, ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_amac_%'
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY log_comment;
+SELECT 'right condition scans', substring(log_comment, 12), ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_cond_%'
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY log_comment;
+
+DROP TABLE l06314;
+DROP TABLE r06314;
+DROP TABLE r06314_one;

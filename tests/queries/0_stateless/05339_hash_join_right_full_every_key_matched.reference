@@ -147,114 +147,330 @@ grace_hash	right any	2	1000	[500]
 grace_hash	right anti	2	1	[500]
 hash	or	0	1000	[]
 hash	or	1	1000	[500]
+dup	hash	u8	RIGHT	0	0	510	0	[]
+dup	hash	u8	RIGHT	0	1	510	0	[0,0]
+dup	hash	u8	RIGHT	0	2	510	0	[200,200]
+dup	hash	u8	FULL	0	0	511	1	[]
+dup	hash	u8	FULL	0	1	511	1	[0,0]
+dup	hash	u8	FULL	0	2	511	1	[200,200]
+dup	hash	u16	RIGHT	0	0	2000	0	[]
+dup	hash	u16	RIGHT	0	1	2000	0	[0,0]
+dup	hash	u16	RIGHT	0	2	2000	0	[500,500]
+dup	hash	u16	FULL	0	0	2001	1	[]
+dup	hash	u16	FULL	0	1	2001	1	[0,0]
+dup	hash	u16	FULL	0	2	2001	1	[500,500]
+dup	hash	u64	RIGHT	0	0	2000	0	[]
+dup	hash	u64	RIGHT	0	1	2000	0	[0,0]
+dup	hash	u64	RIGHT	0	2	2000	0	[500,500]
+dup	hash	u64	RIGHT	1	0	2000	0	[]
+dup	hash	u64	RIGHT	1	1	2000	0	[0,0]
+dup	hash	u64	RIGHT	1	2	2000	0	[500,500]
+dup	hash	u64	FULL	0	0	2001	1	[]
+dup	hash	u64	FULL	0	1	2001	1	[0,0]
+dup	hash	u64	FULL	0	2	2001	1	[500,500]
+dup	hash	u64	FULL	1	0	2001	1	[]
+dup	hash	u64	FULL	1	1	2001	1	[0,0]
+dup	hash	u64	FULL	1	2	2001	1	[500,500]
+dup	hash	str	RIGHT	0	0	2000	0	[]
+dup	hash	str	RIGHT	0	1	2000	0	['','']
+dup	hash	str	RIGHT	0	2	2000	0	['500','500']
+dup	hash	str	FULL	0	0	2001	1	[]
+dup	hash	str	FULL	0	1	2001	1	['','']
+dup	hash	str	FULL	0	2	2001	1	['500','500']
+dup	hash	two	RIGHT	0	0	2000	0	[]
+dup	hash	two	RIGHT	0	1	2000	0	[(0,0),(0,0)]
+dup	hash	two	RIGHT	0	2	2000	0	[(500,1000),(500,1000)]
+dup	hash	two	FULL	0	0	2001	1	[]
+dup	hash	two	FULL	0	1	2001	1	[(0,0),(0,0)]
+dup	hash	two	FULL	0	2	2001	1	[(500,1000),(500,1000)]
+dup	parallel_hash	u8	RIGHT	0	0	510	0	[]
+dup	parallel_hash	u8	RIGHT	0	1	510	0	[0,0]
+dup	parallel_hash	u8	RIGHT	0	2	510	0	[200,200]
+dup	parallel_hash	u8	FULL	0	0	511	1	[]
+dup	parallel_hash	u8	FULL	0	1	511	1	[0,0]
+dup	parallel_hash	u8	FULL	0	2	511	1	[200,200]
+dup	parallel_hash	u16	RIGHT	0	0	2000	0	[]
+dup	parallel_hash	u16	RIGHT	0	1	2000	0	[0,0]
+dup	parallel_hash	u16	RIGHT	0	2	2000	0	[500,500]
+dup	parallel_hash	u16	FULL	0	0	2001	1	[]
+dup	parallel_hash	u16	FULL	0	1	2001	1	[0,0]
+dup	parallel_hash	u16	FULL	0	2	2001	1	[500,500]
+dup	parallel_hash	u64	RIGHT	0	0	2000	0	[]
+dup	parallel_hash	u64	RIGHT	0	1	2000	0	[0,0]
+dup	parallel_hash	u64	RIGHT	0	2	2000	0	[500,500]
+dup	parallel_hash	u64	RIGHT	1	0	2000	0	[]
+dup	parallel_hash	u64	RIGHT	1	1	2000	0	[0,0]
+dup	parallel_hash	u64	RIGHT	1	2	2000	0	[500,500]
+dup	parallel_hash	u64	FULL	0	0	2001	1	[]
+dup	parallel_hash	u64	FULL	0	1	2001	1	[0,0]
+dup	parallel_hash	u64	FULL	0	2	2001	1	[500,500]
+dup	parallel_hash	u64	FULL	1	0	2001	1	[]
+dup	parallel_hash	u64	FULL	1	1	2001	1	[0,0]
+dup	parallel_hash	u64	FULL	1	2	2001	1	[500,500]
+dup	parallel_hash	str	RIGHT	0	0	2000	0	[]
+dup	parallel_hash	str	RIGHT	0	1	2000	0	['','']
+dup	parallel_hash	str	RIGHT	0	2	2000	0	['500','500']
+dup	parallel_hash	str	FULL	0	0	2001	1	[]
+dup	parallel_hash	str	FULL	0	1	2001	1	['','']
+dup	parallel_hash	str	FULL	0	2	2001	1	['500','500']
+dup	parallel_hash	two	RIGHT	0	0	2000	0	[]
+dup	parallel_hash	two	RIGHT	0	1	2000	0	[(0,0),(0,0)]
+dup	parallel_hash	two	RIGHT	0	2	2000	0	[(500,1000),(500,1000)]
+dup	parallel_hash	two	FULL	0	0	2001	1	[]
+dup	parallel_hash	two	FULL	0	1	2001	1	[(0,0),(0,0)]
+dup	parallel_hash	two	FULL	0	2	2001	1	[(500,1000),(500,1000)]
+dup	grace_hash	u8	RIGHT	0	0	510	0	[]
+dup	grace_hash	u8	RIGHT	0	1	510	0	[0,0]
+dup	grace_hash	u8	RIGHT	0	2	510	0	[200,200]
+dup	grace_hash	u8	FULL	0	0	511	1	[]
+dup	grace_hash	u8	FULL	0	1	511	1	[0,0]
+dup	grace_hash	u8	FULL	0	2	511	1	[200,200]
+dup	grace_hash	u16	RIGHT	0	0	2000	0	[]
+dup	grace_hash	u16	RIGHT	0	1	2000	0	[0,0]
+dup	grace_hash	u16	RIGHT	0	2	2000	0	[500,500]
+dup	grace_hash	u16	FULL	0	0	2001	1	[]
+dup	grace_hash	u16	FULL	0	1	2001	1	[0,0]
+dup	grace_hash	u16	FULL	0	2	2001	1	[500,500]
+dup	grace_hash	u64	RIGHT	0	0	2000	0	[]
+dup	grace_hash	u64	RIGHT	0	1	2000	0	[0,0]
+dup	grace_hash	u64	RIGHT	0	2	2000	0	[500,500]
+dup	grace_hash	u64	RIGHT	1	0	2000	0	[]
+dup	grace_hash	u64	RIGHT	1	1	2000	0	[0,0]
+dup	grace_hash	u64	RIGHT	1	2	2000	0	[500,500]
+dup	grace_hash	u64	FULL	0	0	2001	1	[]
+dup	grace_hash	u64	FULL	0	1	2001	1	[0,0]
+dup	grace_hash	u64	FULL	0	2	2001	1	[500,500]
+dup	grace_hash	u64	FULL	1	0	2001	1	[]
+dup	grace_hash	u64	FULL	1	1	2001	1	[0,0]
+dup	grace_hash	u64	FULL	1	2	2001	1	[500,500]
+dup	grace_hash	str	RIGHT	0	0	2000	0	[]
+dup	grace_hash	str	RIGHT	0	1	2000	0	['','']
+dup	grace_hash	str	RIGHT	0	2	2000	0	['500','500']
+dup	grace_hash	str	FULL	0	0	2001	1	[]
+dup	grace_hash	str	FULL	0	1	2001	1	['','']
+dup	grace_hash	str	FULL	0	2	2001	1	['500','500']
+dup	grace_hash	two	RIGHT	0	0	2000	0	[]
+dup	grace_hash	two	RIGHT	0	1	2000	0	[(0,0),(0,0)]
+dup	grace_hash	two	RIGHT	0	2	2000	0	[(500,1000),(500,1000)]
+dup	grace_hash	two	FULL	0	0	2001	1	[]
+dup	grace_hash	two	FULL	0	1	2001	1	[(0,0),(0,0)]
+dup	grace_hash	two	FULL	0	2	2001	1	[(500,1000),(500,1000)]
+dup_grace_hash_str_FULL_0_0	1	0
+dup_grace_hash_str_FULL_0_1	1	1
+dup_grace_hash_str_FULL_0_2	1	1
+dup_grace_hash_str_RIGHT_0_0	1	0
+dup_grace_hash_str_RIGHT_0_1	1	1
+dup_grace_hash_str_RIGHT_0_2	1	1
+dup_grace_hash_two_FULL_0_0	1	0
+dup_grace_hash_two_FULL_0_1	1	1
+dup_grace_hash_two_FULL_0_2	1	1
+dup_grace_hash_two_RIGHT_0_0	1	0
+dup_grace_hash_two_RIGHT_0_1	1	1
+dup_grace_hash_two_RIGHT_0_2	1	1
+dup_grace_hash_u16_FULL_0_0	1	0
+dup_grace_hash_u16_FULL_0_1	1	1
+dup_grace_hash_u16_FULL_0_2	1	1
+dup_grace_hash_u16_RIGHT_0_0	1	0
+dup_grace_hash_u16_RIGHT_0_1	1	1
+dup_grace_hash_u16_RIGHT_0_2	1	1
+dup_grace_hash_u64_FULL_0_0	1	0
+dup_grace_hash_u64_FULL_0_1	1	1
+dup_grace_hash_u64_FULL_0_2	1	1
+dup_grace_hash_u64_FULL_1_0	1	0
+dup_grace_hash_u64_FULL_1_1	1	1
+dup_grace_hash_u64_FULL_1_2	1	1
+dup_grace_hash_u64_RIGHT_0_0	1	0
+dup_grace_hash_u64_RIGHT_0_1	1	1
+dup_grace_hash_u64_RIGHT_0_2	1	1
+dup_grace_hash_u64_RIGHT_1_0	1	0
+dup_grace_hash_u64_RIGHT_1_1	1	1
+dup_grace_hash_u64_RIGHT_1_2	1	1
+dup_grace_hash_u8_FULL_0_0	1	0
+dup_grace_hash_u8_FULL_0_1	1	1
+dup_grace_hash_u8_FULL_0_2	1	1
+dup_grace_hash_u8_RIGHT_0_0	1	0
+dup_grace_hash_u8_RIGHT_0_1	1	1
+dup_grace_hash_u8_RIGHT_0_2	1	1
+dup_hash_str_FULL_0_0	1	0
+dup_hash_str_FULL_0_1	0	1
+dup_hash_str_FULL_0_2	0	1
+dup_hash_str_RIGHT_0_0	1	0
+dup_hash_str_RIGHT_0_1	0	1
+dup_hash_str_RIGHT_0_2	0	1
+dup_hash_two_FULL_0_0	1	0
+dup_hash_two_FULL_0_1	0	1
+dup_hash_two_FULL_0_2	0	1
+dup_hash_two_RIGHT_0_0	1	0
+dup_hash_two_RIGHT_0_1	0	1
+dup_hash_two_RIGHT_0_2	0	1
+dup_hash_u16_FULL_0_0	1	0
+dup_hash_u16_FULL_0_1	0	1
+dup_hash_u16_FULL_0_2	0	1
+dup_hash_u16_RIGHT_0_0	1	0
+dup_hash_u16_RIGHT_0_1	0	1
+dup_hash_u16_RIGHT_0_2	0	1
+dup_hash_u64_FULL_0_0	1	0
+dup_hash_u64_FULL_0_1	0	1
+dup_hash_u64_FULL_0_2	0	1
+dup_hash_u64_FULL_1_0	1	0
+dup_hash_u64_FULL_1_1	0	1
+dup_hash_u64_FULL_1_2	0	1
+dup_hash_u64_RIGHT_0_0	1	0
+dup_hash_u64_RIGHT_0_1	0	1
+dup_hash_u64_RIGHT_0_2	0	1
+dup_hash_u64_RIGHT_1_0	1	0
+dup_hash_u64_RIGHT_1_1	0	1
+dup_hash_u64_RIGHT_1_2	0	1
+dup_hash_u8_FULL_0_0	1	0
+dup_hash_u8_FULL_0_1	0	1
+dup_hash_u8_FULL_0_2	0	1
+dup_hash_u8_RIGHT_0_0	1	0
+dup_hash_u8_RIGHT_0_1	0	1
+dup_hash_u8_RIGHT_0_2	0	1
+dup_parallel_hash_str_FULL_0_0	1	0
+dup_parallel_hash_str_FULL_0_1	1	1
+dup_parallel_hash_str_FULL_0_2	1	1
+dup_parallel_hash_str_RIGHT_0_0	1	0
+dup_parallel_hash_str_RIGHT_0_1	1	1
+dup_parallel_hash_str_RIGHT_0_2	1	1
+dup_parallel_hash_two_FULL_0_0	1	0
+dup_parallel_hash_two_FULL_0_1	1	1
+dup_parallel_hash_two_FULL_0_2	1	1
+dup_parallel_hash_two_RIGHT_0_0	1	0
+dup_parallel_hash_two_RIGHT_0_1	1	1
+dup_parallel_hash_two_RIGHT_0_2	1	1
+dup_parallel_hash_u16_FULL_0_0	1	0
+dup_parallel_hash_u16_FULL_0_1	0	4
+dup_parallel_hash_u16_FULL_0_2	0	4
+dup_parallel_hash_u16_RIGHT_0_0	1	0
+dup_parallel_hash_u16_RIGHT_0_1	0	4
+dup_parallel_hash_u16_RIGHT_0_2	0	4
+dup_parallel_hash_u64_FULL_0_0	1	0
+dup_parallel_hash_u64_FULL_0_1	1	1
+dup_parallel_hash_u64_FULL_0_2	1	1
+dup_parallel_hash_u64_FULL_1_0	1	0
+dup_parallel_hash_u64_FULL_1_1	1	1
+dup_parallel_hash_u64_FULL_1_2	1	1
+dup_parallel_hash_u64_RIGHT_0_0	1	0
+dup_parallel_hash_u64_RIGHT_0_1	1	1
+dup_parallel_hash_u64_RIGHT_0_2	1	1
+dup_parallel_hash_u64_RIGHT_1_0	1	0
+dup_parallel_hash_u64_RIGHT_1_1	1	1
+dup_parallel_hash_u64_RIGHT_1_2	1	1
+dup_parallel_hash_u8_FULL_0_0	1	0
+dup_parallel_hash_u8_FULL_0_1	0	4
+dup_parallel_hash_u8_FULL_0_2	0	4
+dup_parallel_hash_u8_RIGHT_0_0	1	0
+dup_parallel_hash_u8_RIGHT_0_1	0	4
+dup_parallel_hash_u8_RIGHT_0_2	0	4
 grace_hash_mixed_passes	0	0
-grace_hash_str_FULL_0_0	1	0
-grace_hash_str_FULL_0_1	1	1
-grace_hash_str_FULL_0_2	1	1
-grace_hash_str_RIGHT_0_0	1	0
-grace_hash_str_RIGHT_0_1	1	1
-grace_hash_str_RIGHT_0_2	1	1
-grace_hash_two_FULL_0_0	1	0
-grace_hash_two_FULL_0_1	1	1
-grace_hash_two_FULL_0_2	1	1
-grace_hash_two_RIGHT_0_0	1	0
-grace_hash_two_RIGHT_0_1	1	1
-grace_hash_two_RIGHT_0_2	1	1
-grace_hash_u16_FULL_0_0	1	0
-grace_hash_u16_FULL_0_1	1	1
-grace_hash_u16_FULL_0_2	1	1
-grace_hash_u16_RIGHT_0_0	1	0
-grace_hash_u16_RIGHT_0_1	1	1
-grace_hash_u16_RIGHT_0_2	1	1
-grace_hash_u64_FULL_0_0	1	0
-grace_hash_u64_FULL_0_1	1	1
-grace_hash_u64_FULL_0_2	1	1
-grace_hash_u64_FULL_1_0	1	0
-grace_hash_u64_FULL_1_1	1	1
-grace_hash_u64_FULL_1_2	1	1
-grace_hash_u64_RIGHT_0_0	1	0
-grace_hash_u64_RIGHT_0_1	1	1
-grace_hash_u64_RIGHT_0_2	1	1
-grace_hash_u64_RIGHT_1_0	1	0
-grace_hash_u64_RIGHT_1_1	1	1
-grace_hash_u64_RIGHT_1_2	1	1
-grace_hash_u8_FULL_0_0	1	0
-grace_hash_u8_FULL_0_1	1	1
-grace_hash_u8_FULL_0_2	1	1
-grace_hash_u8_RIGHT_0_0	1	0
-grace_hash_u8_RIGHT_0_1	1	1
-grace_hash_u8_RIGHT_0_2	1	1
+grace_hash_str_FULL_0_0	0	0
+grace_hash_str_FULL_0_1	0	0
+grace_hash_str_FULL_0_2	0	0
+grace_hash_str_RIGHT_0_0	0	0
+grace_hash_str_RIGHT_0_1	0	0
+grace_hash_str_RIGHT_0_2	0	0
+grace_hash_two_FULL_0_0	0	0
+grace_hash_two_FULL_0_1	0	0
+grace_hash_two_FULL_0_2	0	0
+grace_hash_two_RIGHT_0_0	0	0
+grace_hash_two_RIGHT_0_1	0	0
+grace_hash_two_RIGHT_0_2	0	0
+grace_hash_u16_FULL_0_0	0	0
+grace_hash_u16_FULL_0_1	0	0
+grace_hash_u16_FULL_0_2	0	0
+grace_hash_u16_RIGHT_0_0	0	0
+grace_hash_u16_RIGHT_0_1	0	0
+grace_hash_u16_RIGHT_0_2	0	0
+grace_hash_u64_FULL_0_0	0	0
+grace_hash_u64_FULL_0_1	0	0
+grace_hash_u64_FULL_0_2	0	0
+grace_hash_u64_FULL_1_0	0	0
+grace_hash_u64_FULL_1_1	0	0
+grace_hash_u64_FULL_1_2	0	0
+grace_hash_u64_RIGHT_0_0	0	0
+grace_hash_u64_RIGHT_0_1	0	0
+grace_hash_u64_RIGHT_0_2	0	0
+grace_hash_u64_RIGHT_1_0	0	0
+grace_hash_u64_RIGHT_1_1	0	0
+grace_hash_u64_RIGHT_1_2	0	0
+grace_hash_u8_FULL_0_0	0	0
+grace_hash_u8_FULL_0_1	0	0
+grace_hash_u8_FULL_0_2	0	0
+grace_hash_u8_RIGHT_0_0	0	0
+grace_hash_u8_RIGHT_0_1	0	0
+grace_hash_u8_RIGHT_0_2	0	0
 hash_mixed_passes	0	0
-hash_str_FULL_0_0	1	0
-hash_str_FULL_0_1	0	1
-hash_str_FULL_0_2	0	1
-hash_str_RIGHT_0_0	1	0
-hash_str_RIGHT_0_1	0	1
-hash_str_RIGHT_0_2	0	1
-hash_two_FULL_0_0	1	0
-hash_two_FULL_0_1	0	1
-hash_two_FULL_0_2	0	1
-hash_two_RIGHT_0_0	1	0
-hash_two_RIGHT_0_1	0	1
-hash_two_RIGHT_0_2	0	1
-hash_u16_FULL_0_0	1	0
-hash_u16_FULL_0_1	0	1
-hash_u16_FULL_0_2	0	1
-hash_u16_RIGHT_0_0	1	0
-hash_u16_RIGHT_0_1	0	1
-hash_u16_RIGHT_0_2	0	1
-hash_u64_FULL_0_0	1	0
-hash_u64_FULL_0_1	0	1
-hash_u64_FULL_0_2	0	1
-hash_u64_FULL_1_0	1	0
-hash_u64_FULL_1_1	0	1
-hash_u64_FULL_1_2	0	1
-hash_u64_RIGHT_0_0	1	0
-hash_u64_RIGHT_0_1	0	1
-hash_u64_RIGHT_0_2	0	1
-hash_u64_RIGHT_1_0	1	0
-hash_u64_RIGHT_1_1	0	1
-hash_u64_RIGHT_1_2	0	1
-hash_u8_FULL_0_0	1	0
-hash_u8_FULL_0_1	0	1
-hash_u8_FULL_0_2	0	1
-hash_u8_RIGHT_0_0	1	0
-hash_u8_RIGHT_0_1	0	1
-hash_u8_RIGHT_0_2	0	1
+hash_str_FULL_0_0	0	0
+hash_str_FULL_0_1	0	0
+hash_str_FULL_0_2	0	0
+hash_str_RIGHT_0_0	0	0
+hash_str_RIGHT_0_1	0	0
+hash_str_RIGHT_0_2	0	0
+hash_two_FULL_0_0	0	0
+hash_two_FULL_0_1	0	0
+hash_two_FULL_0_2	0	0
+hash_two_RIGHT_0_0	0	0
+hash_two_RIGHT_0_1	0	0
+hash_two_RIGHT_0_2	0	0
+hash_u16_FULL_0_0	0	0
+hash_u16_FULL_0_1	0	0
+hash_u16_FULL_0_2	0	0
+hash_u16_RIGHT_0_0	0	0
+hash_u16_RIGHT_0_1	0	0
+hash_u16_RIGHT_0_2	0	0
+hash_u64_FULL_0_0	0	0
+hash_u64_FULL_0_1	0	0
+hash_u64_FULL_0_2	0	0
+hash_u64_FULL_1_0	0	0
+hash_u64_FULL_1_1	0	0
+hash_u64_FULL_1_2	0	0
+hash_u64_RIGHT_0_0	0	0
+hash_u64_RIGHT_0_1	0	0
+hash_u64_RIGHT_0_2	0	0
+hash_u64_RIGHT_1_0	0	0
+hash_u64_RIGHT_1_1	0	0
+hash_u64_RIGHT_1_2	0	0
+hash_u8_FULL_0_0	0	0
+hash_u8_FULL_0_1	0	0
+hash_u8_FULL_0_2	0	0
+hash_u8_RIGHT_0_0	0	0
+hash_u8_RIGHT_0_1	0	0
+hash_u8_RIGHT_0_2	0	0
 parallel_hash_mixed_passes	0	0
-parallel_hash_str_FULL_0_0	1	0
-parallel_hash_str_FULL_0_1	1	1
-parallel_hash_str_FULL_0_2	1	1
-parallel_hash_str_RIGHT_0_0	1	0
-parallel_hash_str_RIGHT_0_1	1	1
-parallel_hash_str_RIGHT_0_2	1	1
-parallel_hash_two_FULL_0_0	1	0
-parallel_hash_two_FULL_0_1	1	1
-parallel_hash_two_FULL_0_2	1	1
-parallel_hash_two_RIGHT_0_0	1	0
-parallel_hash_two_RIGHT_0_1	1	1
-parallel_hash_two_RIGHT_0_2	1	1
-parallel_hash_u16_FULL_0_0	1	0
-parallel_hash_u16_FULL_0_1	0	4
-parallel_hash_u16_FULL_0_2	0	4
-parallel_hash_u16_RIGHT_0_0	1	0
-parallel_hash_u16_RIGHT_0_1	0	4
-parallel_hash_u16_RIGHT_0_2	0	4
-parallel_hash_u64_FULL_0_0	1	0
-parallel_hash_u64_FULL_0_1	1	1
-parallel_hash_u64_FULL_0_2	1	1
-parallel_hash_u64_FULL_1_0	1	0
-parallel_hash_u64_FULL_1_1	1	1
-parallel_hash_u64_FULL_1_2	1	1
-parallel_hash_u64_RIGHT_0_0	1	0
-parallel_hash_u64_RIGHT_0_1	1	1
-parallel_hash_u64_RIGHT_0_2	1	1
-parallel_hash_u64_RIGHT_1_0	1	0
-parallel_hash_u64_RIGHT_1_1	1	1
-parallel_hash_u64_RIGHT_1_2	1	1
-parallel_hash_u8_FULL_0_0	1	0
-parallel_hash_u8_FULL_0_1	0	4
-parallel_hash_u8_FULL_0_2	0	4
-parallel_hash_u8_RIGHT_0_0	1	0
-parallel_hash_u8_RIGHT_0_1	0	4
-parallel_hash_u8_RIGHT_0_2	0	4
+parallel_hash_str_FULL_0_0	0	0
+parallel_hash_str_FULL_0_1	0	0
+parallel_hash_str_FULL_0_2	0	0
+parallel_hash_str_RIGHT_0_0	0	0
+parallel_hash_str_RIGHT_0_1	0	0
+parallel_hash_str_RIGHT_0_2	0	0
+parallel_hash_two_FULL_0_0	0	0
+parallel_hash_two_FULL_0_1	0	0
+parallel_hash_two_FULL_0_2	0	0
+parallel_hash_two_RIGHT_0_0	0	0
+parallel_hash_two_RIGHT_0_1	0	0
+parallel_hash_two_RIGHT_0_2	0	0
+parallel_hash_u16_FULL_0_0	0	0
+parallel_hash_u16_FULL_0_1	0	0
+parallel_hash_u16_FULL_0_2	0	0
+parallel_hash_u16_RIGHT_0_0	0	0
+parallel_hash_u16_RIGHT_0_1	0	0
+parallel_hash_u16_RIGHT_0_2	0	0
+parallel_hash_u64_FULL_0_0	0	0
+parallel_hash_u64_FULL_0_1	0	0
+parallel_hash_u64_FULL_0_2	0	0
+parallel_hash_u64_FULL_1_0	0	0
+parallel_hash_u64_FULL_1_1	0	0
+parallel_hash_u64_FULL_1_2	0	0
+parallel_hash_u64_RIGHT_0_0	0	0
+parallel_hash_u64_RIGHT_0_1	0	0
+parallel_hash_u64_RIGHT_0_2	0	0
+parallel_hash_u64_RIGHT_1_0	0	0
+parallel_hash_u64_RIGHT_1_1	0	0
+parallel_hash_u64_RIGHT_1_2	0	0
+parallel_hash_u8_FULL_0_0	0	0
+parallel_hash_u8_FULL_0_1	0	0
+parallel_hash_u8_FULL_0_2	0	0
+parallel_hash_u8_RIGHT_0_0	0	0
+parallel_hash_u8_RIGHT_0_1	0	0
+parallel_hash_u8_RIGHT_0_2	0	0

@@ -39,6 +39,9 @@ public:
     /// Single-disjunct flags indexed by `FindResult` offset; accessed via `std::atomic_ref` during probing.
     std::vector<UInt8> per_offset_flags;
 
+    /// A RIGHT or FULL join with one disjunct and unique right keys uses `per_row_flags` instead and has no `per_offset_flags`.
+    bool marks_rows_of_keys = false;
+
     UInt8 * offsetFlags() { return per_offset_flags.data(); }
 
     /// Could be set simultaneously from different threads.
