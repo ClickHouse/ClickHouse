@@ -19,6 +19,11 @@ every_year	3	1
 -- a manual refresh is not followed by another one
 Scheduled
 2
+-- the same if the clock went back before the manual refresh
+every_offset	Scheduled
+every_year	Scheduled
+every_year	3
+every_offset	2
 -- the same if the manual refresh is the first one, here of a view that waits for a missing dependency
 Scheduled
 1

@@ -67,6 +67,21 @@ $CLICKHOUSE_CLIENT -q "
     select status from system.view_refreshes where database = currentDatabase() and view = 'every_year';
     select count() from every_year;"
 
+echo '-- the same if the clock went back before the manual refresh'
+$CLICKHOUSE_CLIENT -q "
+    system test view every_year set fake time '2020-01-01 00:00:00';
+    system test view every_offset set fake time '2020-01-01 00:00:00';
+    system refresh view every_year;
+    system refresh view every_offset;
+    system wait view every_year;
+    system wait view every_offset;"
+wait_until_scheduled
+$CLICKHOUSE_CLIENT -q "
+    select view, status from system.view_refreshes
+    where database = currentDatabase() and view in ('every_year', 'every_offset') order by view;
+    select 'every_year', count() from every_year;
+    select 'every_offset', count() from every_offset;"
+
 echo '-- the same if the manual refresh is the first one, here of a view that waits for a missing dependency'
 $CLICKHOUSE_CLIENT -q "
     create materialized view manual_first refresh every 100 year depends on missing

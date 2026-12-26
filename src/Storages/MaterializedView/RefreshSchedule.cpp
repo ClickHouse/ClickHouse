@@ -55,12 +55,10 @@ std::chrono::sys_seconds RefreshSchedule::timeslotForCompletedRefresh(std::chron
 {
     if (kind == RefreshScheduleKind::AFTER)
         return end_time;
-    /// The first refresh does not wait for a timeslot, so it can run before any timeslot has passed.
-    if (last_completed_timeslot == std::chrono::sys_seconds{} && advanceEvery(last_completed_timeslot, period, offset) > start_time)
-        return start_time;
     /// Timeslot based on when the refresh actually happened. Useful if we fell behind and missed
-    /// some timeslots.
-    auto res = floorEvery(start_time, period, offset);
+    /// some timeslots. If no timeslot has passed since 1970, use the start time: 0 would mean that no refresh has completed.
+    const bool any_timeslot_passed = advanceEvery(std::chrono::sys_seconds{}, period, offset) <= start_time;
+    auto res = any_timeslot_passed ? floorEvery(start_time, period, offset) : start_time;
     if (out_of_schedule)
     {
         /// A scheduled refresh can complete the next timeslot early, by at most half of the random spread
@@ -75,7 +73,7 @@ std::chrono::sys_seconds RefreshSchedule::timeslotForCompletedRefresh(std::chron
     }
     /// Next timeslot after the last completed one. Useful in case we did a refresh a little early
     /// because of random spread.
-    res = std::max(res, advanceEvery(last_completed_timeslot, period, offset));
+    res = std::max(res, advance(last_completed_timeslot));
     return res;
 }
 
