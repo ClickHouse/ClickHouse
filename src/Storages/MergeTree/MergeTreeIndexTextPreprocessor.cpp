@@ -179,12 +179,14 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         if (func && func->arguments && func->arguments->children.size() == 1)
         {
             const auto & name = getFunctionCanonicalNameIfAny(func->name);
+            const auto & arg = func->arguments->children.front();
+            const auto index_expression_names = getIndexExpressionNames(index_description);
+            const bool applied_to_index_column
+                = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
             if (name == "lower" || name == "upper")
-            {
-                const auto & arg = func->arguments->children.front();
-                const auto index_expression_names = getIndexExpressionNames(index_description);
-                is_ascii_lower_or_upper = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
-            }
+                is_ascii_lower_or_upper = applied_to_index_column;
+            else if (name == "lowerUTF8" || name == "upperUTF8")
+                is_utf8_lower_or_upper = applied_to_index_column;
         }
     }
 }

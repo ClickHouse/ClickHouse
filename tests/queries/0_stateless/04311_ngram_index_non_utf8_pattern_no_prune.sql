@@ -174,6 +174,9 @@ SELECT extract(explain, 'Granules: [0-9]+/[0-9]+') AS explain FROM (
 
 SELECT 'text index with ngrams and a toValidUTF8 preprocessor';
 
+-- `toValidUTF8` is not substring-safe, so the text index is not used for `LIKE` and `startsWith`:
+-- the EXPLAIN queries below show only the primary key line.
+
 CREATE TABLE text_preproc (id UInt32, s String, INDEX idx s TYPE text(tokenizer = ngrams(3), preprocessor = toValidUTF8(s)))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 
