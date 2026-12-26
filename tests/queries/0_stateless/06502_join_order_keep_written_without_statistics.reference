@@ -1,0 +1,33 @@
+-- a filter that the primary key cannot estimate, inner joins: written order
+o ⋈ c ⋈ n
+-- the same with dpsub: written order
+o ⋈ c ⋈ n
+-- the two tables with a row count still swap: orders are not built
+o ⋈ c ⋈ n
+-- a filter below an aggregation: written order
+o ⋈ c ⋈ n
+-- a join below an aggregation, over tables without statistics: written order
+o ⋈ c ⋈ n
+-- query_plan_join_swap_table = true: written order, both joins swapped
+n ⋈ (c ⋈ o)
+-- a filter on the primary key: reordered
+o ⋈ (c ⋈ n)
+-- a table with statistics: reordered
+o ⋈ (c ⋈ n)
+-- a table of an engine that never has statistics (`Log`): reordered
+c ⋈ n ⋈ o
+-- a filtered `arrayJoin` over a constant: reordered
+c ⋈ n ⋈ o
+-- a row count hint: reordered
+o ⋈ (c ⋈ n)
+-- the results do not depend on the join order
+2000	49989000	14000
+2000	49989000	14000
+50000	1249975000	293000
+50000	1249975000	293000
+47903	1199981128	584828
+47903	1199981128	584828
+4000	99980000	30000
+4000	99980000	30000
+24	293	293
+24	293	293

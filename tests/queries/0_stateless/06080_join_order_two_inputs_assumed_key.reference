@@ -1,4 +1,4 @@
--- a sub-join without NDV (2 thousand rows, by an assumed key) and an aggregation (9 thousand): written sides
+-- a sub-join of tables without column statistics and an aggregation (9 thousand rows): written sides
 left
 -- two tables: swapped
 right
@@ -12,8 +12,8 @@ right
 right
 -- a sub-join with NDV: swapped
 right
--- a sub-join of Memory tables, exact row counts but no NDV: written sides
-left
+-- a sub-join of Memory tables, which never have column statistics: its estimate (2 thousand rows) is used, swapped
+right
 -- a join with NDV above a sub-join without it: written sides
 left
 -- a global aggregation above the sub-join: swapped
@@ -22,14 +22,14 @@ right
 left
 -- an ANY LEFT JOIN of tables without column statistics below: written sides
 left
--- an aggregation by a key whose NDV was clamped to an assumed estimate: written sides
+-- an aggregation over a join of a table without column statistics, by a key with NDV: written sides
 left
 -- an ANY LEFT JOIN over a sub-join without NDV: written sides
 left
 -- the result does not depend on the build sides
 2000	4000	23997000
 2000	4000	23997000
--- a measured count of the sub-join (500 rows) replaces the assumed estimate: swapped after a run
+-- a measured count of the sub-join (500 rows) is used: swapped after a run
 left
 500	1000	7124250
 right
