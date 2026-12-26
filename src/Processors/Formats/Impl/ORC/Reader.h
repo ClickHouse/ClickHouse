@@ -38,6 +38,8 @@ struct ReaderOptions
     UInt64 hole_size_limit = 8192;
     /// ... and the combined range is at most this size.
     UInt64 range_size_limit = 32 * 1024 * 1024;
+    /// Read the statistics of the stripes together with the footer. Otherwise they are read on first use.
+    bool read_stripe_statistics = false;
 };
 
 /// The bool is false if TIMESTAMP statistics are not the UTC instants that are read (shifted time zones, a writer before ORC-135).
@@ -87,8 +89,10 @@ public:
 
     /// The statistics of the whole file, one per column.
     [[nodiscard]] const VectorWithMemoryTracking<Proto::ColumnStatistics> & getStatistics() const { return footer.statistics; }
-    /// The statistics of the stripes, read on the first call. Can be empty.
+    /// The statistics of the stripes, read on the first call. Can be empty. Not thread-safe.
     const Proto::Metadata & getMetadata();
+    /// The statistics of the columns of the stripe, empty if the file does not have them for every stripe. Not thread-safe.
+    [[nodiscard]] VectorWithMemoryTracking<Proto::ColumnStatistics> getStripeStatistics(size_t stripe_index);
 
     /// Reads the stripe footer. Not thread-safe.
     Proto::StripeFooter readStripeFooter(size_t stripe_index);
@@ -116,6 +120,7 @@ public:
 
 private:
     void readTail();
+    void loadMetadata();
 
     struct CachedRange
     {
@@ -135,6 +140,10 @@ private:
     UInt64 postscript_length = 0;
     Proto::Footer footer;
     VectorWithMemoryTracking<UInt64> stripe_first_rows;
+    /// The metadata section, if read: compressed until `loadMetadata`, then decompressed until `getMetadata` parses it.
+    std::string metadata_data;
+    /// The offset and the size of the statistics of each stripe in the decompressed `metadata_data`.
+    std::optional<VectorWithMemoryTracking<std::pair<size_t, size_t>>> stripe_statistics_ranges;
     std::optional<Proto::Metadata> metadata;
     std::unique_ptr<Type> schema;
 

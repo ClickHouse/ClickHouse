@@ -6,11 +6,19 @@ footer_statistics remote push_down=0 lazy=0: (INCORRECT_DATA)
 footer_statistics remote push_down=0 lazy=1: (INCORRECT_DATA)
 footer_statistics remote push_down=1 lazy=0: (INCORRECT_DATA)
 footer_statistics remote push_down=1 lazy=1: (INCORRECT_DATA)
-stripe_statistics local push_down=0 lazy=0: (INCORRECT_DATA)
-stripe_statistics local push_down=0 lazy=1: (INCORRECT_DATA)
-stripe_statistics local push_down=1 lazy=0: (INCORRECT_DATA)
-stripe_statistics local push_down=1 lazy=1: (INCORRECT_DATA)
-stripe_statistics remote push_down=0 lazy=0: (INCORRECT_DATA)
-stripe_statistics remote push_down=0 lazy=1: (INCORRECT_DATA)
-stripe_statistics remote push_down=1 lazy=0: (INCORRECT_DATA)
-stripe_statistics remote push_down=1 lazy=1: (INCORRECT_DATA)
+stripe_statistics local push_down=0 lazy=0: 5	8
+stripe_statistics local push_down=0 lazy=1: 5	8
+stripe_statistics local push_down=1 lazy=0: 5	8
+stripe_statistics local push_down=1 lazy=1: 5	8
+stripe_statistics remote push_down=0 lazy=0: 5	8
+stripe_statistics remote push_down=0 lazy=1: 5	8
+stripe_statistics remote push_down=1 lazy=0: 5	8
+stripe_statistics remote push_down=1 lazy=1: 5	8
+stripe_statistics_filter local push_down=0 lazy=0: 4	7
+stripe_statistics_filter local push_down=0 lazy=1: 4	7
+stripe_statistics_filter local push_down=1 lazy=0: (INCORRECT_DATA)
+stripe_statistics_filter local push_down=1 lazy=1: (INCORRECT_DATA)
+stripe_statistics_filter remote push_down=0 lazy=0: 4	7
+stripe_statistics_filter remote push_down=0 lazy=1: 4	7
+stripe_statistics_filter remote push_down=1 lazy=0: (INCORRECT_DATA)
+stripe_statistics_filter remote push_down=1 lazy=1: (INCORRECT_DATA)
