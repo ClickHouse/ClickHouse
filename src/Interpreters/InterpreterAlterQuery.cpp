@@ -1343,14 +1343,13 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
         }
         case ASTAlterCommand::ADD_PROJECTION:
         {
-            /// One expression, because the clauses of the query share their aliases.
             const auto & declaration = command.projection_decl->as<const ASTProjectionDeclaration &>();
             return {(declaration.query ? declaration.query : declaration.index)->ptr()};
         }
         case ASTAlterCommand::ADD_CONSTRAINT:
         case ASTAlterCommand::MODIFY_CONSTRAINT:
         {
-            /// Also of `ASSUME`: a query may read another column than it names if a constraint says that they are equal.
+            /// `ASSUME` too: a query may read another column than it names if a constraint says that they are equal.
             return {command.constraint_decl->as<const ASTConstraintDeclaration &>().expr->ptr()};
         }
         default:
@@ -1385,9 +1384,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
 
-    /// The names of the `Nested` that any command of the statement adds columns to: the default of a column is analyzed over the
-    /// columns that the table has after the whole statement. `n Nested(x ...)` is added as `n.x`. With `IF NOT EXISTS` the column
-    /// may be new too.
+    /// The default of a column is analyzed over the columns that the table has after the whole statement.
     NameSet nested_added_by_statement;
     const auto add_nested_of = [&](const String & name)
     {
@@ -1446,7 +1443,6 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
 
-            /// `UPDATE` and `DELETE` are computed once. Other commands store the expression, and it also reads the columns that are added later.
             const bool stores_expression = command.type != ASTAlterCommand::UPDATE && command.type != ASTAlterCommand::DELETE;
             /// The subqueries of a projection or a constraint run without the user.
             const bool has_unchecked_subqueries = (command.projection_decl || command.constraint_decl) && readThroughSubquery(expressions);

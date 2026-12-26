@@ -39,7 +39,6 @@ struct CollectedNames
     /// Every identifier after the passes of `TreeRewriter`, except the parameters of lambdas and the names of tables.
     RequiredSourceColumnsVisitor::Data identifiers;
 
-    /// The aliases that the expressions define, also inside of lambdas.
     Aliases aliases;
 
     /// The dotted identifiers as written, and the names without the qualifier of the table. The passes below strip the
@@ -56,7 +55,6 @@ struct CollectedNames
     /// The operands of `IN` without a database: a mutation does not qualify the name of a temporary table, so it may be a column.
     NameSet in_operands_as_written;
 
-    /// The names of the table besides its own.
     Strings other_table_names;
 };
 
@@ -153,8 +151,7 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         collectNamesAsWritten(child, table_id, lambda_parameters, collected);
 }
 
-/// `t.col` and `db.t.col` become `col`, and `count(*)` becomes `count()`. The table has no columns here, so nothing else
-/// happens: no check that the column exists, no expansion of `*`.
+/// `t.col` and `db.t.col` become `col`, `count(*)` becomes `count()`. The table has no columns here, so `*` is not expanded.
 void translateQualifiedNames(ASTPtr & expression, const StorageID & table_id)
 {
     /// The table as `TreeRewriter` describes the tables of a `SELECT`, without its columns.
@@ -200,8 +197,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
     return collected;
 }
 
-/// With the metadata of the table: the identifiers that are no aliases of the expression, and besides them the names that
-/// the statement may read anyway.
+/// With the metadata of the table: the identifiers that are no aliases, and the names that the statement may read anyway.
 Names filterColumnNamesWithMetadata(const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata)
 {
     const auto is_column = [&](const String & name)
@@ -230,8 +226,7 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
                 names.push_back(other.name);
     };
 
-    /// A name that an alias of the expression defines, like `secret` in `(f(x) AS secret) != '' AND secret = 'y'`, is left out.
-    /// But with `prefer_column_name_to_alias` the analyzer reads the column of that name, so it is required when there is one.
+    /// With `prefer_column_name_to_alias` the analyzer reads the column of a name that is also an alias.
     for (const auto & [name, _] : collected.identifiers.required_names)
     {
         if (!collected.aliases.contains(name) || is_column(name))
