@@ -60,6 +60,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
@@ -243,6 +244,7 @@
 #include <fmt/format.h>
 #include <Poco/JSON/JSONException.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/String.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #endif
@@ -16112,13 +16114,105 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
 }
 
+/// Canonicalize data type names spelled as plain string literals inside functions that resolve
+/// them through DataTypeFactory, so that logically-equal definitions compare equal as text.
+/// E.g. CAST(x, 'INT') and CAST(x, 'Int32'), or x + defaultValueOfTypeName('INT') and
+/// x + defaultValueOfTypeName('Int32'), would otherwise be seen as different keys/indices in
+/// checkStructureAndGetMergeTreeData (REPLACE/ATTACH PARTITION FROM). Names that DataTypeFactory
+/// cannot parse are left untouched.
+static void canonicalizeDataTypeNameLiterals(IAST * ast)
+{
+    if (!ast)
+        return;
+
+    /// The index type is case-insensitive (`IndexDescription` lowercases it), so `TYPE SET(0)` and
+    /// `TYPE set(0)` are the same index. Only this comparison copy is changed: the stored definition
+    /// keeps the spelling of the user, because it is persisted (e.g. in the `ReplicatedMergeTree`
+    /// metadata in Keeper) and compared as written by other versions.
+    if (auto * index = ast->as<ASTIndexDeclaration>())
+    {
+        if (auto type = index->getType())
+            type->name = Poco::toLower(type->name);
+    }
+
+    if (auto * func = ast->as<ASTFunction>())
+    {
+        /// The type-name arguments of every function that resolves a string literal through
+        /// DataTypeFactory - see the getReturnTypeImpl of each function. The conversion family
+        /// takes (value, 'Type'[, ...]): the type is always the second argument, and
+        /// accurateCastOrDefault may carry a third (default value) argument, so match on the type
+        /// slot, not the arity. dynamicElement and variantElement select a subcolumn by the
+        /// canonical name of the type in their second argument (variantElement may also carry a
+        /// default value as the third). defaultValueOfTypeName and getTypeSerializationStreams take only
+        /// the type. JSONExtract and JSONExtractKeysAndValues (also CaseInsensitive) are variadic
+        /// and take the type last.
+        static const std::unordered_set<std::string> type_in_second_argument
+            = {"CAST",
+               "_CAST",
+               "accurateCast",
+               "accurateCastOrNull",
+               "accurateCastOrDefault",
+               "reinterpret",
+               "dynamicElement",
+               "variantElement"};
+        static const std::unordered_set<std::string> type_in_only_argument
+            = {"defaultValueOfTypeName", "getTypeSerializationStreams"};
+        static const std::unordered_set<std::string> type_in_last_argument
+            = {"JSONExtract",
+               "JSONExtractCaseInsensitive",
+               "JSONExtractKeysAndValues",
+               "JSONExtractKeysAndValuesCaseInsensitive"};
+
+        if (func->arguments && !func->arguments->children.empty())
+        {
+            const auto is_type_literal = [](const ASTPtr & argument) -> bool
+            {
+                const auto * literal = argument->as<ASTLiteral>();
+                return literal && literal->value.getType() == Field::Types::String;
+            };
+
+            const auto canonicalize = [](ASTLiteral & literal)
+            {
+                try
+                {
+                    literal.value = DataTypeFactory::instance().get(literal.value.safeGet<String>())->getName();
+                }
+                catch (...) /// NOLINT(bugprone-empty-catch)
+                {
+                    /// Ok: not a valid type name, leave the literal exactly as written.
+                }
+            };
+
+            const auto & arguments = func->arguments->children;
+            if (type_in_second_argument.contains(func->name) && arguments.size() >= 2 && is_type_literal(arguments[1]))
+                canonicalize(*arguments[1]->as<ASTLiteral>());
+            else if (type_in_only_argument.contains(func->name) && arguments.size() == 1 && is_type_literal(arguments[0]))
+                canonicalize(*arguments[0]->as<ASTLiteral>());
+            else if (type_in_last_argument.contains(func->name) && is_type_literal(arguments.back()))
+                canonicalize(*arguments.back()->as<ASTLiteral>());
+        }
+    }
+
+    for (auto & child : ast->children)
+        canonicalizeDataTypeNameLiterals(child.get());
+}
+
+static String canonicalKeyString(const ASTPtr & ast)
+{
+    if (!ast)
+        return "";
+    auto canonical = ast->clone();
+    canonicalizeDataTypeNameLiterals(canonical.get());
+    return canonical->formatIgnoringRedundantParentheses();
+}
+
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
 {
     /// The definitions are compared as text, so the text must not depend on whether the user has
     /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
     auto query_to_string = [] (const ASTPtr & ast)
     {
-        return ast ? ast->formatIgnoringRedundantParentheses() : "";
+        return canonicalKeyString(ast);
     };
 
     return query_to_string(lhs.getPartitionKeyAST()) == query_to_string(rhs.getPartitionKeyAST());
@@ -16185,7 +16279,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
     auto query_to_string = [] (const ASTPtr & ast)
     {
-        return ast ? ast->formatIgnoringRedundantParentheses() : "";
+        return canonicalKeyString(ast);
     };
 
     if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
@@ -16208,8 +16302,16 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         != query_to_string(src_snapshot->getPrimaryKey().expression_list_ast))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different primary key");
 
-    const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions)
+    /// `canonicalize_types` must be false for projections: the spelling of a projection expression
+    /// determines the names of the columns stored in the projection part (`CAST(x, 'INT')` and
+    /// `CAST(x, 'Int32')` are different columns), and cloning a part does not rename them.
+    const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions, bool canonicalize_types)
     {
+        const auto to_string = [canonicalize_types](const ASTPtr & ast)
+        {
+            return canonicalize_types ? canonicalKeyString(ast) : ast->formatIgnoringRedundantParentheses();
+        };
+
         bool strict_match = (*getSettings())[MergeTreeSetting::enforce_index_structure_match_on_partition_manipulation];
         if ((my_descriptions.size() < src_descriptions.size()) ||
             (strict_match && my_descriptions.size() != src_descriptions.size()))
@@ -16217,19 +16319,19 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
         std::unordered_set<std::string> my_query_strings;
         for (const auto & description : my_descriptions)
-            my_query_strings.insert(description.definition_ast->formatIgnoringRedundantParentheses());
+            my_query_strings.insert(to_string(description.definition_ast));
 
         for (const auto & src_description : src_descriptions)
-            if (!my_query_strings.contains(src_description.definition_ast->formatIgnoringRedundantParentheses()))
+            if (!my_query_strings.contains(to_string(src_description.definition_ast)))
                 return false;
 
         return true;
     };
 
-    if (!check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices()))
+    if (!check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices(), /* canonicalize_types */ true))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different secondary indices");
 
-    if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections()))
+    if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections(), /* canonicalize_types */ false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different projections");
 
     /// Equal text can still expand differently: a column matcher follows the order in which the table declares its columns.
