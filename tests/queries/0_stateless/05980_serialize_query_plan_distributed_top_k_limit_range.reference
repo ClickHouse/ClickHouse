@@ -1,0 +1,22 @@
+-- LIMIT AFTER
+1
+10
+10
+11
+-- LIMIT UNTIL
+1
+0
+0
+-- Fractional LIMIT
+1
+0
+0
+-- Fractional OFFSET
+1
+1
+1
+-- A plain LIMIT uses the plan-level read
+0
+0
+0
+1

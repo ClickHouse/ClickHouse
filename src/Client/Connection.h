@@ -174,6 +174,8 @@ public:
 
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
 
+    void sendQueryCoordinationResponse(const QueryCoordinationResponse & response) override;
+
     void sendExternalTablesData(ExternalTablesData & data) override;
 
     bool poll(size_t timeout_microseconds/* = 0 */) override;
@@ -427,6 +429,7 @@ private:
     Progress receiveProgress() const;
     ParallelReadRequest receiveParallelReadRequest() const;
     InitialAllRangesAnnouncement receiveInitialParallelReadAnnouncement() const;
+    QueryCoordinationRequest receiveQueryCoordinationRequest() const;
     ProfileInfo receiveProfileInfo() const;
 
     void initInputBuffers();

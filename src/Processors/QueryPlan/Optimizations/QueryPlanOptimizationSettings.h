@@ -218,6 +218,7 @@ struct QueryPlanOptimizationSettings
     /// e.g. the background work of `BACKUP ... ASYNC` runs on the thread group of the request.
     ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
+    bool distributed_push_down_limit = true;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
     UInt64 distributed_execution_formats_version = 0;
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
@@ -267,6 +268,9 @@ struct QueryPlanOptimizationSettings
     bool optimize_lazy_materialization_for_object_storage = false;
     bool optimize_lazy_materialization_for_file = false;
     bool lazy_materialization_for_join = false;
+    bool optimize_distributed_lazy_materialization = false;
+    bool skip_unavailable_shards = false;
+    bool parallel_replicas_enabled = false;
     bool lazy_materialization_with_ties = false;
     size_t max_limit_for_lazy_materialization = 0;
 
