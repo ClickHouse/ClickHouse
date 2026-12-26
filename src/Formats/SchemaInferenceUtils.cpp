@@ -15,6 +15,7 @@
 #include <DataTypes/transformTypesRecursively.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/parseDateTimeBestEffort.h>
@@ -32,6 +33,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <ranges>
+
 namespace DB
 {
 
@@ -48,6 +51,7 @@ namespace
 {
     /// Special data type that represents JSON object as a set of paths and their types.
     /// It supports merging two JSON objects and creating Named Tuple from itself.
+    /// An object with a key that cannot be a name of a Tuple element becomes JSON.
     /// It's used only for schema inference of Named Tuples from JSON objects.
     /// Example:
     /// JSON objects:
@@ -195,17 +199,26 @@ namespace
                 if (nodes.empty())
                     return leaf_type;
 
-                Names node_names;
-                node_names.reserve(nodes.size());
-                DataTypes node_types;
-                node_types.reserve(nodes.size());
-                for (const auto & [name, node] : nodes)
+                DataTypePtr object_type;
+                if (std::ranges::all_of(nodes | std::views::keys, DataTypeTuple::isValidElementName))
                 {
-                    node_names.push_back(name);
-                    node_types.push_back(node.getType(use_string_type_for_ambiguous_paths));
-                }
+                    Names node_names;
+                    node_names.reserve(nodes.size());
+                    DataTypes node_types;
+                    node_types.reserve(nodes.size());
+                    for (const auto & [name, node] : nodes)
+                    {
+                        node_names.push_back(name);
+                        node_types.push_back(node.getType(use_string_type_for_ambiguous_paths));
+                    }
 
-                auto tuple_type = make_intrusive<DataTypeTuple>(std::move(node_types), std::move(node_names));
+                    object_type = make_intrusive<DataTypeTuple>(std::move(node_types), std::move(node_names));
+                }
+                else
+                {
+                    /// The types below this node are not checked: JSON can hold values of different types in one path.
+                    object_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+                }
 
                 /// Check if we have ambiguous paths.
                 /// For example:
@@ -225,10 +238,10 @@ namespace
                         "JSON objects have ambiguous data: in some objects path '{}' has type '{}' and in some - '{}'. You can enable setting "
                         "input_format_json_use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects to use String type "
                         "for path '{}'",
-                        path, leaf_type->getName(), tuple_type->getName(), path);
+                        path, leaf_type->getName(), object_type->getName(), path);
                 }
 
-                return tuple_type;
+                return object_type;
             }
         };
 

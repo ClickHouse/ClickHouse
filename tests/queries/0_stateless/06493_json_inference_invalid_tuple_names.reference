@@ -1,0 +1,26 @@
+-- Round trip of a Map with an empty key in Dynamic
+{"d":{"":"x"}}
+{"d":{"":"x"}}
+-- Dynamic
+{"":0}	JSON
+{"null":0}	JSON
+{"":0,"a":1}	JSON
+('{"":0}',2)	Tuple(a JSON, b Int64)
+['{"":0}','{"a":1}']	Array(JSON)
+{}	JSON
+(1)	Tuple(a Int64)
+-- Schema inference, the key is only in the second row
+d	JSON					
+{"a":1}
+{"":{"b":[1]}}
+-- A value and an object in one path are still ambiguous
+d	Nullable(Tuple(a Nullable(String)))					
+('1')
+('{"":1}')
+-- But not inside an object inferred as JSON
+d	JSON					
+{"":1,"a":1}
+{"":1,"a":{"b":1}}
+-- Variant
+d	Array(Variant(Int64, JSON))					
+['{"":0}',1]
