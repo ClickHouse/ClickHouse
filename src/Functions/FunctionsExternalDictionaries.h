@@ -150,9 +150,11 @@ public:
         if (!dict_name_col)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function dictGet must be a constant string");
 
+        /// Only one attribute, named by a constant `String`, can be injective. Any other name argument that the
+        /// function accepts, such as a tuple of names, is not claimed. The function rejects an invalid one itself.
         const auto * attr_name_col = checkAndGetColumnConst<ColumnString>(sample_columns.getByPosition(1).column.get());
         if (!attr_name_col)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Second argument of function dictGet must be a constant string");
+            return false;
 
         const auto & dictionary_name = dict_name_col->getValue<String>();
         const auto & attribute_name = attr_name_col->getValue<String>();

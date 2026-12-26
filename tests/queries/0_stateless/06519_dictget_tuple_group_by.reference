@@ -1,0 +1,92 @@
+optimize_injective_functions_in_group_by = 0
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+0	3
+1	1
+2	1
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(7,8)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(NULL,NULL)	2
+0	3
+1	1
+2	1
+0
+1
+2
+3
+3
+4
+0
+1
+2
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+0	3
+1	1
+2	1
+0	3
+1	1
+2	1
+optimize_injective_functions_in_group_by = 1
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+0	3
+1	1
+2	1
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(7,8)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+(NULL,NULL)	2
+0	3
+1	1
+2	1
+0
+1
+2
+3
+3
+4
+0
+1
+2
+(0,0)	2
+(0,100)	1
+(1,101)	1
+(2,102)	1
+0	3
+1	1
+2	1
+0	3
+1	1
+2	1
+A single INJECTIVE attribute keeps the optimization: the key is replaced with its argument
+0	1
+1	1
+2	1
+  GROUP BY
+    LIST id: 10, nodes: 1
+      COLUMN id: 6, column_name: number, result_type: UInt64, source_id: 7
+Invalid attribute arguments
