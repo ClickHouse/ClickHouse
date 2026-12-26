@@ -44,7 +44,7 @@ inline bool mulPow10AddChecked(N & x, uint32_t power, N addend)
 /// When 'has_digits' is provided, it is set to whether at least one digit character was read. This lets a
 /// caller with 'digits_only = false' tell a real number (including a bare zero) apart from a token with no
 /// digits at all, such as ".", "-" or "e9", which is otherwise consumed as zero.
-template <bool _throw_on_error, typename T>
+template <bool _throw_on_error, typename T, bool reject_repeated_point = false>
 inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exponent, bool digits_only = false, bool * has_digits = nullptr)
 {
     x = T(0);
@@ -88,6 +88,12 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
         switch (byte)
         {
             case '.':
+                if (reject_repeated_point && after_point)
+                {
+                    if constexpr (_throw_on_error)
+                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Multiple decimal points while reading decimal");
+                    return false;
+                }
                 after_point = true;
                 leading_zeroes = false;
                 break;
@@ -197,14 +203,14 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
     return true;
 }
 
-template <typename T, typename ReturnType=void>
+template <typename T, typename ReturnType = void, bool reject_repeated_point = false>
 inline ReturnType readDecimalText(ReadBuffer & buf, T & x, uint32_t precision, uint32_t & scale, bool digits_only = false, bool * has_digits = nullptr)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
     uint32_t digits = precision;
     int32_t exponent = 0;
-    auto ok = readDigits<throw_exception>(buf, x, digits, exponent, digits_only, has_digits);
+    auto ok = readDigits<throw_exception, T, reject_repeated_point>(buf, x, digits, exponent, digits_only, has_digits);
 
     if (!throw_exception && !ok)
         return ReturnType(false);
@@ -275,18 +281,15 @@ inline bool tryReadCSVDecimalText(ReadBuffer & buf, T & x, uint32_t precision, u
     if (buf.eof())
         return false;
 
-    char maybe_quote = *buf.position();
+    const char quote = *buf.position();
+    if (quote != '\'' && quote != '"')
+        return tryReadDecimalText(buf, x, precision, scale);
 
-    if (maybe_quote == '\'' || maybe_quote == '\"')
-        ++buf.position();
-
-    if (!tryReadDecimalText(buf, x, precision, scale))
-        return false;
-
-    if ((maybe_quote == '\'' || maybe_quote == '\"') && !checkChar(maybe_quote, buf))
-        return false;
-
-    return true;
+    ++buf.position();
+    /// Stop at the closing quote, but don't interpret an empty or digitless field as zero.
+    bool has_digits = false;
+    return readDecimalText<T, bool, /*reject_repeated_point=*/true>(buf, x, precision, scale, false, &has_digits)
+        && has_digits && checkChar(quote, buf);
 }
 
 }
