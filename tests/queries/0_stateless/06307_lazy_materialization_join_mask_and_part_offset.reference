@@ -1,0 +1,22 @@
+-- the read of the left side already outputs both part offset columns
+2	1	1
+0	0	0
+0	0	0	l0	a0
+14	14	0	l14	a7
+28	28	0	l28	a14
+42	42	0	l42	a21
+0	0	0	l0	a0
+14	14	0	l14	a7
+28	28	0	l28	a14
+42	42	0	l42	a21
+-- the padded side holds two reads, so one of them is masked instead of read lazily
+1	0	1	1
+0	0	0	0
+0	l0	b0
+7	l7	\N
+14	l14	b7
+21	l21	\N
+0	l0	b0
+7	l7	\N
+14	l14	b7
+21	l21	\N

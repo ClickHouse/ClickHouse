@@ -1,0 +1,7 @@
+EXCEPT: the documentation has a blockquote: 1
+EXCEPT: one rendered line per quoted source line: 1
+EXCEPT: rendered lines that still start with the marker: 0
+EXCEPT: the quoted text is rendered verbatim: 1
+TRUNCATE: tables of the documentation whose header row follows prose: 1
+TRUNCATE: every table of the documentation is rendered as a table: 1
+TRUNCATE: separator rows that are passed through as text: 0

@@ -1,0 +1,8 @@
+--- The host and the port are accepted, so the lookup runs and finds no key
+(BAD_ARGUMENTS)
+--- A host name that libssh refuses stops the lookup
+(LIBSSH_ERROR)
+--- The port 0 stops the lookup
+(LIBSSH_ERROR)
+--- A ~/.ssh/config that cannot be parsed stops the lookup
+(LIBSSH_ERROR)

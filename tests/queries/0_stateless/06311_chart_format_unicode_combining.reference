@@ -1,0 +1,16 @@
+-- a base character with a combining character: both are written in the cell of the base character
+x́y
+y
+No data
+-- two combining characters after the same base character: both are written in its cell, in their order
+x́̂y
+y
+No data
+-- a combining character at the beginning of a text: there is no cell for it, so it is dropped
+xy
+y
+No data
+-- a combining character takes no cell: the names of the categories are aligned by the base characters
+value
+ á │███████ 1
+bb │██████████████ 2

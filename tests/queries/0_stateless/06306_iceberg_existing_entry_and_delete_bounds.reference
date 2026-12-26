@@ -1,0 +1,10 @@
+-- the table reads correctly before a manifest is patched
+9
+-- an EXISTING entry without a data sequence number
+ICEBERG_SPECIFICATION_VIOLATION
+-- an EXISTING entry without a snapshot id
+ICEBERG_SPECIFICATION_VIOLATION
+-- a delete file without a lower bound on the referenced data file
+9
+-- a delete file without an upper bound on the referenced data file
+9

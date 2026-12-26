@@ -1,0 +1,13 @@
+-- an empty argument list declares the plain JSON type
+JSON
+-- a parameter above the limit of the parameter is rejected
+UNEXPECTED_AST_STRUCTURE
+UNEXPECTED_AST_STRUCTURE
+-- a parameter that is not an unsigned integer is rejected
+UNEXPECTED_AST_STRUCTURE
+UNEXPECTED_AST_STRUCTURE
+-- SKIP and SKIP REGEXP keep their paths out of the parsed object
+{'a':'Int64'}
+-- 1000 typed paths are accepted, one more is not
+7
+BAD_ARGUMENTS
