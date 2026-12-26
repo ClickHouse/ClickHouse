@@ -1,0 +1,57 @@
+-- The query of the issue: the cross product of 10 billion rows is not computed
+SELECT max(__table1.k) AS `max(k)`\nFROM default.t AS __table1\nWHERE in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM default.t AS __table2\n    LIMIT _CAST(1, \'UInt64\')\n))
+99999
+0	99999
+100000
+-- DISTINCT and GROUP BY without aggregate functions
+SELECT DISTINCT __table1.b AS b\nFROM default.t_small AS __table1\nWHERE in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM default.t AS __table2\n    LIMIT _CAST(1, \'UInt64\')\n))\nORDER BY __table1.b ASC
+0
+1
+2
+0
+1
+2
+0	0	3
+1	1	4
+2	2	2
+-- The conditions on the replaced table are moved into EXISTS
+SELECT max(__table1.k) AS `max(k)`\nFROM default.t AS __table1\nWHERE and(in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM default.t_small AS __table2\n    WHERE equals(__table2.b, \'1\')\n    LIMIT _CAST(1, \'UInt64\')\n)), less(__table1.k, 1000))
+999
+0
+-- An empty table
+0
+0
+-- Several tables, subqueries and table functions
+SELECT max(__table1.k) AS `max(k)`\nFROM default.t AS __table1\nWHERE and(in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM default.t_small AS __table2\n    LIMIT _CAST(1, \'UInt64\')\n)), in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM\n    (\n        SELECT __table4.number AS number\n        FROM numbers(10) AS __table4\n    ) AS __table3\n    LIMIT _CAST(1, \'UInt64\')\n)), in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM numbers(5) AS __table5\n    LIMIT _CAST(1, \'UInt64\')\n)))
+99999
+0
+1
+2
+0
+-- No columns are used: the first table is kept
+SELECT DISTINCT 1 AS `1`\nFROM default.t AS __table1\nWHERE in(_CAST(1, \'UInt64\'), (\n    SELECT _CAST(1, \'UInt64\') AS `1`\n    FROM default.t AS __table2\n    LIMIT _CAST(1, \'UInt64\')\n))
+1
+-- Not rewritten: the result depends on the number of rows
+SELECT\n    count() AS `count()`,\n    max(__table1.a) AS `max(a)`\nFROM default.t_small AS __table1, default.t_small AS __table2
+100	9
+450
+0
+0
+1
+1
+0	1
+0	2
+0	3
+-- Not rewritten: both tables are used
+SELECT DISTINCT\n    __table1.b AS b,\n    __table2.number AS number\nFROM default.t_small AS __table1, numbers(2) AS __table2\nORDER BY\n    __table1.b ASC,\n    __table2.number ASC
+0	0
+0	1
+1	0
+1	1
+2	0
+2	1
+9
+7
+-- The setting is disabled
+SELECT max(__table1.a) AS `max(a)`\nFROM default.t_small AS __table1, default.t_small AS __table2\nSETTINGS optimize_cross_join_to_exists = 0
+9
