@@ -150,6 +150,9 @@ protected:
     /// Set eof = true if can't read more data.
     virtual NamesAndTypesList readRowAndGetNamesAndDataTypes(bool & eof) = 0;
 
+    /// A format may have skipped an unsupported field in another row.
+    virtual bool shouldSkipColumn(const String &) const { return false; }
+
     /// Get special static types that have the same name/type for each row.
     /// For example, in JSONObjectEachRow format we have static column with
     /// type String and name from a settings for object keys.
