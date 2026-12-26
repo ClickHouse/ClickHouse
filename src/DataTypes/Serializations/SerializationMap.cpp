@@ -25,6 +25,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Common/SipHash.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 #include <optional>
@@ -520,10 +521,10 @@ ReturnType SerializationMap::deserializeTextJSONImpl(IColumn & column, ReadBuffe
         if (!json_key_is_text || buf.eof() || *buf.position() != '"')
             return deserialize_nested(buf, subcolumn_serialization, subcolumn_type, subcolumn);
 
-        String key;
+        StringWithMemoryTracking key;
         if constexpr (std::is_same_v<ReturnType, void>)
         {
-            readJSONString(key, buf, settings.json);
+            readJSONStringInto(key, buf, settings.json);
             ReadBufferFromString key_buf(key);
             subcolumn_serialization->deserializeWholeText(subcolumn, key_buf, settings);
         }
