@@ -459,12 +459,17 @@ private:
         if (arguments.size() == 1)
         {
             throw_if_null_value(arguments[0]);
-            const auto * col = arguments[0].column.get();
-            if (arguments[0].type->isNullable())
+            ColumnPtr arg_column = arguments[0].column;
+            DataTypePtr arg_type = arguments[0].type;
+            if (arg_type->isNullable())
             {
-                const auto & nullable = checkAndGetColumn<ColumnNullable>(*arguments[0].column);
-                col = nullable.getNestedColumnPtr().get();
+                arg_column = checkAndGetColumn<ColumnNullable>(*arg_column).getNestedColumnPtr();
+                arg_type = removeNullable(arg_type);
             }
+            /// `IPv4` is accepted as `UInt32` (`elem_type`), but its column is not a `ColumnVector<UInt32>`.
+            if (WhichDataType(arg_type).isIPv4())
+                arg_column = castColumn({arg_column, arg_type, ""}, elem_type);
+            const auto * col = arg_column.get();
 
             res = tryEachType(TypeListNativeInt{}, [&]<typename T>() { return executeInternal<T>(col); });
             if (!res)
