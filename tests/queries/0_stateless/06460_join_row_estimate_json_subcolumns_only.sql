@@ -65,9 +65,10 @@ FROM
 SELECT count() FROM t1 INNER JOIN t2 ON CAST(t2.j.k, 'Nullable(String)') = t1.k AND hasAny(t2.j.b, ['b', 'x']);
 
 -- Without statistics in the parts there is still no estimate. It is shown as `t2[no_stats~?]` or as `t2`.
+-- The table is large, because the row count of a small table can be taken as its estimate.
 DROP TABLE t2;
 CREATE TABLE t2 (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
-INSERT INTO t2 SELECT number, concat('{"k":"', toString(number), '","b":["b"]}') FROM numbers(10000);
+INSERT INTO t2 SELECT number, '{"k":"1","b":["b"]}' FROM numbers(60000);
 
 SELECT 'no statistics in the parts';
 SELECT countIf(explain LIKE '%Join: %' AND NOT match(explain, 't2\\[(no_stats~)?[0-9]')) AS joins_without_row_count
