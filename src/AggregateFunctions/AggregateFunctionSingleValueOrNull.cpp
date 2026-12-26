@@ -2,6 +2,7 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/SingleValueData.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
 
@@ -121,7 +122,7 @@ private:
 public:
     explicit AggregateFunctionSingleValueOrNull(const DataTypePtr & type)
         : IAggregateFunctionDataHelper<AggregateFunctionSingleValueOrNullData, AggregateFunctionSingleValueOrNull>(
-            {type}, {}, makeNullable(type))
+            {type}, {}, makeNullable(removeSimpleAggregateFunction(type)))
         , serialization(type->getDefaultSerialization())
         , value_type(type)
     {

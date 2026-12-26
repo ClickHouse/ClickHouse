@@ -263,12 +263,13 @@ aggregation stay in the group, and the costs select.
 - **`max_rows_to_group_by`**: the rule does not apply, because the limit would apply to the
   distinct values.
 - **Estimates**: to compare the plans, the costs count the distinct values that the
-  `uniqExact` states of an aggregation without keys hold (bytes from
-  `IAggregateFunction::getStateBytesPerDistinctInput`):
+  `uniqExact` states of an aggregation hold in all its groups (bytes from
+  `IAggregateFunction::getStateBytesPerDistinctInput`). A value is stored one time in each
+  group that has it, so this is the group count of the keys with the arguments:
   - The aggregation puts them into hash sets. Its cost function estimates them from the
     statistics of its input and prices them as hash table entries.
-  - A non-final aggregation emits the states in one row. The size of a state with its values
-    is the size of its column in the statistics (`ColumnStats::avg_bytes`, from
+  - A non-final aggregation emits the states in its rows. The average size of a state with its
+    values is the size of its column in the statistics (`ColumnStats::avg_bytes`, from
     `estimateAggregateStateBytes`), so the row width has the bytes of the values, and an
     exchange prices them as the bytes of the row. The exchange and the merge above also price
     each value as a row: `estimateDistinctValuesInStates` converts the sizes of the state
@@ -277,7 +278,7 @@ aggregation stay in the group, and the costs select.
     (`finalizeAggregation`, `ROLLUP`, `CUBE`) does not, and `UNION ALL` takes the average of
     its inputs by rows. A state column of a table has its size from the parts, so an exchange
     of its rows prices the values in the same way.
-  - A single `uniqExact` in a final aggregation has no such price. With radix partitioning
+  - A single `uniqExact` in a final aggregation without keys has no such price. With radix partitioning
     (on by default, and the cost model takes it as on) it keeps the values in a small set for
     each bucket and merges nothing, and in the order of its argument it needs no set. Both take
     much less time for each value.
@@ -435,7 +436,10 @@ total_cost = work * work_weight + network * network_weight + sequential * sequen
 
 Every dimension is priced as wall-clock per node. Work divides by the parallelism of
 the expression. Network follows the same rule: a shuffle moves `1/N` of the data per
-node with all nodes concurrent, so it divides by the node count; a broadcast charges
+node with all nodes concurrent, so it divides by the node count. Rows with equal values in
+the shuffle keys are on one node, so if the keys have fewer values than there are nodes, a
+shuffle and the steps on its output divide by the count of the values; a key without a known
+count sets no limit. A broadcast charges
 its payload once (every receiver ingests all of it, in parallel); a gather or scatter
 funnels every row through one endpoint, so its transfer stays undivided and each row
 also pays `funnel_sequential_cost_per_row`. A hash-table build counts as work, not as
