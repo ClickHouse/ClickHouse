@@ -1,0 +1,42 @@
+--- A partitioned table: the rows are counted without being read
+30000
+30000
+30000
+30000
+--- The same number is counted by the queries that read the rows
+30000
+30000
+--- The column of the partitions is not a file: the rows of the partitions are counted without a file of a column
+2024-01-02	10000
+2024-01-03	10000
+2024-01-04	10000
+20000
+--- A query that takes no column reads the column of the partitions to count the rows
+30000
+30000
+bid	0	0
+date	0	0
+ex	0	0
+sym	0	0
+--- The rows of the next inserts are counted
+30002
+30002
+--- A table in one directory, a compressed table, a table that has no files yet
+20000
+20000
+20000
+--- A table in one file is loaded to count its rows
+3000
+3000
+--- The filter of a row policy is calculated for the rows, so they are read
+10000
+20000
+--- The rows are counted without the files of the column that was read for it
+30002
+30002
+30002	constant
+--- A column after the first one has more rows: the first column tells the number of the rows
+20000
+20000
+20000
+--- Without the file of the first column the rows are not counted, read or not

@@ -1,0 +1,18 @@
+--- A table in the partitions by date
+2024-01-01	1
+2024-01-02	2
+--- A table that does not exist yet in the database with partitions by date
+2024-01-03	3
+--- A table that is not partitioned
+2024-01-04	4
+--- The names of four digits are years or numbers, as the table tells, and nothing else
+2024	5
+2024	5
+--- A table that is already defined is loaded when the partitions of its database have become of another kind
+--- The tables that are created
+by_date
+late
+new_by_date
+numbers_by_int
+numbers_by_year
+splayed
