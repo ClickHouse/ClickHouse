@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-random-detach
 # no-fasttest: relies on a failpoint (libfiu), which the fast-test build does not include.
 # no-parallel: the failpoint sits on the generic DROP/DETACH path, so while it is enabled any
 #              concurrent DROP from another test in the shared server would consume the pause.
 # no-replicated-database: in a Replicated database InterpreterDropQuery::executeToTableImpl returns
 #              early through tryEnqueueReplicatedDDL and never reaches the failpoint, so
 #              `SYSTEM WAIT FAILPOINT ... PAUSE` would block until the test times out.
+# no-random-detach: the reattachment waits for the `DETACH` paused on the failpoint.
 #
 # A dependent registered concurrently (after the pre-shutdown dependency check passed) used to make
 # DROP / DETACH ... PERMANENTLY throw HAVE_DEPENDENT_OBJECTS *after* the object was already shut down,

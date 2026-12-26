@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: race, no-fasttest
+# Tags: race, no-fasttest, no-random-detach
+# no-random-detach: the concurrent logins query `t` while the reattachment before another query has it detached.
 # Concurrently change a role that takes part in the users' enabled role sets while those users log in.
 # The role cache recalculates the enabled sets off its lock, so this stresses the rebuild-vs-login path
 # for TSan/ASan, then checks that grants and revokes (incl. on a newly granted nested role) still apply.

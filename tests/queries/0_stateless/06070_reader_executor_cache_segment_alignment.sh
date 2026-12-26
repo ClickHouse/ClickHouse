@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-distributed-cache
+# Tags: no-distributed-cache, no-random-detach
 # no-distributed-cache: the distributed cache takes the reads away from the filesystem cache tier of the `ReaderExecutor`.
+# no-random-detach: the test checks the state of the filesystem cache, which the reattachment changes.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
