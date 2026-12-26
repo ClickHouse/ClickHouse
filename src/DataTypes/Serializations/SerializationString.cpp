@@ -401,39 +401,45 @@ static NO_INLINE void deserializeBinaryFilteredWithKnownSizes(
             filter.findBulkScanMatches(buffer_begin, scan_original_start, offsets.data(), i, j, matched_values);
 
             /// Materialize the values: copy the matched ones (checking the remaining conditions
-            /// of the filter), replace the rest with empty strings.
-            size_t next_matched = 0;
-            for (; i < j; ++i)
+            /// of the filter), replace the rest with empty strings. The values between the matched
+            /// ones become empty all at once: their offsets are all equal to the current `offset`.
+            const size_t scan_first_row = i;
+            const size_t scan_first_offset = offset;
+            size_t values_copied = 0;
+            for (const size_t matched : matched_values)
             {
-                size_t value_size = offsets[i] - original_pos;
-                const char * value_data = buffer_begin + (original_pos - scan_original_start);
+                size_t value_original_start = matched == i ? original_pos : offsets[matched - 1];
+                std::fill(offsets.begin() + i, offsets.begin() + matched, offset);
+                i = matched;
+
+                size_t value_size = offsets[i] - value_original_start;
+                const char * value_data = buffer_begin + (value_original_start - scan_original_start);
                 original_pos = offsets[i];
 
-                ++bulk_values_checked;
-
-                bool matches = false;
-                if (next_matched < matched_values.size() && matched_values[next_matched] == i)
-                {
-                    ++next_matched;
-                    matches = filter.matchOtherConditions(value_data, value_size);
-                    bulk_values_checked_individually += has_other_conditions;
-                }
-
-                if (matches)
+                bulk_values_checked_individually += has_other_conditions;
+                if (filter.matchOtherConditions(value_data, value_size))
                 {
                     if (unlikely(offset + value_size > data.size()))
                         data.resize_exact(roundUpToPowerOfTwoOrZero(std::max(offset + value_size, data.size() * 2)));
                     memcpy(&data[offset], value_data, value_size);
                     offset += value_size;
-                }
-                else
-                {
-                    ++bulk_values_replaced;
-                    bulk_bytes_skipped += value_size;
+                    ++values_copied;
                 }
 
                 offsets[i] = offset;
+                ++i;
             }
+
+            if (i < j)
+            {
+                original_pos = offsets[j - 1];
+                std::fill(offsets.begin() + i, offsets.begin() + j, offset);
+                i = j;
+            }
+
+            bulk_values_checked += j - scan_first_row;
+            bulk_values_replaced += j - scan_first_row - values_copied;
+            bulk_bytes_skipped += (original_pos - scan_original_start) - (offset - scan_first_offset);
 
             istr.position() += scan_end - buffer_begin;
         }
