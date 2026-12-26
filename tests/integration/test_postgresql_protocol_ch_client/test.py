@@ -1863,3 +1863,18 @@ def test_search_path_reports_connected_database(started_cluster):
                 conn.close()
     finally:
         node.query("DROP DATABASE IF EXISTS spath_db SYNC")
+
+
+def test_infinite_floats_roundtrip(started_cluster):
+    # The PostgreSQL interface of ClickHouse sends infinities as `inf` and `-inf`, which must be read
+    # back as infinities, not rejected as finite values out of range.
+    node.query("DROP TABLE IF EXISTS test_inf SYNC")
+    node.query("CREATE TABLE test_inf (f Float64, a Array(Float64)) ENGINE = Memory")
+    node.query("INSERT INTO test_inf VALUES (inf, [-inf, 1])")
+    try:
+        assert (
+            node.query(f"SELECT f, a FROM {pg_source('default', 'test_inf')}")
+            == "inf\t[-inf,1]\n"
+        )
+    finally:
+        node.query("DROP TABLE IF EXISTS test_inf SYNC")
