@@ -88,6 +88,7 @@ public:
     [[nodiscard]] bool hasUnreadData() const;
 
     [[nodiscard]] const ReadBuffer & getSubBuffer() const { return *sub_buf; }
+    [[nodiscard]] ReadBuffer & getSubBuffer() { return *sub_buf; }
 
 private:
     bool nextImpl() override;

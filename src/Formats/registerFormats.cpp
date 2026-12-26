@@ -84,6 +84,8 @@ void registerInputFormatCapnProto(FormatFactory & factory);
 void registerOutputFormatCapnProto(FormatFactory & factory);
 void registerInputFormatNpy(FormatFactory & factory);
 void registerOutputFormatNpy(FormatFactory & factory);
+void registerInputFormatNetCDF(FormatFactory & factory);
+void registerOutputFormatNetCDF(FormatFactory & factory);
 void registerInputFormatForm(FormatFactory & factory);
 void registerInputFormatExcel(FormatFactory & factory);
 void registerOutputFormatXLSX(FormatFactory & factory);
@@ -176,6 +178,7 @@ void registerDWARFSchemaReader(FormatFactory & factory);
 void registerPCAPSchemaReader(FormatFactory & factory);
 void registerOneSchemaReader(FormatFactory & factory);
 void registerNpySchemaReader(FormatFactory & factory);
+void registerNetCDFSchemaReader(FormatFactory & factory);
 void registerFormSchemaReader(FormatFactory & factory);
 void registerExcelSchemaReaders(FormatFactory & factory);
 #if USE_SQLITE
@@ -268,6 +271,8 @@ void registerFormats()
     registerOutputFormatVortex(factory);
     registerInputFormatNpy(factory);
     registerOutputFormatNpy(factory);
+    registerInputFormatNetCDF(factory);
+    registerOutputFormatNetCDF(factory);
     registerOutputFormatXLSX(factory);
     registerInputFormatExcel(factory);
 #if USE_SQLITE
@@ -360,6 +365,7 @@ void registerFormats()
     registerPCAPSchemaReader(factory);
     registerOneSchemaReader(factory);
     registerNpySchemaReader(factory);
+    registerNetCDFSchemaReader(factory);
     registerFormSchemaReader(factory);
     registerExcelSchemaReaders(factory);
 #if USE_SQLITE
