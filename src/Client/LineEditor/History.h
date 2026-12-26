@@ -29,7 +29,7 @@ namespace DB::LineEditor
 class History
 {
 public:
-    /// The position of the cursor in an entry that was not visited yet. It is to be limited by the size of the text.
+    /// The cursor of an entry that was not visited yet.
     static constexpr int END_OF_TEXT = std::numeric_limits<int>::max();
 
     struct Entry
@@ -39,7 +39,6 @@ public:
         Text text;
         /// What is shown when the entry is recalled: the same text with the changes made after it was recalled.
         Text scratch;
-        /// The position of the cursor in `scratch`.
         int cursor = END_OF_TEXT;
 
         Entry(std::string timestamp_, Text text_)
@@ -86,9 +85,8 @@ public:
 
     /// The entry that is being recalled.
     [[nodiscard]] const Text & current() const { return current_entry->scratch; }
-    /// The position of the cursor in it. It can be past the end of the text (see `END_OF_TEXT`).
+    /// Can be past the end of the text (see `END_OF_TEXT`).
     [[nodiscard]] int currentCursor() const { return current_entry->cursor; }
-    /// The same entry as it was entered, without the changes.
     [[nodiscard]] const Text & currentOriginal() const { return current_entry->text; }
     [[nodiscard]] bool isLast() const;
     void setCurrentScratch(const Text & line, int cursor);
@@ -140,8 +138,7 @@ private:
     Iterator previous_entry = entries.begin();
     Entries::const_iterator yank_entry = entries.end();
     bool recall_most_recent = false;
-    /// Whether a recalled entry can have changes or a position of the cursor to forget: most of the lines are entered
-    /// without them.
+    /// Whether a recalled entry can have changes or a cursor to forget: most of the lines are entered without them.
     bool scratches_modified = false;
 };
 

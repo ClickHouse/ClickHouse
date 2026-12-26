@@ -1554,8 +1554,7 @@ ActionResult Editor::historyMove(bool previous, bool through_lines)
         history.updateLast(data, pos);
     else
     {
-        /// A recalled text that was only passed line by line opens at its end again: from its first line,
-        /// the way back would go through all the lines.
+        /// An unchanged text passed line by line opens at its end again, or the way back would go through all its lines.
         const bool only_passed = through_lines && data == history.currentOriginal();
         history.setCurrentScratch(data, only_passed ? History::END_OF_TEXT : pos);
     }
