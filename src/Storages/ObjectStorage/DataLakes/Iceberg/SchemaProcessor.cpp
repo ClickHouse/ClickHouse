@@ -1719,12 +1719,13 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 }
 
 /**
-* Iceberg allows only these types of primitive type conversion:
+* Reads apply and writes accept these primitive type promotions of Iceberg:
 * int -> long
 * float -> double
 * decimal(P, S) -> decimal(P', S) where P' > P
 * unknown -> any type (Iceberg v3; `unknown` has no values but NULL)
 * This function checks if `old_type` and `new_type` satisfy to one of these conditions.
+* Reads also apply `date` -> `timestamp` (Iceberg v3), see `allowPrimitiveTypeConversionOnRead`.
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
 {
@@ -1746,6 +1747,21 @@ bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_typ
     return allowed_type_conversion;
 }
 
+namespace
+{
+
+/// A read also applies `date` -> `timestamp` (Iceberg v3). ClickHouse does not write this promotion,
+/// so it is not in `allowPrimitiveTypeConversion`, which the writers call too.
+/// `date` -> `timestamp_ns` is not applied: the cast saturates a value outside the range of `DateTime64(9)`.
+bool allowPrimitiveTypeConversionOnRead(const String & old_type_arg, const String & new_type_arg)
+{
+    if (IcebergSchemaProcessor::allowPrimitiveTypeConversion(old_type_arg, new_type_arg))
+        return true;
+    return canonicalizeTypeSpacing(old_type_arg) == f_date && canonicalizeTypeSpacing(new_type_arg) == f_timestamp;
+}
+
+}
+
 Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     const Poco::JSON::Object::Ptr & old_holder, const Poco::JSON::Object::Ptr & new_holder, const String & key)
 {
@@ -1756,7 +1772,7 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     {
         auto old_type = old_holder->get(key);
         if (!old_holder->isObject(key) && new_type.isString() && old_type.isString()
-            && allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>()))
+            && allowPrimitiveTypeConversionOnRead(old_type.extract<String>(), new_type.extract<String>()))
             return old_type;
         return new_type;
     }
@@ -1898,7 +1914,7 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                         node = &dag->addAlias(*old_node, name);
                     }
                 }
-                else if (allowPrimitiveTypeConversion(old_type, new_type))
+                else if (allowPrimitiveTypeConversionOnRead(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
                 }
