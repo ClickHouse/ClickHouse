@@ -1095,7 +1095,10 @@ void MergeTreeDataPartWriterWide::fillDataChecksums(MergeTreeDataPartChecksums &
 void MergeTreeDataPartWriterWide::finishDataSerialization(bool sync)
 {
     for (auto & stream : column_streams)
+    {
+        CurrentThread::checkIfNotCancelled();
         stream.second->finalize();
+    }
 
     if (sync)
     {
