@@ -25,6 +25,8 @@
 namespace DB::ErrorCodes
 {
     extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace CurrentMetrics
@@ -340,6 +342,81 @@ TEST(MemoryTracker, LimitEnforcementCanBeDisabled)
         EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::allocNoThrow(OVER_LIMIT));
         expectUsage(hierarchy, OVER_LIMIT);
 
+        std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
+        expectUsage(hierarchy, 0);
+    });
+}
+
+TEST(MemoryTracker, CancelErrorCodeInterruptsSafeAllocations)
+{
+    MemoryTrackerHierarchy hierarchy;
+
+    runInThread(hierarchy, [&](MemoryTracker & thread_tracker)
+    {
+        const Int64 thread_before = thread_tracker.get();
+
+        /// Safe throwing allocations throw `QUERY_WAS_CANCELLED` and roll back descendants cleanly.
+        hierarchy.process.setCancelErrorCode(DB::ErrorCodes::QUERY_WAS_CANCELLED);
+        try
+        {
+            std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT);
+            FAIL() << "Expected QUERY_WAS_CANCELLED";
+        }
+        catch (const DB::Exception & exception)
+        {
+            EXPECT_EQ(exception.code(), DB::ErrorCodes::QUERY_WAS_CANCELLED);
+        }
+        expectNear(thread_tracker.get(), thread_before);
+        expectUsage(hierarchy, 0);
+
+        /// `TIMEOUT_EXCEEDED` and `MEMORY_LIMIT_EXCEEDED` cancel codes propagate faithfully.
+        hierarchy.process.setCancelErrorCode(DB::ErrorCodes::TIMEOUT_EXCEEDED);
+        try
+        {
+            std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT);
+            FAIL() << "Expected TIMEOUT_EXCEEDED";
+        }
+        catch (const DB::Exception & exception)
+        {
+            EXPECT_EQ(exception.code(), DB::ErrorCodes::TIMEOUT_EXCEEDED);
+        }
+        expectUsage(hierarchy, 0);
+
+        hierarchy.process.setCancelErrorCode(DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+        try
+        {
+            std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT);
+            FAIL() << "Expected MEMORY_LIMIT_EXCEEDED";
+        }
+        catch (const DB::Exception & exception)
+        {
+            EXPECT_EQ(exception.code(), DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+        }
+        expectUsage(hierarchy, 0);
+
+        /// `allocNoThrow`, `LockMemoryExceptionInThread(Process)`, and `QueryCancellationBlocker` must never throw on `cancel_error_code`.
+        EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::allocNoThrow(OVER_LIMIT));
+        std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
+        expectUsage(hierarchy, 0);
+
+        {
+            LockMemoryExceptionInThread lock(VariableContext::Process);
+            EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT));
+        }
+        std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
+        expectUsage(hierarchy, 0);
+
+        {
+            DB::ThreadStatus::QueryCancellationBlocker blocker;
+            EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT));
+        }
+        std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
+        expectUsage(hierarchy, 0);
+
+        /// `resetCounters` clears `cancel_error_code`.
+        hierarchy.process.resetCounters();
+        EXPECT_EQ(hierarchy.process.getCancelErrorCode(), 0);
+        EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT));
         std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
         expectUsage(hierarchy, 0);
     });

@@ -337,6 +337,8 @@ ProcessList::EntryPtr ProcessList::insert(
 
                     /// Ask queries to cancel. They will check this flag.
                     running_query->second->is_killed.store(true, std::memory_order_relaxed);
+                    if (auto * memory_tracker = running_query->second->getMemoryTracker())
+                        memory_tracker->setCancelErrorCode(ErrorCodes::QUERY_WAS_CANCELLED);
 
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                     if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
@@ -346,6 +348,8 @@ ProcessList::EntryPtr ProcessList::insert(
                             if (running_query == user_process_list->second.queries.end())
                                 return true;
                             running_query->second->is_killed.store(true, std::memory_order_relaxed);
+                            if (auto * memory_tracker = running_query->second->getMemoryTracker())
+                                memory_tracker->setCancelErrorCode(ErrorCodes::QUERY_WAS_CANCELLED);
                             return false;
                         }))
                     {
@@ -664,6 +668,7 @@ QueryStatus::~QueryStatus()
 
     if (auto * memory_tracker = getMemoryTracker())
     {
+        memory_tracker->setCancelErrorCode(0);
         if (user_process_list)
             user_process_list->user_overcommit_tracker.onQueryStop(memory_tracker);
         if (global_overcommit_tracker)
@@ -698,6 +703,15 @@ CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::except
         cancel_reason = reason;
         /// Only ever read (copied) after this, so it must not alias an object a caller still decorates.
         cancellation_exception = exception ? copyMutableException(exception) : nullptr;
+        if (auto * memory_tracker = getMemoryTracker())
+        {
+            int cancel_code = ErrorCodes::QUERY_WAS_CANCELLED;
+            if (reason == CancelReason::TIMEOUT)
+                cancel_code = ErrorCodes::TIMEOUT_EXCEEDED;
+            else if (exception)
+                cancel_code = getExceptionErrorCode(exception);
+            memory_tracker->setCancelErrorCode(cancel_code);
+        }
     }
 
     std::vector<ExecutorHolderPtr> executors_snapshot;
