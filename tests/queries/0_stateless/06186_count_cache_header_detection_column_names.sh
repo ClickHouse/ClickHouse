@@ -70,6 +70,14 @@ ${CLICKHOUSE_LOCAL} -m --query "
 SELECT count() FROM file('${FILE}', 'CSV', 'a String, bc String') SETTINGS ${SETTINGS};
 SELECT count() FROM file('${FILE}', 'CSV') SETTINGS ${SETTINGS};"
 
+echo "-- a flattened Tuple header is a header only if a Tuple is read from separate fields"
+FILE="${DATA_FILE}_tuple.csv"
+make_file "${FILE}" 't.a,t.b\n1,2\n3,4\n'
+${CLICKHOUSE_LOCAL} -m --query "
+SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};
+SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS}, input_format_csv_deserialize_separate_columns_into_tuple = 0;
+SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};"
+
 echo "-- without header detection the names are not compared"
 FILE="${DATA_FILE}_no_detect.csv"
 make_file "${FILE}" 'a,b\n1,2\n3,4\n'

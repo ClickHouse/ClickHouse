@@ -36,6 +36,10 @@
 -- names that join into the same string
 3
 2
+-- a flattened Tuple header is a header only if a Tuple is read from separate fields
+2
+3
+2
 -- without header detection the names are not compared
 3
 3

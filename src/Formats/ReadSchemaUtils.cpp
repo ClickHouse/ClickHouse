@@ -730,6 +730,7 @@ std::optional<UInt128> getColumnNamesHashForNumRowsCache(
     /// Whether and how the names in the data are matched with the columns.
     hash.update(settings.with_names_use_header);
     hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+    hash.update(settings.csv.deserialize_separate_columns_into_tuple);
 
     /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
     const auto header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
