@@ -53,6 +53,7 @@
 #include <Parsers/ASTTransactionControl.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
+#include <Interpreters/Access/InterpreterExecuteAsQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSubquery.h>
@@ -3558,14 +3559,20 @@ static BlockIO executeQueryImpl(
             checkASTSizeLimits(*out_ast, settings);
         }
 
+        /// The statement of `EXECUTE AS` runs in the threads of this query, so the query is admitted as that statement, with its scheduling settings.
+        const auto * execute_as = out_ast && !internal ? out_ast->as<ASTExecuteAsQuery>() : nullptr;
+        const IAST * admitted_ast = execute_as && execute_as->subquery ? execute_as->subquery.get() : out_ast.get();
+
         /// Put query to process list. But don't put SHOW PROCESSLIST query itself.
-        if (!(out_ast && out_ast->as<ASTShowProcesslistQuery>()))
+        if (!(admitted_ast && admitted_ast->as<ASTShowProcesslistQuery>()))
         {
+            if (execute_as)
+                context->applySettingsChanges(InterpreterExecuteAsQuery::getImpersonatedSchedulingSettings(*execute_as, context));
             /// Before the workload classifier is acquired in insert: metadata queries are exempt from workload scheduling.
-            if (out_ast && isMetadataQuery(*out_ast))
+            if (admitted_ast && isMetadataQuery(*admitted_ast))
                 context->setMetadataQuery();
             /// processlist also has query masked now, to avoid secrets leaks though SHOW PROCESSLIST by other users.
-            process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, out_ast.get(), context, start_watch.getStart(), internal);
+            process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, admitted_ast, context, start_watch.getStart(), internal);
             context->setProcessListElement(process_list_entry->getQueryStatus());
         }
 
