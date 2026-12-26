@@ -788,14 +788,13 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    addDummyColumnWithRowCount(additional_columns, result.num_rows);
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
     MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
 {
-    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns);
+    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
     result.checkInternalConsistency();
 
     if (!result.can_return_prewhere_column_without_filtering && is_last_reader)
@@ -897,6 +896,8 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             auto columns_with_defaults = read_result.columns;
             evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
 
+            /// The block keeps the keys that patches are matched by. Evaluated after patches are applied,
+            /// they could get other values, and the rows would not be sorted by them.
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
                 if (is_missing_key_column(pos))

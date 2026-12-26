@@ -1,5 +1,6 @@
 #include <Analyzer/QueryTreePassManager.h>
 
+#include <algorithm>
 #include <memory>
 
 #include <Common/Exception.h>
@@ -41,6 +42,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 #include <Analyzer/Passes/MultiIfToIfPass.h>
 #include <Analyzer/Passes/NormalizeCountVariantsPass.h>
+#include <Analyzer/Passes/OptimizeComparisonsOfMonotonicFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeDateOrDateTimeConverterWithPreimagePass.h>
 #include <Analyzer/Passes/OptimizeGroupByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
@@ -59,11 +61,18 @@
 #include <Analyzer/Passes/SumIfToCountIfPass.h>
 #include <Analyzer/Passes/TruncateOrderByAfterGroupByKeysPass.h>
 #include <Analyzer/Passes/UniqInjectiveFunctionsEliminationPass.h>
-#include <Analyzer/Passes/UniqToCountPass.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Core/Settings.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool convert_query_to_cnf;
+}
 
 namespace ErrorCodes
 {
@@ -210,7 +219,8 @@ void QueryTreePassManager::runOnlyResolve(QueryTreeNodePtr & query_tree_node)
     // 1. QueryAnalysisPass
     // 2. GroupingFunctionsResolvePass
     // 3. AutoFinalOnQueryPass
-    // 4. RemoveUnusedProjectionColumnsPass
+    // 4. RemoveUnusedProjectionColumnsPass (if the passes are added with `header_must_not_change`,
+    //    otherwise it can change the name of a set that is built from a subquery)
     run(query_tree_node, resolve_passes_count);
 }
 
@@ -283,13 +293,14 @@ void QueryTreePassManager::dump(WriteBuffer & buffer, size_t up_to_pass_index)
     }
 }
 
-void addQueryTreePasses(
+void addQueryTreeResolvePasses(
     QueryTreePassManager & manager,
     bool only_analyze,
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
     bool view_source_in_subqueries,
-    bool allow_compound_table_identifier_qualification)
+    bool allow_compound_table_identifier_qualification,
+    bool header_must_not_change)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
         only_analyze,
@@ -301,7 +312,80 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries
     /// to ensure that the only required columns are read from VIEWs on the shards.
-    manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>());
+    manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>(header_must_not_change));
+}
+
+namespace
+{
+
+bool isPlainColumn(const QueryTreeNodePtr & node)
+{
+    const auto * column = node->as<ColumnNode>();
+    return column && !column->hasExpression();
+}
+
+bool isSimpleComparison(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOrdinaryCall() || !function->getParameters().getNodes().empty())
+        return false;
+
+    const auto & name = function->getFunctionName();
+    if (name != "equals" && name != "notEquals" && name != "less" && name != "greater"
+        && name != "lessOrEquals" && name != "greaterOrEquals")
+        return false;
+
+    /// Neither side can match a rewrite of a tuple, an empty string or a function of a column.
+    const auto & arguments = function->getArguments().getNodes();
+    return arguments.size() == 2 && isPlainColumn(arguments[0]) && isNumber(arguments[0]->getResultType())
+        && arguments[1]->getNodeType() == QueryTreeNodeType::CONSTANT && isNumber(arguments[1]->getResultType());
+}
+
+/// On the resolved tree, aliases have been substituted and constants folded. A column with an
+/// expression and a materialized `CTE` can still hide arbitrary functions or a nested query.
+bool canSkipQueryTreeRewrites(const QueryNode & query, const Settings & settings)
+{
+    const auto & source = query.getJoinTreeNode();
+    const auto * table = source ? source->as<TableNode>() : nullptr;
+    if (!table || table->isMaterializedCTE())
+        return false;
+
+    /// Only the projection, the table and an optional `WHERE` may be present.
+    for (const auto & child : query.getChildren())
+    {
+        if (!child || child == query.getProjectionNode() || child == source || child == query.getWhere())
+            continue;
+        const auto * list = child->as<ListNode>();
+        if (!list || !list->getNodes().empty())
+            return false;
+    }
+
+    for (const auto & expression : query.getProjection().getNodes())
+    {
+        if (expression->getNodeType() == QueryTreeNodeType::CONSTANT || isPlainColumn(expression))
+            continue;
+        const auto * function = expression->as<FunctionNode>();
+        if (!function || !function->isAggregationCall() || function->getFunctionName() != "count"
+            || !function->getArguments().getNodes().empty() || !function->getParameters().getNodes().empty())
+            return false;
+    }
+
+    if (!query.hasWhere())
+        return true;
+
+    /// Even a single comparison can be rewritten using table constraints during conversion to CNF.
+    if (settings[Setting::convert_query_to_cnf])
+        return false;
+
+    const auto * filter = query.getWhere()->as<FunctionNode>();
+    if (filter && filter->isOrdinaryCall() && filter->getFunctionName() == "and" && filter->getParameters().getNodes().empty())
+        return std::ranges::all_of(filter->getArguments().getNodes(), isSimpleComparison);
+    return isSimpleComparison(query.getWhere());
+}
+
+/// Only include passes here that cannot change a query accepted by `canSkipQueryTreeRewrites`.
+void addQueryTreeRewritePasses(QueryTreePassManager & manager)
+{
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
@@ -314,7 +398,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<RegexpFunctionRewritePass>());
 
     manager.addPass(std::make_unique<RewriteSumFunctionWithSumAndCountPass>());
-    manager.addPass(std::make_unique<UniqToCountPass>());
     manager.addPass(std::make_unique<RewriteArrayExistsToHasPass>());
     manager.addPass(std::make_unique<RewriteArrayFilterLengthToArrayCountPass>());
     manager.addPass(std::make_unique<RewriteHasToInPass>());
@@ -342,6 +425,7 @@ void addQueryTreePasses(
     /// `count()` remain, so the final projection would need `d` that is no longer present.
     manager.addPass(std::make_unique<InverseDictionaryLookupPass>());
     manager.addPass(std::make_unique<OptimizeDateOrDateTimeConverterWithPreimagePass>());
+    manager.addPass(std::make_unique<OptimizeComparisonsOfMonotonicFunctionsPass>());
     manager.addPass(std::make_unique<ComparisonTupleEliminationPass>());
 
     manager.addPass(std::make_unique<OptimizeGroupByFunctionKeysPass>());
@@ -369,18 +453,50 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<ConvertOrLikeChainPass>());
 
     manager.addPass(std::make_unique<LikePerfectAffixRewritePass>());
-    manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
+}
 
-    /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
-    /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
-    manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
+}
 
-    manager.addPass(std::make_unique<CrossToInnerJoinPass>());
+void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query)
+{
+    const auto * query = resolved_query ? resolved_query->as<QueryNode>() : nullptr;
+    const bool simple = query && canSkipQueryTreeRewrites(*query, manager.getContext()->getSettingsRef());
+    if (!simple)
+        addQueryTreeRewritePasses(manager);
+
+    /// Even comparisons of columns to constants can be redundant or contradict one another.
+    if (!simple || query->hasWhere())
+        manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
+
+    if (!simple)
+    {
+        /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
+        /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
+        manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
+        manager.addPass(std::make_unique<CrossToInnerJoinPass>());
+    }
+
+    /// These passes can apply even to a single column or constant.
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
 
     manager.addPass(std::make_unique<InjectRandomOrderIfNoOrderByPass>());
 
     manager.addPass(std::make_unique<DisableParallelReplicasPass>());
+}
+
+void addQueryTreePasses(
+    QueryTreePassManager & manager,
+    bool only_analyze,
+    bool positional_arguments_already_resolved,
+    StoragePtr replaced_storage,
+    bool view_source_in_subqueries,
+    bool allow_compound_table_identifier_qualification,
+    bool header_must_not_change)
+{
+    addQueryTreeResolvePasses(
+        manager, only_analyze, positional_arguments_already_resolved, std::move(replaced_storage),
+        view_source_in_subqueries, allow_compound_table_identifier_qualification, header_must_not_change);
+    addQueryTreeOptimizationPasses(manager, nullptr);
 }
 
 }

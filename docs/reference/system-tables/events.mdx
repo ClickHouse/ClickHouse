@@ -2,7 +2,6 @@
 description: 'System table containing information about the number of events that
   have occurred in the system.'
 keywords: ['system table', 'events']
-slug: /operations/system-tables/events
 title: 'system.events'
 doc_type: 'reference'
 ---
@@ -44,7 +43,7 @@ How many blocks a thread of the adaptive aggregation staged in a loop of its own
 
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
-How many staged records the adaptive aggregation drained into the merge's tables.
+How many staged records the adaptive aggregation drained into the merge's tables. The groups of local tables that were written to disk are not counted.
 
 ### AdaptiveAggregationFrozenTableSpills {#adaptiveaggregationfrozentablespills}
 
@@ -64,7 +63,7 @@ How many threads stopped probing their frozen local table in the adaptive aggreg
 
 ### AdaptiveAggregationPrunedRecords {#adaptiveaggregationprunedrecords}
 
-How many staged records the adaptive aggregation's merge skipped, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups.
+How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.
 
 ### AdaptiveAggregationPrunedUnits {#adaptiveaggregationprunedunits}
 
@@ -73,6 +72,10 @@ How many merge units the adaptive aggregation skipped without draining them, bec
 ### AdaptiveAggregationSpilledBytes {#adaptiveaggregationspilledbytes}
 
 How many bytes of staged records the adaptive aggregation wrote to disk under memory pressure, before compression.
+
+### AdaptiveAggregationSpilledGroups {#adaptiveaggregationspilledgroups}
+
+How many groups adaptive aggregation wrote to disk from local tables.
 
 ### AdaptiveAggregationSpilledRecords {#adaptiveaggregationspilledrecords}
 
@@ -93,6 +96,10 @@ How many bytes of records the adaptive aggregation wrote into its partition buff
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 How many delayed records the adaptive aggregation staged into its partition buffers.
+
+### AdaptiveAggregationTableSpills {#adaptiveaggregationtablespills}
+
+How many times adaptive aggregation wrote a local table to disk, partitioned by the same hash as staged records. A thread can spill its table when the query crosses the external aggregation threshold, when the memory scheduler requests a spill, or when it finishes after the query has started spilling.
 
 ### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
 
@@ -786,6 +793,10 @@ Number of blobs which removal by BlobKiller was recorded in metadata storage
 
 Number of blobs removed one by one whose removal by BlobKiller was recorded in metadata storage
 
+### BlobKillerThreadReducedLoadRounds {#blobkillerthreadreducedloadrounds}
+
+Number of BlobKiller cleanup rounds that ran with the load reduced after a throttling error (`SlowDown`), until it grew back to the load the queue size allows.
+
 ### BlobKillerThreadRemoveBlobsErrors {#blobkillerthreadremoveblobserrors}
 
 Number of blobs removal errors occurred during BlobKiller execution
@@ -801,6 +812,14 @@ Number of remove tasks created by BlobKiller
 ### BlobKillerThreadRuns {#blobkillerthreadruns}
 
 Number of BlobKiller thread executes
+
+### BlobKillerThreadSlowDownRounds {#blobkillerthreadslowdownrounds}
+
+Number of BlobKiller cleanup rounds after which the load was reduced because the object storage rejected a request with a throttling error (`SlowDown`).
+
+### BlobKillerThreadSlowDownTasks {#blobkillerthreadslowdowntasks}
+
+Number of BlobKiller removal tasks whose request the object storage rejected with a throttling error (`SlowDown`).
 
 ### BuildPatchesJoinMicroseconds {#buildpatchesjoinmicroseconds}
 
@@ -922,6 +941,18 @@ Number of bytes evicted from the columns cache.
 
 Number of entries evicted from the columns cache.
 
+### ColumnsCacheFillWaitMicroseconds {#columnscachefillwaitmicroseconds}
+
+Time spent waiting for another read to write stripes to the columns cache.
+
+### ColumnsCacheFillWaits {#columnscachefillwaits}
+
+Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.
+
+### ColumnsCacheFillWaitTimeouts {#columnscachefillwaittimeouts}
+
+Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.
+
 ### ColumnsCacheHits {#columnscachehits}
 
 Number of times a deserialized column was found in the columns cache.
@@ -929,6 +960,10 @@ Number of times a deserialized column was found in the columns cache.
 ### ColumnsCacheMisses {#columnscachemisses}
 
 Number of times a deserialized column was not found in the columns cache.
+
+### ColumnsCacheRedundantWrites {#columnscacheredundantwrites}
+
+Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.
 
 ### CommonBackgroundExecutorTaskCancelMicroseconds {#commonbackgroundexecutortaskcancelmicroseconds}
 
@@ -1812,6 +1847,10 @@ Distributed Cache client event. Total number of received data packets received f
 
 Distributed Cache client event. The number of bytes in Data packets received from distributed cache
 
+### DistrCacheReceivedDropCacheProgressPackets {#distrcachereceiveddropcacheprogresspackets}
+
+Distributed Cache client event. Total number of received DropCacheProgress packets received from distributed cache
+
 ### DistrCacheReceivedErrorPackets {#distrcachereceivederrorpackets}
 
 Distributed Cache client event. Total number of received Error packets received from distributed cache
@@ -2296,6 +2335,14 @@ Number of times distributed index analysis failed on one of replicas without fal
 
 Number of replicas (local replica will be accounted once) to which distributed index analysis has been scheduled
 
+### DistributedPlanForwardedQueryLogRejectedPayloads {#distributedplanforwardedquerylogrejectedpayloads}
+
+Number of payloads of `system.query_log` rows from stateless worker tasks that this server, as the coordinator, did not write, because it could not read them or they did not belong to the task.
+
+### DistributedPlanForwardedQueryLogRows {#distributedplanforwardedquerylogrows}
+
+Number of rows of `system.query_log` that stateless workers forwarded for the tasks of distributed query plans and that this server, as the coordinator, added to its own `system.query_log`.
+
 ### DistributedPlanHostsUsed {#distributedplanhostsused}
 
 Number of distinct hosts that were assigned at least one task when executing a query with make_distributed_plan.
@@ -2316,6 +2363,14 @@ Number of `cleanup_query` requests a distributed query sent to the stateless wor
 
 Number of stateless workers a distributed query was opened on (`open_query`), before its first `start_tasks` there.
 
+### DistributedPlanReadStepFileMappingsMicroseconds {#distributedplanreadstepfilemappingsmicroseconds}
+
+Part of `DistributedPlanReadStepSerializeMicroseconds` spent looking up the remote paths and sizes of the files of every selected part.
+
+### DistributedPlanReadStepSerializeMicroseconds {#distributedplanreadstepserializemicroseconds}
+
+Time the coordinator of a distributed query plan spent serializing its worker read steps (`ReadFromMergeTreeAtWorker`).
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
 Number of tasks queued for remote workers, which are sent in `start_tasks` batches, when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.
@@ -2332,6 +2387,10 @@ Number of `start_tasks` batches of a query that stateless workers accepted, each
 
 Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.
 
+### DistributedPlanWorkerDiskStateDeserializeMicroseconds {#distributedplanworkerdiskstatedeserializemicroseconds}
+
+Part of `DistributedPlanWorkerReadStepDeserializeMicroseconds` spent rebuilding the disk from the file mappings of the parts.
+
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
 Number of the assigned data parts the worker's own index analysis pruned, so the worker does not read them. The coordinator selects parts without that analysis, so it can assign a part no row of the query can match. `DistributedPlanWorkerPartsReceived` is the sum of this and `DistributedPlanWorkerPartsScanned`.
@@ -2343,6 +2402,10 @@ Number of data parts the coordinator assigned to a worker of a distributed query
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 Number of the assigned data parts the worker keeps to read.
+
+### DistributedPlanWorkerReadStepDeserializeMicroseconds {#distributedplanworkerreadstepdeserializemicroseconds}
+
+Time a worker of a distributed query plan spent deserializing its read steps (`ReadFromMergeTreeAtWorker`), with the metadata of every part of the read, also those its bucket does not read.
 
 ### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
 
@@ -3772,6 +3835,10 @@ Number of get requests
 
 Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
 
+### KeeperIncrementRequest {#keeperincrementrequest}
+
+Number of increment requests
+
 ### KeeperLatency {#keeperlatency}
 
 Keeper latency
@@ -4003,6 +4070,14 @@ Number of multi read requests
 ### KeeperMultiRequest {#keepermultirequest}
 
 Number of multi requests
+
+### KeeperNodesIndexLookupLockWaitMicroseconds {#keepernodesindexlookuplockwaitmicroseconds}
+
+Time Keeper's request preprocessing spent waiting for the index lock of the committed nodes (shared), which a mutation of the committed nodes holds or waits for. Available since version 27.1.
+
+### KeeperNodesIndexWriteLockWaitMicroseconds {#keepernodesindexwritelockwaitmicroseconds}
+
+Time mutations of Keeper's committed nodes (commits, snapshot load, the release of a snapshot's read view) spent waiting for the index lock of the committed nodes (exclusive). Available since version 27.1.
 
 ### KeeperNodesStorageCommitLockWaitMicroseconds {#keepernodesstoragecommitlockwaitmicroseconds}
 
@@ -5036,6 +5111,10 @@ Number of filtered files in StorageS3(Azure)Queue
 
 Number of insert iterations
 
+### ObjectStorageQueueIteratorInvalidations {#objectstoragequeueiteratorinvalidations}
+
+Number of times the file iterator was invalidated in ordered mode of S3(Azure)Queue, to retry the files which were not committed as processed
+
 ### ObjectStorageQueueListedFiles {#objectstoragequeuelistedfiles}
 
 Number of listed files in StorageS3(Azure)Queue
@@ -5127,6 +5206,14 @@ Number of shared leases rewritten in object storage by the renewal task while th
 ### ObjectStorageSharedLeaseWriteFailures {#objectstoragesharedleasewritefailures}
 
 Number of failed writes of shared leases to object storage, on acquisition or on renewal.
+
+### ObjectTypedSharedDataPlainLayoutReads {#objecttypedshareddataplainlayoutreads}
+
+Number of decodes of the SHARED typed paths of JSON from the granule-major layout of a part, one per read call that decodes them.
+
+### ObjectTypedSharedDataRegionReads {#objecttypedshareddataregionreads}
+
+Number of reads of a SHARED typed path of JSON over the regions of its substreams in a part, one per path and read call.
 
 ### ObsoleteReplicatedParts {#obsoletereplicatedparts}
 
@@ -5692,6 +5779,10 @@ The number of (uncompressed) bytes read from the query cache.
 
 The number of rows read from the query cache.
 
+### QueryCacheWaits {#querycachewaits}
+
+Number of waits for a concurrent query to populate the query result cache, including retries after failures.
+
 ### QueryCacheWrittenBytes {#querycachewrittenbytes}
 
 The number of (uncompressed) bytes saved into the query cache
@@ -6206,7 +6297,7 @@ Number of files skipped while restoring parts
 
 ### RoleCacheRecalculationMicroseconds {#rolecacherecalculationmicroseconds}
 
-Total time spent recalculating all live enabled role sets (held under the cache mutex that the ContextAccess build path also takes).
+Total time spent recalculating all live enabled role sets, off the RoleCache mutex (so it does not block the ContextAccess build path).
 
 ### RoleCacheRecalculations {#rolecacherecalculations}
 
@@ -6651,6 +6742,30 @@ Total time of SELECT queries.
 ### SelfDuplicatedAsyncInserts {#selfduplicatedasyncinserts}
 
 Number of async inserts in the INSERTed block to a ReplicatedMergeTree table was self deduplicated.
+
+### SerializationSpilledBytes {#serializationspilledbytes}
+
+Compressed bytes of serialized data written to spill files by part writes.
+
+### SerializationSpilledSegments {#serializationspilledsegments}
+
+Number of segments of serialized data spilled to temporary files by part writes over their memory budget.
+
+### SerializationSpilledToPartDisk {#serializationspilledtopartdisk}
+
+Number of segments of serialized data spilled to the part's disk instead of the server's temporary storage.
+
+### SerializationSpilledUncompressedBytes {#serializationspilleduncompressedbytes}
+
+Uncompressed bytes of serialized data written to spill files by part writes.
+
+### SerializationSpillErrors {#serializationspillerrors}
+
+Number of errors that lost serialized data spilled to the server's temporary storage and were reported to the serialization instead of failing the part write.
+
+### SerializationSpillFiles {#serializationspillfiles}
+
+Number of temporary files created to spill serialized data by part writes.
 
 ### ServerStartupMilliseconds {#serverstartupmilliseconds}
 
@@ -7448,6 +7563,14 @@ Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of 
 
 Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.
 
+### TextIndexAnalysisPackedBlocksDecoded {#textindexanalysispackedblocksdecoded}
+
+Number of packed blocks of compressed posting lists decoded to fold the posting lists during the text index analysis.
+
+### TextIndexAnalysisPackedBlocksSkipped {#textindexanalysispackedblocksskipped}
+
+Number of packed blocks of compressed posting lists skipped during the text index analysis, because they have no readable row or no row of the posting lists already intersected for the queries that need them.
+
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 
 Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
@@ -7995,6 +8118,18 @@ Number of top-level WHERE conjuncts that could not be translated for a Vortex sc
 ### VortexFilterPushdownConjunctsPushed {#vortexfilterpushdownconjunctspushed}
 
 Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
+
+### VortexMetadataCacheHits {#vortexmetadatacachehits}
+
+Number of times the footer of a Vortex file has been found in the cache.
+
+### VortexMetadataCacheMisses {#vortexmetadatacachemisses}
+
+Number of times the footer of a Vortex file has not been found in the cache and had to be read from the file.
+
+### VortexMetadataCacheWeightLost {#vortexmetadatacacheweightlost}
+
+Approximate number of bytes evicted from the cache of Vortex file footers.
 
 ### VortexPrewhereConjunctsPushed {#vortexprewhereconjunctspushed}
 

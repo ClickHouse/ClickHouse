@@ -222,6 +222,8 @@
     M(TextIndexLazySegmentsSkippedResolved, "Number of segments skipped because the output region was already resolved (all-ones for OR, no row left in all the posting lists applied so far for AND) in lazy posting list mode.", ValueType::Number) \
     M(TextIndexLazyBlocksSkippedResolved, "Number of packed blocks skipped because the output region was already resolved (all-ones for OR, no row left in all the posting lists applied so far for AND) in lazy posting list mode.", ValueType::Number) \
     M(TextIndexLazyBlocksSkippedDense, "Number of packed blocks of consecutive row ids padded as a whole (memset for OR, increment for AND) instead of being decoded, in lazy posting list mode.", ValueType::Number) \
+    M(TextIndexAnalysisPackedBlocksDecoded, "Number of packed blocks of compressed posting lists decoded to fold the posting lists during the text index analysis.", ValueType::Number) \
+    M(TextIndexAnalysisPackedBlocksSkipped, "Number of packed blocks of compressed posting lists skipped during the text index analysis, because they have no readable row or no row of the posting lists already intersected for the queries that need them.", ValueType::Number) \
     M(TextIndexFilledFromFoldedPostings, "Number of times a text index virtual column was filled for all rows of a read directly from the posting lists folded during the index analysis, instead of from posting lists built for each granule.", ValueType::Number) \
     M(TextIndexDictionaryDFABuilds, "Number of times a DFA was built from a LIKE pattern to skip dictionary blocks of a text index. Reusing an already built DFA is not counted.", ValueType::Number) \
     M(TextIndexDiscardPatternScan, "Number of times pattern-based dictionary scan in a text index was discarded because the number of posting lists to read exceeded the threshold.", ValueType::Number) \
@@ -236,6 +238,7 @@
     M(EncryptionHeaderCacheMisses, "Number of times encryption header bytes were not found in the encryption header cache, so they were read from the source.", ValueType::Number) \
     M(QueryCacheHits, "Number of times a query result has been found in the query cache (and query computation was avoided). Counts the query cache as a whole: a miss in memory followed by a hit in the query cache on disk is one hit. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheMisses, "Number of times a query result has not been found in the query cache (and required query computation). Counts the query cache as a whole: a query is a miss only if it was found in neither the in-memory nor the on-disk backend. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
+    M(QueryCacheWaits, "Number of waits for a concurrent query to populate the query result cache, including retries after failures.", ValueType::Number) \
     M(QueryCacheOnDiskHits, "Number of times a query result has been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheHits. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheOnDiskMisses, "Number of times a query result has not been found in the query cache on disk (see setting query_cache_on_disk_cache_name), the breakdown of the on-disk backend of QueryCacheMisses. Only updated for SELECT queries with SETTING use_query_cache = 1.", ValueType::Number) \
     M(QueryCacheOnDiskReadBytes, "Number of serialized (compressed) bytes read from the query cache on disk.", ValueType::Bytes) \
@@ -546,6 +549,14 @@
     M(ExternalProcessingCompressedBytesTotal, "Number of compressed bytes written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingUncompressedBytesTotal, "Amount of data (uncompressed, before compression) written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingFilesTotal, "Number of files used by external processing (sorting/aggregating/joining)", ValueType::Number) \
+    M(SerializationSpilledSegments, "Number of segments of serialized data spilled to temporary files by part writes over their memory budget.", ValueType::Number) \
+    M(SerializationSpilledBytes, "Compressed bytes of serialized data written to spill files by part writes.", ValueType::Bytes) \
+    M(SerializationSpilledUncompressedBytes, "Uncompressed bytes of serialized data written to spill files by part writes.", ValueType::Bytes) \
+    M(SerializationSpillFiles, "Number of temporary files created to spill serialized data by part writes.", ValueType::Number) \
+    M(SerializationSpilledToPartDisk, "Number of segments of serialized data spilled to the part's disk instead of the server's temporary storage.", ValueType::Number) \
+    M(SerializationSpillErrors, "Number of errors that lost serialized data spilled to the server's temporary storage and were reported to the serialization instead of failing the part write.", ValueType::Number) \
+    M(ObjectTypedSharedDataRegionReads, "Number of reads of a SHARED typed path of JSON over the regions of its substreams in a part, one per path and read call.", ValueType::Number) \
+    M(ObjectTypedSharedDataPlainLayoutReads, "Number of decodes of the SHARED typed paths of JSON from the granule-major layout of a part, one per read call that decodes them.", ValueType::Number) \
     M(ExternalProcessingFilesFallbackFromCache, "Number of files used by external processing that the filesystem cache had no space for, so the rest of the file was written to the volume of `tmp_policy`", ValueType::Number) \
     M(ExternalProcessingCompressedBytesFallbackFromCache, "Number of compressed bytes written by external processing to the volume of `tmp_policy` because the filesystem cache had no space for them", ValueType::Bytes) \
     M(ExternalProcessingIntermediateMerge, "Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.", ValueType::Number) \
@@ -620,6 +631,7 @@
     M(HashJoinBuiltWithSerialLayout, "Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.", ValueType::Number) \
     M(JoinRobinHoodHalvedBuckets, "Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
+    M(RobinHoodHashTableFallbacks, "Number of times a large hash table of `GROUP BY`, `uniqExact` or `JOIN` in the Robin Hood mode went back to growing when it is half full, because the inserts were moving too many cells. This happens when the keys come in the order of their places in the hash table, for example from an inner `GROUP BY` by the same keys, or when the hash function spreads them unevenly. Each bucket of a two-level hash table counts separately.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
@@ -696,6 +708,10 @@
     M(ColumnsCacheMisses, "Number of times a deserialized column was not found in the columns cache.", ValueType::Number) \
     M(ColumnsCacheEvictedBytes, "Number of bytes evicted from the columns cache.", ValueType::Bytes) \
     M(ColumnsCacheEvictedEntries, "Number of entries evicted from the columns cache.", ValueType::Number) \
+    M(ColumnsCacheFillWaits, "Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.", ValueType::Number) \
+    M(ColumnsCacheFillWaitMicroseconds, "Time spent waiting for another read to write stripes to the columns cache.", ValueType::Microseconds) \
+    M(ColumnsCacheFillWaitTimeouts, "Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.", ValueType::Number) \
+    M(ColumnsCacheRedundantWrites, "Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.", ValueType::Number) \
     M(LoadedPrimaryIndexFiles, "Number of primary index files loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexRows, "Number of rows of primary key loaded.", ValueType::Number) \
     M(LoadedPrimaryIndexBytes, "Number of rows of primary key loaded.", ValueType::Bytes) \
@@ -819,7 +835,7 @@
     M(RowPolicyCacheRecalculations, "Number of times the row policy cache re-mixed filters for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
     M(RowPolicyCacheRecalculationMicroseconds, "Total time spent re-mixing row policy filters for all live enabled sets, off the RowPolicyCache mutex (so it does not block the ContextAccess build path).", ValueType::Microseconds) \
     M(RoleCacheRecalculations, "Number of times the role cache recalculated all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
-    M(RoleCacheRecalculationMicroseconds, "Total time spent recalculating all live enabled role sets (held under the cache mutex that the ContextAccess build path also takes).", ValueType::Microseconds) \
+    M(RoleCacheRecalculationMicroseconds, "Total time spent recalculating all live enabled role sets, off the RoleCache mutex (so it does not block the ContextAccess build path).", ValueType::Microseconds) \
     M(SettingsProfileCacheRecalculations, "Number of times the settings profile cache re-merged settings and constraints for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
     M(SettingsProfileCacheRecalculationMicroseconds, "Total time spent re-merging settings and constraints for all live enabled sets (held under the cache mutex that the ContextAccess build path also takes).", ValueType::Microseconds) \
     M(QuotaCacheRecalculations, "Number of times the quota cache re-chose quotas for all live enabled sets. Coalesced to once per access entity notification batch.", ValueType::Number) \
@@ -1282,14 +1298,16 @@ The server successfully detected this situation and will download merged part fr
     M(AdaptiveAggregationCombinedRows, "How many missed rows a thread of the adaptive aggregation combined into a record it had already staged for their key, instead of staging records of their own.", ValueType::Number) \
     M(AdaptiveAggregationDirectlyStagedBlocks, "How many blocks a thread of the adaptive aggregation staged in a loop of its own, without looking their rows up: the thread had stopped probing its frozen local table and stopped looking its missed rows up in the last records of their partitions, and the query groups by fixed-width keys, other than a single `Nullable` or `LowCardinality` key, with no aggregate function or with a lone `count`.", ValueType::Number) \
     M(AdaptiveAggregationTailClosures, "How many times a thread of the adaptive aggregation stopped looking its missed rows up in the last records of their partitions, because too few of the lookups found a record of their key.", ValueType::Number) \
-    M(AdaptiveAggregationDrainedRecords, "How many staged records the adaptive aggregation drained into the merge's tables.", ValueType::Number) \
+    M(AdaptiveAggregationDrainedRecords, "How many staged records the adaptive aggregation drained into the merge's tables. The groups of local tables that were written to disk are not counted.", ValueType::Number) \
     M(AdaptiveAggregationSpills, "How many times a thread of the adaptive aggregation wrote its staged records to disk, because the query crossed the external aggregation threshold or the memory scheduler asked for a spill.", ValueType::Number) \
     M(AdaptiveAggregationSpilledRecords, "How many staged records the adaptive aggregation wrote to disk under memory pressure.", ValueType::Number) \
     M(AdaptiveAggregationSpilledBytes, "How many bytes of staged records the adaptive aggregation wrote to disk under memory pressure, before compression.", ValueType::Bytes) \
     M(AdaptiveAggregationFrozenTableSpills, "How many times a thread of the adaptive aggregation wrote its frozen local table to disk, because the query crossed the external aggregation threshold while the table's aggregate states kept growing, or the memory scheduler asked for a spill.", ValueType::Number) \
+    M(AdaptiveAggregationTableSpills, "How many times adaptive aggregation wrote a local table to disk, partitioned by the same hash as staged records. A thread can spill its table when the query crosses the external aggregation threshold, when the memory scheduler requests a spill, or when it finishes after the query has started spilling.", ValueType::Number) \
+    M(AdaptiveAggregationSpilledGroups, "How many groups adaptive aggregation wrote to disk from local tables.", ValueType::Number) \
     M(AdaptiveAggregationMergeUnits, "How many merge units, runs of the partitions of a two-level bucket merged in one table, the adaptive aggregation merged and converted.", ValueType::Number) \
     M(AdaptiveAggregationPrunedUnits, "How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.", ValueType::Number) \
-    M(AdaptiveAggregationPrunedRecords, "How many staged records the adaptive aggregation's merge skipped, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups.", ValueType::Number) \
+    M(AdaptiveAggregationPrunedRecords, "How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.", ValueType::Number) \
     M(AdaptiveAggregationCountFirstUnits, "How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.", ValueType::Number) \
     M(AdaptiveAggregationBucketsRetired, "Number of two-level buckets whose arena slot the adaptive aggregation's merge released right after the bucket's last unit was converted. The slot holds the merged states of one unit at a time, so the states of every earlier unit are released after its own conversion.", ValueType::Number) \
     M(AggregationBucketTopKConversions, "Number of two-level buckets converted through the bucket-local Top-K selection (the aggregationBucketTopK plan optimization).", ValueType::Number) \
@@ -1344,6 +1362,9 @@ The server successfully detected this situation and will download merged part fr
     M(BlobKillerThreadLockBlobsErrors, "Number of blobs lock errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRemoveBlobsErrors, "Number of blobs removal errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRecordBlobsErrors, "Number of blobs recording errors occurred during BlobKiller execution", ValueType::Number) \
+    M(BlobKillerThreadSlowDownTasks, "Number of BlobKiller removal tasks whose request the object storage rejected with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadSlowDownRounds, "Number of BlobKiller cleanup rounds after which the load was reduced because the object storage rejected a request with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadReducedLoadRounds, "Number of BlobKiller cleanup rounds that ran with the load reduced after a throttling error (`SlowDown`), until it grew back to the load the queue size allows.", ValueType::Number) \
     M(BlobCopierThreadRuns, "Number of BlobCopier thread executes", ValueType::Number) \
     M(BlobCopierThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobCopierThreadReplicatedBlobs, "Number of blobs replicated by BlobCopier", ValueType::Number) \
@@ -1439,6 +1460,7 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperCreateRequest, "Number of create requests", ValueType::Number) \
     M(KeeperRemoveRequest, "Number of remove requests", ValueType::Number) \
     M(KeeperSetRequest, "Number of set requests", ValueType::Number) \
+    M(KeeperIncrementRequest, "Number of increment requests", ValueType::Number) \
     M(KeeperReconfigRequest, "Number of reconfig requests", ValueType::Number) \
     M(KeeperCheckRequest, "Number of check requests", ValueType::Number) \
     M(KeeperMultiRequest, "Number of multi requests", ValueType::Number) \
@@ -1486,6 +1508,7 @@ The server successfully detected this situation and will download merged part fr
     M(ObjectStorageQueueRemovedObjects, "Number of objects removed as part of after_processing = delete", ValueType::Number) \
     M(ObjectStorageQueueTaggedObjects, "Number of objects tagged as part of after_processing = tag", ValueType::Number) \
     M(ObjectStorageQueueInsertIterations, "Number of insert iterations", ValueType::Number) \
+    M(ObjectStorageQueueIteratorInvalidations, "Number of times the file iterator was invalidated in ordered mode of S3(Azure)Queue, to retry the files which were not committed as processed", ValueType::Number) \
     M(ObjectStorageQueueRemoveObjectFailures, "Number of objects that failed to be removed as part of after_processing = delete", ValueType::Number) \
     M(ObjectStorageQueueCommitRequests, "Number of keeper requests to commit files as either failed or processed", ValueType::Number) \
     M(ObjectStorageQueueBucketLockLostOwnership, "Number of times ownership of a bucket lock was detected as lost in S3(Azure)Queue. Non-zero value indicates too small persistent_processing_node_ttl_seconds or a bug", ValueType::Number) \

@@ -32,6 +32,7 @@
 #include <Core/Settings.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <concepts>
 #include <set>
 
 namespace DB
@@ -390,6 +391,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.with_names_use_header = settings[Setting::input_format_with_names_use_header];
     format_settings.with_types_use_header = settings[Setting::input_format_with_types_use_header];
     format_settings.write_statistics = settings[Setting::output_format_write_statistics];
+    format_settings.write_utf8_bom = settings[Setting::output_format_write_utf8_bom];
     format_settings.into_outfile_create_parent_directories = settings[Setting::into_outfile_create_parent_directories];
     format_settings.arrow.low_cardinality_as_dictionary = settings[Setting::output_format_arrow_low_cardinality_as_dictionary];
     format_settings.arrow.use_signed_indexes_for_dictionary = settings[Setting::output_format_arrow_use_signed_indexes_for_dictionary];
@@ -559,15 +561,34 @@ FormatSettings getNativeWireFormatSettings(const ContextPtr & context)
 namespace
 {
 
+template <typename Field>
+constexpr bool is_integer_setting_field = false;
+
+template <std::integral T>
+constexpr bool is_integer_setting_field<SettingFieldNumber<T>> = true;
+
 /// Not inlined, so that the checks of the unchanged settings in `getFormatSettingsHash` stay compact.
 template <typename Field>
 NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view name, const Field & field, const Field & default_value)
 {
-    String value = field.toString();
-    if (value != default_value.toString())
+    /// Most of the format settings are integers and flags, and `compatibility` marks many of them as changed.
+    /// The hash is calculated for every function that reads the format settings, so do not make strings of them.
+    if constexpr (is_integer_setting_field<Field>)
     {
-        hash.update(name);
-        hash.update(value);
+        if (field.value != default_value.value)
+        {
+            hash.update(name);
+            hash.update(field.value);
+        }
+    }
+    else
+    {
+        String value = field.toString();
+        if (value != default_value.toString())
+        {
+            hash.update(name);
+            hash.update(value);
+        }
     }
 }
 
@@ -954,6 +975,8 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
             context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Format, name);
 
         auto format = std::make_shared<ParallelFormattingOutputFormat>(builder);
+        if (format_settings.write_utf8_bom && creators.is_tty_friendly && creators.supports_utf8_bom)
+            format->setWriteBOM();
         addExistingProgressToOutputFormat(format, context);
         return format;
     }
@@ -991,6 +1014,9 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     }
     else
         format = creators.output_creator(buf, sample, format_settings, format_filter_info);
+
+    if (format_settings.write_utf8_bom && creators.is_tty_friendly && creators.supports_utf8_bom)
+        format->setWriteBOM();
 
     /// It's a kludge. Because I cannot remove context from MySQL format.
     if (auto * mysql = typeid_cast<MySQLOutputFormat *>(format.get()))
@@ -1362,6 +1388,14 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     auto & target = getOrCreateCreators(name).is_tty_friendly;
     if (!target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as non-TTY-friendly", name);
+    target = false;
+}
+
+void FormatFactory::markOutputFormatDoesNotSupportUTF8BOM(const String & name)
+{
+    auto & target = getOrCreateCreators(name).supports_utf8_bom;
+    if (!target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as not supporting UTF-8 BOM", name);
     target = false;
 }
 

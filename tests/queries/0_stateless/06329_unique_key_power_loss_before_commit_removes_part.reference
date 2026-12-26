@@ -1,3 +1,6 @@
-bitmaps 2
+bitmaps 1
 detached	0
 directory gone
+repeated	2
+damaged pack	broken-on-start
+active	0

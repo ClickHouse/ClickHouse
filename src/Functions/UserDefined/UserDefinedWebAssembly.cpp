@@ -345,7 +345,9 @@ public:
 
             {
                 WriteBufferFromStringWithMemoryTracking buf(input_data);
-                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty());
+                auto format_settings = getFormatSettings(context);
+                format_settings.write_utf8_bom = false;
+                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty(), format_settings);
                 formatBlock(out, block);
             }
 
@@ -520,6 +522,13 @@ public:
     /// as query-deterministic. `IFunction` answers `true` by default, which would let query plan
     /// optimizations duplicate or reorder such a call. `Executable` UDFs answer `false` here as well.
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
+    /// An argument without a declared name is passed with the name of its column (see `getArgumentsBlock`),
+    /// and a format such as `JSONEachRow` writes it.
+    bool dependsOnArgumentNames() const override
+    {
+        return argument_names.size() < user_defined_function->getArguments().size()
+            || std::ranges::any_of(argument_names, [](const String & argument_name) { return argument_name.empty(); });
+    }
     bool isSpatialPredicate() const override
     {
         auto val = user_defined_function->getSettings().getValue("is_spatial_predicate");
@@ -695,7 +704,9 @@ private:
     {
         auto block = getArgumentsBlock(arguments, start_idx, length);
         NullWriteBuffer measure_buf;
-        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty());
+        auto format_settings = getFormatSettings(context);
+        format_settings.write_utf8_bom = false;
+        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty(), format_settings);
         measure_out->write(block);
         measure_out->finalize();
         return measure_buf.count();

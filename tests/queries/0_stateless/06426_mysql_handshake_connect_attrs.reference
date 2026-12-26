@@ -1,0 +1,4 @@
+server advertises CLIENT_CONNECT_ATTRS: True
+login succeeded
+query result: 42
+result terminated by OK packet: True
