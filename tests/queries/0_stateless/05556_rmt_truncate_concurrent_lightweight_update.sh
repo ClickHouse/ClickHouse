@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# no-simple-replicated-merge-tree: the engine does not support lightweight updates.
 # no-replicated-database: two replicas of one table in one database, and the Keeper path is read directly
 # no-shared-merge-tree: the test inspects ReplicatedMergeTree block number locks in Keeper
 
