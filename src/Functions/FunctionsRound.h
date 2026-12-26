@@ -275,7 +275,7 @@ struct FloatRoundingComputation
         {
             static constexpr auto scales = []
             {
-                std::array<Scales, std::numeric_limits<UInt64>::digits10 + 1> res;
+                std::array<Scales, std::numeric_limits<UInt64>::digits10 + 1> res{};
                 for (int i = 0; auto & item : res)
                 {
                     item.scale = static_cast<Float64>(intExp10(i++));
@@ -323,17 +323,11 @@ private:
         const Float64 half_gap = power_of_two * ((scale_mode == ScaleMode::Positive ? scale : inverse) * 0x1p-53);
 
         /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or one step further in the rounding direction.
-        Float64 k;
+        Float64 k = rounding_mode == RoundingMode::Ceil ? std::floor(scaled) : std::ceil(scaled);
         if constexpr (rounding_mode == RoundingMode::Ceil)
-        {
-            k = std::floor(scaled);
             k += isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
-        }
         else
-        {
-            k = std::ceil(scaled);
             k -= isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
-        }
         const Float64 res = scale_mode == ScaleMode::Positive ? divide(k, scale, inverse) : k * scale;
 
         /// If the next `Float64` is a step away or more, `val` is one of these values.
