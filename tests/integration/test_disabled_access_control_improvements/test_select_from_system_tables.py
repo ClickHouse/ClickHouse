@@ -38,6 +38,21 @@ def reset_after_test():
         pass
 
 
+def test_system_users_with_unbuilt_subquery_set():
+    # The time limit stops the subquery before its set is built, so `system.users` reads no row.
+    # The grant must still be checked.
+    query = (
+        "SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(300000000)) "
+        "SETTINGS max_execution_time = 0.3, timeout_overflow_mode = 'break', max_rows_to_read = 0"
+    )
+    assert "necessary to have the grant SHOW USERS ON *.*" in node.query_and_get_error(
+        query, user="another"
+    )
+
+    node.query("GRANT SHOW USERS ON *.* TO sqluser")
+    node.query(query, user="sqluser")
+
+
 def test_system_db():
     assert node.query("SELECT count()>0 FROM system.settings") == "1\n"
     assert node.query("SELECT count()>0 FROM system.users") == "1\n"
