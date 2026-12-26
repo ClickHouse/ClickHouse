@@ -55,8 +55,8 @@ inline constexpr size_t staged_max_sharing_slots = std::numeric_limits<StagedSlo
 /// `Nullable` field is a null byte followed by the value. The drain rebuilds each of these arguments with
 /// one `IColumn::gatherFromRows` over the records. Variable-size arguments follow the key, serialized one
 /// after another in their layout order (see `StagedVariableArgumentsWriter`). A column read by several
-/// aggregates is staged once. A single numeric key that the records store as a fixed-width value shares its
-/// key bytes with its argument.
+/// aggregates is staged once. A single non-float numeric key that the records store as a fixed-width value shares
+/// its key bytes with its argument.
 ///
 /// A record of a row selection with several ordering groups keeps a row per group, its slots (see
 /// `AdaptiveRowSelection`). The arguments of an aggregate come from one row of the record, so the slots whose
@@ -73,8 +73,8 @@ inline constexpr size_t staged_max_sharing_slots = std::numeric_limits<StagedSlo
 /// from the slot fields of the records that carry them, before the fields (see
 /// `Aggregator::executeStagedSlotArguments`). A slot aggregate selects the best row of its group, and the
 /// row of the fields is no better and, on a tie, a later row, so it changes nothing. A column that every row
-/// of a record repeats, the single numeric key's or a compared aggregate's, joins no set and has no slot
-/// fields.
+/// of a record repeats, the single non-float numeric key's or a compared aggregate's, joins no set and has no
+/// slot fields.
 ///
 /// For example, under `min(t), max(t), min(w), max(w)` slots 0 and 1 form a set with `t`, and slots 2 and 3
 /// one with `w`. The field of `t` holds slot 0's row and the field of `w` slot 2's. A record carries the slot
@@ -178,8 +178,8 @@ struct AdaptiveArgumentLayout
     /// `isStagedString`), so that a record's size follows from the lengths in it (see
     /// `StagedFixedKeyStringArgumentRecord` and `StagedByteKeyStringArgumentRecord`).
     bool variable_fields_are_strings = false;
-    /// A single numeric grouping key that the records store as a fixed-width value, used as an argument, is
-    /// read from the key's bytes in the record.
+    /// A single non-float numeric grouping key that the records store as a fixed-width value, used as an argument,
+    /// is read from the key's bytes in the record.
     std::optional<Field> key_field;
     size_t fixed_bytes = 0;
     /// One past the highest argument position, a slot field's included, the size of the column vectors the

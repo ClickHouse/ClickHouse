@@ -299,6 +299,15 @@ fi
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 
+# The previous release's copy of `05443_elasticsearch_query_function` detaches `es_query_persisted_collection`, which uses a named
+# collection, without `PERMANENTLY`, so an interrupted run leaves it detached and its cleanup drops the collection. Mark every leftover of
+# the table detached permanently, except in a `Replicated` database as above, as the test does on master. The copies of 27.1 do it.
+if previous_release_at_most 26.12 "the permanent detach of the table of 05443 that uses its named collection"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name es_query_persisted_collection.sql \
+        -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
+fi
+
 # The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
 # `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
 # server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
@@ -660,8 +669,9 @@ then
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
         # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
-        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # credentials or the host of a `URL` table with a glob that nothing listens on, or its glob cannot be compiled
+        # (427), tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -682,7 +692,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt

@@ -171,15 +171,6 @@ __host__ void checkNoNulls(const cudf::column_view & column)
             + " nulls, where the input had no null mask at all").c_str());
 }
 
-__host__ DeviceFixedColumn deviceViewOf(const cudf::column_view & column, GPUElementType expected_type)
-{
-    if (column.type() != cudfTypeOf(expected_type))
-        throwGPUError(
-            ("cuDF returned a column of type " + std::to_string(static_cast<int32_t>(column.type().id()))
-            + ", expected element type " + std::to_string(static_cast<int>(expected_type))).c_str());
-    return fixedColumnOf(column, expected_type);
-}
-
 __host__ DeviceFixedColumn deviceViewByBits(const cudf::column_view & column, GPUElementType type)
 {
     if (cudf::size_of(column.type()) != sizeOf(type))

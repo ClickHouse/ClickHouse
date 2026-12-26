@@ -132,8 +132,21 @@ bool deserializeFieldByEscapingRule(
     FormatSettings::EscapingRule escaping_rule,
     const FormatSettings & format_settings)
 {
+    return deserializeFieldByEscapingRule(
+        type, serialization, column, buf, escaping_rule, format_settings,
+        format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type));
+}
+
+bool deserializeFieldByEscapingRule(
+    const DataTypePtr & type,
+    const SerializationPtr & serialization,
+    IColumn & column,
+    ReadBuffer & buf,
+    FormatSettings::EscapingRule escaping_rule,
+    const FormatSettings & format_settings,
+    bool parse_as_nullable)
+{
     bool read = true;
-    bool parse_as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
     switch (escaping_rule)
     {
         case FormatSettings::EscapingRule::Escaped:

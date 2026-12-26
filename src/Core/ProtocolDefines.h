@@ -29,8 +29,8 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
 /// setting is off, and the hash of the serialized key numbers the two-level buckets.
 /// 54512: these methods also take nullable keys. A peer below this revision uses
-/// `nullable_prealloc_serialized` for them. A serialized plan is fenced by its setting
-/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` instead.
+/// `nullable_prealloc_serialized` for them. A serialized plan carries the aggregation hash version instead (see
+/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`).
 static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54512;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
