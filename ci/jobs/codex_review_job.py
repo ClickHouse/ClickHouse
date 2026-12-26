@@ -374,7 +374,19 @@ def _changed_paths(info):
     return paths
 
 
+def _is_praktika_sync_pr(info):
+    """A PR whose title says it syncs the framework (e.g. the upstream->ci/praktika
+    sync) changes the public surface on purpose, so the framework-protection
+    guidance would only produce expected-interface-change noise. Skip it there.
+    Matches both tokens so "Sync praktika" and "Sync the praktika framework ..."
+    both count."""
+    title = (info.pr_title or "").lower()
+    return "sync" in title and "praktika" in title
+
+
 def _touches_praktika(info):
+    if _is_praktika_sync_pr(info):
+        return False
     return any(path.startswith(_PRAKTIKA_DIR) for path in _changed_paths(info))
 
 
