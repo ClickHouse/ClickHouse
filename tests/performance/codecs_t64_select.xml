@@ -88,40 +88,22 @@
     <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_bit) WHERE ignore(n) = 0 LIMIT 543000000)</query>
     <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_byte) WHERE ignore(n) = 0 LIMIT 927000000)</query>
 
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_one_byte) WHERE ignore(n) = 0 LIMIT 1341750000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint16_one_byte) WHERE ignore(n) = 0 LIMIT 1270750000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint32_one_byte) WHERE ignore(n) = 0 LIMIT 1183250000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_byte) WHERE ignore(n) = 0 LIMIT 901000000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_bit) WHERE ignore(n) = 0 LIMIT 928000000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 1299000000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 898500000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_int16_negative_byte) WHERE ignore(n) = 0 LIMIT 1269500000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_int64_crossing_byte) WHERE ignore(n) = 0 LIMIT 810500000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_six_byte) WHERE ignore(n) = 0 LIMIT 401750000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_byte) WHERE ignore(n) = 0 LIMIT 538500000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_bit) WHERE ignore(n) = 0 LIMIT 345000000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_six_byte) WHERE ignore(n) = 0 LIMIT 399250000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_sequential_bit) WHERE ignore(n) = 0 LIMIT 191250000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_bit) WHERE ignore(n) = 0 LIMIT 135750000)</query>
-    <query disabled="1">SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_byte) WHERE ignore(n) = 0 LIMIT 231750000)</query>
-
-    <!-- max_block_size lets preferred_block_size_bytes (1 MB) set the chunk size, so decoding, not the per-chunk work, takes most of the time. -->
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_one_byte) WHERE ignore(n) = 0 LIMIT 1341750000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint16_one_byte) WHERE ignore(n) = 0 LIMIT 1270750000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint32_one_byte) WHERE ignore(n) = 0 LIMIT 1183250000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_byte) WHERE ignore(n) = 0 LIMIT 901000000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_bit) WHERE ignore(n) = 0 LIMIT 928000000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 1299000000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 898500000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_int16_negative_byte) WHERE ignore(n) = 0 LIMIT 1269500000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_int64_crossing_byte) WHERE ignore(n) = 0 LIMIT 810500000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_six_byte) WHERE ignore(n) = 0 LIMIT 401750000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_byte) WHERE ignore(n) = 0 LIMIT 538500000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_bit) WHERE ignore(n) = 0 LIMIT 345000000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_six_byte) WHERE ignore(n) = 0 LIMIT 399250000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_sequential_bit) WHERE ignore(n) = 0 LIMIT 191250000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_bit) WHERE ignore(n) = 0 LIMIT 135750000) SETTINGS max_block_size = 1048576</query>
-    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_byte) WHERE ignore(n) = 0 LIMIT 231750000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_one_byte) WHERE ignore(n) = 0 LIMIT 1341750000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint16_one_byte) WHERE ignore(n) = 0 LIMIT 1270750000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint32_one_byte) WHERE ignore(n) = 0 LIMIT 1183250000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_byte) WHERE ignore(n) = 0 LIMIT 901000000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_one_bit) WHERE ignore(n) = 0 LIMIT 928000000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint8_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 1299000000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_one_byte) WHERE ignore(n) = 0 LIMIT 898500000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_int16_negative_byte) WHERE ignore(n) = 0 LIMIT 1269500000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_int64_crossing_byte) WHERE ignore(n) = 0 LIMIT 810500000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_six_byte) WHERE ignore(n) = 0 LIMIT 401750000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_byte) WHERE ignore(n) = 0 LIMIT 538500000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_eight_bit) WHERE ignore(n) = 0 LIMIT 345000000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_prefix_six_byte) WHERE ignore(n) = 0 LIMIT 399250000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_sequential_bit) WHERE ignore(n) = 0 LIMIT 191250000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_bit) WHERE ignore(n) = 0 LIMIT 135750000)</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_select_uint64_jittered_byte) WHERE ignore(n) = 0 LIMIT 231750000)</query>
 
     <drop_query>DROP TABLE IF EXISTS t64_select_{case} SYNC</drop_query>
 </test>

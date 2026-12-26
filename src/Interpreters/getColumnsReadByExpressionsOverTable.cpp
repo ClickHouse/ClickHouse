@@ -3,10 +3,10 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Core/QualifiedTableName.h>
-#include <Interpreters/Aliases.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
+#include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/misc.h>
@@ -51,19 +51,6 @@ String withoutTableQualifier(const Strings & parts, const StorageID & table_id)
     if (!qualifier_size)
         return {};
     return fmt::format("{}", fmt::join(parts.begin() + qualifier_size, parts.end(), "."));
-}
-
-/// Collects the aliases of `ast`, except those inside subqueries. A name may repeat: every lambda is a scope of its own.
-void collectAliases(const ASTPtr & ast, Aliases & aliases)
-{
-    if (const String alias = ast->tryGetAlias(); !alias.empty())
-        aliases.emplace(alias, ast);
-
-    if (ast->as<ASTSubquery>())
-        return;
-
-    for (const auto & child : ast->children)
-        collectAliases(child, aliases);
 }
 
 /// Collects from `ast` as written: the dotted identifiers, which may be column references, and the identifiers on the
@@ -124,6 +111,35 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         collectNamesAsWritten(child, table_id, lambda_parameters, collected);
 }
 
+/// A field of a lambda parameter, such as `x.s` in `arrayMap(x -> x.s, arr)`, is read through the parameter and is not
+/// a column. `RequiredSourceColumnsVisitor` knows the parameters of lambdas but not their fields, so each such field
+/// is replaced by its parameter.
+void replaceFieldsOfLambdaParameters(ASTPtr & ast, const NameSet & lambda_parameters)
+{
+    if (ast->as<ASTSubquery>())
+        return;
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->compound() && !ast->as<ASTTableIdentifier>() && lambda_parameters.contains(identifier->name_parts.front()))
+            ast = make_intrusive<ASTIdentifier>(identifier->name_parts.front());
+        return;
+    }
+
+    const auto * function = ast->as<ASTFunction>();
+    if (function && function->name == "lambda")
+    {
+        NameSet inner_parameters = lambda_parameters;
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            inner_parameters.insert(name);
+        replaceFieldsOfLambdaParameters(function->arguments->children[1], inner_parameters);
+        return;
+    }
+
+    for (auto & child : ast->children)
+        replaceFieldsOfLambdaParameters(child, lambda_parameters);
+}
+
 /// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
 /// aliases, the tables and the prefix of the table are dealt with, the dotted ones as written, and the operands of `IN`.
 CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id)
@@ -147,7 +163,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         /// The right side of `IN` and the names in `dictGet` / `joinGet` are tables, unless they are aliases of the expression,
         /// for the two visitors below. The operands of `IN` are collected whether marked or not.
         Aliases aliases;
-        collectAliases(copy, aliases);
+        QueryAliasesNoSubqueriesVisitor(aliases).visit(copy);
         MarkTableIdentifiersVisitor::Data mark_tables_data{aliases};
         MarkTableIdentifiersVisitor(mark_tables_data).visit(copy);
 
@@ -158,6 +174,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ false);
         TranslateQualifiedNamesVisitor(translate_data).visit(copy);
 
+        replaceFieldsOfLambdaParameters(copy, /* lambda_parameters= */ {});
         RequiredSourceColumnsVisitor(collected.identifiers).visit(copy);
     }
     return collected;

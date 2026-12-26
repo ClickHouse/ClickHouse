@@ -11,13 +11,13 @@ Une structure de données imbriquée s’apparente à une table à l’intérieu
 <Tip>
   **Évitez d’utiliser des points dans les noms de colonnes**
 
-  Les noms de colonnes contenant des points, les colonnes partageant un préfixe commun se terminant par un point, ainsi que les colonnes de type `Array`, peuvent chacun être interprétés comme faisant partie d’une structure `Nested` aplatie, quelle que soit la valeur du paramètre `flatten_nested`. Cela peut entraîner une validation inattendue de la longueur des tableaux lors des insertions, ainsi que des restrictions de renommage. Dans les tables `MergeTree`, seule la création de la table avec le paramètre `share_nested_offsets = 0` permet de désactiver cette interprétation.
+  Les noms de colonnes contenant des points, les colonnes partageant un préfixe commun se terminant par un point, ainsi que les colonnes de type `Array`, peuvent chacun être interprétés comme faisant partie d’une structure `Nested` aplatie lorsque `flatten_nested = 1` (valeur par défaut). Cela peut entraîner une validation inattendue de la longueur des tableaux lors des insertions, ainsi que des restrictions de renommage.
 
   Évitez, si possible, d’utiliser des points dans les noms de colonnes.
   Utilisez des traits de soulignement (`_`) ou un autre séparateur à la place des points dans les noms de colonnes, sauf si vous avez volontairement besoin de la sémantique `Nested`.
 </Tip>
 
-Exemple :
+Exemple :
 
 ```sql highlight={8-15}
 CREATE TABLE test.visits(
@@ -105,7 +105,9 @@ LIMIT 10
   Il est plus simple de considérer une structure de données imbriquée comme un ensemble de plusieurs tableaux de colonnes de même longueur.
 </Tip>
 
-### Filtrage des colonnes `Nested` dans `WHERE` {#filtering-nested-columns-in-where}
+<div id="filtering-nested-columns-in-where">
+  ### Filtrage des colonnes `Nested` dans `WHERE`
+</div>
 
 Comme chaque colonne d’une structure `Nested` est stockée sous forme d’`Array`, le fait d’y faire référence dans une clause `WHERE` renvoie l’intégralité du tableau pour chaque ligne, et non un élément individuel. Vous ne pouvez pas comparer directement une colonne `Nested` à une valeur scalaire ; vous devez donc utiliser des [array functions](/fr/reference/functions/regular-functions/array-functions).
 
@@ -197,7 +199,9 @@ LIMIT 10
 
 Vous ne pouvez pas exécuter `SELECT` sur l’ensemble d’une structure de données imbriquée. Vous pouvez seulement énumérer explicitement les colonnes individuelles qui la composent.
 
-### Insertion de données {#inserting-data}
+<div id="inserting-data">
+  ### Insertion de données
+</div>
 
 Pour une requête `INSERT`, vous devez transmettre séparément tous les tableaux des colonnes composantes d&#39;une structure de données imbriquée (comme s&#39;il s&#39;agissait de tableaux de colonnes distincts). Lors de l&#39;insertion, le système vérifie qu&#39;ils ont tous la même longueur.
 
@@ -233,7 +237,9 @@ VALUES
 
 Pour une requête `DESCRIBE`, les colonnes d&#39;une structure de données imbriquée sont répertoriées séparément de la même façon.
 
-### Limites d’ALTER {#alter-limitations}
+<div id="alter-limitations">
+  ### Limites d’ALTER
+</div>
 
 Les requêtes `ALTER` sur les structures de données imbriquées présentent les limites suivantes :
 

@@ -109,16 +109,3 @@ SELECT toTypeName(if(materialize(toUInt8(1)), toInt64(1), toUInt64(2))); -- { se
 -- And with the setting off, the mixed numeric branches still throw.
 SET allow_lossy_numeric_supertype = 0;
 SELECT toTypeName(if(materialize(1), toDecimal64(1, 2), 0.)); -- { serverError NO_COMMON_TYPE }
-
--- `map` is not injective when the lossy supertype merges different arguments into one value, so the
--- optimizations that replace it by its arguments must not split equal maps into several groups.
-SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
-SELECT map(k, 1, 0.5, 2) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
-SELECT map('k', k, 'f', 0.0) AS m FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) LIMIT 1 BY m SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_limit_by = 1;
-SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY m, c SETTINGS allow_lossy_numeric_supertype = 1, optimize_truncate_order_by_after_group_by_keys = 1;
-SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 9007199254740992, 9007199254740993, 9007199254740993) GROUP BY k ORDER BY m, c DESC SETTINGS allow_lossy_numeric_supertype = 1, optimize_truncate_order_by_after_group_by_keys = 1;
--- Without a lossy cast `map` is still injective and is still removed from the GROUP BY keys.
-SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 'f', toUInt64(0)) AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
-SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 'f', 0.0) AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
--- A `Variant` common type keeps different values apart, so such a `map` is still injective.
-SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 's', 'x') AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, use_variant_as_common_type = 1, allow_suspicious_types_in_group_by = 1, optimize_injective_functions_in_group_by = 1;

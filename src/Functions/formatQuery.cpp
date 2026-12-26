@@ -6,7 +6,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ParserQuery.h>
@@ -47,7 +46,7 @@ class FunctionFormatQuery final : public IFunction
 {
 public:
     FunctionFormatQuery(ContextPtr context, String name_, OutputFormatting output_formatting_, ErrorHandling error_handling_)
-        : name(std::move(name_)), output_formatting(output_formatting_), error_handling(error_handling_)
+        : name(name_), output_formatting(output_formatting_), error_handling(error_handling_)
     {
         const Settings & settings = context->getSettingsRef();
         max_query_size = settings[Setting::max_query_size];
@@ -105,8 +104,8 @@ public:
 
 private:
     void formatVector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         ColumnUInt8::MutablePtr & res_null_map,
@@ -115,17 +114,11 @@ private:
         res_offsets.resize(input_rows_count);
         res_data.resize(data.size());
 
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        CancellationBudget budget(check_cancellation);
-
         size_t prev_offset = 0;
         size_t res_data_size = 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// Outside the `try` below, whose `ErrorHandling::Null` handler would turn a cancellation into a NULL.
-            budget.chargeParsedBytes(offsets[i] - prev_offset);
-
             const char * begin = reinterpret_cast<const char *>(&data[prev_offset]);
             const char * end = begin + offsets[i] - prev_offset;
 

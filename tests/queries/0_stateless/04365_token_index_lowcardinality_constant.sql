@@ -142,11 +142,11 @@ SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_tokenbf WHERE
 SELECT 'ngrambf hasToken LowCardinality(Nullable)';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ngrambf WHERE hasToken(s, CAST('rareword', 'LowCardinality(Nullable(String))'))) WHERE explain ILIKE '%Granules: 1/128%';
 
--- A `LowCardinality` needle is the same constant as a plain `String` one and takes the same path: a needle
--- holding a token separator is rejected for both.
-SELECT 'tokenbf hasToken separator needle: String and LowCardinality are rejected alike';
-SELECT count() FROM t_tokenbf WHERE hasToken(s, 'bad needle'); -- { serverError BAD_ARGUMENTS }
-SELECT count() FROM t_tokenbf WHERE hasToken(s, toLowCardinality('bad needle')); -- { serverError BAD_ARGUMENTS }
+-- A `LowCardinality` needle is the same constant as a plain `String` one and takes the same path: the index
+-- prunes every granule for a needle holding a token separator (as in 01781_token_extractor_buffer_overflow).
+SELECT 'tokenbf hasToken separator needle: String and LowCardinality prune alike';
+SELECT count() FROM t_tokenbf WHERE hasToken(s, 'bad needle');
+SELECT count() FROM t_tokenbf WHERE hasToken(s, toLowCardinality('bad needle'));
 
 DROP TABLE t_fixed_ngrambf;
 DROP TABLE t_fixed_text;

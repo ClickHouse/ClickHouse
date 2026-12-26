@@ -16,11 +16,8 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-void HTTPHeaderFilter::checkHeaders(const HTTPHeaderEntries & entries) const
+void HTTPHeaderFilter::checkHeaders(HTTPHeaderEntries & entries) const
 {
-    if (entries.empty())
-        return;
-
     std::lock_guard guard(mutex);
 
     for (const auto & entry : entries)
@@ -53,7 +50,7 @@ void HTTPHeaderFilter::checkHeaders(const HTTPHeaderEntries & entries) const
     }
 }
 
-void HTTPHeaderFilter::checkHeaders(const NormalizedHTTPHeaderEntries & entries) const
+void HTTPHeaderFilter::checkHeaders(NormalizedHTTPHeaderEntries & entries) const
 {
     /// The check only validates the entries; it does not modify them, so the container's
     /// lower-case invariant is preserved.

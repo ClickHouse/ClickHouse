@@ -36,7 +36,7 @@ struct ArraySortImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return make_intrusive<DataTypeArray>(array_element);
+        return std::make_shared<DataTypeArray>(array_element);
     }
 
     static void checkArguments(

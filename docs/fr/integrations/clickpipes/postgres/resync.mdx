@@ -11,25 +11,20 @@ integration:
 ---
 
 <div id="what-postgres-resync-do">
-  ### Que fait Resync ? {#what-postgres-resync-do}
+  ### Que fait Resync ?
 </div>
 
-Une resynchronisation comprend les opérations suivantes, dans l&#39;ordre :
+Une resynchronisation comprend les opérations suivantes, dans l&#39;ordre :
 
-1. Le ClickPipe existant est supprimé et un nouveau ClickPipe de « resynchronisation » est démarré. Ainsi, les modifications de structure des tables source sont prises en compte lorsque vous lancez une resynchronisation.
+1. Le ClickPipe existant est supprimé et un nouveau ClickPipe de « resynchronisation » est démarré. Ainsi, les modifications de structure des tables source sont prises en compte lorsque vous lancez une resynchronisation.
 2. Le ClickPipe de resynchronisation crée (ou remplace) un nouvel ensemble de tables de destination portant les mêmes noms que les tables d&#39;origine, avec le suffixe `_resync`.
-3. Le chargement initial est effectué sur les tables `_resync` de chaque table du pipeline d&#39;ingestion. Les tables sont chargées selon le paramètre [nombre de tables du snapshot en parallèle](/fr/integrations/clickpipes/postgres/parallel-initial-load#tables-parallel-pg-snapshot) (une à la fois par défaut) : une table `_resync` reste donc vide jusqu&#39;à ce que vienne son tour.
-4. Une fois toutes les tables chargées, les tables `_resync` sont échangées avec les tables d&#39;origine, puis les tables d&#39;origine sont supprimées. Les lignes supprimées logiquement dans les tables d&#39;origine (`_peerdb_is_deleted = 1`) ne sont pas reportées : le snapshot ne contient que les lignes qui existent dans la source.
-5. Si la CDC est activée, elle démarre pour toutes les tables à partir de la position à laquelle le snapshot a été pris, et rejoue les modifications validées dans la source après cette position. Les modifications validées avant celle-ci font déjà partie du snapshot et ne sont pas rejouées.
+3. Le chargement initial est effectué sur les tables `_resync`.
+4. Les tables `_resync` sont ensuite échangées avec les tables d&#39;origine. Les lignes supprimées logiquement sont transférées des tables d&#39;origine vers les tables `_resync` avant l&#39;échange.
 
 Tous les paramètres du ClickPipe d&#39;origine sont conservés dans le ClickPipe de resynchronisation. Les statistiques du ClickPipe d&#39;origine sont réinitialisées dans l&#39;UI.
 
-<Warning>
-  Une resynchronisation recharge toutes les tables du pipeline d&#39;ingestion, même si vous n&#39;avez besoin que d&#39;une seule. Jusqu&#39;au swap, les tables d&#39;origine conservent leurs anciennes données et ne reçoivent aucune modification. Si la CDC est activée, Postgres conserve également le WAL du nouveau slot de réplication pendant toute la resynchronisation : assurez-vous donc que `max_slot_wal_keep_size` et le stockage de la source suffisent à couvrir le temps nécessaire au rechargement de toutes les tables. Un pipeline d&#39;ingestion en mode snapshot uniquement ne crée pas de slot de réplication. Un pipeline d&#39;ingestion ne peut pas être mis en pause pendant le snapshot ; il est donc impossible de retirer des tables d&#39;une resynchronisation en cours. Pour recharger une seule table, suivez plutôt [Resynchroniser des tables spécifiques](/fr/integrations/clickpipes/postgres/table-resync).
-</Warning>
-
 <div id="use-cases-postgres-resync">
-  ### Cas d’usage de la resynchronisation d’un ClickPipe {#use-cases-postgres-resync}
+  ### Cas d’usage de la resynchronisation d’un ClickPipe
 </div>
 
 Voici quelques scénarios :
@@ -43,21 +38,27 @@ Voici quelques scénarios :
   car un chargement initial avec des threads parallèles est effectué à chaque fois.
 </Note>
 
-### Guide de resynchronisation de ClickPipe {#guide-postgres-resync}
+<div id="guide-postgres-resync">
+  ### Guide de resynchronisation de ClickPipe
+</div>
 
 1. Dans l’onglet Sources de données, cliquez sur le Postgres ClickPipe que vous souhaitez resynchroniser.
 2. Accédez à l’onglet **Paramètres**.
 3. Cliquez sur le bouton **Resync**.
 
 <div className="ch-image-md">
-  <Frame>
-    ![](/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp)
-  </Frame>
+
+<Frame>
+
+![](/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp)
+
+</Frame>
+
 </div>
 
 4. Une boîte de dialogue de confirmation devrait s’afficher. Cliquez à nouveau sur Resync.
 5. Accédez à l’onglet **Métriques**.
-6. Après environ 5 secondes (ou après actualisation de la page), le statut du pipeline d’ingestion devrait être **Setup** ou **Snapshot**.
+6. Après environ 5 secondes (ou après actualisation de la page), le statut du pipe devrait être **Setup** ou **Snapshot**.
 7. Le chargement initial de la resynchronisation peut être suivi dans l’onglet **Tables**, dans la section **Initial Load Stats**.
-8. Une fois le chargement initial de chaque table terminé, le pipeline d’ingestion effectue un swap de chaque table `_resync` avec sa table d’origine à l’aide d’une instruction atomique [`EXCHANGE TABLES`](/fr/reference/statements/exchange), table par table. Aucune table n’est vide pendant ce swap, mais pendant un court instant, certaines tables contiennent déjà les nouvelles données tandis que d’autres contiennent encore les anciennes. Pendant ce swap, le statut sera **Resync**.
-9. Une fois le swap terminé, le pipeline d’ingestion passe à l’état **Running** si le CDC est activé, ou à l’état **Completed** s’il s’agit d’un pipeline d’ingestion en mode snapshot uniquement. Le CDC rejoue d’abord les modifications validées sur la source depuis la prise du snapshot ; les tables restent donc en retard sur la source jusqu’à ce que cet arriéré soit traité.
+8. Une fois le chargement initial terminé, le pipe échangera de façon atomique les tables `_resync` avec les tables d’origine. Pendant cet échange, le statut sera **Resync**.
+9. Une fois l’échange terminé, le pipe passera à l’état **Running** et effectuera le CDC s’il est activé.
