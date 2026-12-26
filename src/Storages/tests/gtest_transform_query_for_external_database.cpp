@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -99,6 +100,8 @@ private:
                 {"uuid_col", DB::make_intrusive<DataTypeUUID>()},
                 {"lc_uuid_col", DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUUID>())},
                 {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
+                {"float_col", DB::make_intrusive<DataTypeFloat64>()},
+                {"nullable_float_col", DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeFloat64>())},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
@@ -691,7 +694,7 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
-        "SELECT * EXCEPT (is_value) FROM table WHERE (column) IN (1)",
+        "SELECT * EXCEPT (is_value, float_col, nullable_float_col) FROM table WHERE (column) IN (1)",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
@@ -968,6 +971,105 @@ TEST(TransformQueryForExternalDatabase, UUIDColumn)
     check(state, 1, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col = toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0') AND uuid_col > toUUID('12345678-1234-1234-1234-123456789012')",
           R"(SELECT "uuid_col" FROM "test"."table" WHERE "uuid_col" = '61f0c404-5cb3-11e7-907b-a6006ad3dba0')");
+}
+
+TEST(TransformQueryForExternalDatabase, NaNComparisonsInPostgreSQL)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    /// PostgreSQL treats `NaN` as equal to itself, ClickHouse does not. A comparison that can be false in PostgreSQL
+    /// and true in ClickHouse for two `NaN` values would drop the row before ClickHouse can filter it, and the local
+    /// filter cannot bring it back, so it must stay local: `!=`, and `=` under `NOT` (a tuple `!=` is `NOT (a = c AND b = d)`).
+    /// See https://github.com/ClickHouse/ClickHouse/issues/137012.
+    const auto check_postgresql = [&](const Names & columns, const std::string & query, const std::string & expected)
+    {
+        check(state, 1, columns, query, expected, "", LiteralEscapingStyle::PostgreSQL);
+    };
+
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col != float_col",
+        R"(SELECT "float_col" FROM "test"."table")");
+    /// PostgreSQL reads the string as `NaN`.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col != 'nan'",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE (float_col, column) != (float_col, column)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col = float_col OR column = 5)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+
+    /// In a conjunction only the predicate that may compare two `NaN` values stays local.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE float_col != float_col AND column = 1",
+        R"(SELECT "column", "float_col" FROM "test"."table" WHERE "column" = 1)");
+
+    /// A floating-point column compared with a number, or with a column that cannot be `NaN`, is safe: `NaN != 5` is
+    /// true in both databases.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col != 5",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" != 5)");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE float_col != column",
+        R"(SELECT "column", "float_col" FROM "test"."table" WHERE "float_col" != "column")");
+
+    /// `NOT (f != g)` and `f = g` make PostgreSQL return more rows, never fewer, so ClickHouse can filter them.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col != float_col)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE NOT ("float_col" != "float_col"))");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col = float_col",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" = "float_col")");
+
+    /// A comparison of two conditions is not a comparison of values: `f = g` is true for two `NaN` values in
+    /// PostgreSQL and false in ClickHouse, so `(f = g) = (id = 9)` can differ for such a row.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE (float_col = float_col) = (column = 9)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE (float_col > 1) = (float_col < 1)",
+        R"(SELECT "float_col" FROM "test"."table")");
+    /// A condition inside a tuple operand is compared by the external database as well.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE ((float_col = float_col), column) < ((column = 9), 2)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE ((float_col = float_col), column) IN ((false, 1), (false, 3))",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE (float_col = float_col AND column = 1) = (column = 9)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    /// `IS NULL` over a condition: `NULL AND true` is `NULL` in PostgreSQL, and `NULL AND false` is `false` in ClickHouse.
+    check_postgresql({"float_col", "nullable_float_col"},
+        "SELECT float_col FROM table WHERE isNotNull(nullable_float_col = 1 AND float_col = float_col)",
+        R"(SELECT "float_col", "nullable_float_col" FROM "test"."table")");
+    check_postgresql({"nullable_float_col"},
+        "SELECT nullable_float_col FROM table WHERE isNotNull(nullable_float_col)",
+        R"(SELECT "nullable_float_col" FROM "test"."table" WHERE "nullable_float_col" IS NOT NULL)");
+    /// `NOT IN` is a chain of `!=`: PostgreSQL reads `'-nan'` as `NaN`, and ClickHouse does not match it with the `NaN` it reads.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col NOT IN ('-nan', 1)",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col IN ('-nan', 1))",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col NOT IN (1, 2)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" NOT IN (1, 2))");
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col IN ('-nan', 1)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" IN ('-nan', 1))");
+    /// Without a floating-point column nothing changes.
+    check_postgresql({"column"},
+        "SELECT column FROM table WHERE (column = 1) != (column = 2)",
+        R"(SELECT "column" FROM "test"."table" WHERE ("column" = 1) != ("column" = 2))");
+
+    /// Other external databases have no such `NaN`, so there the comparison is always pushed down.
+    check(state, 1, {"float_col"},
+        "SELECT float_col FROM table WHERE float_col != float_col",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" != "float_col")");
 }
 
 TEST(TransformQueryForExternalDatabase, ArrayLiteral)
