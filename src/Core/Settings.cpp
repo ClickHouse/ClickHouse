@@ -6255,6 +6255,8 @@ This setting has no effect in `clickhouse-local`, where the user is the operator
     DECLARE(UInt64, max_table_size_to_drop, default_max_size_to_drop, R"(
 Restriction on deleting tables in query time. The value `0` means that you can delete all tables without any restrictions.
 
+In a `Replicated` database, only the initiator checks the limit, against its own data.
+
 Cloud default value: 1 TB.
 
 <Note>
