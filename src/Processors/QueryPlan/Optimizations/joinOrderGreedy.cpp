@@ -222,6 +222,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                     applied_edges = std::move(edges);
                     best_plan = std::make_shared<DPJoinEntry>(
                         left, right, current_cost, selectivity.reported_value, cardinality, std::move(join_operator));
+                    best_plan->selectivity_assumes_unique_key = selectivity.assumesUniqueKey();
                     best_plan_equi_connected = equi_connected;
                     best_plan_comparison_cost = comparison_cost;
                     best_i = i;
