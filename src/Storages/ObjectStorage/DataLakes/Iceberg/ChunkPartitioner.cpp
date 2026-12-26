@@ -40,10 +40,12 @@ bool isTruncateOfInt(const String & transform_function_name, const String & sour
 }
 
 /// `truncate[W]` keeps the Iceberg type of its source, while `icebergTruncate` widens `Int32` to `Int64`.
+/// A `bucket[N]` partition field is an Iceberg `int`. Its values always fit: `icebergBucket` requires `N`
+/// in `(0, INT32_MAX]` and returns a value in `[0, N)`.
 DataTypePtr icebergPartitionFieldType(
     const String & transform_function_name, const DataTypePtr & transform_result_type, const String & source_iceberg_type)
 {
-    if (!isTruncateOfInt(transform_function_name, source_iceberg_type))
+    if (transform_function_name != "icebergBucket" && !isTruncateOfInt(transform_function_name, source_iceberg_type))
         return transform_result_type;
 
     DataTypePtr field_type = make_intrusive<DataTypeInt32>();
