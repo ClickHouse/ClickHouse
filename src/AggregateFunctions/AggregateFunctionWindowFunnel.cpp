@@ -26,7 +26,6 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
 }
@@ -137,9 +136,6 @@ struct AggregateFunctionWindowFunnelData
 
         size_t size = 0;
         readBinaryLittleEndian(size, buf);
-
-        if (size > 100'000'000) /// The constant is arbitrary
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
 
         events_list.clear();
         /// Reserving is only an optimization here, so it is derived from payload that already arrived.
@@ -268,9 +264,6 @@ struct AggregateFunctionWindowFunnelStrictOnceData
 
         size_t events_size = 0;
         readBinaryLittleEndian(events_size, buf);
-
-        if (events_size > 100'000'000) /// Arbitrary limit to prevent excessive memory allocation
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
 
         events_list.clear();
         /// Reserving is only an optimization here, so it is derived from payload that already arrived.

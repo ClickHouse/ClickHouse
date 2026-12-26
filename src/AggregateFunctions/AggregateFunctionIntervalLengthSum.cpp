@@ -24,7 +24,6 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 struct Settings;
@@ -40,8 +39,6 @@ namespace
 template <typename T>
 struct AggregateFunctionIntervalLengthSumData
 {
-    constexpr static size_t MAX_ARRAY_SIZE = 0xFFFFFF;
-
     using Segment = std::pair<T, T>;
     using Segments = PODArrayWithStackMemory<Segment, 64>;
 
@@ -137,11 +134,9 @@ struct AggregateFunctionIntervalLengthSumData
         size_t size = 0;
         readBinaryLittleEndian(size, buf);
 
-        if (unlikely(size > MAX_ARRAY_SIZE))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size (maximum: {})", MAX_ARRAY_SIZE);
-
         segments.clear();
-        segments.reserve(size);
+        /// Reserving is only an optimization here, so it is derived from payload that already arrived.
+        segments.reserve(std::min(size, buf.available() / (2 * sizeof(T))));
 
         Segment segment;
         for (size_t i = 0; i < size; ++i)

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <utility>
 
-#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 
 #include <Common/ArenaAllocator.h>
@@ -25,7 +24,6 @@ struct Settings;
 namespace ErrorCodes
 {
     extern const int TOO_LARGE_ARRAY_SIZE;
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
     extern const int BAD_ARGUMENTS;
 }
@@ -151,31 +149,6 @@ struct StatisticalSample
         writeArrayLittleEndian(y.data(), size_y, buf);
     }
 
-    /// Grows `sample` by what the buffer already holds; `MixedAlignedArenaAllocator` reallocates and frees for real at these sizes.
-    template <typename Sample>
-    static void readSample(Sample & sample, size_t count, ReadBuffer & buf, Arena * arena)
-    {
-        using Element = typename Sample::value_type;
-
-        size_t bytes = 0;
-        if (common::mulOverflow(count, sizeof(Element), bytes))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                "Too large array size in aggregate function state (maximum: {})", MAX_STATISTICS_STATE_SIZE);
-
-        sample.clear();
-        while (sample.size() < count)
-        {
-            if (buf.eof())
-                throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                    "Cannot read all data. Bytes read: {}. Bytes expected: {}.", sample.size() * sizeof(Element), bytes);
-
-            const size_t done = sample.size();
-            const size_t batch = std::min(count - done, std::max<size_t>(1, buf.available() / sizeof(Element)));
-            sample.resize(done + batch, arena);
-            readArrayLittleEndian(sample.data() + done, batch, buf);
-        }
-    }
-
     void read(ReadBuffer & buf, Arena * arena)
     {
         readVarUInt(size_x, buf);
@@ -183,8 +156,8 @@ struct StatisticalSample
         if (size_x > MAX_STATISTICS_STATE_SIZE || size_y > MAX_STATISTICS_STATE_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                 "Too large array size in aggregate function state (maximum: {})", MAX_STATISTICS_STATE_SIZE);
-        readSample(x, size_x, buf, arena);
-        readSample(y, size_y, buf, arena);
+        readArrayLittleEndianGrowing(x, size_x, buf, arena);
+        readArrayLittleEndianGrowing(y, size_y, buf, arena);
 
         /// `addX` and `addY` never store NaN, and the ranks rely on it: a NaN is not equal to itself.
         auto is_nan = [](auto value) { return isNaN(value); };
