@@ -185,7 +185,7 @@ CREATE TABLE t_intex_const_r (x UInt64) ENGINE = Memory;
 INSERT INTO t_intex_const_l SELECT number % 2 FROM numbers(1000);
 INSERT INTO t_intex_const_r SELECT number % 3 FROM numbers(1000);
 
-SELECT 'const inner disabled', count() FROM
+SELECT 'const inner disabled', sum(x) FROM
 (
     SELECT x FROM (SELECT x FROM t_intex_const_l INTERSECT ALL SELECT x FROM t_intex_const_r) WHERE x = 1
     SETTINGS optimize_constant_columns_after_filter = 0
@@ -193,7 +193,7 @@ SELECT 'const inner disabled', count() FROM
 SETTINGS optimize_constant_columns_after_filter = 1, query_plan_filter_push_down = 1, log_processors_profiles = 1,
     log_comment = '04401_const_inner_disabled';
 
-SELECT 'const inner enabled', count() FROM
+SELECT 'const inner enabled', sum(x) FROM
 (
     SELECT x FROM (SELECT x FROM t_intex_const_l INTERSECT ALL SELECT x FROM t_intex_const_r) WHERE x = 1
     SETTINGS optimize_constant_columns_after_filter = 1
