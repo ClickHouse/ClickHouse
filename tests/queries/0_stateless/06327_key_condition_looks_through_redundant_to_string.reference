@@ -1,0 +1,21 @@
+The primary key is used through toString and ifNull
+100
+100
+200
+100
+The conversions remain in the query
+3
+0	String	LowCardinality(String)	Nullable(String)
+A key that contains toString
+1
+28
+A key without toString and a filter with it
+1
+1
+1
+Expansions of arrayJoin with and without toString are different
+4
+a	a
+a	b
+b	a
+b	b

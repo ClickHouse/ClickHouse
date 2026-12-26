@@ -179,7 +179,7 @@ SELECT count() FROM t1 LEFT JOIN sj_all_left ON (t1.key = sj_all_left.key) OR (t
 -- rather than dropped), so a right-only conjunct cannot move above the join the way K13 to K16 do.
 SELECT count() FROM t1 LEFT JOIN sj_all_left_2col ON (t1.key = sj_all_left_2col.key) AND (sj_all_left_2col.b > 150); -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 -- A derived join key is not a stored column of the engine, whichever side it is on.
-SELECT count() FROM t1 INNER JOIN sj_all_inner ON (t1.key = toString(sj_all_inner.key)); -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
+SELECT count() FROM t1 INNER JOIN sj_all_inner ON (t1.key = lower(sj_all_inner.key)); -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 
 DROP TABLE t1;
 DROP TABLE t1_lc;
