@@ -91,7 +91,8 @@ std::optional<size_t> findPartitionKeyComponent(const ReadFromMergeTree & read_s
 
 /// Clones a read with its parts put into `distribution.node_count` buckets by the value of the partition key
 /// component `component_index`, and wraps it into a physical expression that delivers `distribution`.
-/// Returns nullptr when the read cannot be split this way (`FINAL`, nothing to read, an unsupported feature).
+/// Returns nullptr when the read cannot be split this way (`FINAL`, nothing to read, an unsupported feature), or
+/// when its rows with equal keys can be in partitions with different values of the component.
 GroupExpressionPtr tryMakePartitionedReadVariant(
     const GroupExpressionPtr & expression, size_t component_index, const DistributionDescription & distribution);
 

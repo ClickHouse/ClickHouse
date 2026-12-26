@@ -53,7 +53,7 @@ bool isNativeInteger(const ActionsDAG::Node * node)
 
 /// The functions that a layout function can hold. The result of such a function depends only on the
 /// values and the types of its arguments: it reads no setting and no time zone of the session.
-bool isSupportedFunction(const ActionsDAG::Node & node)
+bool isSupportedFunction(const ActionsDAG::Node & node, bool is_component)
 {
     const auto & name = node.function_base->getName();
     const auto & arguments = node.children;
@@ -65,13 +65,15 @@ bool isSupportedFunction(const ActionsDAG::Node & node)
         return arguments.size() == 2 && std::ranges::all_of(arguments, isNativeInteger) && isNativeInteger(&node);
 
     /// On a number these functions use the time zone of the session. On a `Date`, and on a `DateTime` with
-    /// a time zone in its type, they use only the value.
+    /// a time zone in its type, they use only the value. `ALTER` can change that time zone, and the old parts
+    /// stay in their partitions. `partsFollowPartitionKey` finds such parts, but only for a function that is
+    /// monotonic in the column, so over a `DateTime` the function must be the component itself.
     if (name == "toYYYYMM" || name == "toStartOfMonth" || name == "toDate")
     {
         if (arguments.size() != 1)
             return false;
         const WhichDataType argument_type(arguments.front()->result_type);
-        return argument_type.isDate() || argument_type.isDateTime();
+        return argument_type.isDate() || (is_component && argument_type.isDateTime());
     }
 
     return false;
@@ -86,10 +88,10 @@ bool isSupportedFunction(const ActionsDAG::Node & node)
 /// a function computed when the table was loaded, for example `toDate(1767225600)`. An `INSERT` builds a
 /// key with `%` again from its text, with the settings of its session. Without this check two tables
 /// with equal constants in the DAG could hold different partition values.
-bool isSupportedExpression(const IAST & ast, const ActionsDAG::Node & node)
+bool isSupportedExpression(const IAST & ast, const ActionsDAG::Node & node, bool is_component)
 {
     if (node.type == ActionsDAG::ActionType::ALIAS)
-        return isSupportedExpression(ast, *node.children.front());
+        return isSupportedExpression(ast, *node.children.front(), is_component);
 
     if (!isSupportedType(node.result_type))
         return false;
@@ -105,11 +107,11 @@ bool isSupportedExpression(const IAST & ast, const ActionsDAG::Node & node)
 
     const auto & ast_arguments = function->arguments->children;
     if (function->name != node.function_base->getName() || ast_arguments.size() != node.children.size()
-        || !isSupportedFunction(node))
+        || !isSupportedFunction(node, is_component))
         return false;
 
     for (size_t i = 0; i < node.children.size(); ++i)
-        if (!isSupportedExpression(*ast_arguments[i], *node.children[i]))
+        if (!isSupportedExpression(*ast_arguments[i], *node.children[i], /*is_component=*/ false))
             return false;
     return true;
 }
@@ -236,7 +238,7 @@ StorageLayoutFunctionPtr StorageLayoutFunction::tryCreate(const KeyDescription &
 
     const auto & key_actions = partition_key.expression->getActionsDAG();
     const auto * component = key_actions.tryFindInOutputs(partition_key.column_names[component_index]);
-    if (!component || !isSupportedExpression(*partition_key.expression_list_ast->children[component_index], *component))
+    if (!component || !isSupportedExpression(*partition_key.expression_list_ast->children[component_index], *component, /*is_component=*/ true))
         return nullptr;
 
     std::shared_ptr<StorageLayoutFunction> function(new StorageLayoutFunction);

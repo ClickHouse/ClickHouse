@@ -5,6 +5,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <Processors/QueryPlan/Optimizations/partitionKeyOfParts.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/MultiwayMergeJoinStep.h>
@@ -25,10 +26,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreePartition.h>
-#include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
 #include <Core/Block.h>
-#include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -949,83 +947,6 @@ static ASTPtr canonicalizePartitionKey(
     }
 
     return ast;
-}
-
-/// Whether every part is in the partition which the current partition key gives for the values in the
-/// part. The layers are groups of partitions, so it is what makes the rows with equal join keys meet in
-/// one layer, and what allows not reading a partition which the other table does not have.
-///
-/// It does not hold for the parts whose partition was computed in another way, e.g. before an
-/// `ALTER TABLE ... MODIFY COLUMN` which changed the results of the partition key: a part keeps its
-/// partition when it is merged or mutated. So the partition key is evaluated for every part, on the
-/// smallest and on the largest value of each of its columns in the part, which are in the minmax index of
-/// the part. Every element of the partition key is computed from one column (see
-/// `canonicalizePartitionKey`), so these are the values of the element in two rows of the part.
-///
-/// For an element which is monotonic in its column it proves that every row of the part is in the
-/// partition of the part. For another element (`a % 4`, a hash) it proves it for these two rows only,
-/// and no metadata of a part tells more. A part passes with other rows in a wrong partition only if a
-/// function gives other results than when the part was written for some of the values and not for the
-/// smallest and the largest ones. The pruning of partitions by a filter (`WHERE a % 4 = 1` drops the
-/// parts of the other partitions) has to assume that it does not happen as well: a function whose results
-/// change is kept under another name for the partition keys (`moduloLegacy`, see
-/// `MergeTreePartition::adjustPartitionKey`, used here too). A change of the type of a column is
-/// different, it is an allowed operation: a function of a column whose type could have been changed is
-/// not accepted at all (see `couldHaveBeenEnum`).
-static bool partsFollowPartitionKey(const ReadFromMergeTree & reading, const RangesInDataParts & parts)
-{
-    const auto metadata = reading.getStorageMetadata();
-    const auto minmax_columns = MergeTreeData::getMinMaxColumns(
-        *metadata, reading.getMergeTreeData().getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
-
-    MutableColumns columns;
-    for (const auto & column : minmax_columns)
-        columns.push_back(column.type->createColumn());
-
-    for (const auto & part : parts)
-    {
-        const auto minmax_index = part.data_part->getMinMaxIndex();
-        if (!minmax_index->initialized || minmax_index->hyperrectangle.size() < columns.size())
-            return false;
-
-        for (bool is_largest : {false, true})
-        {
-            for (size_t i = 0; i < columns.size(); ++i)
-            {
-                const auto & range = minmax_index->hyperrectangle[i];
-                if (!columns[i]->tryInsert(is_largest ? range.right : range.left))
-                    return false;
-            }
-        }
-    }
-
-    Block block;
-    size_t column_index = 0;
-    for (const auto & column : minmax_columns)
-        block.insert({std::move(columns[column_index++]), column.type, column.name});
-
-    const auto partition_columns = MergeTreePartition::executePartitionByExpression(metadata, block, reading.getContext());
-
-    Block partition_key_sample;
-    for (const auto & column : partition_columns)
-        partition_key_sample.insert({column.type->createColumn(), column.type, column.name});
-
-    size_t row = 0;
-    for (const auto & part : parts)
-    {
-        for (size_t i = 0; i < 2; ++i, ++row)
-        {
-            Row value(partition_columns.size());
-            size_t position = 0;
-            for (const auto & column : partition_columns)
-                block.getByName(column.name).column->get(row, value[position++]);
-
-            if (MergeTreePartition(std::move(value)).getID(partition_key_sample) != part.data_part->info.getPartitionId())
-                return false;
-        }
-    }
-
-    return true;
 }
 
 static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)

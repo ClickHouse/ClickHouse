@@ -8,6 +8,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/partitionKeyOfParts.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -219,10 +220,38 @@ std::optional<size_t> findPartitionKeyComponent(const ReadFromMergeTree & read_s
     return std::nullopt;
 }
 
+/// Whether rows that the read returns with equal arguments of the layout function are always in parts with
+/// equal values of the partition key component.
+static bool equalKeysHaveEqualPartitionValues(
+    const ReadFromMergeTree & read_step, size_t component_index, const StorageLayoutFunction & layout_function)
+{
+    /// The partition values were computed from the values before masking.
+    if (read_step.getMergeTreeData().hasEnabledMaskingPolicies(read_step.getContext()))
+        return false;
+
+    const auto & partition_key = read_step.getStorageMetadata()->getPartitionKey();
+    const auto table_function = StorageLayoutFunction::tryCreate(partition_key, component_index);
+    if (!table_function || QueryPlanOptimizations::mergesCanChangePartitionKeyColumns(read_step, table_function->getArgumentNames()))
+        return false;
+
+    /// `ALTER` can change the time zone of a `DateTime` column. A layout function that uses the time zone has this
+    /// column as its only argument; a function of several arguments can only hash the value of a `DateTime`.
+    const auto & argument_types = layout_function.getArgumentTypes();
+    const bool depends_on_time_zone = argument_types.size() == 1 && WhichDataType(argument_types.front()).isDateTime();
+    if (!depends_on_time_zone)
+        return true;
+
+    const auto analysis = read_step.getOrCreateAnalyzedResult();
+    return analysis && QueryPlanOptimizations::partsFollowPartitionKey(read_step, analysis->parts_with_ranges, component_index);
+}
+
 GroupExpressionPtr tryMakePartitionedReadVariant(
     const GroupExpressionPtr & expression, size_t component_index, const DistributionDescription & distribution)
 {
     const auto * read_step = typeid_cast<const ReadFromMergeTree *>(expression->getQueryPlanStep());
+
+    if (!equalKeysHaveEqualPartitionValues(*read_step, component_index, *distribution.layout_function))
+        return nullptr;
 
     auto partitioned_read_step = cloneStepAs(*read_step);
     if (partitioned_read_step->setupDistributedReadBucketsByPartitionValue(component_index, distribution.node_count) != distribution.node_count)

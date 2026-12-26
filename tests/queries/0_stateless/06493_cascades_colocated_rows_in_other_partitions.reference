@@ -1,0 +1,67 @@
+-- 1. join by the day, the time zone of the column was changed: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin  swapped)
+            Expression (Change column names to column identifiers)
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_moved_zone_right)
+            Expression (Change column names to column identifiers)
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_moved_zone_left)
+4000	7998000	4000
+4000	7998000	4000
+-- 2. join by a hash of the day, the time zone of the column was changed: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Broadcast HashJoin )
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ParallelRead default.t_moved_zone_hash_left)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ReplicatedRead default.t_moved_zone_hash_right)
+5120	13104640	5120
+5120	13104640	5120
+-- 3. GROUP BY a column that a merge aggregates: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (ParallelRead default.t_moved_aggregate)
+36	4096
+36	4096
+-- 4. GROUP BY a column that a TTL aggregates: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (ParallelRead default.t_moved_ttl)
+36	4096
+36	4096
+-- 5. join by the day, all rows are in the partitions of the current key: co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by toDate(#0))  swapped)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_moved_zone_right)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_moved_zone_right)
+8	8	8
+8	8	8
