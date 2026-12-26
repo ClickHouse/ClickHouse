@@ -158,12 +158,21 @@ std::pair<String, StoragePtr> createTableFromAST(
         /// - the code is simpler, since the query is already brought to a suitable form.
         if (!ast_create_query.columns_list || !ast_create_query.columns_list->columns)
         {
-            if (!ast_create_query.storage || !ast_create_query.storage->engine)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid storage definition in metadata file: "
-                                                           "it's a bug or result of manual intervention in metadata files");
+            /// A view never has a storage engine (`StorageFactory` forbids one for ordinary views), so the
+            /// check below would turn every columnless view into a `LOGICAL_ERROR`. Only parameterized views
+            /// are stored without a column list by design; for any other view this means corrupted or
+            /// externally modified metadata, which `StorageView` rejects with `EMPTY_LIST_OF_COLUMNS_PASSED`
+            /// when it sets its (empty) columns.
+            /// That is a catchable exception, so it does not abort a server where logical errors are fatal.
+            if (!ast_create_query.isView())
+            {
+                if (!ast_create_query.storage || !ast_create_query.storage->engine)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid storage definition in metadata file: "
+                                                               "it's a bug or result of manual intervention in metadata files");
 
-            if (!StorageFactory::instance().getStorageFeatures(ast_create_query.storage->engine->name).supports_schema_inference)
-                throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Missing definition of columns.");
+                if (!StorageFactory::instance().getStorageFeatures(ast_create_query.storage->engine->name).supports_schema_inference)
+                    throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Missing definition of columns.");
+            }
             /// Leave columns empty.
         }
         else
