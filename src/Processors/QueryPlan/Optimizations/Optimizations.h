@@ -223,6 +223,12 @@ bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating);
 /// Remove redundant distinct steps
 size_t tryRemoveRedundantDistinct(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
+/// Whether the rows that node returns are distinct by these columns of its output.
+bool areRowsDistinctBy(const QueryPlan::Node & node, const Names & columns);
+
+/// Replace uniq and its variants with count when the rows of the aggregation are distinct by the arguments.
+size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
+
 /// Extract limit and reference vector for vector similarity index
 size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
@@ -301,9 +307,7 @@ void applyOrderedGroupByTopKToSplit(
 /// Let an aggregation's output conversion skip the keys of the groups a HAVING count() bound above it rejects
 size_t tryPushHavingPrefilterIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
-/// Push ORDER BY ... LIMIT n down through a Join when the sort key only references
-/// columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows
-/// the preserved-side input must produce before joining.
+/// push top-k below a LEFT/RIGHT join by the sort key or its unique prefix
 size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
 /// move `ORDER BY ... LIMIT n` below an `ARRAY JOIN` whose joined columns are not sort keys, so fewer rows are expanded
@@ -343,6 +347,7 @@ inline const auto & getOptimizations()
         {tryExecuteFunctionsAfterSorting, "liftUpFunctions", &QueryPlanOptimizationSettings::execute_functions_after_sorting},
         {tryLiftUpUnion, "liftUpUnion", &QueryPlanOptimizationSettings::lift_up_union},
         {tryRemoveRedundantDistinct, "removeRedundantDistinct", &QueryPlanOptimizationSettings::remove_redundant_distinct},
+        {tryConvertUniqToCount, "convertUniqToCount", &QueryPlanOptimizationSettings::convert_uniq_to_count},
         {tryUseVectorSearchWithVectorIndexFirstPass, "useVectorSearch", &QueryPlanOptimizationSettings::try_use_vector_search},
         {tryConvertJoinToIn, "convertJoinToIn", &QueryPlanOptimizationSettings::convert_join_to_in},
         {tryMergeFilterIntoJoinCondition, "mergeFilterIntoJoinCondition", &QueryPlanOptimizationSettings::merge_filter_into_join_condition},
@@ -416,7 +421,7 @@ void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, cons
 /// the order if the read has several streams that would have to be merged into one.
 /// Splits the read of a `GROUP BY` in order into layers by a sorting key prefix of its keys, so that its streams are not merged.
 void optimizeAggregationInOrderLayers(QueryPlan::Node & node);
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization);
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization);
 
 /// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
 /// `LIMIT` rather than by splitting each step's expressions on its own. Enabled by

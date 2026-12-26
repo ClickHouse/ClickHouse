@@ -1,0 +1,8 @@
+-- in the filter of a replicated read
+-- in a filter above a replicated read
+-- in a column above a replicated read
+-- in a filter above a broadcast exchange
+-- the filter runs one time, below the broadcast exchange: each row that passes it has all rows of the left table
+1
+-- the tasks share the rows, so each row has one value
+20480	20480

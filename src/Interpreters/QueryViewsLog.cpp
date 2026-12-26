@@ -3,12 +3,11 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -120,25 +119,10 @@ void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
         columns[i++]->insertDefault();
     }
 
-    {
-        /// Write into the subcolumns directly, as `QueryLogElement::appendToBlock` does for its `Settings`.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
-        auto & offsets = column_map.getNestedColumn().getOffsets();
-        auto & tuple_column = column_map.getNestedData();
-        auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
-        auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
-
-        if (view_settings)
-        {
-            view_settings->forEach([&](std::string_view name, std::string_view value)
-            {
-                key_column.insertData(name.data(), name.size());
-                value_column.insertData(value.data(), value.size());
-            });
-        }
-
-        offsets.push_back(offsets.back() + (view_settings ? view_settings->size() : 0));
-    }
+    if (view_settings)
+        Settings::insertPackedStringIntoMapColumn(*view_settings, *columns[i++]);
+    else
+        typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
 
     columns[i++]->insert(status);
     columns[i++]->insert(exception_code);

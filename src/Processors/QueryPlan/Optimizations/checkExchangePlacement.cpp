@@ -194,9 +194,9 @@ private:
         if (!inputs_give_same_rows)
             return false;
         if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
-            return !dagContainsNonDeterministicFunction(expression->getExpression());
+            return dagGivesSameValuesOnEachServer(expression->getExpression());
         if (const auto * filter = typeid_cast<const FilterStep *>(&step))
-            return !dagContainsNonDeterministicFunction(filter->getExpression());
+            return dagGivesSameValuesOnEachServer(filter->getExpression());
         if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
             return givesSameRowsInEachRun(*join);
         return typeid_cast<const BuildRuntimeFilterStep *>(&step) || typeid_cast<const ArrayJoinStep *>(&step);
@@ -337,6 +337,12 @@ private:
         if (!input.isOneTask() && dagContainsNonDeterministicFunction(dag))
         {
             fail(step, "has a function whose value depends on the rows of the task, and its input is in {} tasks", input.tasks);
+            return {};
+        }
+        if (input.are_copies && !dagGivesSameValuesOnEachServer(dag))
+        {
+            fail(step, "has a function whose value is not the same on each server, and each of {} tasks has all rows of its input. "
+                "Put the step below the exchange that makes the copies", input.tasks);
             return {};
         }
 
