@@ -15,6 +15,7 @@ SET enable_join_runtime_filters = 0;
 SET enable_parallel_replicas = 0;
 SET use_statistics = 0;
 SET join_use_nulls = 1;
+SET query_plan_optimize_join_order_with_unknown_row_counts = 1; -- the test is about the cost-based order of such a graph
 -- Pin the settings randomized in CI that change the join graph or the plan shape (to their defaults).
 SET automatic_parallel_replicas_mode = 0;
 SET enable_join_transitive_predicates = 1;
