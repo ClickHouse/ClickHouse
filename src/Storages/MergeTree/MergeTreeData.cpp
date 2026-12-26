@@ -2274,14 +2274,56 @@ std::optional<StorageInMemoryMetadata> MergeTreeData::removeForeignImplicitIndic
 
     if (!new_implicit_indices.empty())
     {
+        /// On packed part storage, the first check of a part reads the index of its `skp_idx.packed`, which is one
+        /// remote read per part on object storage without a cache. The caller can hold locks that queries wait for
+        /// (`currently_processing_in_background_mutex` in `StorageMergeTree::alter`), so check the parts in parallel:
+        /// the reads stay the same, but their latencies overlap.
+        const auto parts = getDataPartsVectorForInternalUsage();
         NameSet foreign_implicit_indices;
-        for (const auto & part : getDataPartsVectorForInternalUsage())
+        std::mutex foreign_implicit_indices_mutex;
+        std::atomic<size_t> next_part = 0;
+
+        auto check_parts = [&]
         {
-            for (const auto & index_name : new_implicit_indices)
+            for (size_t i = next_part++; i < parts.size(); i = next_part++)
             {
-                if (!foreign_implicit_indices.contains(index_name) && part->hasSecondaryIndex(index_name, new_metadata.escape_index_filenames))
-                    foreign_implicit_indices.insert(index_name);
+                for (const auto & index_name : new_implicit_indices)
+                {
+                    {
+                        std::lock_guard lock(foreign_implicit_indices_mutex);
+                        if (foreign_implicit_indices.contains(index_name))
+                            continue;
+                    }
+
+                    if (parts[i]->hasSecondaryIndex(index_name, new_metadata.escape_index_filenames))
+                    {
+                        std::lock_guard lock(foreign_implicit_indices_mutex);
+                        foreign_implicit_indices.insert(index_name);
+                    }
+                }
             }
+        };
+
+        auto & pool = getActivePartsLoadingThreadPool();
+        const size_t num_tasks = pool.isInitialized() ? std::min<size_t>(parts.size(), pool.get().getMaxThreads()) : 1;
+        if (num_tasks <= 1)
+        {
+            check_parts();
+        }
+        else
+        {
+            ThreadPoolCallbackRunnerLocal<void> runner(pool.get(), ThreadName::MERGETREE_LOAD_ACTIVE_PARTS);
+            for (size_t i = 0; i < num_tasks; ++i)
+            {
+                runner.enqueueAndKeepTrack([&check_parts, component_name = Coordination::getCurrentComponent()]
+                {
+                    auto component_guard = Coordination::setCurrentComponent(component_name);
+                    /// The same arena as the callers of this function, which keep the archive readers loaded here.
+                    ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+                    check_parts();
+                });
+            }
+            runner.waitForAllToFinishAndRethrowFirstError();
         }
 
         if (!foreign_implicit_indices.empty())
