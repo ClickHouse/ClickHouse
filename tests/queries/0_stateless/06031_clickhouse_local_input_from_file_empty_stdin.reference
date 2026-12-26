@@ -1,0 +1,10 @@
+input, FORMAT CSV
+1
+2
+input, --input-format CSV
+1
+2
+input, --file -
+NO_DATA_TO_INSERT
+no input
+NO_DATA_TO_INSERT
