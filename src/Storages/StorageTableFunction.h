@@ -10,6 +10,8 @@
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/CurrentThread.h>
+#include <base/scope_guard.h>
+#include <Storages/SelectQueryInfo.h>
 
 namespace DB
 {
@@ -301,8 +303,20 @@ public:
             size_t num_streams) override
     {
         auto storage = getNested();
-        storage->read(query_plan, column_names, getNestedSnapshot(storage, storage_snapshot, context), query_info, context,
+        auto nested_snapshot = getNestedSnapshot(storage, storage_snapshot, context);
+
+        /// A row policy pushed down as `row_level_filter` is built against the cached column types of the proxy, but it
+        /// is executed in the read of `nested`, before the conversion below. Build it against the types of `nested`
+        /// for this read, and restore it afterwards: the header below and the caller expect the filter of the proxy.
+        FilterDAGInfoPtr proxy_row_level_filter = query_info.row_level_filter;
+        if (add_conversion && proxy_row_level_filter)
+            if (auto nested_row_level_filter = castFilterInputsToSnapshotTypes(*proxy_row_level_filter, *nested_snapshot, context))
+                query_info.row_level_filter = std::move(nested_row_level_filter);
+        SCOPE_EXIT({ query_info.row_level_filter = proxy_row_level_filter; });
+
+        storage->read(query_plan, column_names, nested_snapshot, query_info, context,
                                   processed_stage, max_block_size, num_streams);
+        query_info.row_level_filter = proxy_row_level_filter;
         if (add_conversion)
         {
             auto from_header = query_plan.getCurrentHeader();

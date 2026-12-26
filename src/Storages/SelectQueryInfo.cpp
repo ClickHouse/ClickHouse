@@ -3,6 +3,8 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Planner/PlannerContext.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageSnapshot.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -126,6 +128,72 @@ FilterDAGInfo FilterDAGInfo::deserialize(IQueryPlanStep::Deserialization & ctx)
     readBinary(filter_dag_info.do_remove_column, ctx.in);
 
     return filter_dag_info;
+}
+
+
+FilterDAGInfoPtr castFilterInputsToSnapshotTypes(const FilterDAGInfo & filter, const StorageSnapshot & snapshot, const ContextPtr & context)
+{
+    ColumnsWithTypeAndName source;
+    ColumnsWithTypeAndName result;
+    NameSet cast_names;
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+    for (const auto * input : filter.actions.getInputs())
+    {
+        result.emplace_back(nullptr, input->result_type, input->result_name);
+        auto column = snapshot.tryGetColumn(options, input->result_name);
+        if (column && !column->type->equals(*input->result_type) && cast_names.insert(input->result_name).second)
+            source.emplace_back(nullptr, column->type, input->result_name);
+        else
+            source.emplace_back(nullptr, input->result_type, input->result_name);
+    }
+
+    if (cast_names.empty())
+        return nullptr;
+
+    auto converting_dag = ActionsDAG::makeConvertingActions(source, result, ActionsDAG::MatchColumnsMode::Name, context);
+    auto dag = ActionsDAG::merge(std::move(converting_dag), filter.actions.clone());
+
+    auto casted = std::make_shared<FilterDAGInfo>();
+    casted->column_name = filter.column_name;
+    casted->do_remove_column = filter.do_remove_column;
+
+    /// The filter passes its inputs through, and they are the cast columns now: the read keeps the types of `snapshot`.
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> snapshot_inputs;
+    for (const auto * input : dag.getInputs())
+        if (cast_names.contains(input->result_name))
+            snapshot_inputs.emplace(input->result_name, input);
+
+    /// A filter that consists of a column (`USING k`) has that column as its result. The result must be computed from
+    /// the cast column while the column itself is passed through with the type of `snapshot`.
+    auto & outputs = dag.getOutputs();
+    std::optional<size_t> result_position;
+    if (cast_names.contains(filter.column_name))
+    {
+        for (size_t i = 0; i < outputs.size() && !result_position; ++i)
+            if (outputs[i]->result_name == filter.column_name)
+                result_position = i;
+    }
+
+    for (size_t i = 0; i < outputs.size(); ++i)
+        if (i != result_position)
+            if (auto it = snapshot_inputs.find(outputs[i]->result_name); it != snapshot_inputs.end())
+                outputs[i] = it->second;
+
+    /// So the result gets its own name and is removed after filtering, and the column is kept if it was kept before.
+    if (result_position)
+    {
+        String name = "__filter_" + filter.column_name;
+        for (size_t i = 0; dag.tryFindInOutputs(name) || snapshot.tryGetColumn(options, name); ++i)
+            name = "__filter_" + filter.column_name + "_" + std::to_string(i);
+        outputs[*result_position] = &dag.addAlias(*outputs[*result_position], name);
+        casted->column_name = name;
+        casted->do_remove_column = true;
+        if (!filter.do_remove_column)
+            outputs.push_back(snapshot_inputs.at(filter.column_name));
+    }
+
+    casted->actions = std::move(dag);
+    return casted;
 }
 
 }

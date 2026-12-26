@@ -38,17 +38,19 @@ S2=$($CLICKHOUSE_CLIENT -q "SELECT snapshot_id FROM system.iceberg_history WHERE
 
 echo "old snapshot, then new"
 $CLICKHOUSE_CLIENT -q "
+SELECT * FROM (
 SELECT 'old', count(), sum(k) FROM (SELECT k FROM m SETTINGS iceberg_snapshot_id = ${S1})
 UNION ALL
 SELECT 'new', count(), sum(k) FROM (SELECT k FROM m SETTINGS iceberg_snapshot_id = ${S2})
-ORDER BY 1"
+) ORDER BY 1"
 
 echo "new snapshot, then old"
 $CLICKHOUSE_CLIENT -q "
+SELECT * FROM (
 SELECT 'new', count(), sum(k) FROM (SELECT k FROM m SETTINGS iceberg_snapshot_id = ${S2})
 UNION ALL
 SELECT 'old', count(), sum(k) FROM (SELECT k FROM m SETTINGS iceberg_snapshot_id = ${S1})
-ORDER BY 1"
+) ORDER BY 1"
 
 $CLICKHOUSE_CLIENT -m -q "
 DROP ROW POLICY ${POLICY} ON ${CLICKHOUSE_DATABASE}.m;
