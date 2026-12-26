@@ -1888,6 +1888,73 @@ def test_sync_database_replica_strict(started_cluster):
     dummy_node.query("drop database if exists strict_sync sync")
 
 
+def test_drop_database_while_worker_drops_table_sync(started_cluster):
+    # `DROP DATABASE` checks every table before it stops the replication worker. It must release them before
+    # `stopReplication`: the worker may be executing a `DROP TABLE ... SYNC` from another replica, which waits until
+    # nothing else holds the table, while `stopReplication` waits for the worker.
+    db = "drop_db_while_drop_table_sync"
+    failpoint = "database_replicated_stop_entry_execution"
+    main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    dummy_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    dummy_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica2')"
+    )
+    main_node.query(f"CREATE TABLE {db}.t (x UInt64) ENGINE = MergeTree ORDER BY x")
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}")
+
+    def logged_checking_task(entry):
+        for _ in range(10):
+            if dummy_node.contains_in_log(f"DDLWorker({db}): Checking task {entry}"):
+                return True
+            time.sleep(0.5)
+        return False
+
+    dummy_node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        main_node.query(
+            f"DROP TABLE {db}.t SYNC", settings={"distributed_ddl_task_timeout": 0}
+        )
+        entry = main_node.query(
+            f"SELECT max(name) FROM system.zookeeper WHERE path = '/clickhouse/databases/{db}/log'"
+        ).strip()
+        # Builds with `chassert` first pause in its dry run in `DDLWorker::scheduleTasks`, which does not execute
+        # the entry. Only the pass that executes it logs "Checking task".
+        for _ in range(3):
+            dummy_node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+            if logged_checking_task(entry):
+                break
+            dummy_node.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}")
+        else:
+            pytest.fail(
+                f"The worker of replica2 did not pause before executing {entry}"
+            )
+
+        query_id = f"{db}_{generate_random_string()}"
+        drop = dummy_node.get_query_request(
+            f"DROP DATABASE {db} SYNC", query_id=query_id, timeout=120
+        )
+        assert_eq_with_retry(
+            dummy_node,
+            f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'",
+            "1\n",
+        )
+        # Let it reach `stopReplication`.
+        time.sleep(3)
+    finally:
+        dummy_node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+    # Times out if `DROP DATABASE` still holds the table.
+    drop.get_answer()
+    assert (
+        dummy_node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'")
+        == "0\n"
+    )
+    main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_system_database_replicas_with_ro(started_cluster):
     prefix = generate_random_string()
     database_1 = f"{prefix}_test_system_database_replicas_1"
@@ -2074,10 +2141,10 @@ def test_timeseries(started_cluster):
     main_node.query(
         """
         CREATE DATABASE ts_db ENGINE = Replicated('/clickhouse/databases/ts_db', '{shard}', '{replica}');
-        CREATE TABLE ts_db.table ENGINE = TimeSeries SETTINGS store_time_ranges = false
+        CREATE TABLE ts_db.table ENGINE = TimeSeries
         SAMPLES ENGINE = ReplicatedAggregatingMergeTree ORDER BY (id, bucket)
         RECENT SAMPLES ENGINE = ReplicatedAggregatingMergeTree ORDER BY (id, bucket)
-        TAGS ENGINE = ReplicatedReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id)
+        TAGS ENGINE = ReplicatedReplacingMergeTree PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id)
         METRICS ENGINE = ReplicatedReplacingMergeTree ORDER BY metric_family;
         """,
         settings={"allow_experimental_time_series_table": 1}
@@ -2698,6 +2765,47 @@ def test_rename_with_different_local_database_names(started_cluster):
 
     for node, db in mounts:
         node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_row_policy_on_replica_does_not_block_replay(started_cluster):
+    # row policies are local to a server: a replica refuses its own ALTER of a column its policy reads,
+    # but applies the ALTER that another replica committed, and the DDL after it
+    db_name = "row_policy_replay"
+    for node in [main_node, dummy_node]:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db_name} ENGINE = Replicated('/clickhouse/databases/{db_name}', 'shard1', 'replica1')"
+    )
+    # no automatic recovery: it would copy the metadata and hide a refused replay
+    dummy_node.query(
+        f"CREATE DATABASE {db_name} ENGINE = Replicated('/clickhouse/databases/{db_name}', 'shard1', 'replica2') "
+        "SETTINGS max_retries_before_automatic_recovery = 0"
+    )
+    main_node.query(
+        f"CREATE TABLE {db_name}.t (id UInt32, tenant UInt32, note String) ENGINE = MergeTree ORDER BY id"
+    )
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db_name}")
+    dummy_node.query(
+        f"CREATE ROW POLICY p ON {db_name}.t FOR SELECT USING tenant = 1 AND note != '' TO ALL"
+    )
+
+    assert "ALTER_OF_COLUMN_IS_FORBIDDEN" in dummy_node.query_and_get_error(
+        f"ALTER TABLE {db_name}.t DROP COLUMN tenant"
+    )
+    assert f"row policy p ON {db_name}.t mentions it" in dummy_node.query_and_get_error(
+        f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment"
+    )
+
+    main_node.query(f"ALTER TABLE {db_name}.t DROP COLUMN tenant")
+    main_node.query(f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment")
+    main_node.query(f"ALTER TABLE {db_name}.t ADD COLUMN extra UInt8")
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db_name}")
+    columns = f"SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = '{db_name}' AND table = 't' ORDER BY position)"
+    assert dummy_node.query(columns) == "['id','comment','extra']\n"
+
+    dummy_node.query(f"DROP ROW POLICY p ON {db_name}.t")
+    for node in [main_node, dummy_node]:
+        node.query(f"DROP DATABASE {db_name} SYNC")
 
 
 def test_attach_mv_replays_on_replica_without_source(started_cluster):

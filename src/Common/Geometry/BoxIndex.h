@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Common/Geometry/Types.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 namespace DB::Geo
 {
@@ -34,7 +34,7 @@ public:
 
         /// The order of the boxes in the leaves.
         ids.resize(count);
-        std::iota(ids.begin(), ids.end(), 0);
+        iota(ids.data(), ids.size(), UInt32{0});
 
         /// A box with a NaN contains no point, so its place does not matter, but the comparison must be an ordering.
         auto key = [](Float64 doubled_center) { return std::isnan(doubled_center) ? 0.0 : doubled_center; };
@@ -103,6 +103,18 @@ public:
         return visit(top_level, 0, x, y, callback);
     }
 
+    /// Calls `callback(id)` for every box that has a common point with `query` (borders included),
+    /// until a call returns true. Returns whether a call returned true.
+    template <typename Callback>
+    [[nodiscard]] bool anyOfBoxesIntersecting(const Box & query, Callback && callback) const
+    {
+        if (ids.empty())
+            return false;
+
+        const size_t top_level = level_offsets.size() - 2;
+        return visitIntersecting(top_level, 0, query, callback);
+    }
+
     [[nodiscard]] size_t allocatedBytes() const
     {
         return nodes.capacity() * sizeof(Box) + ids.capacity() * sizeof(UInt32) + level_offsets.capacity() * sizeof(size_t);
@@ -117,6 +129,21 @@ private:
     static bool strictlyInside(const Box & box, Float64 x, Float64 y)
     {
         return x > box.min_corner.x && x < box.max_corner.x && y > box.min_corner.y && y < box.max_corner.y;
+    }
+
+    static bool intersect(const Box & box, const Box & query)
+    {
+        return box.min_corner.x <= query.max_corner.x && box.max_corner.x >= query.min_corner.x
+            && box.min_corner.y <= query.max_corner.y && box.max_corner.y >= query.min_corner.y;
+    }
+
+    /// The range of the children of the node `index` of `level` (or the node itself on the top level).
+    [[nodiscard]] std::pair<size_t, size_t> children(size_t level, size_t index) const
+    {
+        const size_t level_count = level_offsets[level + 1] - level_offsets[level];
+        if (level + 2 == level_offsets.size())
+            return {0, level_count};
+        return {index * node_size, std::min(level_count, index * node_size + node_size)};
     }
 
     /// Visits the children of the node `index` of `level` (or the node itself on the top level).
@@ -152,6 +179,29 @@ private:
                     return true;
             }
             else if (visit(level - 1, i, x, y, callback))
+                return true;
+        }
+        return false;
+    }
+
+    /// Visits the children of the node `index` of `level` that intersect `query`. Separate from `visit`: one generic
+    /// traversal with a filter made `pointInPolygon` slower.
+    template <typename Callback>
+    [[nodiscard]] bool visitIntersecting(size_t level, size_t index, const Box & query, Callback & callback) const
+    {
+        const size_t level_begin = level_offsets[level];
+        const auto [begin, end] = children(level, index);
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (!intersect(nodes[level_begin + i], query))
+                continue;
+
+            if (level == 0)
+            {
+                if (callback(static_cast<size_t>(ids[i])))
+                    return true;
+            }
+            else if (visitIntersecting(level - 1, i, query, callback))
                 return true;
         }
         return false;

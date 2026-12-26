@@ -83,22 +83,22 @@ enum DwarfColumn
 static NamesAndTypesList getHeaderForDWARF()
 {
     NamesAndTypes cols(COL_COUNT);
-    cols[COL_OFFSET] = {"offset", std::make_shared<DataTypeUInt64>()};
-    cols[COL_SIZE] = {"size", std::make_shared<DataTypeUInt32>()};
-    cols[COL_TAG] = {"tag", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_UNIT_NAME] = {"unit_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_UNIT_OFFSET] = {"unit_offset", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_ANCESTOR_TAGS] = {"ancestor_tags", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ANCESTOR_OFFSETS] = {"ancestor_offsets", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_NAME] = {"name", std::make_shared<DataTypeString>()};
-    cols[COL_LINKAGE_NAME] = {"linkage_name", std::make_shared<DataTypeString>()};
-    cols[COL_DECL_FILE] = {"decl_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_DECL_LINE] = {"decl_line", std::make_shared<DataTypeUInt32>()};
-    cols[COL_RANGES] = {"ranges", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()}))};
-    cols[COL_ATTR_NAME] = {"attr_name", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ATTR_FORM] = {"attr_form", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ATTR_INT] = {"attr_int", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_ATTR_STR] = {"attr_str", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
+    cols[COL_OFFSET] = {"offset", make_intrusive<DataTypeUInt64>()};
+    cols[COL_SIZE] = {"size", make_intrusive<DataTypeUInt32>()};
+    cols[COL_TAG] = {"tag", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_UNIT_NAME] = {"unit_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_UNIT_OFFSET] = {"unit_offset", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_ANCESTOR_TAGS] = {"ancestor_tags", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ANCESTOR_OFFSETS] = {"ancestor_offsets", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_NAME] = {"name", make_intrusive<DataTypeString>()};
+    cols[COL_LINKAGE_NAME] = {"linkage_name", make_intrusive<DataTypeString>()};
+    cols[COL_DECL_FILE] = {"decl_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_DECL_LINE] = {"decl_line", make_intrusive<DataTypeUInt32>()};
+    cols[COL_RANGES] = {"ranges", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()}))};
+    cols[COL_ATTR_NAME] = {"attr_name", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ATTR_FORM] = {"attr_form", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ATTR_INT] = {"attr_int", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_ATTR_STR] = {"attr_str", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
     return NamesAndTypesList(cols.begin(), cols.end());
 }
 
@@ -239,6 +239,9 @@ void describeEmptySink(const SinkBinding & binding, ChDwarfSink & sink)
     {
         if (!array.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A DWARF sink must start empty");
+        /// Rust writes anywhere up to the capacity, so the array is sized to it (ASan reports writes past the size
+        /// of a `PODArray`), and `commitSink` shrinks it to the elements Rust has initialized.
+        array.resize_assume_reserved(array.capacity());
         sink.data = array.capacity() ? reinterpret_cast<uint8_t *>(array.data()) : nullptr;
         sink.len = 0;
         sink.cap = array.capacity();
@@ -276,6 +279,7 @@ void growSink(const SinkBinding & binding, ChDwarfSink & sink, size_t min_cap)
             /// `PODArray` only preserves the elements up to `size()`, so expose what Rust has written.
             array.resize_assume_reserved(sink.len);
             array.reserve(wanted);
+            array.resize_assume_reserved(array.capacity());
         }
 
         sink.data = array.capacity() ? reinterpret_cast<uint8_t *>(array.data()) : nullptr;
@@ -1082,7 +1086,10 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
     for (size_t pos = 0; pos < names.size(); ++pos)
     {
         ColumnWithTypeAndName column(cols[pos], native_types[output_columns[pos]], names[pos]);
-        castColumnToRequestedType(column, header.getByName(names[pos]).type);
+        castColumnToRequestedType(
+            column,
+            header.getByName(names[pos]).type,
+            {.check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum});
         cols[pos] = std::move(column.column);
     }
 

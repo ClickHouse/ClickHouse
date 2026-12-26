@@ -7,18 +7,20 @@ echo '%language=C++
 %includes
 %compare-strncmp
 %global-table
+%null-strings
 %{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-fallthrough"
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
 #pragma clang diagnostic ignored "-Wunused-macros"
+#pragma clang diagnostic ignored "-Wold-style-cast"
 #pragma clang diagnostic ignored "-Wmissing-field-initializers"
 #pragma clang diagnostic ignored "-Wshorten-64-to-32"
 // NOLINTBEGIN(google-runtime-int,hicpp-use-nullptr,modernize-use-nullptr,modernize-macro-to-enum)
 %}
 struct NameAndGlyph {
 const char *name;
-const char *glyph;
+char glyph[7]; /* Inline, not a pointer: no relocation at startup. The longest glyph is 6 bytes. */
 };
 %%' > HTMLCharacterReference.gperf
 
@@ -37,7 +39,7 @@ cat >> HTMLCharacterReference.gperf <<'CPP'
 {
     for (const auto & entry : wordlist)
     {
-        if (entry.glyph == nullptr)
+        if (entry.name == nullptr)
             continue;
         size_t name_len = 0;
         while (entry.name[name_len] != '\0')

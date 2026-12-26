@@ -71,24 +71,25 @@ doc_type: 'reference'
 
 #### Terraform 模块 {#terraform-module-aws}
 
-    如果您希望使用 Terraform 而不是 CloudFormation，请使用 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 模块：
+    如果您希望使用 Terraform 而不是 CloudFormation，请使用 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 模块：
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_vpc_write_permissions = false
     }
     ```
 
-    将 `<version>` 替换为模块[发行页面](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)中的最新标签 — 始终使用最新发行版。
+    将 `<version>` 替换为 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 或模块[发行页面](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)中的最新版本 — 始终使用最新发行版。
 
     该模块会输出 `clickhouse_management_role_arn`。在标准流程中，您无需对此执行任何操作 — 后续引导将在 ClickHouse Cloud 控制台中继续进行 — 但请保留好该值：如果您的设置偏离默认配置 (例如需要协调使用自定义角色名称) ，ClickHouse 将要求您提供该值。
 
     `external_id` 值由 ClickHouse Cloud 控制台生成，同一 AWS 账户中的所有 BYOC 基础设施共用该值。有关详细信息 (包括旧版 `emptyid` 占位符) ，请参阅 [AWS 外部 ID](/zh/products/bring-your-own-cloud/onboarding/standard#aws-external-id)。
 
     <Note>
-      该模块此前以 tarball 形式发布在 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`。该 URL 仍然可用，但已弃用 — 请使用上方的 GitHub 模块。
+      该模块此前以 tarball 形式发布在 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`。该 URL 仍然可用，但已弃用 — 请使用上方的 Terraform Registry 模块。
     </Note>
   </Step>
 
@@ -148,21 +149,23 @@ doc_type: 'reference'
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_iam_write_permissions = false
     }
     ```
 
-    将 `<version>` 替换为该模块[发行版页面](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)中的最新标签——请始终使用最新发行版。
+    将 `<version>` 替换为 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 或该模块[发行版页面](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)中的最新版本——请始终使用最新发行版。
   </Step>
 
   <Step title="创建各基础设施 IAM 角色" id="byo-iam-per-infra-roles">
-    在预配每个 BYOC 基础设施之前，使用 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 的 per-infra 模块创建所需的 IAM 角色 (EKS pod identity 角色、ClickHouse S3 访问角色，以及数据平面管理角色) ：
+    在预配每个 BYOC 基础设施之前，使用 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 的 `per-infra-iam` 子模块创建所需的 IAM 角色 (EKS pod identity 角色、ClickHouse S3 访问角色，以及数据平面管理角色) ：
 
     ```hcl
     module "clickhouse_per_infra_iam" {
-      source = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws-per-infra-iam?ref=<version>"
+      source  = "ClickHouse/byoc-onboarding/aws//modules/per-infra-iam"
+      version = "<version>"
 
       spoken_name = "<spoken-name-provided-by-clickhouse>"
       region      = "<aws-region-of-the-infrastructure>"
@@ -170,7 +173,7 @@ doc_type: 'reference'
     }
     ```
 
-    将 `<version>` 替换为该模块[发行版页面](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)中的最新标签——请始终使用最新发行版。
+    将 `<version>` 替换为 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 或该模块[发行版页面](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)中的最新版本——请始终使用最新发行版，并与上方管理角色模块使用相同版本。在 `v3.0.0` 之前，此子模块以 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 的 `modules/aws-per-infra-iam` 形式发布。
   </Step>
 
   <Step title="使各基础设施角色保持最新" id="byo-iam-keep-up-to-date">
@@ -180,4 +183,4 @@ doc_type: 'reference'
   </Step>
 </Steps>
 
-有关 ClickHouse Cloud 默认创建的 IAM 角色的信息，请参阅 [BYOC Privilege Reference](/zh/products/bring-your-own-cloud/reference/privilege)。
+有关 ClickHouse Cloud 默认创建的 IAM 角色的信息，请参阅 [AWS 上的 BYOC 特权](/zh/products/bring-your-own-cloud/reference/privilege-aws#additional-iam-roles-created-by-the-controller)。

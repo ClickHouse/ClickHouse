@@ -19,6 +19,9 @@ namespace DB
 /// Throws if a column of the field cannot be read through the Storage Read API (INTERVAL and RANGE).
 void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field);
 
+/// Whether `checkBigQueryFieldIsReadableAsArrow` passes for the field.
+bool bigQueryFieldIsReadableAsArrow(const BigQueryField & field);
+
 /// Whether the Arrow reader cannot produce a column of the field declared as `declared_type` by itself: the
 /// field is, or has inside, a GEOGRAPHY, which comes as WKT text and is parsed into the `Geometry` type, or a
 /// DATETIME declared in another time zone than UTC, which comes as the civil time read as if it were in UTC.

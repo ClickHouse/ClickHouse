@@ -450,8 +450,8 @@ private:
                 nullable_col = checkAndGetColumnConstData<ColumnNullable>(col.column.get());
             if (!nullable_col)
                 return;
-            const auto & null_map = nullable_col->getNullMapData();
-            if (!memoryIsZero(null_map.data(), 0, null_map.size()))
+            auto null_map = nullable_col->tryGetNullMapData();
+            if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal (null) value column {} of argument of function {}", col.column->getName(), getName());
         };
 
@@ -491,7 +491,7 @@ private:
         {
             /// Convert a column with constant 1 to the result type.
             columns_holder[2] = castColumn(
-                {DataTypeUInt8().createColumnConst(input_rows_count, 1), std::make_shared<DataTypeUInt8>(), {}},
+                {DataTypeUInt8().createColumnConst(input_rows_count, 1), make_intrusive<DataTypeUInt8>(), {}},
                 elem_type);
 
             column_ptrs[2] = columns_holder[2].get();

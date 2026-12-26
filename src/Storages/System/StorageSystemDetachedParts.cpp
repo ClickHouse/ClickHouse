@@ -270,18 +270,18 @@ StorageSystemDetachedParts::StorageSystemDetachedParts(const StorageID & table_i
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription{{
-        {"database",         std::make_shared<DataTypeString>(), "The name of the database this part belongs to."},
-        {"table",            std::make_shared<DataTypeString>(), "The name of the table this part belongs to."},
-        {"partition_id",     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The identifier of the partition this part belongs to."},
-        {"name",             std::make_shared<DataTypeString>(), "The name of the part."},
-        {"bytes_on_disk",    std::make_shared<DataTypeUInt64>(), "Total size of all the data part files in bytes."},
-        {"modification_time",std::make_shared<DataTypeDateTime>(), "The time the directory with the data part was modified. This usually corresponds to the time when detach happened."},
-        {"disk",             std::make_shared<DataTypeString>(), "The name of the disk that stores this data part."},
-        {"path",             std::make_shared<DataTypeString>(), "The path of the disk to the file of this data part."},
-        {"reason",           std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The explanation why this part was detached."},
-        {"min_block_number", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()), "The minimum number of data parts that make up the current part after merging."},
-        {"max_block_number", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()), "The maximum number of data parts that make up the current part after merging."},
-        {"level",            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()), "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
+        {"database",         make_intrusive<DataTypeString>(), "The name of the database this part belongs to."},
+        {"table",            make_intrusive<DataTypeString>(), "The name of the table this part belongs to."},
+        {"partition_id",     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The identifier of the partition this part belongs to."},
+        {"name",             make_intrusive<DataTypeString>(), "The name of the part."},
+        {"bytes_on_disk",    make_intrusive<DataTypeUInt64>(), "Total size of all the data part files in bytes."},
+        {"modification_time",make_intrusive<DataTypeDateTime>(), "The time the directory with the data part was modified. This usually corresponds to the time when detach happened."},
+        {"disk",             make_intrusive<DataTypeString>(), "The name of the disk that stores this data part."},
+        {"path",             make_intrusive<DataTypeString>(), "The path of the disk to the file of this data part."},
+        {"reason",           make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The explanation why this part was detached."},
+        {"min_block_number", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()), "The minimum number of data parts that make up the current part after merging."},
+        {"max_block_number", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()), "The maximum number of data parts that make up the current part after merging."},
+        {"level",            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt32>()), "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
     }});
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -290,8 +290,8 @@ StorageSystemDetachedParts::StorageSystemDetachedParts(const StorageID & table_i
 VirtualColumnsDescription StorageSystemDetachedParts::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -343,7 +343,7 @@ void ReadFromSystemDetachedParts::applyFilters(ActionDAGNodes added_filter_nodes
         const auto * predicate = filter_actions_dag->getOutputs().at(0);
 
         Block block;
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "database"));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), "database"));
 
         /// Same as for `system.parts`: the condition on `database` alone decides which databases
         /// are worth enumerating at all, so it is applied before their tables are listed.
@@ -351,10 +351,10 @@ void ReadFromSystemDetachedParts::applyFilters(ActionDAGNodes added_filter_nodes
         if (filter_by_database)
             VirtualColumnUtils::buildSetsForDAG(*filter_by_database, context);
 
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "table"));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "engine"));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUInt8>(), "active"));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUUID>(), "uuid"));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), "table"));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), "engine"));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeUInt8>(), "active"));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeUUID>(), "uuid"));
 
         filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
         /// `StoragesInfoStream` reads the condition on `table` back from this filter to narrow the

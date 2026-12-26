@@ -117,10 +117,11 @@ namespace Net
         ///
         /// Returns the number of bytes received.
 
-        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
-        int sendNow(const void * buffer, int length);
-        int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int sendNow(const void * buffer, int length);
+        [[nodiscard]] int receiveNow(void * buffer, int length);
+        [[noreturn]] void throwHeldSendError();
+        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` for the TLS stream.
 
         int sendTo(const void * buffer, int length, const SocketAddress & address, int flags = 0);
@@ -261,9 +262,6 @@ namespace Net
         /// Optionally inject a custom BIO_METHOD into the underlying SSL machinery.
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
-
-        void setMutex(std::unique_ptr<SecureSocketImpl::RecursiveMutex> mutex);
-        /// Replace the lock guarding SSL operations on the underlying impl.
 
 
     protected:

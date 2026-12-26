@@ -6,8 +6,8 @@
 
     <!--
         Benchmarks the `timeSeries*ToGrid` aggregate functions when many series with the same timestamps go into one state,
-        so the unsorted tail of a bucket covers almost the whole bucket and the sorted prefix is a single series.
-        Sorting the bucket must not copy it, as that raises the peak memory.
+        so only the first series arrives in order, and almost all samples repeat timestamps which are already in the state.
+        The repeated timestamps must be collapsed while the state grows, so that the peak memory stays close to one series.
     -->
 
     <!-- 500 series of 20000 samples, one sample every 15s, all series with the same timestamps, in one state: 10M rows. -->

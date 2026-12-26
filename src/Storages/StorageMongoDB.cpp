@@ -12,11 +12,13 @@
 #include <Analyzer/TableNode.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/parseAddress.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
@@ -25,6 +27,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -45,6 +48,8 @@
 #include <base/unaligned.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <memory>
 
 namespace DB
@@ -162,8 +167,8 @@ StorageMongoDB::StorageMongoDB(
 VirtualColumnsDescription StorageMongoDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -242,7 +247,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
 
 static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, mongoDBSecretArguments(), /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
         return StorageMongoDB::getConfigurationFromCollection(named_collection, context);
 
     MongoDBConfiguration configuration;
@@ -367,6 +372,71 @@ static std::string invertMongoComparison(const std::string & func)
         return "$gte";
 
     return func;
+}
+
+/// An `IN` list of one member arrives as a plain constant.
+static Array listMembers(const Field & value)
+{
+    Array members;
+    if (value.getType() == Field::Types::Tuple)
+    {
+        const auto & value_tuple = value.safeGet<Tuple>();
+        members.assign(value_tuple.begin(), value_tuple.end());
+    }
+    else if (value.getType() == Field::Types::Array)
+        members = value.safeGet<Array>();
+    else
+        members.push_back(value);
+    return members;
+}
+
+/// MongoDB compares the stored value, and the column holds it without the digits below the scale, so the filter matches a superset.
+/// A MongoDB comparison with a number does not match the values of other types, so `$not` keeps them.
+static BSON::Document decimalColumnFilter(
+    const String & column_name, const DataTypePtr & column_type, const std::string & func_name, const Field & constant)
+{
+    const bool is_equality = func_name == "$eq" || func_name == "$in";
+    const bool has_lower_bound = is_equality || func_name == "$gt" || func_name == "$gte";
+    const bool has_upper_bound = is_equality || func_name == "$lt" || func_name == "$lte";
+    if (!has_lower_bound && !has_upper_bound)
+        return {};
+
+    const auto decimal_type = removeNullable(column_type);
+    /// The dropped digits are less than one unit of the last digit. The conversions to `Float64` are off by a few units of 2^-53.
+    const Float64 absolute_margin = 2 * std::pow(10.0, -static_cast<Float64>(getDecimalScale(*decimal_type)));
+    constexpr Float64 relative_margin = 1e-14;
+
+    Float64 lower_bound = std::numeric_limits<Float64>::infinity();
+    Float64 upper_bound = -std::numeric_limits<Float64>::infinity();
+    for (auto & member : listMembers(constant))
+    {
+        /// A string is compared as a value of the column's type.
+        if (member.getType() == Field::Types::String)
+            member = tryConvertFieldToType(member, *decimal_type);
+        if (member.isNull())
+            return {};
+
+        const Float64 number = applyVisitor(FieldVisitorConvertToNumber<Float64>(), member);
+        if (!std::isfinite(number))
+            return {};
+
+        const Float64 margin = absolute_margin + std::abs(number) * relative_margin;
+        lower_bound = std::min(lower_bound, number - margin);
+        upper_bound = std::max(upper_bound, number + margin);
+    }
+
+    BSON::ArrayBuilder conditions;
+    auto exclude = [&](std::string_view comparison, Float64 bound)
+    {
+        const auto excluded = BSON::DocumentBuilder().addDouble(comparison, bound).build();
+        conditions.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addDocument("$not", excluded).build()).build());
+    };
+    if (has_lower_bound)
+        exclude("$lt", lower_bound);
+    if (has_upper_bound)
+        exclude("$gt", upper_bound);
+    return BSON::DocumentBuilder().addArray("$and", conditions.build()).build();
 }
 
 /// Appends a constant of the query as an element of a document (with the name) or of an array (without it).
@@ -505,12 +575,13 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
 std::optional<BSON::Document> StorageMongoDB::visitWhereConstant(
     const ContextPtr & context,
     const ConstantNode * const_node,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
     if (const_node->hasSourceExpression())
     {
         if (const auto * func_node = const_node->getSourceExpression()->as<FunctionNode>())
-            return visitWhereFunction(context, func_node, join_node);
+            return visitWhereFunction(context, func_node, join_node, is_superset);
     }
     return {};
 }
@@ -519,7 +590,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     const ColumnNode * column_node,
     const ConstantNode * const_node,
     const FunctionNode * func,
-    bool invert_comparison)
+    bool invert_comparison,
+    bool & is_superset)
 {
     auto func_name = mongoFuncName(func->getFunctionName());
 
@@ -534,6 +606,12 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         func_name = invertMongoComparison(func_name);
     }
 
+    if (isDecimal(removeNullable(column_node->getResultType())))
+    {
+        is_superset = true;
+        return decimalColumnFilter(column_node->getColumnName(), column_node->getResultType(), func_name, const_node->getValue());
+    }
+
     auto const_type = const_node->getResultType();
     auto column_type = column_node->getResultType();
     auto const_value = const_node->getValue();
@@ -543,17 +621,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
 
     if (func_name == "$in" || func_name == "$nin")
     {
-        /// A list of one member arrives as a plain constant.
-        Array elements;
-        if (const_value.getType() == Field::Types::Tuple)
-        {
-            const auto & value_tuple = const_value.safeGet<Tuple>();
-            elements.assign(value_tuple.begin(), value_tuple.end());
-        }
-        else if (const_value.getType() == Field::Types::Array)
-            elements = const_value.safeGet<Array>();
-        else
-            elements.push_back(const_value);
+        Array elements = listMembers(const_value);
 
         /// The list is a `Tuple` type over an `Array` value, so the elements are converted one by one.
         /// A member converts as `IN` converts it, strictly but to the column's type; a member the type cannot
@@ -598,7 +666,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         }
 
         const_value = std::move(converted_elements);
-        column_type = std::make_shared<DataTypeArray>(column_type);
+        column_type = make_intrusive<DataTypeArray>(column_type);
         const_type = column_type;
     }
 
@@ -636,7 +704,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
 std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
     const ContextPtr & context,
     const FunctionNode * func,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
     const auto & argumnet_nodes = func->getArguments().getNodes();
     if (func->getArguments().getNodes().empty())
@@ -674,7 +743,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_const = func->getArguments().getNodes().at(1)->as<ConstantNode>();
 
         if (left_column && right_const)
-            return visitWhereFunctionArguments(left_column, right_const, func, false);
+            return visitWhereFunctionArguments(left_column, right_const, func, false, is_superset);
 
         /// We cannot invert "in" and "notIn" functions.
         if (func->getFunctionName() == "in" || func->getFunctionName() == "notIn")
@@ -684,7 +753,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_column = getColumnNode(func->getArguments().getNodes().at(1), join_node, getStorageID());
 
         if (left_const && right_column)
-            return visitWhereFunctionArguments(right_column, left_const, func, true);
+            return visitWhereFunctionArguments(right_column, left_const, func, true, is_superset);
     }
 
     auto func_name = mongoFuncName(func->getFunctionName());
@@ -695,7 +764,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
 
     for (const auto & elem : func->getArguments().getNodes())
     {
-        auto res_value = visitWhereNode(context, elem, join_node);
+        auto res_value = visitWhereNode(context, elem, join_node, is_superset);
         if (!res_value)
             return {};
 
@@ -708,13 +777,16 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
 std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const ContextPtr & context,
     const QueryTreeNodePtr & where_node,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
-        return visitWhereFunction(context, func, join_node);
+        return visitWhereFunction(context, func, join_node, is_superset);
 
     if (const auto * const_expr = where_node->as<ConstantNode>())
-        return visitWhereConstant(context, const_expr, join_node);
+        return visitWhereConstant(context, const_expr, join_node, is_superset);
 
     return {};
 }
@@ -807,6 +879,7 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
     if (query_tree.hasOrderBy())
     {
         BSON::DocumentBuilder sort;
+        bool has_decimal_key = false;
         for (const auto & child : query_tree.getOrderByNode()->getChildren())
         {
             if (const auto * sort_node = child->as<SortNode>())
@@ -815,7 +888,10 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
                     on_error(sort_node);
 
                 if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
+                {
+                    has_decimal_key |= isDecimal(removeNullable(column->getResultType()));
                     sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
+                }
                 else
                     on_error(sort_node);
             }
@@ -823,7 +899,12 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
                 on_error(sort_node);
         }
 
-        if (!sort.empty())
+        if (has_decimal_key)
+        {
+            /// MongoDB orders the stored values, not the values that are read, so its first rows may be other ones.
+            options.limit = 0;
+        }
+        else if (!sort.empty())
         {
             options.sort = sort.build();
             LOG_DEBUG(log, "MongoDB sort has built: '{}'", options.sort.toJSON());
@@ -853,12 +934,20 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
         }
 
         const auto & where_node = query_tree.getWhere();
-        auto filter = visitWhereNode(context, query_tree.getWhere(), join_node);
+        bool is_superset = false;
+        auto filter = visitWhereNode(context, query_tree.getWhere(), join_node, is_superset);
 
         if (!filter)
         {
             on_error(where_node.get());
             return {};
+        }
+
+        /// The limit must not discard rows before the `WHERE` drops the extra ones. A sort without a limit is work for nothing.
+        if (is_superset)
+        {
+            options.limit = 0;
+            options.sort = {};
         }
 
         LOG_DEBUG(log, "MongoDB query has built: '{}'.", filter->toJSON());
@@ -1019,7 +1108,7 @@ SecretArgumentsSpec mongoDBSecretArguments()
         }
 
         findMongoDBConnectionStringSecretArguments(finder);
-    }};
+    }, .destination_keys = {"uri", "host", "port"}};
 }
 
 void registerStorageMongoDB(StorageFactory & factory);
@@ -1041,6 +1130,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
+        .named_collection_argument = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1095,10 +1185,11 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 
 | MongoDB                 | ClickHouse                                                            |
 |-------------------------|-----------------------------------------------------------------------|
-| bool, int32, int64      | *any numeric type except Decimals*, Boolean, String                   |
-| double                  | Float64, String                                                       |
+| bool, int32, int64      | *any numeric type*, Boolean, String                                   |
+| double                  | Float64, Decimal, String                                              |
+| Decimal128              | Decimal, Float32, Float64, String                                     |
 | date                    | Date, Date32, DateTime, DateTime64, String                            |
-| string                  | String, *any numeric type(except Decimals) if formatted correctly*    |
+| string                  | String, *any numeric type if formatted correctly*                     |
 | document                | String(as JSON)                                                       |
 | array                   | Array, String(as JSON)                                                |
 | oid                     | String                                                                |
@@ -1107,6 +1198,10 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 | *any other*             | String                                                                |
 
 If key is not found in MongoDB document (for example, column name doesn't match), default value or `NULL` (if the column is nullable) will be inserted.
+
+`Decimal` columns, and `Decimal128` values in `Float` columns and inside documents, are supported since version 27.1.
+Digits below the scale of a `Decimal` column are dropped.
+For a `Decimal` column, a value that does not fit, `NaN` and `Infinity` are errors.
 
 ### OID {#oid}
 
@@ -1167,6 +1262,12 @@ Only queries with simple expressions are supported (for example, `WHERE field = 
 Such expressions are translated to MongoDB query language and executed on the server side.
 You can disable all these restriction, using [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query).
 In that case ClickHouse tries to convert query on best effort basis, but it can lead to full table scan and processing on ClickHouse side.
+
+A filter on a `Decimal` column is sent to MongoDB as a wider range, and ClickHouse checks the rows again.
+`LIMIT` is then applied by ClickHouse.
+
+To filter by a `Decimal128` field, use a `Decimal` column.
+On a `Float` column MongoDB compares the exact stored value, and the decimal `0.1` is not equal to the `Float64` `0.1`.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\

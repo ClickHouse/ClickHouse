@@ -186,7 +186,7 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override { values->fixDynamicStructure(); }
     bool hasStatistics() const override { return values->hasStatistics(); }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
 
     size_t getNumberOfTrailingDefaults() const
     {
@@ -204,7 +204,7 @@ public:
     const ColumnPtr & getValuesPtr() const { return values; }
     ColumnPtr & getValuesPtr() { return values; }
 
-    const IColumn::Offsets & getOffsetsData() const;
+    IColumn::OffsetsView getOffsetsData() const;
     IColumn::Offsets & getOffsetsData();
 
     const ColumnPtr & getOffsetsPtr() const { return offsets; }
@@ -217,7 +217,7 @@ public:
     class Iterator
     {
     public:
-        Iterator(const PaddedPODArray<UInt64> & offsets_, size_t size_, size_t current_offset_, size_t current_row_)
+        Iterator(PaddedSpan<const UInt64> offsets_, size_t size_, size_t current_offset_, size_t current_row_)
             : offsets(offsets_), offsets_size(offsets.size()), size(size_), current_offset(current_offset_), current_row(current_row_)
         {
         }
@@ -256,7 +256,7 @@ public:
         }
 
     private:
-        const PaddedPODArray<UInt64> & offsets;
+        PaddedSpan<const UInt64> offsets;
         const size_t offsets_size;
         const size_t size;
         size_t current_offset;

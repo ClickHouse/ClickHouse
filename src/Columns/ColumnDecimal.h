@@ -177,7 +177,7 @@ public:
 
     void insertValue(const T value) { data.push_back(value); }
     Container & getData() { return data; }
-    const Container & getData() const { return data; }
+    ContainerView getData() const { return data; }
     const T & getElement(size_t n) const { return data[n]; }
     T & getElement(size_t n) { return data[n]; }
 
@@ -191,6 +191,11 @@ protected:
     Container data;
     UInt32 scale;
 };
+
+/// Specialization of HasEndianSerialization for ColumnDecimal
+/// Only multi-byte types require endian conversion
+template <is_decimal T>
+struct HasEndianSerialization<ColumnDecimal<T>> : std::bool_constant<(sizeof(T) > 1)> {};
 
 template <class TCol>
 concept is_col_over_big_decimal = std::is_same_v<TCol, ColumnDecimal<typename TCol::ValueType>>
@@ -226,6 +231,7 @@ extern template class ColumnDecimal<Decimal32>;
 extern template class ColumnDecimal<Decimal64>;
 extern template class ColumnDecimal<Decimal128>;
 extern template class ColumnDecimal<Decimal256>;
+extern template class ColumnDecimal<Decimal512>;
 extern template class ColumnDecimal<DateTime64>;
 extern template class ColumnDecimal<Time64>;
 

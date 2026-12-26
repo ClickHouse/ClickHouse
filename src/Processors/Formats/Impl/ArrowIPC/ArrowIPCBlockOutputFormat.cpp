@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteBuffer.h>
 #include <IO/NetUtils.h>
 
@@ -33,6 +34,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
@@ -71,26 +73,26 @@ std::pair<DataTypePtr, MutableColumnPtr> makeIndexColumn(
         {
             auto col = ColumnInt64::create();
             fill(col.get());
-            return {std::make_shared<DataTypeInt64>(), std::move(col)};
+            return {make_intrusive<DataTypeInt64>(), std::move(col)};
         }
         auto col = ColumnUInt64::create();
         fill(col.get());
-        return {std::make_shared<DataTypeUInt64>(), std::move(col)};
+        return {make_intrusive<DataTypeUInt64>(), std::move(col)};
     }
     if (dict.index_is_signed)
     {
         auto col = ColumnInt32::create();
         fill(col.get());
-        return {std::make_shared<DataTypeInt32>(), std::move(col)};
+        return {make_intrusive<DataTypeInt32>(), std::move(col)};
     }
     auto col = ColumnUInt32::create();
     fill(col.get());
-    return {std::make_shared<DataTypeUInt32>(), std::move(col)};
+    return {make_intrusive<DataTypeUInt32>(), std::move(col)};
 }
 
 template <typename T>
 void mapIndexesToGlobal(
-    const PaddedPODArray<T> & local_indexes, PaddedSpan<const Int64> local_to_global,
+    PaddedSpan<const T> local_indexes, PaddedSpan<const Int64> local_to_global,
     PaddedPODArray<Int64> & out, PaddedPODArray<UInt8> * out_null_map)
 {
     for (size_t row = 0; row < local_indexes.size(); ++row)
@@ -266,13 +268,15 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 
     auto [index_type, index_column] = makeIndexColumn(indexes, dict);
     if (value_nullable)
-        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), std::make_shared<DataTypeNullable>(index_type)};
+        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), make_intrusive<DataTypeNullable>(index_type)};
     return {std::move(index_column), std::move(index_type)};
 }
 
 std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionaries(
     const ColumnPtr & column, const DataTypePtr & type, const ArrowIPC::DictPlan & plan)
 {
+    checkStackSize();
+
     if (!plan.hasAnyDictionary())
         return {column, type};
 
@@ -299,7 +303,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         auto [nested, nested_type] = substituteDictionaries(nullable.getNestedColumnPtr(), removeNullable(type), plan);
-        return {ColumnNullable::create(nested, nullable.getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable.tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
 
     /// No dictionary at this node, but a descendant has one: rebuild the container with its children
@@ -311,7 +315,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         const auto & array = assert_cast<const ColumnArray &>(*column);
         const auto & array_type = assert_cast<const DataTypeArray &>(*t);
         auto [child, child_type] = substituteDictionaries(array.getDataPtr(), array_type.getNestedType(), plan.children.at(0));
-        return {ColumnArray::create(child, array.getOffsetsPtr()), std::make_shared<DataTypeArray>(child_type)};
+        return {ColumnArray::create(child, array.getOffsetsPtr()), make_intrusive<DataTypeArray>(child_type)};
     }
     if (which.isTuple())
     {
@@ -329,8 +333,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
             sub_types.push_back(std::move(sub_type));
         }
         auto new_type = tuple_type.hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(sub_types, tuple_type.getElementNames())
-            : std::make_shared<DataTypeTuple>(sub_types);
+            ? make_intrusive<DataTypeTuple>(sub_types, tuple_type.getElementNames())
+            : make_intrusive<DataTypeTuple>(sub_types);
         return {ColumnTuple::create(sub_columns), std::move(new_type)};
     }
     if (which.isMap())
@@ -345,12 +349,18 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         auto [sub_value, sub_value_type] = substituteDictionaries(entries.getColumnPtr(1), map_type.getValueType(), plan.children.at(1));
         return {
             ColumnMap::create(sub_key, sub_value, nested_array.getOffsetsPtr()),
-            std::make_shared<DataTypeMap>(sub_key_type, sub_value_type)};
+            make_intrusive<DataTypeMap>(sub_key_type, sub_value_type)};
     }
 
     /// `hasAnyDictionary()` was true but no container matched — should not happen, since a dictionary only
     /// lives in a LowCardinality node (handled above) or inside the containers handled here.
     return {column, type};
+}
+
+void ArrowIPCBlockOutputFormat::checkRowGroupSize() const
+{
+    if (format_settings.arrow.row_group_size == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting output_format_arrow_row_group_size must be greater than 0");
 }
 
 void ArrowIPCBlockOutputFormat::writeRecordBatch(
@@ -364,6 +374,8 @@ void ArrowIPCBlockOutputFormat::writeRecordBatch(
 
 void ArrowIPCBlockOutputFormat::consume(Chunk chunk)
 {
+    checkRowGroupSize();
+
     /// Not in `writeChunk`: a reader gets the schema on the first chunk even when batches are combined.
     writeSchemaIfNeeded();
 
@@ -422,22 +434,27 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
         record_types[i] = std::move(substituted_type);
     }
 
-    /// One record batch per chunk, unless the chunk exceeds what a record batch can address; then it is
-    /// written as several batches over successive row ranges. The limit is measured on the chunk's own
+    /// One record batch per chunk, unless the chunk has more rows than `output_format_arrow_row_group_size`
+    /// or exceeds what a record batch can address; then it is written as several batches over successive
+    /// row ranges. Smaller chunks are not combined here. The byte limit is measured on the chunk's own
     /// columns, since a dictionary-encoded one is already reduced to fixed-width indexes by now.
+    const size_t max_rows = format_settings.arrow.row_group_size;
     size_t offset = 0;
     do
     {
+        /// Cap the range before measuring it: the byte limiter scans (and for `Variant` as JSON, serializes)
+        /// the whole range it is given, so passing `num_rows` would remeasure later batches every iteration.
+        const size_t end = max_rows ? offset + std::min(max_rows, num_rows - offset) : num_rows;
         size_t rows = maxRowsFittingOneArrowBatch(
             columns,
             column_types,
             offset,
-            num_rows,
+            end,
             format_settings.arrow.output_fixed_string_as_fixed_byte_array,
             format_settings.arrow.output_max_record_batch_bytes,
             format_settings.arrow.output_variant_as_json_string ? &format_settings : nullptr);
         /// A row that does not fit on its own cannot be represented at all; let the encoder reject it.
-        rows = std::min(std::max<size_t>(rows, 1), num_rows - offset);
+        rows = std::min(std::max<size_t>(rows, 1), end - offset);
 
         writeRecordBatch(record_columns, record_types, offset, offset + rows);
         offset += rows;
@@ -446,6 +463,8 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
 
 void ArrowIPCBlockOutputFormat::finalizeImpl()
 {
+    checkRowGroupSize();
+
     /// The whole output of a result that never reached a target leaves through here.
     if (staged.getNumRows())
         writeChunk(std::move(staged));

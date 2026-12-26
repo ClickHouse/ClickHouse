@@ -98,7 +98,7 @@ void checkThreadsForLateSlots(bool lazy_allocation)
     SlotAllocationPtr other_query = concurrency_control.allocate(0, num_streams);
 
     LateSlotsState state;
-    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "x")});
+    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), DB::make_intrusive<DataTypeUInt8>(), "x")});
     auto processors = std::make_shared<Processors>();
     for (size_t i = 0; i < num_streams; ++i)
     {

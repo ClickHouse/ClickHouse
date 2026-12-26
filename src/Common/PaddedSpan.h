@@ -3,6 +3,7 @@
 #include <Common/PODArray_fwd.h>
 #include <base/defines.h>
 
+#include <span>
 #include <type_traits>
 
 namespace DB
@@ -36,6 +37,10 @@ public:
     using value_type = std::remove_cv_t<T>;
     using iterator = T *;
     using const_iterator = const T *;
+
+    /// The number of bytes that can be read after the end of the sequence, same as in `PaddedPODArray`.
+    /// Generic code checks it to know that the memory is padded (see the concept `PaddedBufferStorage`).
+    static constexpr size_t pad_right = PADDING_FOR_SIMD - 1;
 
     /// The implicit conversions from `PaddedPODArray` allow passing an array where a span is expected.
     /// A span of mutable elements can be created only from a mutable array.
@@ -87,6 +92,20 @@ public:
     [[nodiscard]] const_iterator cbegin() const { return start; }
     [[nodiscard]] const_iterator cend() const { return start + count; }
 
+    /// Compares the elements, not the pointers, same as the comparison of `PODArray`.
+    /// An array can be compared with a span as well, because it converts to the span.
+    friend bool operator==(PaddedSpan lhs, PaddedSpan rhs)
+    {
+        if (lhs.count != rhs.count)
+            return false;
+
+        for (size_t i = 0; i < lhs.count; ++i)
+            if (lhs.start[i] != rhs.start[i])
+                return false;
+
+        return true;
+    }
+
 private:
     T * start;
     size_t count;
@@ -100,3 +119,12 @@ template <typename T, size_t initial_bytes, typename TAllocator>
 PaddedSpan(const PaddedPODArray<T, initial_bytes, TAllocator> &) -> PaddedSpan<const T>;
 
 }
+
+/// Same as for `std::span`: the iterators of a span do not depend on the span object, and the span is cheap to copy.
+/// It allows passing the result of a function that returns a span to an algorithm from `std::ranges`
+/// and using the iterator it returns.
+template <typename T>
+inline constexpr bool std::ranges::enable_borrowed_range<DB::PaddedSpan<T>> = true;
+
+template <typename T>
+inline constexpr bool std::ranges::enable_view<DB::PaddedSpan<T>> = true;

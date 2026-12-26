@@ -77,6 +77,33 @@ import OtelTracesSchema from '/snippets/ar/clickstack/_schema_otel_traces.mdx';
 
 يمكن تطبيق جميع التحسينات الموضَّحة أدناه مباشرةً على الجداول الأساسية باستخدام ClickHouse SQL القياسي، سواء عبر [SQL Console في ClickHouse Cloud](/ar/integrations/connectors/sql-clients/sql-console) أو من خلال [ClickHouse client](/ar/concepts/features/interfaces/client).
 
+## اكتشاف مصادر حمل الاستعلامات {#query-attribution}
+
+قبل البدء في التحسين، حدّد لوحات المعلومات والتنبيهات والميزات الأخرى التي تُولّد القدر الأكبر من العمل. يضع ClickStack وسمًا على كل استعلام يرسله إلى ClickHouse، بحيث يمكن تتبّع أي استعلام في [`system.query_log`](/ar/reference/system-tables/query_log) أو [`system.processes`](/ar/reference/system-tables/processes) وصولًا إلى الجهة التي أصدرته:
+
+* يبدأ `query_id` الخاص به بـ `hdx-` متبوعًا باسم الواجهة التي أصدرته، مثل `hdx-alert-<uuid>` أو `hdx-mcp-<uuid>`. استخدمه للعثور على استعلام قيد التشغيل في `system.processes`، الذي لا يحتوي على العمود `log_comment`؛ إذ يوجد التعليق هناك في `Settings['log_comment']`.
+* أما `log_comment` الخاص به فهو كائن JSON صغير. يحدد الحقل `surface` الجهة التي أصدرت الاستعلام، مثل `dashboard` أو `search` أو `chart-explorer` أو `alert` أو `mcp` أو `api`. وبحسب الواجهة، يتضمن أيضًا معرّفات `dashboard` و`tile`، و`search` المحفوظ، و`alert`، و`source`، بالإضافة إلى `label`، مثل اسم أداة MCP، أو مسار واجهة برمجة التطبيقات، أو اسم لوحة معلومات مدمجة. مثال: `{"v":1,"surface":"mcp","label":"clickstack_service_health"}`.
+
+يسجّل التعليق ما طُلب، لا مَن طلبه، إذ لا تُكتب أي معرّفات للمستخدمين أو الفرق. (لتسجيل البريد الإلكتروني للمستخدم في سجلات الاستعلامات، استخدم إعداد **Query Log Setting Prefix** الخاص بالاتصال؛ راجع [الاتصالات](/ar/clickstack/managing/config#connection-settings).) وتحمل بعض الاستعلامات الداخلية، مثل فحص الإصدار، معرّف استعلام يبدأ بـ `hdx-` وقيمة `log_comment` فارغة. كما تحمل استعلامات PromQL معلومات الإسناد نفسها.
+
+يوضّح الاستعلام التالي مصدر حمل القراءة، مصنّفًا حسب الواجهة ولوحة المعلومات:
+
+```sql
+SELECT
+    JSONExtractString(log_comment, 'surface') AS surface,
+    JSONExtractString(log_comment, 'dashboard') AS dashboard,
+    count() AS queries,
+    formatReadableSize(sum(read_bytes)) AS read
+FROM system.query_log
+WHERE (type = 'QueryFinish') AND startsWith(query_id, 'hdx-')
+GROUP BY
+    surface,
+    dashboard
+ORDER BY sum(read_bytes) DESC
+```
+
+في ClickHouse Cloud، يكون كلٌّ من `system.query_log` و`system.processes` محليًا على كل نسخة متماثلة. ولتشمل النتائج جميع النسخ المتماثلة للخدمة، اقرأ من `clusterAllReplicas(default, system.query_log)` أو `clusterAllReplicas(default, system.processes)` بدلًا من ذلك. أما على خادم واحد لا يتضمن عنقود `default`، كصورة all-in-one، فاستعلم عن الجداول مباشرةً.
+
 <div id="materialize-frequently-queried-attributes">
   ## التحسين 1. تحويل السمات التي يُستعلَم عنها كثيرًا إلى أعمدة مُجسَّدة {#materialize-frequently-queried-attributes}
 </div>
@@ -822,13 +849,11 @@ has(LogAttributeItems, concat('k8s.pod.name', '=', 'checkout'))
   إذا كانت سياسات TTL مُطبَّقة، وهو أمر موصى به، فإن الجداول ذات المفاتيح الأساسية القديمة التي لم تعد تتلقى عمليات كتابة ستفرغ تدريجيًا مع انتهاء صلاحية البيانات. وينبغي مراقبتها وحذفها دوريًا بمجرد أن تخلو من البيانات. وفي الوقت الحالي، تتم عملية التنظيف هذه يدويًا.
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### تسريع البحث عن الصفوف باستخدام أعمدة الكتل {#row-lookup-block-columns}
-</div>
+### تسريع البحث عن الصفوف باستخدام أعمدة الكتل {#row-lookup-block-columns}
 
-يُفعِّل مخطط السجلات الافتراضي في ClickStack إعدادين من إعدادات MergeTree لا
+يُفعِّل مخطط السجلات الافتراضي في ClickStack إعدادين من إعدادات MergeTree لا
 يؤثران مباشرةً في أداء الاستعلامات، لكنهما يسرّعان بشكل ملحوظ عمليات البحث
-عن تفاصيل الصفوف في واجهة ClickStack:
+عن تفاصيل الصفوف في واجهة مستخدم ClickStack:
 
 ```sql
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
@@ -836,7 +861,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 
 باستخدام هذه الإعدادات، يحمل كل صف في الجدول زوجًا ضمنيًا
 `(_block_number, _block_offset)` يحدده بشكل فريد داخل
-جزء. عند النقر على صف سجل في ClickStack UI لفتح لوحة التفاصيل، يُجري ClickStack
+جزء. عند النقر على صف سجل في واجهة مستخدم ClickStack لفتح لوحة التفاصيل، يُجري ClickStack
 استعلامًا لاحقًا لجلب ذلك الصف وحده. من دون أعمدة الكتل، يجب أن
 تتضمن عبارة `WHERE` الخاصة بالصف عددًا كافيًا من الأعمدة — عادةً المفتاح الأساسي
 بالإضافة إلى `Body` و`SeverityText` — لتمييز الصف. ومع أعمدة الكتل،
@@ -847,15 +872,13 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 عبارة `WHERE` الأخف تلقائيًا عند تمكين كلا العمودين. ولا
 يلزم إجراء أي تغيير في إعدادات التطبيق.
 
-للاستفادة من هذا التحسين في جدول سجل أو تتبّع موجود:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-تنطبق هذه الإعدادات على البيانات المكتوبة بعد `ALTER`. وتستمر الأجزاء الموجودة
-في استخدام آلية البحث القديمة لكل صف إلى أن تُعاد كتابتها عبر عملية دمج.
+لا يمكن ضبط هذين الإعدادين إلا عند إنشاء الجدول، ولا يمكن
+تغييرهما في جدول موجود باستخدام `ALTER TABLE ... MODIFY SETTING`؛ إذ تحتفظ الأجزاء
+الموجودة بالأعمدة التي كُتبت بها، ومن ثَمّ لن تكون أزواج
+`(_block_number, _block_offset)` فيها فريدة. للاستفادة من
+هذا التحسين في جدول سجل أو تتبّع موجود، أنشئ جدولًا جديدًا مع
+تمكين كلا الإعدادين، ثم انسخ البيانات إليه باستخدام `INSERT ... SELECT`.
+والتغيير الوحيد المسموح به في جدول موجود هو تعطيل الإعدادين معًا في آنٍ واحد.
 
 <div id="exploiting-materialized-views">
   ## التحسين 5. الاستفادة من العروض المُجسَّدة {#exploiting-materialized-views}

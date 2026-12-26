@@ -144,7 +144,7 @@ void TemplateBlockOutputFormat::finalizeImpl()
     size_t parts = format.format_idx_to_column_idx.size();
     for (size_t i = 0; i < parts; ++i)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         ColumnWithTypeAndName col(type->createColumnConst(1, row_count), type, String("tmp"));
         const auto part = static_cast<ResultsetPart>(*format.format_idx_to_column_idx[i]);
         switch (part)

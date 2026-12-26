@@ -26,11 +26,15 @@ template <typename A, typename B>
 struct BitXorImpl
 {
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
     static constexpr bool allow_fixed_string = true;
     static const constexpr bool allow_string_integer = false;
     /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
     static constexpr bool has_left_constant_loop = true;
     static constexpr bool has_right_constant_loop = true;
+    static constexpr bool is_commutative = true;
     /// Documentation-only: the legacy validator stays authoritative, including
     /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
     static constexpr auto signature_documentation =

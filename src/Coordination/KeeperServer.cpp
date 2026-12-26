@@ -40,6 +40,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadStatus.h>
+#include <base/EnumReflection.h>
 
 #include <algorithm>
 
@@ -88,6 +89,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsBool async_replication;
     extern const CoordinationSettingsBool auto_forwarding;
     extern const CoordinationSettingsUInt64 commit_profiler_real_time_period_ns;
+    extern const CoordinationSettingsMilliseconds configuration_change_timeout_ms;
     extern const CoordinationSettingsUInt64 configuration_change_tries_count;
     extern const CoordinationSettingsMilliseconds election_timeout_lower_bound_ms;
     extern const CoordinationSettingsMilliseconds election_timeout_upper_bound_ms;
@@ -112,11 +114,11 @@ namespace CoordinationSetting
     extern const CoordinationSettingsUInt64 nuraft_max_log_gap_in_stream;
     extern const CoordinationSettingsUInt64 nuraft_max_bytes_in_flight_in_stream;
     extern const CoordinationSettingsUInt64 nuraft_max_uncommitted_log_entries;
+    extern const CoordinationSettingsUInt64 nuraft_thread_pool_size;
     extern const CoordinationSettingsMilliseconds slow_member_backpressure_no_progress_timeout_ms;
     extern const CoordinationSettingsUInt64 slow_member_backpressure_max_uncommitted_log_entries;
     extern const CoordinationSettingsUInt64 nuraft_append_entries_backward_probe_throttle_threshold;
     extern const CoordinationSettingsMilliseconds nuraft_snapshot_sync_ctx_timeout_ms;
-    extern const CoordinationSettingsUInt64 write_log_entry_version;
 }
 
 namespace ErrorCodes
@@ -695,7 +697,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     /// At least 16 threads for network communication in asio.
     /// asio is async framework, so even with 1 thread it should be ok, but
     /// still as safeguard it's better to have some redundant capacity here
-    asio_opts.thread_pool_size_ = std::max(16U, getNumberOfCPUCoresToUse());
+    /// Never pass 0 to NuRaft: it would use `std::thread::hardware_concurrency()` instead.
+    const UInt64 configured_pool_size = coordination_settings[CoordinationSetting::nuraft_thread_pool_size];
+    asio_opts.thread_pool_size_ = configured_pool_size ? configured_pool_size : std::max(16U, getNumberOfCPUCoresToUse());
+    LOG_INFO(
+        log,
+        "NuRaft asio worker pool size: {} ({})",
+        asio_opts.thread_pool_size_,
+        configured_pool_size ? "from nuraft_thread_pool_size" : "default: max(16, number of CPU cores)");
     asio_opts.streaming_mode_ = coordination_settings[CoordinationSetting::nuraft_streaming_mode];
 
     if (state_manager->isSecure())
@@ -782,6 +791,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     });
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
+    /// The local logs are not preprocessed until the commit index reaches the last local log index, which a discard lowers.
+    /// A follower also lowers it on the next append request. A node that becomes leader before one arrives commits only its
+    /// own config entry at `last_log_index + 1`, which does not reach the old index, so without this it rejects writes.
+    state_manager->getLogStore()->setDiscardAllCallback([this](uint64_t last_log_index)
+    {
+        if (last_log_index < last_log_idx_on_disk)
+            last_log_idx_on_disk = last_log_index;
+    });
 
     nuraft::raft_server::limits raft_limits;
     raft_limits.reconnect_limit_ = getValueOrMaxInt32AndLogWarning(coordination_settings[CoordinationSetting::raft_limits_reconnect_limit], "raft_limits_reconnect_limit", log);
@@ -813,6 +830,8 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_machine->setLogStore(state_manager->getLogStore().get());
 
     auto log_store = state_manager->load_log_store();
+    /// A snapshot install can stop after saving the snapshot and before discarding a log that does not continue it.
+    state_machine->discardLogNotContinuingSnapshot();
     last_log_idx_on_disk = log_store->next_slot() - 1;
     LOG_TRACE(log, "Last local log idx {}", last_log_idx_on_disk.load());
 
@@ -931,18 +950,9 @@ void KeeperServer::putLocalReadRequests(const KeeperRequestsForSessions & reques
     state_machine->processReadRequests(requests);
 }
 
-RaftAppendResult KeeperServer::putRequestBatch(const KeeperRequestsForSessions & requests_for_sessions)
-{
-    KeeperRequestBatch batch;
-    batch.requests = requests_for_sessions;
-    auto entries = KeeperStateMachine::serializeRequestBatch(batch, keeper_context->getCoordinationSettings()[CoordinationSetting::write_log_entry_version]);
-
-    return raft_instance->append_entries(entries);
-}
-
 bool KeeperServer::isLeader() const
 {
-    return raft_instance->is_leader();
+    return raft_instance && raft_instance->is_leader();
 }
 
 bool KeeperServer::isObserver() const
@@ -1147,8 +1157,9 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
             "already at quick={}, state machine={} (its own last log index is {}, log store start index is {}). "
             "This most likely means that server {} is not a legitimate leader for this term: it may have "
             "(re)started with an empty or stale data directory, or the cluster configuration has a duplicated or "
-            "mismatched server id that let it win an election without a genuine majority of votes. This node will "
-            "keep its data and continue rejecting the conflicting requests.",
+            "mismatched server id that let it win an election without a genuine majority of votes. The refusal is "
+            "kept only in memory, so server {} can still install its snapshot over this node's data, for example "
+            "after this node restarts.",
             args.reqSrc,
             args.reqTerm,
             args.logIdx,
@@ -1156,6 +1167,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
             args.smCommitIndex,
             args.myLastLogIdx,
             args.logStoreStartIndex,
+            args.reqSrc,
             args.reqSrc);
 
         return nuraft::cb_func::ReturnCode::Ok;
@@ -1354,7 +1366,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
         try
         {
-            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false);
+            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false, nullptr, nullptr, entry.get());
         }
         catch (...)
         {
@@ -1382,7 +1394,8 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
                 KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version = {};
                 size_t patched_fields_offset = 0;
-                auto batch = state_machine->parseRequestBatch(*entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset);
+                auto batch = state_machine->parseRequestBatch(
+                    *entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
 
                 /// Take a run of consecutive zxids for the batch; request i gets zxid first_zxid + i.
                 batch->first_zxid = state_machine->getNextZxid();
@@ -1427,7 +1440,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
                 chassert(entry->get_val_type() == nuraft::app_log);
 
                 auto & entry_buf = entry->get_buf();
-                auto batch = state_machine->parseRequestBatch(entry_buf, true);
+                auto batch = state_machine->parseRequestBatch(entry_buf, true, nullptr, nullptr, entry.get());
                 state_machine->rollbackRequestBatch(*batch, true);
                 return nuraft::cb_func::ReturnCode::Ok;
             }
@@ -1598,6 +1611,10 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     }
     if (const auto * transfer_leader = std::get_if<TransferLeadership>(&action))
     {
+        /// `request_leadership` returns false when the target already is the leader
+        if (raft_instance->get_leader() == transfer_leader->target_server_id)
+            return Accepted;
+
         if (raft_instance->request_leadership(transfer_leader->target_server_id))
             return Accepted;
         else
@@ -1625,31 +1642,88 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
     ProfiledExclusiveLock server_write_lock(server_write_mutex, ProfileEvents::KeeperServerWriteLockWaitMicroseconds);
     if (is_recovering) return;
     constexpr auto sleep_time = 500ms;
+    constexpr auto max_pending_wait_time = 5000ms;
 
     LOG_INFO(log, "Will try to apply {}", action);
+
+    const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
+    const UInt64 tries_count = coordination_settings[CoordinationSetting::configuration_change_tries_count];
+    const UInt64 timeout_ms = coordination_settings[CoordinationSetting::configuration_change_timeout_ms].totalMilliseconds();
+    Stopwatch watch;
+
+    auto cap_to_time_limit = [&](std::chrono::milliseconds wait_time)
+    {
+        if (timeout_ms)
+            wait_time = std::min<std::chrono::milliseconds>(
+                wait_time, std::chrono::milliseconds(timeout_ms - std::min<UInt64>(timeout_ms, watch.elapsedMilliseconds())));
+        return wait_time;
+    };
 
     auto applied = [&] { LOG_INFO(log, "Applied {}", action); };
     auto not_leader = [&] { LOG_INFO(log, "Not leader anymore, aborting"); };
     auto backoff_on_refusal = [&](size_t i) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        LOG_INFO(log, "Update was not accepted (try {}), backing off for {}", i + 1, sleep_time * (i + 1));
+        const auto wait_time = cap_to_time_limit(sleep_time * (i + 1));
+        LOG_INFO(log, "Update was not accepted (try {}), backing off for {}ms", i + 1, wait_time.count());
         server_write_lock.unlock();
-        std::this_thread::sleep_for(sleep_time * (i + 1));
+        std::this_thread::sleep_for(wait_time);
         server_write_lock.lock();
     };
 
-    const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
-    if (const auto * add = std::get_if<AddRaftServer>(&action))
+    auto apply = [&](auto is_applied, auto request) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        for (size_t i = 0; i < coordination_settings[CoordinationSetting::configuration_change_tries_count] && !is_recovering; ++i)
+        size_t pending_waits = 0;
+        for (size_t i = 0; i < tries_count && !is_recovering;)
         {
-            if (raft_instance->get_srv_config(add->id) != nullptr)
+            if (is_applied())
                 return applied(); // NOLINT
             if (!isLeader())
                 return not_leader(); // NOLINT
-            if (!raft_instance->add_srv(static_cast<nuraft::srv_config>(*add))->get_accepted())
-                backoff_on_refusal(i);
+            if (keeper_context->isShutdownCalled())
+            {
+                LOG_INFO(log, "Shutdown called, aborting");
+                return;
+            }
+            if (timeout_ms && watch.elapsedMilliseconds() >= timeout_ms)
+                throw Exception(ErrorCodes::RAFT_ERROR,
+                    "Configuration change {} was not applied within {} ms (configuration_change_timeout_ms)", action, timeout_ms);
+
+            const auto result = request();
+            if (result->get_accepted())
+            {
+                ++i;
+                continue;
+            }
+
+            const auto code = result->get_result_code();
+            if (code == nuraft::cmd_result_code::CONFIG_CHANGING || code == nuraft::cmd_result_code::SERVER_IS_JOINING
+                || code == nuraft::cmd_result_code::SERVER_IS_LEAVING)
+            {
+                /// Another membership change is pending, possibly this one
+                const auto wait_time = cap_to_time_limit(
+                    std::min<std::chrono::milliseconds>(sleep_time * (pending_waits + 1), max_pending_wait_time));
+                ++pending_waits;
+                LOG_INFO(log, "Update was not accepted ({}), another membership change is pending, waiting for {}ms", code, wait_time.count());
+                server_write_lock.unlock();
+                std::this_thread::sleep_for(wait_time);
+                server_write_lock.lock();
+                continue;
+            }
+
+            backoff_on_refusal(i);
+            ++i;
         }
+
+        throw Exception(ErrorCodes::RAFT_ERROR,
+            "Configuration change {} was not accepted by Raft after {} retries", action, tries_count);
+    };
+
+    if (const auto * add = std::get_if<AddRaftServer>(&action))
+    {
+        apply(
+            [&] { return raft_instance->get_srv_config(add->id) != nullptr; },
+            [&] { return raft_instance->add_srv(static_cast<nuraft::srv_config>(*add)); });
+        return;
     }
     else if (const auto * remove = std::get_if<RemoveRaftServer>(&action))
     {
@@ -1663,15 +1737,10 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
             return;
         }
 
-        for (size_t i = 0; i < coordination_settings[CoordinationSetting::configuration_change_tries_count] && !is_recovering; ++i)
-        {
-            if (raft_instance->get_srv_config(remove->id) == nullptr)
-                return applied(); // NOLINT
-            if (!isLeader())
-                return not_leader(); // NOLINT
-            if (!raft_instance->remove_srv(remove->id)->get_accepted())
-                backoff_on_refusal(i);
-        }
+        apply(
+            [&] { return raft_instance->get_srv_config(remove->id) == nullptr; },
+            [&] { return raft_instance->remove_srv(remove->id); });
+        return;
     }
     else if (const auto * update = std::get_if<UpdateRaftServerPriority>(&action))
     {

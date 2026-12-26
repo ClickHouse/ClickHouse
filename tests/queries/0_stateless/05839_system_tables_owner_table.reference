@@ -6,7 +6,6 @@ src
 .inner_id.recentsamples.<uuid>	metrics_renamed
 .inner_id.samples.<uuid>	metrics_renamed
 .inner_id.tags.<uuid>	metrics_renamed
-.inner_id.timeranges.<uuid>	metrics_renamed
 .inner_id.<uuid>	mv_renamed
 Ordinary:
 .inner.metrics	
@@ -23,5 +22,4 @@ src
 .inner.recentsamples.metrics	metrics
 .inner.samples.metrics	metrics
 .inner.tags.metrics	metrics
-.inner.timeranges.metrics	metrics
 .inner.mv	mv

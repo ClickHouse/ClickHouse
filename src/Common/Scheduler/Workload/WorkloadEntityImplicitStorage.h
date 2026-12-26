@@ -21,6 +21,7 @@ public:
     void stopWatching() override;
 
     void updateImplicitEntities(const ImplicitWorkloadEntitiesConfig & new_config) override;
+    ImplicitWorkloadEntitiesConfig getImplicitEntitiesConfig() const override;
 
     bool storeEntity(
         const ContextPtr & current_context,

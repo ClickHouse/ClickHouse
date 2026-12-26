@@ -28,7 +28,7 @@ MutableColumnPtr DataTypeUUID::createColumn() const
 
 void registerDataTypeUUID(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("UUID", [] { return DataTypePtr(std::make_shared<DataTypeUUID>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UUID", [] { return DataTypePtr(make_intrusive<DataTypeUUID>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 A Universally Unique Identifier (UUID) is a 16-byte value used to identify records. For detailed information about UUIDs, see [Wikipedia](https://en.wikipedia.org/wiki/Universally_unique_identifier).

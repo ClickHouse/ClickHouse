@@ -31,10 +31,11 @@ using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
 class DeserializationPrefixesCache;
 using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesCache>;
 
-class MergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
+class IMergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
+struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
 
 struct MergeTreeIndexBuildContext;
@@ -184,6 +185,9 @@ public:
         std::vector<MergeTreeReaderPtr> prewhere;
         MergeTreePatchReaders patches;
         MergeTreeReaderPtr prepared_index;
+        /// With `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`: the readers of the skip indexes over the part,
+        /// which the next tasks of the part on this thread take over with the other readers.
+        std::shared_ptr<SkipIndexReadersOfPart> skip_index_readers;
 
         void updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges);
         void updateReadRequestMap(const MarkRangesPtr & request_map, const std::vector<MarkRangesPtr> & patch_request_maps);
@@ -223,14 +227,15 @@ public:
         MergeTreeBlockSizePredictorPtr size_predictor_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_);
 
+    /// Evaluates the skip indexes and passes the granules of text indexes to their readers. Called before `initializeReadersChain`.
+    MergeTreeIndexReadResultPtr readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context);
+
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
-        MergeTreeIndexBuildContextPtr index_build_context,
+        MergeTreeIndexReadResultPtr index_read_result,
         LazyMaterializingRowsPtr lazy_materializing_rows,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
         bool collect_predicate_statistics);
-
-    void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
     [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
@@ -258,8 +263,10 @@ public:
     [[nodiscard]] bool appliesMutationsBeforePrewhere() const;
 
     Readers releaseReaders() { return std::move(readers); }
+    [[nodiscard]] SkipIndexReadersOfPart * getSkipIndexReaders() const { return readers.skip_index_readers.get(); }
 
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(

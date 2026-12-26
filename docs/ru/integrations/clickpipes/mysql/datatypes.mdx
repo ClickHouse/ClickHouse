@@ -32,7 +32,7 @@ integration:
 | Long, Long Varchar                   | String                 |                                                                                                                                                                                          |
 | Binary, VarBinary                    | String                 |                                                                                                                                                                                          |
 | Long VarBinary                       | String                 |                                                                                                                                                                                          |
-| JSON                                 | String                 | Только для MySQL; в MariaDB `json` — это просто псевдоним `text` с ограничением.                                                                                                         |
+| JSON                                 | String                 | `JSON`, если включена [нативная поддержка JSON](#native-json). Столбцы `JSON` в MariaDB распознаются по проверке `json_valid` (MariaDB 10.4.3 и новее).                                  |
 | Geometry &amp; Geometry Types        | String                 | WKT (Well-Known Text). Возможна небольшая потеря точности WKT.                                                                                                                           |
 | UUID                                 | UUID                   | Только для MariaDB. Столбцы, добавленные во время CDC, добавляются как `String`, содержащий исходные 16 байт.                                                                            |
 | INET4, INET6                         | String                 | Только для MariaDB.                                                                                                                                                                      |
@@ -43,3 +43,32 @@ integration:
 | Date                                 | Date32                 | День/месяц со значением 00 сопоставляется с 01.                                                                                                                                          |
 | Time                                 | DateTime64(6)          | Смещение времени относительно эпохи Unix.                                                                                                                                                |
 | Datetime, Timestamp                  | DateTime64(6)          | День/месяц со значением 00 сопоставляется с 01.                                                                                                                                          |
+
+## Нативный JSON {#native-json}
+
+По умолчанию столбцы `JSON` реплицируются как `String`. При необходимости их можно сопоставить с [нативным типом JSON](/ru/reference/data-types/newjson) ClickHouse, чтобы обращаться к полям как к подстолбцам.
+
+<Note>
+  Сопоставление с нативным типом JSON можно настроить только при создании ClickPipe. Чтобы изменить его для существующего ClickPipe, необходимо создать ClickPipe заново.
+</Note>
+
+Чтобы включить сопоставление с нативным типом JSON, включите параметр **Sync JSON values in native JSON format** при настройке таблиц для нового ClickPipe. При использовании [OpenAPI](/ru/integrations/clickpipes/programmatic-access/openapi) задайте для `useJsonNativeFormat` значение `true` в настройках источника MySQL. При использовании [Terraform](/ru/integrations/clickpipes/programmatic-access/terraform) задайте для `use_json_native_format` значение `true` в `source.mysql.settings` (провайдер версии 3.45.0 или новее).
+
+| Тип MySQL | Нативный JSON выключен (по умолчанию) | Нативный JSON включен | Нативный JSON включен, столбцы с типом Nullable включены |
+| --------- | ------------------------------------- | --------------------- | -------------------------------------------------------- |
+| `JSON`    | `String`                              | `JSON`                | `Nullable(JSON)`                                         |
+
+Тип JSON в ClickHouse принимает на верхнем уровне только объекты, тогда как MySQL и MariaDB допускают любое значение JSON. ClickPipes оборачивает любое значение, не являющееся объектом, в `{"_value": ...}`:
+
+| Исходное значение            | `JSON`                                                           | `Nullable(JSON)`        |
+| ---------------------------- | ---------------------------------------------------------------- | ----------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}`     |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | То же, что и для `JSON` |
+| JSON `null`                  | `{}`                                                             | `{}`                    |
+| SQL `NULL`                   | `{}`                                                             | `NULL`                  |
+
+Например, для столбца `preferences` типа `JSON` поля объекта становятся подстолбцами, а обёрнутые значения доступны в `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value FROM users;
+```

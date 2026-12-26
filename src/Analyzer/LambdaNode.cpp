@@ -17,7 +17,7 @@ namespace DB
 {
 
 LambdaArgumentsNode::LambdaArgumentsNode(Names argument_names)
-    : ITableExpressionNode(0 /*children_size*/)
+    : ITableExpressionNode(QueryTreeNodeType::LAMBDA_ARGS, 0 /*children_size*/)
     , names(std::move(argument_names))
 {
 }
@@ -73,7 +73,7 @@ ASTPtr LambdaArgumentsNode::toASTImpl(const ConvertToASTOptions & /*options*/) c
 }
 
 LambdaNode::LambdaNode(LambdaArgumentsNodePtr arguments_, QueryTreeNodePtr expression_, bool is_operator_, DataTypePtr result_type_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::LAMBDA, children_size)
     , result_type(std::move(result_type_))
     , is_operator(is_operator_)
 {

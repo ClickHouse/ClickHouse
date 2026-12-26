@@ -15,8 +15,8 @@ ColumnsDescription StorageSystemSessionQueryIds::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"sequence_number", std::make_shared<DataTypeUInt64>(), "Position of the query within the session, monotonically increasing."},
-        {"query_id", std::make_shared<DataTypeString>(), "The query id, can be joined with `system.query_log`."},
+        {"sequence_number", make_intrusive<DataTypeUInt64>(), "Position of the query within the session, monotonically increasing."},
+        {"query_id", make_intrusive<DataTypeString>(), "The query id, can be joined with `system.query_log`."},
     };
 }
 

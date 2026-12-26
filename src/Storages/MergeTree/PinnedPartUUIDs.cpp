@@ -15,11 +15,7 @@ String PinnedPartUUIDs::toString() const
     Poco::JSON::Object json;
     json.set(JSON_KEY_UUIDS, DB::toString(vec));
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    json.stringify(oss);
-
-    return oss.str();
+    return json.stringify();
 }
 
 void PinnedPartUUIDs::fromString(const String & buf)

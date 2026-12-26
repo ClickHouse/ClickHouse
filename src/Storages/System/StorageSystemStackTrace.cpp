@@ -263,7 +263,7 @@ ThreadIdToName getFilteredThreadNames(const ActionsDAG::Node * predicate, Contex
     }
     LOG_TRACE(log, "Read {} thread names for {} threads, took {} ms", tid_to_name.size(), thread_ids.size(), watch.elapsedMilliseconds());
 
-    Block block { ColumnWithTypeAndName(std::move(all_thread_names), std::make_shared<DataTypeString>(), "thread_name") };
+    Block block { ColumnWithTypeAndName(std::move(all_thread_names), make_intrusive<DataTypeString>(), "thread_name") };
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
     ColumnPtr thread_names = std::move(block.getByPosition(0).column);
 
@@ -359,7 +359,7 @@ ThreadIdToName getFilteredThreadNames(
     }
     LOG_TRACE(log, "Read {} thread names for {} threads, took {} ms", tid_to_name.size(), thread_ids.size(), watch.elapsedMilliseconds());
 
-    Block block { ColumnWithTypeAndName(std::move(all_thread_names), std::make_shared<DataTypeString>(), "thread_name") };
+    Block block { ColumnWithTypeAndName(std::move(all_thread_names), make_intrusive<DataTypeString>(), "thread_name") };
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
     ColumnPtr thread_names = std::move(block.getByPosition(0).column);
 
@@ -722,7 +722,7 @@ private:
         }
 #endif
 
-        Block block { ColumnWithTypeAndName(std::move(all_thread_ids), std::make_shared<DataTypeUInt64>(), "thread_id") };
+        Block block { ColumnWithTypeAndName(std::move(all_thread_ids), make_intrusive<DataTypeUInt64>(), "thread_id") };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
 
         return block.getByPosition(0).column;
@@ -776,12 +776,12 @@ StorageSystemStackTrace::StorageSystemStackTrace(const StorageID & table_id_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription({
-        {"thread_name", std::make_shared<DataTypeString>(), "The name of the thread."},
-        {"thread_id", std::make_shared<DataTypeUInt64>(), "The thread identifier"},
-        {"query_id", std::make_shared<DataTypeString>(), "The ID of the query this thread belongs to."},
-        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "The stacktrace of this thread. Except on FreeBSD, addresses inside the main ClickHouse binary "
+        {"thread_name", make_intrusive<DataTypeString>(), "The name of the thread."},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "The thread identifier"},
+        {"query_id", make_intrusive<DataTypeString>(), "The ID of the query this thread belongs to."},
+        {"trace", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "The stacktrace of this thread. Except on FreeBSD, addresses inside the main ClickHouse binary "
             "are stored as physical file offsets, and frames outside it (shared libraries, JIT code) are stored as 0."},
-        {"untracked_memory", std::make_shared<DataTypeInt64>(), "Per-thread counter of memory allocations not yet propagated to the parent MemoryTracker. May be negative if more was freed than allocated since the last flush."},
+        {"untracked_memory", make_intrusive<DataTypeInt64>(), "Per-thread counter of memory allocations not yet propagated to the parent MemoryTracker. May be negative if more was freed than allocated since the last flush."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -823,8 +823,8 @@ StorageSystemStackTrace::StorageSystemStackTrace(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemStackTrace::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

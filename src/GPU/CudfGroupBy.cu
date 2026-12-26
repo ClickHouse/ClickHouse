@@ -4,6 +4,7 @@
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
+#include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/concatenate.hpp>
 #include <cudf/copying.hpp>
@@ -15,6 +16,9 @@
 #include <cudf/unary.hpp>
 
 #include <rmm/device_buffer.hpp>
+#include <rmm/exec_policy.hpp>
+
+#include <thrust/tabulate.h>
 
 #include <algorithm>
 #include <limits>
@@ -29,7 +33,8 @@
 
 /// A batch is aggregated into a table of partial results: the keys, then a column per partial. The partial tables are
 /// split by a hash of the keys into parts, and the tables of a part are merged as they pile up. A merger takes one part
-/// of every lane, and merges and finishes it: an `avg`, a `sum` and a `count` until then, is divided at the end.
+/// of every lane, and merges and finishes it: an `avg`, a `sum` and a `count` until then, is divided at the end, and so is
+/// a variance, which is a sum of squares too.
 ///
 /// The first batch chooses how the batches are aggregated:
 ///     SortedRuns  the batch is sorted by the keys, runs of equal keys are aggregated by a sort-based groupby
@@ -100,9 +105,91 @@ __host__ std::unique_ptr<cudf::groupby_aggregation> cudfAggregationOf(GPUAggrega
         case GPUAggregationKind::Min: return cudf::make_min_aggregation<cudf::groupby_aggregation>();
         case GPUAggregationKind::Max: return cudf::make_max_aggregation<cudf::groupby_aggregation>();
         case GPUAggregationKind::Count: return cudf::make_count_aggregation<cudf::groupby_aggregation>(cudf::null_policy::INCLUDE);
-        case GPUAggregationKind::Mean: break;
+        case GPUAggregationKind::SumSquares: return cudf::make_sum_of_squares_aggregation<cudf::groupby_aggregation>();
+        case GPUAggregationKind::Mean:
+        case GPUAggregationKind::VarPop:
+        case GPUAggregationKind::VarSamp:
+        case GPUAggregationKind::StddevPop:
+        case GPUAggregationKind::StddevSamp: break;
     }
     throwGPUError(("no partial aggregation " + std::to_string(static_cast<int>(aggregation))).c_str());
+}
+
+__host__ GPUAggregationKind mergingAggregationOf(GPUAggregationKind aggregation)
+{
+    switch (aggregation)
+    {
+        case GPUAggregationKind::Sum:
+        case GPUAggregationKind::SumSquares:
+        case GPUAggregationKind::Count: return GPUAggregationKind::Sum;
+        case GPUAggregationKind::Min: return GPUAggregationKind::Min;
+        case GPUAggregationKind::Max: return GPUAggregationKind::Max;
+        case GPUAggregationKind::Mean:
+        case GPUAggregationKind::VarPop:
+        case GPUAggregationKind::VarSamp:
+        case GPUAggregationKind::StddevPop:
+        case GPUAggregationKind::StddevSamp: break;
+    }
+    throwGPUError(("no merge of partial aggregation " + std::to_string(static_cast<int>(aggregation))).c_str());
+}
+
+template <typename Result>
+struct FinishVariance
+{
+    const double * sums;
+    const double * sums_of_squares;
+    const int64_t * counts;
+    bool sample;
+    bool deviation;
+
+    __device__ Result operator()(cudf::size_type group) const
+    {
+        const double count = static_cast<double>(counts[group]);
+        const double divisor = sample ? count - 1 : count;
+        if (divisor <= 0)
+            return cuda::std::numeric_limits<Result>::quiet_NaN();
+        const double variance = (sums_of_squares[group] - sums[group] * sums[group] / count) / divisor;
+        const double trimmed = variance < 0 ? 0 : variance;
+        return static_cast<Result>(deviation ? sqrt(trimmed) : trimmed);
+    }
+};
+
+__host__ std::unique_ptr<cudf::column> varianceOf(
+    const GPUGroupByAggregate & aggregate,
+    const cudf::column_view & sums,
+    const cudf::column_view & sums_of_squares,
+    const cudf::column_view & counts,
+    cuda::stream_ref stream)
+{
+    if (sums.type().id() != cudf::type_id::FLOAT64 || sums_of_squares.type().id() != cudf::type_id::FLOAT64
+        || counts.type().id() != cudf::type_id::INT64)
+        throwGPUError("a variance of partial results other than sums of `Float64` and counts of `Int64`");
+
+    const auto finish = [&]<typename Result>(cudf::type_id type)
+    {
+        auto result = cudf::make_numeric_column(cudf::data_type{type}, sums.size(), cudf::mask_state::UNALLOCATED, stream);
+        Result * values = result->mutable_view().template data<Result>();
+        thrust::tabulate(
+            rmm::exec_policy_nosync(stream),
+            values,
+            values + sums.size(),
+            FinishVariance<Result>{
+                .sums = sums.data<double>(),
+                .sums_of_squares = sums_of_squares.data<double>(),
+                .counts = counts.data<int64_t>(),
+                .sample = aggregate.aggregation == GPUAggregationKind::VarSamp || aggregate.aggregation == GPUAggregationKind::StddevSamp,
+                .deviation = aggregate.aggregation == GPUAggregationKind::StddevPop || aggregate.aggregation == GPUAggregationKind::StddevSamp});
+        return result;
+    };
+    switch (aggregate.result_type)
+    {
+        case GPUElementType::Float32:
+            return finish.template operator()<float>(cudf::type_id::FLOAT32);
+        case GPUElementType::Float64:
+            return finish.template operator()<double>(cudf::type_id::FLOAT64);
+        default:
+            throwGPUError(("a variance of result type " + std::to_string(static_cast<int>(aggregate.result_type))).c_str());
+    }
 }
 
 }
@@ -125,8 +212,15 @@ public:
         {
             if (aggregate.aggregation == GPUAggregationKind::Mean)
                 sources.push_back({
-                    .partial = add(GPUAggregationKind::Sum, aggregate.column),
+                    .partial = add(GPUAggregationKind::Sum, summed(aggregate.column)),
                     .count = add(GPUAggregationKind::Count, GPUGroupByAggregate::no_column)});
+            else if (aggregate.aggregation == GPUAggregationKind::Sum)
+                sources.push_back({.partial = add(GPUAggregationKind::Sum, summed(aggregate.column))});
+            else if (isVariance(aggregate.aggregation))
+                sources.push_back({
+                    .partial = add(GPUAggregationKind::Sum, asFloat64(aggregate.column)),
+                    .count = add(GPUAggregationKind::Count, GPUGroupByAggregate::no_column),
+                    .sum_squares = add(GPUAggregationKind::SumSquares, asFloat64(aggregate.column))});
             else
                 sources.push_back({.partial = add(aggregate.aggregation, aggregate.column)});
         }
@@ -135,6 +229,28 @@ public:
     __host__ bool operator==(const Partials & other) const { return num_keys == other.num_keys && partials == other.partials; }
 
     __host__ const std::vector<cudf::size_type> & keyIndices() const { return key_indices; }
+
+    /// Appends to the `columns` of a batch, the keys then the values, a `Float64` copy of each value that
+    /// `asFloat64` widens, which the partials take in place of the value. The copies must live until the batch is aggregated.
+    __host__ std::vector<std::unique_ptr<cudf::column>> appendWidened(std::vector<cudf::column_view> & columns) const
+    {
+        if (columns.size() != num_keys + values.size())
+            throwGPUError(
+                ("a batch of " + std::to_string(columns.size()) + " columns, expected " + std::to_string(num_keys + values.size()))
+                    .c_str());
+
+        std::vector<std::unique_ptr<cudf::column>> widened;
+        widened.reserve(widened_values.size());
+        for (const uint32_t value : widened_values)
+        {
+            widened.push_back(guarded("widening a value to a `Float64`", [&]
+            {
+                return cudf::cast(columns[num_keys + value], cudf::data_type{cudf::type_id::FLOAT64}, stream);
+            }));
+            columns.push_back(widened.back()->view());
+        }
+        return widened;
+    }
 
     /// cuDF does not stream `min` or `max` of variable-width values.
     __host__ bool streamable() const
@@ -158,10 +274,23 @@ public:
     __host__ std::unique_ptr<cudf::table> aggregate(const std::vector<cudf::column_view> & columns, cudf::sorted sorted) const
     {
         std::vector<cudf::groupby::aggregation_request> requests(partials.size());
+        std::vector<std::unique_ptr<cudf::column>> squares;
         for (size_t i = 0; i < partials.size(); ++i)
         {
             requests[i].values = columns[static_cast<size_t>(columnOf(partials[i]))];
-            requests[i].aggregations.push_back(cudfAggregationOf(partials[i].aggregation));
+            GPUAggregationKind aggregation = partials[i].aggregation;
+            /// The groupby of cuDF of sorted rows has no sum of squares.
+            if (aggregation == GPUAggregationKind::SumSquares && sorted == cudf::sorted::YES)
+            {
+                const cudf::column_view & x = requests[i].values;
+                squares.push_back(guarded("squaring the values of a sorted batch", [&]
+                {
+                    return cudf::binary_operation(x, x, cudf::binary_operator::MUL, cudf::data_type{cudf::type_id::FLOAT64}, stream);
+                }));
+                requests[i].values = squares.back()->view();
+                aggregation = GPUAggregationKind::Sum;
+            }
+            requests[i].aggregations.push_back(cudfAggregationOf(aggregation));
         }
 
         const cudf::table_view keys(std::vector<cudf::column_view>(columns.begin(), columns.begin() + num_keys));
@@ -183,7 +312,7 @@ public:
         {
             const GPUAggregationKind kind = partials[i].aggregation;
             requests[i].values = all.column(static_cast<cudf::size_type>(num_keys + i));
-            requests[i].aggregations.push_back(cudfAggregationOf(kind == GPUAggregationKind::Count ? GPUAggregationKind::Sum : kind));
+            requests[i].aggregations.push_back(cudfAggregationOf(mergingAggregationOf(kind)));
         }
 
         cudf::groupby::groupby by_keys(all.select(key_indices), cudf::null_policy::EXCLUDE);
@@ -212,7 +341,7 @@ public:
         std::vector<std::unique_ptr<cudf::column>> columns = merged->release();
         const auto partial = [&](size_t index) -> std::unique_ptr<cudf::column> & { return columns[num_keys + index]; };
 
-        /// The `avg`s first: the other aggregates take the partials, the last one of each without a copy.
+        /// The `avg`s and the variances first: the other aggregates take the partials, the last one of each without a copy.
         std::vector<std::unique_ptr<cudf::column>> results(aggregates.size());
         std::vector<size_t> last_taker(partials.size(), aggregates.size());
         for (size_t i = 0; i < aggregates.size(); ++i)
@@ -227,6 +356,14 @@ public:
             if (isUnsigned(values[aggregates[i].column]) && sums.type().id() == cudf::type_id::INT64)
                 sums = cudf::bit_cast(sums, cudf::data_type{cudf::type_id::UINT64});
             const cudf::column_view counts = partial(*sources[i].count)->view();
+            if (sources[i].sum_squares)
+            {
+                results[i] = guarded("finishing a variance", [&]
+                {
+                    return varianceOf(aggregates[i], sums, partial(*sources[i].sum_squares)->view(), counts, stream);
+                });
+                continue;
+            }
             results[i] = guarded("dividing the sums of an `avg` by its counts", [&]
             {
                 return cudf::binary_operation(sums, counts, cudf::binary_operator::TRUE_DIV, cudf::data_type{cudf::type_id::FLOAT64}, stream);
@@ -257,12 +394,37 @@ private:
         bool operator==(const Partial &) const = default;
     };
 
-    /// Of an aggregate: its partial, or of an `avg`, its `sum` and its `count`.
+    /// Of an aggregate: its partial, or of an `avg`, its `sum` and its `count`, and of a variance, the sum of squares too.
     struct Sources
     {
         size_t partial;
-        std::optional<size_t> count;
+        std::optional<size_t> count = std::nullopt;
+        std::optional<size_t> sum_squares = std::nullopt;
     };
+
+    /// The column that a `sum` of the value `column` takes: cuDF sums a `Float32` into a `Float32`, where ClickHouse sums it into
+    /// a `Float64`, so of a `Float32`, its `Float64` copy.
+    __host__ uint32_t summed(uint32_t column)
+    {
+        if (column >= values.size())
+            throwGPUError(("a sum of value " + std::to_string(column) + " of " + std::to_string(values.size())).c_str());
+        return values[column] == GPUElementType::Float32 ? asFloat64(column) : column;
+    }
+
+    /// The value `column` as `Float64`: itself, or its copy after the values, see `appendWidened`. A variance takes it of any
+    /// number: cuDF sums the squares of integers into an `Int64`, which overflows.
+    __host__ uint32_t asFloat64(uint32_t column)
+    {
+        if (column >= values.size())
+            throwGPUError(("value " + std::to_string(column) + " of " + std::to_string(values.size()) + " as `Float64`").c_str());
+        if (values[column] == GPUElementType::Float64)
+            return column;
+        const auto it = std::find(widened_values.begin(), widened_values.end(), column);
+        const size_t position = it - widened_values.begin();
+        if (it == widened_values.end())
+            widened_values.push_back(column);
+        return static_cast<uint32_t>(values.size() + position);
+    }
 
     __host__ size_t add(GPUAggregationKind aggregation, uint32_t column)
     {
@@ -287,6 +449,8 @@ private:
     std::vector<cudf::size_type> key_indices;
     std::vector<Partial> partials;
     std::vector<Sources> sources;
+    /// The values of which a batch has `Float64` copies after its values, see `asFloat64`.
+    std::vector<uint32_t> widened_values;
 };
 
 /// Tables of partial results, split into parts by a hash of the keys.
@@ -501,6 +665,7 @@ public:
         std::unique_ptr<cudf::table> compacted;
         if (!kept.keepsAll() && !applyFilter(columns, kept, compacted))
             return;
+        const std::vector<std::unique_ptr<cudf::column>> widened = partials.appendWidened(columns);
 
         if (strategy == Strategy::Undecided)
             chooseStrategy(columns);
@@ -519,7 +684,7 @@ public:
         }
 
         /// The originals are freed in the order of `other`'s stream, which waits for the copies, on an exception too.
-        waitFor(stream, other.stream);
+        stream.wait(other.stream);
         std::vector<std::unique_ptr<cudf::table>> copies;
         try
         {
@@ -527,10 +692,10 @@ public:
         }
         catch (...)
         {
-            waitFor(other.stream, stream);
+            other.stream.wait(stream);
             throw;
         }
-        waitFor(other.stream, stream);
+        other.stream.wait(stream);
 
         for (auto & copy : copies)
             parts.add(std::move(copy));
@@ -579,19 +744,12 @@ private:
         return cudf::column_view(cudf::data_type{cudf::type_id::INT8}, static_cast<cudf::size_type>(rows), keyless_key.data(), nullptr, 0);
     }
 
-    __host__ cudf::size_type leftOut(DeviceBitmask kept, cudf::size_type rows) const
-    {
-        if (kept.rows != static_cast<size_t>(rows))
-            throwGPUError(("a filter of " + std::to_string(kept.rows) + " rows over " + std::to_string(rows)).c_str());
-        return leftOutBy(kept, stream);
-    }
-
     /// Leaves out the rows that `kept` does not keep, by compacting the columns into `compacted` or by nulls in the first key.
     /// Sorted runs are always compacted, as cuDF sorts keys with nulls whatever it is told. Returns whether any row is kept.
     __host__ bool applyFilter(std::vector<cudf::column_view> & columns, DeviceBitmask kept, std::unique_ptr<cudf::table> & compacted)
     {
         const cudf::size_type rows = columns[0].size();
-        const cudf::size_type left_out = leftOut(kept, rows);
+        const cudf::size_type left_out = leftOutOf(kept, static_cast<size_t>(rows), stream);
         if (left_out == rows)
             return false;
         if (left_out == 0)
@@ -599,15 +757,9 @@ private:
 
         const bool sorted_runs = strategy == Strategy::Undecided || strategy == Strategy::SortedRuns;
         if (sorted_runs || static_cast<double>(left_out) >= min_left_out_share_to_compact * static_cast<double>(rows))
-        {
-            compacted = keptRows(cudf::table_view(columns), kept, left_out, all_true, stream);
-            const cudf::table_view kept_rows = compacted->view();
-            columns.assign(kept_rows.begin(), kept_rows.end());
-        }
+            compactColumns(columns, kept, left_out, all_true, compacted, stream);
         else
-        {
             columns[0] = withNullMask(columns[0], kept, left_out);
-        }
         return true;
     }
 
@@ -695,12 +847,11 @@ public:
     __host__ void addBatch(
         size_t lane, GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream)
     {
-        if (lane >= lanes.size())
-            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(lanes.size())).c_str());
+        checkLane(lane, lanes.size());
         auto & groups = lanes[lane];
         if (!groups)
         {
-            if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+            if (isDefaultStream(stream))
                 throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
             groups = std::make_unique<cudf_group_by::GroupBy>(keys, values, aggregates, num_buckets, stream);
         }
@@ -739,6 +890,212 @@ private:
     std::vector<std::unique_ptr<cudf_group_by::GroupBy>> buckets;
 };
 
+/// Finished groups on the device, which own their columns: of a batch of `CudfSortedGroupBy`, or the open groups of all of
+/// them, merged.
+class FinishedGroups final : public IFinishedGroups
+{
+public:
+    __host__ FinishedGroups(
+        std::unique_ptr<cudf::table> groups_, std::vector<GPUElementType> types_, size_t num_keys_, cuda::stream_ref stream_)
+        : groups(std::move(groups_)), types(std::move(types_)), num_keys(num_keys_), stream(stream_), widened_offsets(types.size())
+    {
+    }
+
+    __host__ size_t rows() const override { return groups ? static_cast<size_t>(groups->num_rows()) : 0; }
+
+    __host__ DeviceColumnView key(size_t index) const override
+    {
+        return guarded("viewing a key of finished groups", [&] { return column(index); });
+    }
+
+    __host__ DeviceColumnView value(size_t index) const override
+    {
+        return guarded("viewing an aggregate of finished groups", [&] { return column(num_keys + index); });
+    }
+
+    __host__ DeviceColumnView column(size_t index) const
+    {
+        if (index >= types.size())
+            throwGPUError(("column " + std::to_string(index) + " of " + std::to_string(types.size()) + " of groups").c_str());
+        return viewOf(groups.get(), index, types[index], widened_offsets[index], stream);
+    }
+
+private:
+    const std::unique_ptr<cudf::table> groups;
+    /// The keys, then the results of the aggregates.
+    const std::vector<GPUElementType> types;
+    const size_t num_keys;
+    const cuda::stream_ref stream;
+    mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
+};
+
+class CudfSortedGroupBy::Impl
+{
+public:
+    __host__ Impl(
+        GPUSpan<GPUElementType> keys_, GPUSpan<GPUElementType> values_, GPUSpan<GPUGroupByAggregate> aggregates_, size_t num_lanes)
+        : keys(keys_.begin(), keys_.end())
+        , values(values_.begin(), values_.end())
+        , aggregates(aggregates_.begin(), aggregates_.end())
+        , lanes(num_lanes)
+    {
+        for (const auto key : keys)
+            if (columnKindOf(key) != GPUColumnKind::Fixed)
+                throwGPUError("a `GROUP BY` of sorted batches of a key of varying width");
+        group_types = keys;
+        for (const auto & aggregate : aggregates)
+            group_types.push_back(aggregate.result_type);
+    }
+
+    /// Of several threads at once, each of its own lane.
+    __host__ void addBatch(
+        size_t lane_index, GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream)
+    {
+        Lane & lane = laneAt(lane_index);
+        if (lane.finished)
+            throwGPUError("a sorted batch of a lane whose finished groups were not taken");
+        if (lane.stream && *lane.stream != stream)
+            throwGPUError("a sorted batch on another stream than the batches of its lane before");
+        if (batch_keys.size() != keys.size() || batch_values.size() != values.size())
+            throwGPUError(
+                ("a batch of " + std::to_string(batch_keys.size()) + " keys and " + std::to_string(batch_values.size()) + " values, expected "
+                 + std::to_string(keys.size()) + " and " + std::to_string(values.size())).c_str());
+        if (isDefaultStream(stream))
+            throwGPUError("a `GROUP BY` of sorted batches on the device's default stream");
+        lane.stream = stream;
+
+        const size_t rows = batch_keys[0].rows();
+        if (rows == 0)
+            return;
+        std::vector<cudf::column_view> columns;
+        appendColumns(columns, batch_keys, keys, rows);
+        appendColumns(columns, batch_values, values, rows);
+
+        /// Compacted, as cuDF takes the runs of sorted keys with nulls among them as their own: alive until the runs are.
+        std::unique_ptr<cudf::table> compacted;
+        rmm::device_buffer all_true(0, stream);
+        if (!kept.keepsAll())
+        {
+            const cudf::size_type left_out = leftOutOf(kept, rows, stream);
+            if (static_cast<size_t>(left_out) == rows)
+                return;
+            if (left_out != 0)
+                compactColumns(columns, kept, left_out, all_true, compacted, stream);
+        }
+
+        const cudf_group_by::Partials partials(aggregates, values, keys.size(), stream);
+        const std::vector<std::unique_ptr<cudf::column>> widened = partials.appendWidened(columns);
+        std::unique_ptr<cudf::table> runs = partials.aggregate(columns, cudf::sorted::YES);
+        const cudf::size_type num_runs = runs->num_rows();
+
+        /// The first and the last run, which may go on in another batch, as partial results.
+        std::vector<cudf::table_view> open_runs{cudf::slice(runs->view(), {0, 1}).front()};
+        if (num_runs > 1)
+            open_runs.push_back(cudf::slice(runs->view(), {num_runs - 1, num_runs}).front());
+        lane.open_groups.push_back(
+            guarded("copying the open groups of a sorted batch", [&] { return cudf::concatenate(open_runs, stream); }));
+
+        if (num_runs <= 2)
+            return;
+        const cudf::table_view inner = cudf::slice(runs->view(), {1, num_runs - 1}).front();
+        auto inner_runs = guarded("copying the inner groups of a sorted batch", [&] { return std::make_unique<cudf::table>(inner, stream); });
+        runs.reset();
+        lane.finished = std::make_unique<FinishedGroups>(partials.finish(std::move(inner_runs), 0), group_types, keys.size(), stream);
+    }
+
+    /// Of the thread of the lane.
+    __host__ std::unique_ptr<FinishedGroups> takeFinishedGroups(size_t lane_index)
+    {
+        std::unique_ptr<FinishedGroups> finished = std::move(laneAt(lane_index).finished);
+        if (finished && finished->rows() == 0)
+            finished.reset();
+        return finished;
+    }
+
+    /// Of the groups of `finalize`.
+    __host__ DeviceColumnView column(size_t index) const
+    {
+        if (!final_groups)
+            throwGPUError("the open groups of sorted batches viewed before they are merged");
+        return final_groups->column(index);
+    }
+
+    __host__ size_t numKeys() const { return keys.size(); }
+
+    /// Of one thread, once every lane is finished, which the caller orders after the batches of every lane: the open groups
+    /// of the batches, merged and finished, on `stream`.
+    __host__ size_t finalize(cuda::stream_ref stream)
+    {
+        if (finalized)
+            throwGPUError("the groups of a `GROUP BY` of sorted batches were finalized twice");
+        finalized = true;
+
+        std::vector<cuda::stream_ref> streams;
+        std::vector<cudf::table_view> views;
+        for (const auto & lane : lanes)
+        {
+            if (lane.open_groups.empty())
+                continue;
+            if (std::find(streams.begin(), streams.end(), *lane.stream) == streams.end())
+                streams.push_back(*lane.stream);
+            for (const auto & open : lane.open_groups)
+                views.push_back(open->view());
+        }
+        if (views.empty())
+            return 0;
+
+        for (const auto & of_lanes : streams)
+            stream.wait(of_lanes);
+        std::unique_ptr<cudf::table> merged;
+        try
+        {
+            const cudf_group_by::Partials partials(aggregates, values, keys.size(), stream);
+            merged = partials.finish(partials.merge(views), 0);
+        }
+        catch (...)
+        {
+            /// The open groups are freed in the order of the streams of their lanes, after what the merge queued.
+            for (const auto & of_lanes : streams)
+                of_lanes.wait(stream);
+            throw;
+        }
+        for (const auto & of_lanes : streams)
+            of_lanes.wait(stream);
+        for (auto & lane : lanes)
+            lane.open_groups.clear();
+        final_groups = std::make_unique<FinishedGroups>(std::move(merged), group_types, keys.size(), stream);
+        return final_groups->rows();
+    }
+
+private:
+    /// Of the thread of the lane alone, until every lane is finished.
+    struct Lane
+    {
+        /// The groups its last batch finished, until they are taken.
+        std::unique_ptr<FinishedGroups> finished;
+        /// Of each of its batches, the partial results of its first and its last group, which may go on in another batch:
+        /// freed in the order of `stream`.
+        std::vector<std::unique_ptr<cudf::table>> open_groups;
+        /// The one stream of its batches.
+        std::optional<cuda::stream_ref> stream;
+    };
+
+    __host__ Lane & laneAt(size_t index)
+    {
+        checkLane(index, lanes.size());
+        return lanes[index];
+    }
+
+    const std::vector<GPUElementType> keys;
+    const std::vector<GPUElementType> values;
+    const std::vector<GPUGroupByAggregate> aggregates;
+    std::vector<GPUElementType> group_types;
+
+    std::vector<Lane> lanes;
+    bool finalized = false;
+    std::unique_ptr<FinishedGroups> final_groups;
+};
+
 class CudfRowFilter::Impl
 {
 public:
@@ -764,10 +1121,7 @@ public:
             return 0;
         if (mask.keepsAll())
             return rows;
-        if (mask.rows != rows)
-            throwGPUError(("a filter of " + std::to_string(mask.rows) + " rows over " + std::to_string(rows)).c_str());
-
-        const cudf::size_type left_out = leftOutBy(mask, stream);
+        const cudf::size_type left_out = leftOutOf(mask, rows, stream);
         if (left_out == 0)
             return rows;
 
@@ -799,6 +1153,23 @@ private:
     mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
 };
 
+namespace
+{
+
+/// That every aggregate is a `count` of no column, or another aggregate of one of the `num_values` values.
+__host__ void checkAggregates(GPUSpan<GPUGroupByAggregate> aggregates, size_t num_values)
+{
+    for (const auto & aggregate : aggregates)
+    {
+        if ((aggregate.aggregation == GPUAggregationKind::Count) != (aggregate.column == GPUGroupByAggregate::no_column))
+            throwGPUError("a `count` of a column, or another aggregate of none");
+        if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= num_values)
+            throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(num_values)).c_str());
+    }
+}
+
+}
+
 __host__ CudfGroupBy::CudfGroupBy(
     GPUSpan<GPUElementType> keys,
     GPUSpan<GPUElementType> values,
@@ -811,13 +1182,7 @@ __host__ CudfGroupBy::CudfGroupBy(
     if (num_buckets == 0 || num_buckets > static_cast<size_t>(std::numeric_limits<int>::max()))
         throwGPUError(("a `GROUP BY` split into " + std::to_string(num_buckets) + " buckets").c_str());
 
-    for (const auto & aggregate : aggregates)
-    {
-        if ((aggregate.aggregation == GPUAggregationKind::Count) != (aggregate.column == GPUGroupByAggregate::no_column))
-            throwGPUError("a `count` of a column, or another aggregate of none");
-        if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= values.size())
-            throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(values.size())).c_str());
-    }
+    checkAggregates(aggregates, values.size());
     impl = guarded(
         "making a `GROUP BY`", [&] { return std::make_unique<Impl>(keys, values, aggregates, num_lanes, num_buckets); });
 }
@@ -830,10 +1195,6 @@ __host__ void CudfGroupBy::addBatch(
     size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
     guarded("adding a batch to a `GROUP BY`", [&] { impl->addBatch(lane, keys, values, kept, stream); });
-}
-
-__host__ void CudfGroupBy::finishLane(size_t)
-{
 }
 
 __host__ size_t CudfGroupBy::finalize()
@@ -856,9 +1217,57 @@ __host__ DeviceColumnView CudfGroupBy::value(size_t part, size_t index) const
     return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(part, index); });
 }
 
+__host__ CudfSortedGroupBy::CudfSortedGroupBy(
+    GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates, size_t num_lanes)
+{
+    if (keys.empty() || values.empty() || aggregates.empty())
+        throwGPUError("a `GROUP BY` of sorted batches without keys, values or aggregates");
+    checkAggregates(aggregates, values.size());
+    impl = guarded("making a `GROUP BY` of sorted batches", [&] { return std::make_unique<Impl>(keys, values, aggregates, num_lanes); });
+}
+
+__host__ CudfSortedGroupBy::~CudfSortedGroupBy() = default;
+
+__host__ void CudfSortedGroupBy::addBatch(
+    size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
+{
+    guarded("adding a sorted batch to a `GROUP BY`", [&] { impl->addBatch(lane, keys, values, kept, stream); });
+}
+
+__host__ IFinishedGroups * CudfSortedGroupBy::takeFinishedGroups(size_t lane)
+{
+    return guarded("taking the finished groups of a sorted batch", [&] { return impl->takeFinishedGroups(lane).release(); });
+}
+
+__host__ size_t CudfSortedGroupBy::finalize()
+{
+    return 1;
+}
+
+__host__ size_t CudfSortedGroupBy::finalizePart(size_t part, cuda::stream_ref stream)
+{
+    if (part != 0)
+        throwGPUError(("part " + std::to_string(part) + " of the open groups of sorted batches, of one").c_str());
+    return guarded("merging the open groups of sorted batches", [&] { return impl->finalize(stream); });
+}
+
+__host__ DeviceColumnView CudfSortedGroupBy::key(size_t part, size_t index) const
+{
+    if (part != 0)
+        throwGPUError(("part " + std::to_string(part) + " of the open groups of sorted batches, of one").c_str());
+    return guarded("viewing a key of a `GROUP BY` of sorted batches", [&] { return impl->column(index); });
+}
+
+__host__ DeviceColumnView CudfSortedGroupBy::value(size_t part, size_t index) const
+{
+    if (part != 0)
+        throwGPUError(("part " + std::to_string(part) + " of the open groups of sorted batches, of one").c_str());
+    return guarded("viewing an aggregate of a `GROUP BY` of sorted batches", [&] { return impl->column(impl->numKeys() + index); });
+}
+
 __host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, cuda::stream_ref stream)
 {
-    if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+    if (isDefaultStream(stream))
         throwGPUError("a filter of rows on the device's default stream");
     if (values.empty())
         throwGPUError("a filter of rows of no columns");

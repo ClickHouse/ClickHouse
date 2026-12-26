@@ -1,0 +1,66 @@
+-- the rewrite
+SELECT if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), sum(__table1.x)) AS `sumOrNull(x)`, if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), avg(__table1.x)) AS `avgOrNull(x)`, if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), min(__table1.d)) AS `minOrNull(d)`, if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), max(__table1.s)) AS m FROM t_or_null AS __table1
+SELECT sum(__table1.n) AS `sumOrNull(n)`, avg(__table1.n) AS `avgOrNull(n)`, min(__table1.n) AS `minOrNull(n)`, max(__table1.n) AS `maxOrNull(n)` FROM t_or_null AS __table1
+SELECT if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), sum(plus(__table1.x, 1))) AS `sumOrNull(plus(x, 1))`, if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), min(plus(__table1.x, 1))) AS `minOrNull(plus(x, 1))`, plus(sum(__table1.x), multiply(1, count(__table1.x))) AS `sum(plus(x, 1))` FROM t_or_null AS __table1
+SELECT minOrNull(__table1.a) AS `minOrNull(a)`, sumOrNullIf(__table1.x, greater(__table1.k, 5)) AS `sumOrNullIf(x, greater(k, 5))`, uniqOrNull(__table1.x) AS `uniqOrNull(x)` FROM t_or_null AS __table1
+SELECT sumOrNull(__table1.x) OVER () AS `sumOrNull(x) OVER ()` FROM t_or_null AS __table1
+SELECT sumOrNull(__table1.x) AS `sumOrNull(x)` FROM t_or_null AS __table1 SETTINGS optimize_rewrite_aggregate_function_or_null = 0
+-- the values are the same with and without the rewrite
+489500	489.5	2026-01-01	999	332667	[0]	Nullable(Int64)	Nullable(Float64)	Nullable(Date)	Nullable(String)	Nullable(Int64)
+489500	489.5	2026-01-01	999	332667	[0]	Nullable(Int64)	Nullable(Float64)	Nullable(Date)	Nullable(String)	Nullable(Int64)
+\N	\N	\N	\N	\N	[]	Nullable(Int64)
+\N	\N	\N	\N	\N	[]	Nullable(Int64)
+\N	\N	\N
+\N	\N	\N
+163493	\N	\N
+163493	\N	\N
+0	163493	999	\N
+1	162837	997	1
+2	163170	998	2
+0	163493	999	\N
+1	162837	997	1
+2	163170	998	2
+
+0	\N	\N
+
+0	\N	\N
+-- the table is not read
+0
+1
+1
+0
+1
+0
+-9223372036854775808	1
+0
+2
+SELECT __table1.g AS g, sumOrNull(__table1.x) AS `sumOrNull(x)`, if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), max(__table1.x)) AS `maxOrNull(x)` FROM t_or_null_stored AS __table1 GROUP BY __table1.g
+1
+0	166833
+1	166167
+2	166500
+-- over other servers
+979000	489.5	2026-01-01	999	665334
+\N	\N	\N	\N	\N
+0	326986	\N
+1	325674	1
+2	326340	2
+-- aggregate_functions_null_for_empty
+SELECT if(equals(count(), 0), _CAST(NULL, \'Nullable(Nothing)\'), sum(__table1.x)) AS `sum(x)`, min(__table1.n) AS `min(n)`, count() AS `count()` FROM t_or_null AS __table1
+489500	489.5	2026-01-01	999	332667	1000	Nullable(Int64)	UInt64
+\N	\N	\N	\N	\N	0	Nullable(Int64)	UInt64
+0	163493	999
+1	162837	997
+2	163170	998
+1
+1
+1
+9995
+1
+979000	489.5	2026-01-01	999	665334
+\N	\N	\N	\N	\N
+0	326986	\N
+1	325674	1
+2	326340	2
+2
+322943500

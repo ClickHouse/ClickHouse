@@ -1,33 +1,27 @@
 ---
-title: 'Conexión a un catálogo de datos'
-sidebarTitle: 'Conexión a catálogos'
+title: 'Conexión a un Catálogo de datos'
+sidebarTitle: 'Conexión a Catálogos'
 slug: /use-cases/data-lake/getting-started/connecting-catalogs
 toc_max_heading_level: 3
-description: 'Conecta ClickHouse a catálogos de datos externos mediante el motor de base de datos DataLakeCatalog para exponer las tablas del catálogo como bases de datos nativas de ClickHouse.'
-keywords: ['lago de datos', 'lakehouse', 'catálogo', 'glue', 'unity', 'rest', 'lakekeeper', 'nessie', 'OneLake', 'seaweedfs']
+description: 'Conecta ClickHouse a Catálogos de datos externos mediante el motor de base de datos DataLakeCatalog para exponer las tablas del Catálogo como bases de datos nativas de ClickHouse.'
+keywords: ['lago de datos', 'lakehouse', 'Catálogo', 'glue', 'unity', 'rest', 'lakekeeper', 'nessie', 'OneLake', 'seaweedfs']
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/es/components/BetaBadge/BetaBadge.jsx";
+En la [sección anterior](/es/guides/use-cases/data-warehousing/getting-started/querying-directly), consultaste formatos de tabla abiertos pasando las rutas de almacenamiento directamente. En la práctica, la mayoría de las organizaciones gestionan los metadatos de las tablas mediante un **Catálogo de datos**: un registro central que realiza un seguimiento de las ubicaciones de las tablas, los esquemas y las particiones. Cuando conectas ClickHouse a un Catálogo mediante el motor de base de datos [`DataLakeCatalog`](/es/reference/engines/database-engines/datalake), el Catálogo completo se expone como una base de datos de ClickHouse. Cada tabla del Catálogo aparece automáticamente y puede consultarse con toda la potencia de ClickHouse SQL, sin necesidad de conocer la ruta de cada tabla ni de gestionar credenciales para cada una.
 
-En la [sección anterior](/es/guides/use-cases/data-warehousing/getting-started/querying-directly), consultaste formatos de tabla abiertos pasando las rutas de almacenamiento directamente. En la práctica, la mayoría de las organizaciones gestionan los metadatos de las tablas mediante un **catálogo de datos**: un registro central que realiza un seguimiento de las ubicaciones de las tablas, los esquemas y las particiones. Cuando conectas ClickHouse a un catálogo mediante el motor de base de datos [`DataLakeCatalog`](/es/reference/engines/database-engines/datalake), el catálogo completo se expone como una base de datos de ClickHouse. Cada tabla del catálogo aparece automáticamente y puede consultarse con toda la potencia de ClickHouse SQL, sin necesidad de conocer la ruta de cada tabla ni de gestionar credenciales para cada una.
-
-Esta guía explica cómo conectarse a [Databricks Unity Catalog](https://www.databricks.com/product/unity-catalog). ClickHouse también es compatible con los siguientes catálogos; consulta cada guía de referencia para ver las instrucciones completas de configuración:
+Esta guía explica cómo conectarse a [Databricks Unity Catálogo](https://www.databricks.com/product/unity-catalog). ClickHouse también es compatible con los siguientes Catálogos; consulta cada guía de referencia para ver las instrucciones completas de configuración:
 
 | Catálogo             | Guía de referencia                                                          |
 | -------------------- | --------------------------------------------------------------------------- |
-| AWS Glue             | [AWS Glue catalog](/es/guides/use-cases/data-warehousing/glue-catalog)         |
-| Iceberg REST Catalog | [REST catalog](/es/guides/use-cases/data-warehousing/rest-catalog)             |
-| Lakekeeper           | [Lakekeeper catalog](/es/guides/use-cases/data-warehousing/lakekeeper-catalog) |
-| Project Nessie       | [Nessie catalog](/es/guides/use-cases/data-warehousing/nessie-catalog)         |
+| AWS Glue             | [AWS Glue Catálogo](/es/guides/use-cases/data-warehousing/glue-catalog)         |
+| Iceberg REST Catálogo | [REST Catálogo](/es/guides/use-cases/data-warehousing/rest-catalog)             |
+| Lakekeeper           | [Lakekeeper Catálogo](/es/guides/use-cases/data-warehousing/lakekeeper-catalog) |
+| Project Nessie       | [Nessie Catálogo](/es/guides/use-cases/data-warehousing/nessie-catalog)         |
 | Microsoft OneLake    | [Fabric OneLake](/es/guides/use-cases/data-warehousing/onelake-catalog)        |
-| SeaweedFS            | [SeaweedFS catalog](/es/guides/use-cases/data-warehousing/seaweedfs-catalog)   |
+| SeaweedFS            | [SeaweedFS Catálogo](/es/guides/use-cases/data-warehousing/seaweedfs-catalog)   |
 
-<div id="connecting-to-unity-catalog">
-  ## Conectarse a Unity Catalog
-</div>
-
-<BetaBadge />
+## Conectarse a Unity Catalog {#connecting-to-unity-catalog}
 
 A modo de ejemplo, usaremos Unity Catalog.
 
@@ -39,9 +33,7 @@ Databricks admite múltiples formatos de datos para su lakehouse. Con ClickHouse
   Actualmente, esta integración solo se admite en AWS. Las tablas del almacenamiento administrado de Databricks no son compatibles porque Unity Catalog no proporciona credenciales para esas ubicaciones. Consulte la [referencia de Unity Catalog](/es/guides/use-cases/data-warehousing/unity-catalog) para obtener más detalles.
 </Note>
 
-<div id="configuring-unity-in-databricks">
-  ### Configuración de Unity en Databricks
-</div>
+### Configuración de Unity en Databricks {#configuring-unity-in-databricks}
 
 Para permitir que ClickHouse interactúe con Unity Catalog, debe asegurarse de que Unity Catalog esté configurado para permitir la interacción con un lector externo. Esto se puede lograr siguiendo la guía [“Enable external data access to Unity Catalog”](https://docs.databricks.com/aws/en/external-access/admin).
 
@@ -53,19 +45,19 @@ Una vez configurado el catálogo, debe generar credenciales para ClickHouse. Se 
 
 * Para clientes de Delta, use un token de acceso personal ([PAT](https://docs.databricks.com/aws/en/dev-tools/auth/pat)).
 
-<div id="connect-catalog">
-  ### Conexión al catálogo
-</div>
+### Conexión al Catálogo {#connect-catalog}
 
 Con las credenciales, puede conectarse al endpoint correspondiente para consultar las tablas en Iceberg o Delta.
 
+<Note>
+  Estos Catálogos están habilitados de forma predeterminada a partir de la versión 26.12. En versiones anteriores, o si el parámetro de configuración `compatibility` está establecido en una versión anterior a la 26.12, ejecute `SET allow_database_unity_catalog = 1;` antes del ejemplo de Delta y `SET allow_database_iceberg = 1;` antes del ejemplo de Iceberg.
+</Note>
+
 <Tabs>
   <Tab title="Delta">
-    Debe usar [Unity Catalog](/es/guides/use-cases/data-warehousing/unity-catalog) para acceder a los datos en formato Delta.
+    Debe usar [Unity Catálogo](/es/guides/use-cases/data-warehousing/unity-catalog) para acceder a los datos en formato Delta.
 
     ```sql
-    SET allow_experimental_database_unity_catalog = 1;
-
     CREATE DATABASE unity
     ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog')
     SETTINGS warehouse = 'CATALOG_NAME', catalog_credential = '<PAT>', catalog_type = 'unity';
@@ -74,8 +66,6 @@ Con las credenciales, puede conectarse al endpoint correspondiente para consulta
 
   <Tab title="Iceberg">
     ```sql
-    SET allow_database_iceberg = 1;
-
     CREATE DATABASE unity
     ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
     SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
@@ -84,9 +74,7 @@ Con las credenciales, puede conectarse al endpoint correspondiente para consulta
   </Tab>
 </Tabs>
 
-<div id="list-tables">
-  ### Listar tablas
-</div>
+### Listar tablas {#list-tables}
 
 Una vez establecida la conexión con su catálogo, puede ver la lista de tablas.
 
@@ -103,9 +91,7 @@ SHOW TABLES FROM unity
 31 rows in set.
 ```
 
-<div id="exploring-table-schemas">
-  ### Explorar los esquemas de las tablas
-</div>
+### Explorar los esquemas de las tablas {#exploring-table-schemas}
 
 Podemos usar el comando estándar `SHOW CREATE TABLE` para ver cómo se crearon las tablas.
 
@@ -145,9 +131,7 @@ CREATE TABLE unity.`icebench.single_day_log`
 ENGINE = Iceberg('s3://...')
 ```
 
-<div id="querying-a-table">
-  ### Consultar una tabla
-</div>
+### Consultar una tabla {#querying-a-table}
 
 Se admiten todas las funciones de ClickHouse. De nuevo, el espacio de nombres y el nombre de la tabla deben ir entre comillas invertidas.
 

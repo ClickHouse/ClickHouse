@@ -146,6 +146,9 @@ private:
     /// Time of the last TTL delete merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
     PartitionIdToTTLs delete_ttl_merge_times_by_partition;
 
+    /// Time of the last TTL `GROUP BY` merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
+    PartitionIdToTTLs group_by_ttl_merge_times_by_partition;
+
     /// Time of the last TTL recompress merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
     PartitionIdToTTLs recompress_ttl_merge_times_by_partition;
 
@@ -157,6 +160,7 @@ private:
         std::optional<time_t> previous;
     };
     std::unordered_map<String, TTLMergeTimeAdvance> last_delete_ttl_merge_time_advance;
+    std::unordered_map<String, TTLMergeTimeAdvance> last_group_by_ttl_merge_time_advance;
     std::unordered_map<String, TTLMergeTimeAdvance> last_recompress_ttl_merge_time_advance;
     /// Performing TTL merges independently for each partition guarantees that
     /// there is only a limited number of TTL merges and no partition stores data, that is too stale

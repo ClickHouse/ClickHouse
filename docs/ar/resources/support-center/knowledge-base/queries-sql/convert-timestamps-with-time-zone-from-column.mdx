@@ -1,0 +1,131 @@
+---
+title: 'كيفية تحويل الطوابع الزمنية باستخدام منطقة زمنية مخزَّنة في عمود آخر'
+sidebarTitle: 'تحويل الطوابع الزمنية باستخدام عمود للمنطقة الزمنية'
+slug: /resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column
+description: 'تفشل الدالة toTimeZone مع الخطأ ILLEGAL_COLUMN عندما تُؤخذ المنطقة الزمنية من عمود. تعرّف على سبب وجوب أن تكون المنطقة الزمنية ثابتة، وكيفية الحصول على الوقت المحلي لكل صف باستخدام toString أو formatDateTime.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Errors and Exceptions']
+keywords: ['منطقة زمنية', 'toTimeZone', 'toString', 'formatDateTime', 'ILLEGAL_COLUMN', 'must be a constant string', 'DateTime', 'allow_nonconst_timezone_arguments']
+---
+
+لا تقبل الدوال التي تُرجع قيمة من النوع `DateTime`، مثل `toTimeZone`، إلا منطقة زمنية ثابتة، ولذلك تفشل عندما تُؤخذ المنطقة الزمنية من عمود. وللحصول على الوقت المحلي لكل صف، حوّل القيمة إلى سلسلة نصية باستخدام [`toString`](/ar/reference/functions/regular-functions/type-conversion-functions#toString) أو [`formatDateTime`](/ar/reference/functions/regular-functions/date-time-functions#formatDateTime)، إذ تقبل كلتا الدالتين منطقة زمنية تختلف من صف إلى آخر.
+
+## الـ error {#the-error}
+
+```sql
+CREATE TABLE meetings
+(
+    id UInt32,
+    starts_at DateTime('UTC'),
+    time_zone String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO meetings VALUES
+    (1, '2024-11-15 23:11:01', 'Europe/Amsterdam'),
+    (2, '2024-11-15 23:11:01', 'Asia/Tokyo'),
+    (3, '2024-11-15 23:11:01', 'America/New_York');
+```
+
+```sql
+SELECT
+    id,
+    toTimeZone(starts_at, time_zone) AS local_time
+FROM meetings
+ORDER BY id;
+```
+
+```text
+Code: 44. DB::Exception: Illegal column time_zone of time zone argument of function, must be a constant string: In scope SELECT id, toTimeZone(starts_at, time_zone) AS local_time FROM meetings ORDER BY id ASC. (ILLEGAL_COLUMN)
+```
+
+## لماذا يجب أن تكون المنطقة الزمنية ثابتة {#why-the-time-zone-must-be-constant}
+
+في ClickHouse، لا تُخزَّن المنطقة الزمنية مع كل قيمة، بل هي خاصية من خصائص نوع البيانات: فـ `DateTime('Asia/Tokyo')` و`DateTime('UTC')` نوعان مختلفان يخزّنان العدد نفسه من الثواني منذ حقبة Unix، ولا يختلفان إلا في طريقة تحويل القيم إلى نص ومن نص. وبما أن جميع قيم العمود الواحد تنتمي إلى نوع واحد، فلا يمكن أن تحمل نتيجة [`toTimeZone`](/ar/reference/functions/regular-functions/date-time-functions#toTimezone) إلا منطقة زمنية واحدة، ويجب أن تكون هذه المنطقة معروفة قبل تشغيل الاستعلام.
+
+## الحصول على الوقت المحلي على هيئة string {#get-the-local-time-as-a-string}
+
+لا ترتبط بالنتيجة من النوع `String` أي منطقة زمنية، ولذلك يمكن للدالتين `toString` و`formatDateTime` استخدام منطقة زمنية مختلفة لكل صف:
+
+```sql
+SELECT
+    id,
+    time_zone,
+    starts_at,
+    toString(starts_at, time_zone) AS local_time,
+    formatDateTime(starts_at, '%d %b %Y, %H:%i', time_zone) AS formatted
+FROM meetings
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─time_zone────────┬───────────starts_at─┬─local_time──────────┬─formatted──────────┐
+1. │  1 │ Europe/Amsterdam │ 2024-11-15 23:11:01 │ 2024-11-16 00:11:01 │ 16 Nov 2024, 00:11 │
+2. │  2 │ Asia/Tokyo       │ 2024-11-15 23:11:01 │ 2024-11-16 08:11:01 │ 16 Nov 2024, 08:11 │
+3. │  3 │ America/New_York │ 2024-11-15 23:11:01 │ 2024-11-15 18:11:01 │ 15 Nov 2024, 18:11 │
+   └────┴──────────────────┴─────────────────────┴─────────────────────┴────────────────────┘
+```
+
+يجب أن يحتوي العمود على أسماء مناطق زمنية مُدرجة في `system.time_zones`، إذ يؤدي وجود أي صف يحمل اسمًا غير معروف إلى فشل الاستعلام.
+
+## الحصول على الساعة أو التاريخ من الوقت المحلي {#get-the-hour-or-the-date-of-the-local-time}
+
+إذا كنت بحاجة إلى أجزاء من الوقت المحلي، مثل الساعة أو التاريخ التقويمي، فحلّل الـ string لإعادته إلى `DateTime64` بمنطقة زمنية ثابتة، ثم طبّق عليه الدوال المعتادة:
+
+```sql
+SELECT
+    id,
+    time_zone,
+    toDateTime64(toString(starts_at, time_zone), 0, 'UTC') AS wall_clock,
+    toHour(wall_clock) AS local_hour,
+    toDate32(wall_clock) AS local_date
+FROM meetings
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─time_zone────────┬──────────wall_clock─┬─local_hour─┬─local_date─┐
+1. │  1 │ Europe/Amsterdam │ 2024-11-16 00:11:01 │          0 │ 2024-11-16 │
+2. │  2 │ Asia/Tokyo       │ 2024-11-16 08:11:01 │          8 │ 2024-11-16 │
+3. │  3 │ America/New_York │ 2024-11-15 18:11:01 │         18 │ 2024-11-15 │
+   └────┴──────────────────┴─────────────────────┴────────────┴────────────┘
+```
+
+<Warning>
+  يعرض `wall_clock` الوقت المحلي لكل صف، لكنه لم يعد يمثل النقطة الزمنية نفسها التي يمثلها `starts_at`: فالصفوف الثلاثة بدأت في اللحظة نفسها، لكنها تحمل الآن ثلاث قيم مختلفة. استخدمه لاستخراج أجزاء من الوقت المحلي أو للتجميع حسبها. لا تقارنه بطوابع زمنية حقيقية، ولا تخزّنه على أنه وقت وقوع الحدث.
+</Warning>
+
+مرّر المنطقة الزمنية إلى `toDateTime64` صراحةً، كما في `'UTC'` في هذا المثال. فمن دونها، يُفسَّر الـ string وفق المنطقة الزمنية للخادم أو للـ session، فتختلف النتيجة باختلاف المكان الذي يُشغَّل فيه الاستعلام.
+
+يستخدم الاستعلام `toDateTime64` و`toDate32` بدلاً من `toDateTime` و`toDate`، لأن الوقت المحلي لقيمة من النوع `DateTime` قد يقع خارج نطاق `DateTime` و`Date`، إذ يبدأ كلاهما في 1970-01-01. على سبيل المثال، يقابل `1970-01-01 00:00:00` بتوقيت UTC الوقت `1969-12-31 19:00:00` في `America/New_York`. تُرجع `toDateTime` و`toDate` قيمة خاطئة لمثل هذا الوقت المحلي دون أن تُظهر أي error، في حين يغطيه [`DateTime64`](/ar/reference/data-types/datetime64) و[`Date32`](/ar/reference/data-types/date32).
+
+## لا تفعّل allow_nonconst_timezone_arguments {#do-not-enable-allow-nonconst-timezone-arguments}
+
+يُخفي الإعداد [`allow_nonconst_timezone_arguments`](/ar/reference/settings/session-settings/allow#allow_nonconst_timezone_arguments) الخطأ، لكنه لا يحوّل القيم، إذ يقتصر وجوده على ضمان التوافق فحسب. وعند تفعيل هذا الإعداد، تُتجاهَل الوسيطة غير الثابتة، وتحتفظ النتيجة بالمنطقة الزمنية لعمود الإدخال:
+
+```sql
+SELECT
+    id,
+    toTimeZone(starts_at, time_zone) AS local_time,
+    toTypeName(local_time) AS type
+FROM meetings
+ORDER BY id
+SETTINGS allow_nonconst_timezone_arguments = 1;
+```
+
+```text
+   ┌─id─┬──────────local_time─┬─type────────────┐
+1. │  1 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+2. │  2 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+3. │  3 │ 2024-11-15 23:11:01 │ DateTime('UTC') │
+   └────┴─────────────────────┴─────────────────┘
+```
+
+## صفحات ذات صلة {#related-pages}
+
+* [نوع البيانات `DateTime`](/ar/reference/data-types/datetime)
+* [الدالة `toTimeZone`](/ar/reference/functions/regular-functions/date-time-functions#toTimezone)
+* [الدالة `toString`](/ar/reference/functions/regular-functions/type-conversion-functions#toString)
+* [الدالة `formatDateTime`](/ar/reference/functions/regular-functions/date-time-functions#formatDateTime)

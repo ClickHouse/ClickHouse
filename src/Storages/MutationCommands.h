@@ -4,7 +4,11 @@
 #include <vector>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 
+#include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
@@ -19,6 +23,18 @@ class Context;
 class WriteBuffer;
 class ReadBuffer;
 struct StorageInMemoryMetadata;
+
+/// Identifies a command of a mutation.
+struct MutationCommandIdentifier
+{
+    /// The version of the mutation for `StorageMergeTree`. For `StorageReplicatedMergeTree` it is the number of the mutation
+    /// znode, because the version (a block number) differs between partitions.
+    UInt64 mutation_number = 0;
+    /// The index of the command in the mutation.
+    size_t command_index = 0;
+
+    auto operator<=>(const MutationCommandIdentifier &) const = default;
+};
 
 /// Represents set of actions which should be applied
 /// to values from set of columns which satisfy predicate.
@@ -119,6 +135,11 @@ struct MutationCommand
     /// Required to distinguish read command used for MODIFY COLUMN.
     bool read_for_patch = false;
 
+    /// The mutation command this command is copied from, set only to count the rows it affects (see `affected_rows` in `system.mutations`).
+    /// `mutation_version` is not used for this: a new stage is started for each version,
+    /// so setting it would change how the mutations applied to a part together are executed.
+    std::optional<MutationCommandIdentifier> command_identifier = {};
+
     /// Whether the command names specific partitions (`... IN PARTITION p`), which scopes it to those
     /// partitions alone. Recorded at parse time so that a caller which has to respect the scope can
     /// find the few commands that have one without re-parsing `ast_text` for every command.
@@ -198,6 +219,21 @@ public:
 };
 
 using MutationCommandsConstPtr = std::shared_ptr<MutationCommands>;
+
+/// The number of rows affected by each command in a mutated part.
+using AffectedRowsByMutationCommandsMap = MapWithMemoryTracking<MutationCommandIdentifier, UInt64>;
+
+/// Adds the given number to the rows affected by the command.
+void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows);
+
+/// Adds the rows affected by a command of the mutation in a part to the totals of the mutation.
+/// The part is already committed, so nothing is thrown: if the mutation has no such command, a warning is logged.
+void addAffectedRowsToMutation(
+    VectorWithMemoryTracking<UInt64> & total_rows_by_command,
+    size_t command_index,
+    UInt64 rows,
+    const String & mutation_name,
+    const LoggerPtr & log);
 
 /// A pair of Actions DAG that is required to execute one step
 /// of mutation and the name of filter column if it's a filtering step.

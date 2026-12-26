@@ -143,7 +143,7 @@ public:
         FieldVector::const_iterator begin_,
         FieldVector::const_iterator end_,
         const size_t max_block_size_)
-        : ISource(header)
+        : ISource(std::move(header))
         , storage(storage_)
         , storage_snapshot(storage_snapshot_)
         , physical_header(storage_snapshot_->metadata->getSampleBlock())
@@ -162,7 +162,7 @@ public:
         std::shared_ptr<rocksdb::DB> rocksdb_ptr_,
         std::unique_ptr<rocksdb::Iterator> iterator_,
         const size_t max_block_size_)
-        : ISource(header)
+        : ISource(std::move(header))
         , storage(storage_)
         , storage_snapshot(storage_snapshot_)
         , physical_header(storage_snapshot_->metadata->getSampleBlock())
@@ -253,8 +253,8 @@ private:
 VirtualColumnsDescription StorageEmbeddedRocksDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -1069,7 +1069,7 @@ void StorageEmbeddedRocksDB::initDB()
     rocksdb::Options merged = base;
     rocksdb::BlockBasedTableOptions table_options;
 
-    const auto & config = getContext()->getConfigRef();
+    const auto & config = getContext()->getConfigRefSlow();
     if (config.has("rocksdb.options"))
     {
         auto config_options = getOptionsFromConfig(config, "rocksdb.options");

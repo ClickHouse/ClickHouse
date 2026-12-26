@@ -92,8 +92,8 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 | `shutdown_timeout`                                     | 内部接続の終了とシャットダウンの完了を待機する時間 (ms) 。                                                                                                                                                                                                                                                                                                                                                                            | `5000`           |
 | `startup_timeout`                                      | サーバーが指定されたタイムアウト内に他のクォーラム参加者に接続できない場合、終了します (ms) 。                                                                                                                                                                                                                                                                                                                                                          | `30000`          |
 | `async_replication`                                    | 非同期レプリケーションを有効にします。書き込みと読み取りの保証はすべて維持したまま、より高いパフォーマンスを実現します。後方互換性を損なわないよう、この設定はデフォルトで無効になっています                                                                                                                                                                                                                                                                                                              | `false`          |
-| `latest_logs_cache_entry_count_threshold`              | 最新の log entries を保持するインメモリ cache 内のエントリの最大数                                                                                                                                                                                                                                                                                                                                                                 | `200000`         |
-| `latest_logs_cache_size_threshold`                     | 最新の log entries を保持するインメモリ cache が使用するメモリの最大量 (エントリごとの割り当てのオーバーヘッドを含む)                                                                                                                                                                                                                                                                                                                                      | `1GiB`           |
+| `latest_logs_cache_entry_count_threshold`              | 最新の log entries を保持するインメモリ cache 内のエントリの最大数。圧縮済みログ (`compress_logs`) では無視されます                                                                                                                                                                                                                                                                                                                               | `200000`         |
+| `latest_logs_cache_size_threshold`                     | 最新の log entries を保持するインメモリ cache が使用するメモリの最大量 (エントリごとの割り当てのオーバーヘッドを含む)。圧縮済みログ (`compress_logs`) では無視されます                                                                                                                                                                                                                                                                                                    | `1GiB`           |
 | `commit_logs_cache_size_threshold`                     | 非推奨。この設定自体が設定されていない場合、`log_readahead_commit_window_bytes` に使用されます。                                                                                                                                                                                                                                                                                                                                          | -                |
 | `commit_logs_cache_entry_count_threshold`              | 非推奨。効果はありません。代わりに `log_readahead_commit_window_bytes` を使用してください。                                                                                                                                                                                                                                                                                                                                            | -                |
 | `log_readahead_enabled`                                | changelog の catch-up 読み取り (フォロワーレプリケーション) 向けに、ピアごとのデコード済み先読みを有効にします。                                                                                                                                                                                                                                                                                                                                        | `false`          |
@@ -122,6 +122,7 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 * `hostname` — このサーバーが配置されているホスト名。
 * `port` — このサーバーが接続を待ち受けるポート。
 * `can_become_leader` — サーバーを `learner` として構成するには `false` に設定します。省略した場合の値は `true` です。
+  少なくとも 1 つのサーバーではこの値を `true` のままにしておく必要があります。そうでない場合、Keeper は起動しません。
 
 <Note>
   ClickHouse Keeper クラスターのトポロジーが変更される場合 (たとえばサーバーの置き換え時) は、`server_id` と `hostname` の対応関係を常に一貫させ、異なるサーバーに対して既存の `server_id` を入れ替えたり再利用したりしないようにしてください (たとえば、ClickHouse Keeper のデプロイに自動化スクリプトを使っている場合に起こりえます) 。
@@ -783,6 +784,10 @@ Keeper インスタンスのストレージ構成例は、次のようになり�
 サイズのしきい値は、ログエントリ自体のサイズだけでなく、キャッシュされたエントリが実際に占有するメモリ量を計上します。キャッシュされた各エントリは、それを到達可能な状態に保つオブジェクトも伴い、その割り当てはアロケータのサイズクラスに切り上げられます。小さなエントリの場合、このオーバーヘッドはエントリ自体の数倍になるため、キャッシュが保持できるエントリ数は、しきい値をエントリサイズで割った値から想定されるよりもはるかに少なくなることがあります。`KeeperLatestLogsCacheSize` は、このしきい値が制限する量と同じ値を報告します。
 
 デフォルト値が大きすぎる場合は、これらの設定を小さくすることでメモリ使用量を削減できます。
+
+`compress_logs = true` の場合、どちらの上限も無視され、キャッシュは無制限になります。
+この設定を無効にした後も、Keeper が起動時に圧縮済みの changelog ファイルを読み込む限りは同様です。
+圧縮済みの changelog ファイルのエントリはディスクから再度読み取ることができないため、追い出されることはありません。
 
 次のコミットで必要となるログエントリは、デコード済みの先読みリーダーによって提供されます。このリーダーのサイズは
 `log_readahead_commit_window_bytes` で指定します (`0` を指定すると、コミット時の先読みが無効になります) 。この設定は、
@@ -1449,9 +1454,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### 説明 {#description-1}
-</div>
+### 説明 {#description-1}
 
 `keeper_server.enable_reconfiguration` が有効な場合、ClickHouse Keeper はクラスターを動的に再構成するための ZooKeeper の [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying)
 コマンドを部分的にサポートします。
@@ -1489,21 +1492,21 @@ server.3=zoo3:9234;participant;1
 優先度の変更ができます。以下はその例です (`clickhouse-keeper-client` を使用) :
 
 ```bash
-# 新しいサーバーを2台追加する
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# 他の2台のサーバーを削除する
+# Remove two other servers
 reconfig remove "3,4"
-# 既存のサーバーの優先度を8に変更する
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 `kazoo` の例を以下に示します。
 
 ```python
-# 2つの新しいサーバーを追加し、他の2つのサーバーを削除する
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# 既存のサーバーの優先度を8に変更する
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
@@ -1516,6 +1519,18 @@ reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 
 サーバーの追加と削除は、`joining` と `leaving` に記載された順序で行われます。
 `joining` の更新はすべて、`leaving` の更新より先に処理されます。
+
+同じサーバーが `joining` と `leaving` の両方に含まれている場合、または次のいずれかを削除することになる場合、リクエストは拒否されます。
+
+* 現在のすべてのサーバー
+* 現在のすべての participant
+* 優先度が 0 以外の、現在の最後の participant
+
+`joining` 内のサーバーは、実際には参加しない可能性があるため、現在のサーバーとしてはカウントされません。
+優先度が 0 以外の最後の participant を置き換えるには、まず 1 つのリクエストで新しいサーバーを追加し、次のリクエストで古いサーバーを削除してください。
+
+現在のリーダーの優先度を 0 に設定するリクエストも拒否されます。NuRaft では、リーダーが自身の優先度を 0 に下げることができないためです。
+その場合は、[`ydld`](#four-letter-word-commands) などを使用して、先に別のサーバーをリーダーにしてください。
 
 Keeper の再構成実装には、いくつかの注意点があります。
 
@@ -1537,7 +1552,7 @@ Keeper の再構成実装には、いくつかの注意点があります。
   このような設計になっているのは、NuRaft がすでにこの設定を保存しているため、データの重複を避けるためです。
 
 * ZooKeeper とは異なり、`sync` コマンドを送信してクラスターの再構成が完了するまで待機する方法はありません。
-  新しい設定はいずれ適用されますが、適用時期は保証されません。
+  新しい設定は*いずれ*適用されますが、適用時期は保証されません。
 
 * `reconfig` コマンドは、さまざまな理由で失敗する可能性があります。クラスターの状態を確認して、更新が
   適用されたかどうかを確認できます。

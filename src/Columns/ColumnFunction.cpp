@@ -699,6 +699,8 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
 
     ColumnWithTypeAndName res{nullptr, function->getResultType(), ""};
 
+    ExpressionActions::checkQueryCancellationIfRequested();
+
     ProfileEvents::increment(ProfileEvents::FunctionExecute);
     if (is_function_compiled)
         ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);

@@ -1,0 +1,99 @@
+---
+title: 'BACKUP 및 RESTORE에서 ON CLUSTER 사용하기'
+sidebarTitle: 'BACKUP 및 RESTORE ON CLUSTER'
+slug: /resources/support-center/knowledge-base/data-management/backup-restore-on-cluster
+description: '자가 관리형 클러스터에서 ON CLUSTER와 함께 사용한 BACKUP 및 RESTORE의 동작, 모든 호스트에 동일한 백업 대상 위치가 필요한 이유, 그리고 복제된 테이블(replicated tables)과 비복제 테이블(Non-replicated Tables)의 복원 방식을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Deployments and Scaling', 'Errors and Exceptions']
+keywords: ['BACKUP', 'RESTORE', 'ON CLUSTER', 'ReplicatedMergeTree', 'backup destination', 'archive']
+---
+
+자가 관리형 클러스터에서 `BACKUP ... ON CLUSTER`를 실행하면 클러스터의 모든 호스트가 각자의 테이블을 하나의 백업에 기록하고, `RESTORE ... ON CLUSTER`를 실행하면 모든 호스트에 테이블이 다시 생성됩니다. 이때 두 가지 규칙이 적용됩니다. 대상은 모든 호스트가 공유하는 저장소여야 하며, 아카이브 파일은 사용할 수 없습니다.
+
+```sql
+BACKUP TABLE db.events ON CLUSTER 'my_cluster'
+TO Disk('backups', 'events_2026_12_01');
+
+RESTORE TABLE db.events AS db.events_restored ON CLUSTER 'my_cluster'
+FROM Disk('backups', 'events_2026_12_01');
+```
+
+<Note>
+  이 문서는 자체 관리형 ClickHouse에 대해 설명합니다. ClickHouse Cloud에서는 서비스에서 백업을 자동으로 수행합니다. 자세한 내용은 [백업](/ko/products/cloud/features/backups/overview)을 참조하십시오.
+</Note>
+
+## ON CLUSTER의 동작 방식 {#what-on-cluster-does}
+
+SQL 문을 받은 호스트는 이를 [분산 DDL 쿼리(distributed DDL query)](/ko/reference/statements/distributed-ddl)로 클러스터의 다른 호스트에 전송합니다. 호스트들은 [`backups`](/ko/reference/settings/server-settings/settings/backups#backups) 서버 설정(server settings)의 `zookeeper_path`로 지정된 경로 아래에서 ClickHouse Keeper를 통해 작업을 조율하며, 모두 동일한 대상에 데이터를 기록합니다.
+
+* 복제된 테이블(replicated tables)(`ReplicatedMergeTree` 계열)에서는 각 데이터 파트(data part)를 어느 레플리카가 저장할지 레플리카들이 합의하며, 여러 레플리카에 있는 파일은 한 번만 저장됩니다. 아직 모든 레플리카에 전달되지 않은 파트도 백업에 포함됩니다.
+* 비복제 테이블(Non-replicated Tables)(`MergeTree`)에서는 각 호스트가 클러스터 내 자신의 세그먼트 번호와 레플리카 번호([`system.clusters`](/ko/reference/system-tables/clusters)의 `shard_num` 및 `replica_num`) 아래에 자체 데이터를 별도로 저장합니다.
+* `BACKUP TABLE`에 지정한 테이블은 클러스터의 모든 호스트에 존재해야 합니다. 그렇지 않으면 해당 테이블이 없는 호스트에서 발생한 오류와 함께 SQL 문이 실패합니다.
+
+`ON CLUSTER` 없이 실행하면 `BACKUP`은 SQL 문을 실행한 호스트가 보유한 데이터만 저장합니다. 세그먼트가 하나인 클러스터의 복제된 테이블이라면 레플리카가 동기화되어 있는 한 완전한 사본이 됩니다. 세그먼트가 여러 개인 클러스터이거나 비복제 테이블이라면 해당 호스트의 데이터만 저장됩니다.
+
+## 대상은 모든 호스트가 공유해야 합니다 {#the-destination-must-be-shared-by-all-hosts}
+
+`Disk('backups', ...)`와 `File(...)`은 각 호스트가 개별적으로 해석합니다. 이들이 로컬 디렉터리를 가리키면 호스트마다 서로 다른 위치를 보게 됩니다. SQL 문을 받은 호스트는 대상에 잠금 파일을 생성하지만, 다른 호스트는 이 파일을 찾지 못하므로 백업이 실패합니다.
+
+```text
+Lock file .lock suddenly disappeared while writing backup Disk('backups', 'events_2026_12_01'). (FAILED_TO_SYNC_BACKUP_OR_RESTORE)
+```
+
+모든 호스트가 동일한 스토리지를 사용하는 대상을 지정하십시오.
+
+* [`S3(...)`](/ko/concepts/features/backup-restore/s3-endpoint), [`AzureBlobStorage(...)`](/ko/concepts/features/backup-restore/azure-blob-storage) 또는 [객체 스토리지 기반 디스크](/ko/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk)를 사용하는 객체 스토리지
+* 모든 호스트에서 동일한 경로에 마운트되어 있고, 모든 호스트에 동일한 디스크 및 `backups` 구성이 적용된 공유 파일 시스템
+
+## 아카이브는 지원되지 않음 {#archives-are-not-supported}
+
+`.zip`이나 `.tar` 같은 아카이브 확장자를 가진 대상은 거부됩니다:
+
+```text
+Using archives with backups on clusters is disabled. (SUPPORT_IS_DISABLED)
+```
+
+확장자가 없는 이름을 사용하십시오. 그러면 백업(backup)은 파일로 구성된 디렉터리 형태로 저장됩니다. 이 검사는 `BACKUP ... ON CLUSTER` 또는 `RESTORE ... ON CLUSTER`에 참여하는 모든 호스트에서 수행됩니다. `ON CLUSTER`를 사용하지 않으면 단일 호스트에서 아카이브를 쓰고 읽을 수 있습니다.
+
+## ON CLUSTER를 사용한 복원 {#restoring-with-on-cluster}
+
+`RESTORE ... ON CLUSTER`는 클러스터의 모든 호스트에 테이블을 생성한 다음 데이터를 복원합니다.
+
+* **복제된 테이블(Replicated tables).** 하나의 레플리카가 백업의 파트를 ATTACH하고, 나머지 레플리카는 복제를 통해 해당 파트를 전달받습니다. 호스트 간 데이터를 비교하기 전에 복제가 완료될 때까지 기다리십시오. 예를 들어 `SYSTEM SYNC REPLICA ON CLUSTER 'my_cluster' db.events_restored`를 사용할 수 있습니다.
+* **비복제 테이블(Non-replicated Tables).** 각 호스트는 자신의 세그먼트 번호와 레플리카 번호로 저장된 데이터를 복원합니다. 백업 시점에 테이블이 비어 있던 호스트는 복원 후에도 테이블이 비어 있습니다. `ON CLUSTER`는 한 호스트의 행을 다른 호스트로 복사하지 않습니다.
+
+## ON CLUSTER 없이 복원 {#restoring-without-on-cluster}
+
+`ON CLUSTER` 없이 실행하면 `RESTORE`는 해당 SQL 문을 실행한 호스트에서만 테이블을 생성하고 데이터를 채웁니다.
+
+* **Keeper 경로에 `{uuid}`가 포함된 복제된 테이블(replicated table)**&#xC740; 기본 경로 `/clickhouse/tables/{uuid}/{shard}`처럼 `{uuid}`가 포함된 경우 새 UUID를 받으므로 경로도 새로 지정됩니다. 그 결과 해당 호스트에 레플리카가 하나뿐인 별도의 테이블이 생성됩니다.
+
+* **고정된 Keeper 경로를 사용하는 복제된 테이블**은 원본 테이블의 경로로 복원됩니다. 원본이 아직 남아 있는 호스트에서 다른 이름으로 복원하면 `REPLICA_ALREADY_EXISTS` 오류가 발생하며 실패합니다. 이 호스트에서만 테이블을 삭제했다면, 복원된 테이블은 남아 있는 레플리카에 합류하고 복제를 통해 해당 레플리카의 데이터를 받습니다. 이때 다른 레플리카에 데이터가 있으면 `RESTORE`는 `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`) 오류가 발생하며 실패합니다. 이 오류가 발생한 후에도 테이블은 존재하지만, 테이블에는 백업 데이터가 아니라 다른 레플리카의 현재 데이터가 들어 있습니다. 즉, 백업 이후에 삭제되거나 변경된 행은 복구되지 않습니다. 현재 데이터를 가진 새 레플리카가 필요하다면 정의만 복원하십시오. 이렇게 하면 오류 없이 동일한 테이블을 만들 수 있습니다.
+
+  ```sql
+  RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS structure_only = true;
+  ```
+
+  백업의 행을 가져오려면 원본과 Keeper 경로(또는 엔진: `ReplicatedMergeTree` 대신 `MergeTree`)만 다른 빈 테이블을 생성한 다음, 해당 테이블로 복원하십시오.
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS allow_different_table_def = true;
+  ```
+
+  이 용도로 다시 생성한 레플리카에서 `allow_non_empty_tables = true`를 사용하지 마십시오. 이 설정은 다른 레플리카에서 받은 데이터에 백업의 파트를 추가하므로, 양쪽에 모두 있는 행이 중복 저장됩니다.
+
+* **`ON CLUSTER` 백업에서 가져온 비복제 테이블(Non-replicated Tables)**은 첫 번째 세그먼트의 첫 번째 레플리카에 저장된 데이터로 채워집니다. 다른 호스트의 데이터를 가져오려면 `RESTORE` 설정인 `shard_num_in_backup` 및 `replica_num_in_backup`으로 해당 호스트를 지정하십시오.
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_copy FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS replica_num_in_backup = 2;
+  ```
+
+## 관련 페이지 {#related-pages}
+
+* 두 SQL 문의 구문과 설정은 [ClickHouse의 백업 및 복원](/ko/concepts/features/backup-restore/overview)을 참조하십시오.
+* 백업 디스크 구성 방법은 [디스크로 `BACKUP` / `RESTORE`](/ko/concepts/features/backup-restore/local-disk)를 참조하십시오.
+* 작업의 상태와 오류는 [`system.backups`](/ko/reference/system-tables/backups)를 참조하십시오.

@@ -77,11 +77,11 @@ JOIN timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) AS t ON s.id = t.id
 WHERE t.metric_name = 'dups'
 ORDER BY h.timestamp;
 
-SELECT '-- the time range of a series covers its float samples and its histograms';
-SELECT t.metric_name, min(r.min_time), max(r.max_time)
-FROM timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts) AS r JOIN timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) AS t ON r.id = t.id
-GROUP BY t.metric_name
-ORDER BY t.metric_name;
+SELECT '-- the tags table has a row for every series, written with float samples or with histograms';
+SELECT metric_name, min(bucket), max(bucket)
+FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts)
+GROUP BY metric_name
+ORDER BY metric_name;
 
 SELECT '-- errors: a histogram needs a series';
 INSERT INTO ts (histograms) SELECT CAST([(toDateTime64(100, 3), 0)], 'Array(Tuple(timestamp DateTime64(3), count_int Int64))'); -- { serverError INCORRECT_DATA }

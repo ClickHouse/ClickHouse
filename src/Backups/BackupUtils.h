@@ -87,6 +87,20 @@ bool isDataOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage, const A
 /// Whether a table created by `create_query` is on a storage policy marked `backup_metadata_only`.
 bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_query, const ContextPtr & context);
 
+/// Opens the chain of base backups of `backup`, with the context it was opened with: so the rights on their locators are
+/// checked for the user who opens it, before another context opens them without a user. Throws for a cycle.
+void openBaseBackups(const IBackup & backup);
+
+/// The state a backup keeps for each file (its backup entries and file info, the state of writing it) is allocated with `operator new`,
+/// which the memory tracker counts but does not refuse at the memory limit, so the code adding this state checks the limit itself, once per
+/// 1000 files: when `num_files`, the number of files with such state, is a multiple of 1000. A loop calling it before each file checks the
+/// limit before the first one too.
+void checkMemoryLimitPeriodically(size_t num_files);
+
+/// The same for files added in a batch: checks the limit when the number of files reaches or passes a multiple of 1000 on its way from
+/// `num_files_before` to `num_files_after`.
+void checkMemoryLimitPeriodically(size_t num_files_before, size_t num_files_after);
+
 }
 
 }

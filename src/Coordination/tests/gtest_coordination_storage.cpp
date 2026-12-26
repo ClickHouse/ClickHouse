@@ -6,12 +6,36 @@
 
 #include <Coordination/KeeperStorage.h>
 
+#include <Common/ZooKeeper/KeeperSpans.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Stopwatch.h>
 
+#include <fmt/format.h>
+#include <pcg_random.hpp>
+
+#include <algorithm>
+#include <atomic>
 #include <map>
+#include <thread>
 #include <unordered_set>
+
+namespace HistogramMetrics
+{
+    extern MetricFamily & KeeperReadProcessTimeMetricFamily;
+}
+
+namespace ProfileEvents
+{
+    extern const Event KeeperPreprocessPrefetchLookups;
+    extern const Event KeeperPreprocessPrefetchAbsent;
+}
+
+namespace DB::CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 parallel_read_threads;
+    extern const CoordinationSettingsUInt64 parallel_read_min_batch;
+}
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
 {
@@ -182,6 +206,106 @@ TEST_P(CoordinationTest, TestRequestsForUnknownSessionDoNotAddIt)
     write(std::make_shared<ZooKeeperHeartbeatRequest>(), session_id);
     EXPECT_TRUE(storage.getActiveSessions().empty());
     EXPECT_TRUE(storage.getDeadSessions().empty());
+}
+
+/// `keeper_read_process_time_milliseconds` gets one sample per client request, also for a `MultiRead`
+/// with many subrequests (processed on the read thread pool) and for a `MultiRead` without subrequests.
+TEST_P(CoordinationTest, TestReadProcessTimeSamplePerClientRequest)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr size_t num_nodes = 200;
+
+    /// The parallel path of `KeeperReadThreadPool::execute` runs when there are threads and the batch has
+    /// at least `parallel_read_min_batch` tasks. The fixture uses the default settings (8 and 128).
+    const auto & settings = this->keeper_context->getCoordinationSettings();
+    ASSERT_GT(settings[CoordinationSetting::parallel_read_threads], 0);
+    ASSERT_LE(settings[CoordinationSetting::parallel_read_min_batch], num_nodes);
+
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+
+    int64_t zxid = 0;
+    const auto create = [&](const String & path, const String & data)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        ++zxid;
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        auto responses = storage.processRequest(request, 1, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    };
+
+    ASSERT_NO_FATAL_FAILURE(create("/test_read_hist", ""));
+    for (size_t i = 0; i < num_nodes; ++i)
+        ASSERT_NO_FATAL_FAILURE(create(fmt::format("/test_read_hist/{}", i), fmt::format("data_{}", i)));
+
+    const auto make_get = [](size_t i)
+    {
+        auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = fmt::format("/test_read_hist/{}", i);
+        return request;
+    };
+
+    auto big_multi = std::make_shared<ZooKeeperMultiRequest>();
+    big_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    for (size_t i = 0; i < num_nodes; ++i)
+        big_multi->requests.push_back(make_get(i));
+    big_multi->xid = 1;
+    ASSERT_EQ(big_multi->getOpNum(), OpNum::MultiRead);
+
+    auto get = make_get(7);
+    get->xid = 2;
+
+    auto empty_multi = std::make_shared<ZooKeeperMultiRequest>();
+    empty_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    empty_multi->xid = 3;
+    ASSERT_EQ(empty_multi->getOpNum(), OpNum::MultiRead);
+
+    /// `Metric::observe` increments exactly one (non-cumulative) bucket counter, so sum all of them,
+    /// including the last one for values above the highest bucket bound.
+    const auto count_observations = []
+    {
+        const auto & metric = HistogramMetrics::KeeperReadProcessTime;
+        const size_t num_buckets = HistogramMetrics::KeeperReadProcessTimeMetricFamily.getBuckets().size();
+        HistogramMetrics::Metric::Counter total = 0;
+        for (size_t i = 0; i <= num_buckets; ++i)
+            total += metric.getCounter(i);
+        return total;
+    };
+
+    KeeperRequestsForSessions requests{
+        KeeperRequestForSession{.session_id = 1, .request = big_multi},
+        KeeperRequestForSession{.session_id = 1, .request = get},
+        KeeperRequestForSession{.session_id = 1, .request = empty_multi},
+    };
+
+    const auto observations_before = count_observations();
+    const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+    const auto observations_after = count_observations();
+
+    EXPECT_EQ(observations_after - observations_before, requests.size());
+
+    ASSERT_EQ(responses.size(), 3);
+    for (const auto & response : responses)
+        EXPECT_EQ(response.response->error, Error::ZOK);
+
+    const auto & big_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[0].response);
+    ASSERT_EQ(big_multi_response.responses.size(), num_nodes);
+    for (const size_t i : {size_t{0}, size_t{7}, size_t{127}, size_t{128}, num_nodes - 1})
+    {
+        const auto & get_response = dynamic_cast<const GetResponse &>(*big_multi_response.responses[i]);
+        EXPECT_EQ(get_response.error, Error::ZOK) << "index " << i;
+        EXPECT_EQ(get_response.data, fmt::format("data_{}", i)) << "index " << i;
+    }
+
+    EXPECT_EQ(dynamic_cast<const ZooKeeperGetResponse &>(*responses[1].response).data, "data_7");
+
+    const auto & empty_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[2].response);
+    EXPECT_TRUE(empty_multi_response.responses.empty());
 }
 
 TEST_P(CoordinationTest, TestCheckNotExistsRequest)
@@ -1612,6 +1736,141 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         EXPECT_EQ(response.error, Error::ZOK);
         EXPECT_EQ(response.names, std::vector<String>({"visible"}));
     }
+}
+
+TEST_P(CoordinationTest, TestExistsRequestAcl)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr int64_t authorized_session_id = 1;
+    constexpr int64_t unauthorized_session_id = 2;
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+    int32_t zxid = 0;
+
+    {
+        const auto request = std::make_shared<ZooKeeperAuthRequest>();
+        request->scheme = "digest";
+        request->data = "test_user:test_password";
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, authorized_session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    }
+
+    const auto create = [&](const String & path, const String & data, ACLs acls = {})
+    {
+        const auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->acls = std::move(acls);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, authorized_session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    };
+    const auto process_local = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        request->xid = ++zxid;
+        KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = session_id, .request = request}};
+        const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        EXPECT_EQ(responses.size(), 1);
+        return responses[0].response;
+    };
+    const auto make_exists = [](const String & path, bool watch)
+    {
+        const auto request = std::make_shared<ZooKeeperExistsRequest>();
+        request->path = path;
+        request->has_watch = watch;
+        return request;
+    };
+    const auto local_exists = [&](const String & path, int64_t session_id, bool watch)
+    {
+        return std::dynamic_pointer_cast<ZooKeeperExistsResponse>(process_local(make_exists(path, watch), session_id));
+    };
+    const auto local_get = [&](const String & path, int64_t session_id)
+    {
+        const auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = path;
+        return process_local(request, session_id)->error;
+    };
+    const auto log_exists = [&](const String & path, int64_t session_id)
+    {
+        const auto request = make_exists(path, /*watch=*/true);
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        EXPECT_EQ(responses.size(), 1);
+        return responses[0].response->error;
+    };
+    const auto multi_read_exists = [&](const String & path, int64_t session_id)
+    {
+        const auto request = std::make_shared<ZooKeeperMultiRequest>();
+        request->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+        request->requests.push_back(make_exists(path, /*watch=*/true));
+        EXPECT_EQ(request->getOpNum(), OpNum::MultiRead);
+        const auto response = std::dynamic_pointer_cast<ZooKeeperMultiReadResponse>(process_local(request, session_id));
+        EXPECT_EQ(response->error, Error::ZOK);
+        EXPECT_EQ(response->responses.size(), 1);
+        return response->responses[0]->error;
+    };
+    const auto set = [&](const String & path, const String & data)
+    {
+        const auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = path;
+        request->data = data;
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        return storage.processRequest(request, authorized_session_id, zxid);
+    };
+    const auto has_watch = [&](const String & path, int64_t session_id)
+    {
+        const auto it = storage.watches.find(path);
+        return it != storage.watches.end() && it->second.contains(session_id);
+    };
+    const auto changed_event_sessions = [](const KeeperResponsesForSessions & responses, const String & path)
+    {
+        std::unordered_set<int64_t> sessions;
+        for (const auto & response_for_session : responses)
+        {
+            const auto * watch_response = dynamic_cast<const ZooKeeperWatchResponse *>(response_for_session.response.get());
+            if (watch_response && watch_response->path == path
+                && static_cast<Coordination::Event>(watch_response->type) == Coordination::Event::CHANGED)
+                sessions.insert(response_for_session.session_id);
+        }
+        return sessions;
+    };
+
+    create("/exists_acl", "secret", {{.permissions = ACL::All, .scheme = "auth", .id = ""}});
+    create("/exists_acl_open", "open");
+
+    /// The ACL applies: get is denied to the unauthorized session only.
+    EXPECT_EQ(local_get("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_EQ(local_get("/exists_acl", authorized_session_id), Error::ZOK);
+
+    {
+        const auto response = local_exists("/exists_acl", unauthorized_session_id, /*watch=*/true);
+        EXPECT_EQ(response->error, Error::ZNOAUTH);
+        EXPECT_EQ(response->stat, Coordination::Stat{});
+    }
+    EXPECT_EQ(log_exists("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_EQ(multi_read_exists("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_FALSE(has_watch("/exists_acl", unauthorized_session_id));
+
+    {
+        const auto response = local_exists("/exists_acl", authorized_session_id, /*watch=*/true);
+        EXPECT_EQ(response->error, Error::ZOK);
+        EXPECT_EQ(response->stat.dataLength, 6);
+    }
+    EXPECT_EQ(local_exists("/exists_acl_open", unauthorized_session_id, /*watch=*/true)->error, Error::ZOK);
+    EXPECT_TRUE(has_watch("/exists_acl", authorized_session_id));
+    EXPECT_TRUE(has_watch("/exists_acl_open", unauthorized_session_id));
+
+    EXPECT_EQ(local_exists("/exists_acl_missing", unauthorized_session_id, /*watch=*/false)->error, Error::ZNONODE);
+
+    const auto denied_set_responses = set("/exists_acl", "changed");
+    EXPECT_EQ(changed_event_sessions(denied_set_responses, "/exists_acl"), std::unordered_set<int64_t>{authorized_session_id});
+    const auto open_set_responses = set("/exists_acl_open", "changed");
+    EXPECT_EQ(changed_event_sessions(open_set_responses, "/exists_acl_open"), std::unordered_set<int64_t>{unauthorized_session_id});
 }
 
 TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
@@ -3503,6 +3762,433 @@ TEST_P(CoordinationTest, ReadViewStableCountAndRepeatedNext)
     EXPECT_EQ(view->getNodeCount(), count_before);
     EXPECT_FALSE(view->next(path, node_data, stats));
     EXPECT_FALSE(view->next(path, node_data, stats));
+}
+
+/// `removeCommittedNode` without an outstanding read view, which frees the key of the erased node. The set of children
+/// of the parent holds a view of that key, so the name must be removed from the set before the node is erased (with
+/// the other order, `removeChild` reads freed memory). Covers a set of several children and a single child.
+TEST_P(CoordinationTest, TestRemoveCommittedNodeWithoutReadView)
+{
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+
+    addNode(storage, "/parent", "");
+    for (size_t i = 0; i < 3; ++i)
+        addNode(storage, fmt::format("/parent/child_{}", i), "data");
+    addNode(storage, "/single", "");
+    addNode(storage, "/single/child", "data");
+
+    storage.nodes_storage->removeCommittedNode("/parent/child_1");
+    storage.nodes_storage->removeCommittedNode("/single/child");
+
+    auto names = storage.nodes_storage->listCommittedChildrenNames("/parent");
+    std::ranges::sort(names);
+    EXPECT_EQ(names, (std::vector<std::string>{"child_0", "child_2"}));
+    EXPECT_TRUE(storage.nodes_storage->listCommittedChildrenNames("/single").empty());
+    EXPECT_FALSE(committedNodeExists(storage, "/parent/child_1"));
+    EXPECT_FALSE(committedNodeExists(storage, "/single/child"));
+}
+
+/// ===== Preprocessing reads committed nodes ahead of the request, and while commits run =====
+
+namespace
+{
+
+Coordination::ZooKeeperRequestPtr makeCreateOp(const std::string & path, const std::string & data, bool sequential = false)
+{
+    auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
+    request->path = path;
+    request->data = data;
+    request->is_sequential = sequential;
+    return request;
+}
+
+Coordination::ZooKeeperRequestPtr makeRemoveOp(const std::string & path, int32_t version)
+{
+    auto request = std::make_shared<Coordination::ZooKeeperRemoveRequest>();
+    request->path = path;
+    request->version = version;
+    return request;
+}
+
+Coordination::ZooKeeperRequestPtr makeRemoveRecursiveOp(const std::string & path, uint32_t remove_nodes_limit)
+{
+    auto request = std::make_shared<Coordination::ZooKeeperRemoveRecursiveRequest>();
+    request->path = path;
+    request->remove_nodes_limit = remove_nodes_limit;
+    return request;
+}
+
+Coordination::ZooKeeperRequestPtr makeSetOp(const std::string & path, const std::string & data, int32_t version)
+{
+    auto request = std::make_shared<Coordination::ZooKeeperSetRequest>();
+    request->path = path;
+    request->data = data;
+    request->version = version;
+    return request;
+}
+
+Coordination::ZooKeeperRequestPtr makeCheckOp(const std::string & path, int32_t version, bool not_exists)
+{
+    auto request = std::make_shared<Coordination::ZooKeeperCheckRequest>();
+    request->path = path;
+    request->version = version;
+    request->not_exists = not_exists;
+    return request;
+}
+
+Coordination::ZooKeeperRequestPtr makeMultiOp(const std::vector<Coordination::ZooKeeperRequestPtr> & ops)
+{
+    const Coordination::Requests generic(ops.begin(), ops.end());
+    return std::make_shared<Coordination::ZooKeeperMultiRequest>(generic, Coordination::ACLs{});
+}
+
+/// The error of the response to `request`, then the error of each sub-request of a multi.
+std::vector<Coordination::Error> responseErrors(const DB::KeeperResponsesForSessions & responses, const Coordination::ZooKeeperRequestPtr & request)
+{
+    for (const auto & response_for_session : responses)
+    {
+        const auto & response = response_for_session.response;
+        if (response->xid != request->xid)
+            continue;
+        std::vector<Coordination::Error> errors{response->error};
+        if (const auto * multi = dynamic_cast<const Coordination::ZooKeeperMultiResponse *>(response.get()))
+            for (const auto & sub_response : multi->responses)
+                errors.push_back(sub_response->error);
+        return errors;
+    }
+    ADD_FAILURE() << "No response to " << request->toString(/*short_format=*/true);
+    return {};
+}
+
+/// The path created by the response to `request`, or by each create sub-request of a multi.
+std::vector<std::string> createdPaths(const DB::KeeperResponsesForSessions & responses, const Coordination::ZooKeeperRequestPtr & request)
+{
+    std::vector<std::string> paths;
+    for (const auto & response_for_session : responses)
+    {
+        const auto & response = response_for_session.response;
+        if (response->xid != request->xid)
+            continue;
+        if (const auto * create = dynamic_cast<const Coordination::ZooKeeperCreateResponse *>(response.get()))
+            paths.push_back(create->path_created);
+        if (const auto * multi = dynamic_cast<const Coordination::ZooKeeperMultiResponse *>(response.get()))
+            for (const auto & sub_response : multi->responses)
+                if (const auto * create = dynamic_cast<const Coordination::ZooKeeperCreateResponse *>(sub_response.get()))
+                    paths.push_back(create->path_created);
+        break;
+    }
+    return paths;
+}
+
+}
+
+/// Every path of the multi is absent from the committed nodes, so the prefetch marks it absent; the sub-requests after
+/// the create must still see the node the multi created, removed or changed.
+TEST_P(CoordinationTest, TestPreprocessPrefetchSeesNodesCreatedEarlierInMulti)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+
+    const auto multi = makeMultiOp({
+        makeCreateOp("/a", "1"),
+        makeCheckOp("/a", 0, /*not_exists=*/false),
+        makeSetOp("/a", "2", 0),
+        makeCreateOp("/a/b", ""),
+        makeRemoveOp("/a/b", 0),
+        makeCheckOp("/a/b", -1, /*not_exists=*/true),
+    });
+    multi->xid = 1;
+    const auto lookups_before = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchLookups];
+    const auto absent_before = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchAbsent];
+    storage.preprocessRequest(multi, 1, 0, 1, /*check_acl=*/true, /*log_idx=*/0);
+    const auto lookups_after = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchLookups];
+    const auto absent_after = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchAbsent];
+    const auto errors = responseErrors(storage.processRequest(multi, 1, 1), multi);
+
+    EXPECT_EQ(errors, std::vector<Error>(7, Error::ZOK));
+    EXPECT_EQ(committedNodeData(storage, "/a"), "2");
+    EXPECT_FALSE(committedNodeExists(storage, "/a/b"));
+
+    /// The prefetch looks up "/", "/a" and "/a/b", and finds only "/". A Debug build can preprocess the batch twice.
+    if (!use_lsmt_storage)
+    {
+        EXPECT_GE(lookups_after - lookups_before, 3U);
+        EXPECT_GE(absent_after - absent_before, 2U);
+    }
+}
+
+/// All requests are preprocessed before the first one is committed, so every lookup of a path that an earlier request
+/// touched must come from the uncommitted state, not from the committed nodes or the absent set.
+TEST_P(CoordinationTest, TestPreprocessPrefetchSeesEarlierUncommittedRequests)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+    addNode(storage, "/committed", "c");
+
+    std::vector<ZooKeeperRequestPtr> requests{
+        makeCreateOp("/x", "1"),
+        makeMultiOp({makeCheckOp("/x", -1, /*not_exists=*/true)}),            /// fails: /x exists in the uncommitted state
+        makeMultiOp({makeCreateOp("/y", ""), makeCheckOp("/x", 0, false)}),
+        makeRemoveOp("/x", 0),
+        makeMultiOp({makeCreateOp("/x", "again"), makeSetOp("/committed", "d", 0)}),
+        makeMultiOp({makeCheckOp("/committed", 1, false), makeCheckOp("/y", 0, false)}),
+    };
+    for (size_t i = 0; i < requests.size(); ++i)
+    {
+        requests[i]->xid = static_cast<XID>(i + 1);
+        storage.preprocessRequest(requests[i], 1, 0, static_cast<int64_t>(i + 1), /*check_acl=*/true, /*log_idx=*/0);
+    }
+    std::vector<std::vector<Error>> errors;
+    for (size_t i = 0; i < requests.size(); ++i)
+        errors.push_back(responseErrors(storage.processRequest(requests[i], 1, static_cast<int64_t>(i + 1)), requests[i]));
+
+    EXPECT_EQ(errors[0], (std::vector<Error>{Error::ZOK}));
+    ASSERT_EQ(errors[1].size(), 2);
+    EXPECT_EQ(errors[1][1], Error::ZNODEEXISTS);
+    EXPECT_EQ(errors[2], std::vector<Error>(3, Error::ZOK));
+    EXPECT_EQ(errors[3], (std::vector<Error>{Error::ZOK}));
+    EXPECT_EQ(errors[4], std::vector<Error>(3, Error::ZOK));
+    EXPECT_EQ(errors[5], std::vector<Error>(3, Error::ZOK));
+    EXPECT_EQ(committedNodeData(storage, "/x"), "again");
+    EXPECT_EQ(committedNodeData(storage, "/committed"), "d");
+    EXPECT_TRUE(committedNodeExists(storage, "/y"));
+}
+
+/// A failed multi rolls back the nodes it created; the next request, preprocessed before either is committed, must
+/// see them absent again.
+TEST_P(CoordinationTest, TestPreprocessPrefetchAfterFailedMulti)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+    addNode(storage, "/f", "");
+
+    const auto failed = makeMultiOp({makeCreateOp("/g", ""), makeCreateOp("/g/h", ""), makeCreateOp("/f", "")});
+    const auto retried = makeMultiOp({makeCheckOp("/g", -1, /*not_exists=*/true), makeCreateOp("/g", "x"), makeCheckOp("/g/h", -1, /*not_exists=*/true)});
+    failed->xid = 1;
+    retried->xid = 2;
+    storage.preprocessRequest(failed, 1, 0, 1, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(retried, 1, 0, 2, /*check_acl=*/true, /*log_idx=*/0);
+
+    const auto failed_errors = responseErrors(storage.processRequest(failed, 1, 1), failed);
+    ASSERT_EQ(failed_errors.size(), 4);
+    EXPECT_EQ(failed_errors[3], Error::ZNODEEXISTS);
+    EXPECT_EQ(responseErrors(storage.processRequest(retried, 1, 2), retried), std::vector<Error>(4, Error::ZOK));
+    EXPECT_EQ(committedNodeData(storage, "/g"), "x");
+    EXPECT_FALSE(committedNodeExists(storage, "/g/h"));
+}
+
+/// Preprocessing runs ahead of the commits on another thread, as on a Keeper server, while a third thread issues and
+/// retires read views as the snapshot thread does (copy-on-write in the commits, and the release of stale elements).
+/// Every request must get the same response as when each request is committed right after it is preprocessed, and
+/// both runs must end with the same tree. Run it under TSan as well.
+TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    if (use_lsmt_storage)
+        GTEST_SKIP() << "The prefetch and the index lock are in KeeperMemNodesStorage only";
+
+    constexpr size_t num_requests = 20000;
+    constexpr size_t max_in_flight = 256;
+    constexpr size_t num_parents = 4;
+    constexpr size_t num_children = 32;
+    constexpr int64_t session_id = 1;
+
+    /// A deterministic workload on a few hundred paths, so that most requests touch paths that requests still in
+    /// flight create, remove or change, and many multis fail and roll back.
+    pcg64_fast rng(42);
+    const auto child = [&]
+    {
+        const auto parent = rng() % num_parents;
+        return fmt::format("/p{}/c{}", parent, rng() % num_children);
+    };
+    const auto any_path = [&]
+    {
+        if (rng() % 4 != 0)
+            return child();
+        auto path = child();
+        return fmt::format("{}/g{}", path, rng() % 4);
+    };
+    const auto any_version = [&] { return rng() % 3 == 0 ? static_cast<int32_t>(rng() % 3) : -1; };
+    const auto make_op = [&](bool allow_check) -> ZooKeeperRequestPtr
+    {
+        switch (rng() % (allow_check ? 6 : 5))
+        {
+            case 0: return makeCreateOp(any_path(), "d");
+            case 1: return makeCreateOp(fmt::format("/p{}/s-", rng() % num_parents), "", /*sequential=*/true);
+            case 2: return makeRemoveOp(any_path(), any_version());
+            case 3: return makeSetOp(any_path(), fmt::format("v{}", rng() % 100), any_version());
+            case 4: return makeRemoveRecursiveOp(child(), 100);
+            default:
+            {
+                auto path = any_path();
+                auto version = any_version();
+                return makeCheckOp(path, version, /*not_exists=*/rng() % 2 == 0);
+            }
+        }
+    };
+
+    std::vector<ZooKeeperRequestPtr> requests;
+    requests.reserve(num_requests);
+    for (size_t i = 0; i < num_requests; ++i)
+    {
+        ZooKeeperRequestPtr request;
+        if (rng() % 10 < 4)
+        {
+            std::vector<ZooKeeperRequestPtr> ops(1 + rng() % 32);
+            for (auto & op : ops)
+                op = make_op(/*allow_check=*/true);
+            request = makeMultiOp(ops);
+        }
+        else
+            request = make_op(/*allow_check=*/false);
+        request->xid = static_cast<XID>(i + 1);
+        requests.push_back(std::move(request));
+    }
+
+    using NodeState = std::tuple<std::string, int32_t, int32_t, int32_t, int64_t, int64_t, int64_t, int64_t>;
+    using Tree = std::map<std::string, NodeState>;
+    struct RunResult
+    {
+        std::vector<std::vector<Error>> errors;
+        std::vector<std::vector<std::string>> created;
+        std::vector<uint64_t> digests;
+        Tree tree;
+    };
+
+    const auto run = [&](bool concurrent)
+    {
+        const auto storage = KeeperStorage::create(500, "", this->keeper_context);
+        for (size_t p = 0; p < num_parents; ++p)
+            addNode(*storage, fmt::format("/p{}", p), "");
+
+        std::vector<std::vector<Error>> errors(num_requests);
+        std::vector<std::vector<std::string>> created(num_requests);
+        std::vector<uint64_t> digests(num_requests);
+        const auto preprocess = [&](size_t i)
+        {
+            digests[i] = storage->preprocessRequest(
+                requests[i], session_id, /*time=*/static_cast<int64_t>(i), /*commit_zxid=*/static_cast<int64_t>(i + 1),
+                /*check_acl=*/true, /*log_idx=*/0).value;
+        };
+        const auto commit = [&](size_t i)
+        {
+            const auto responses = storage->processRequest(requests[i], session_id, static_cast<int64_t>(i + 1));
+            errors[i] = responseErrors(responses, requests[i]);
+            created[i] = createdPaths(responses, requests[i]);
+        };
+
+        if (!concurrent)
+        {
+            for (size_t i = 0; i < num_requests; ++i)
+            {
+                preprocess(i);
+                commit(i);
+            }
+        }
+        else
+        {
+            std::atomic<size_t> preprocessed{0};
+            std::atomic<size_t> committed{0};
+            std::atomic<bool> stop_views{false};
+
+            std::thread committer([&]
+            {
+                /// The first `max_in_flight` requests are all preprocessed before the first commit.
+                while (preprocessed.load(std::memory_order_acquire) < std::min(max_in_flight, num_requests))
+                    std::this_thread::yield();
+                for (size_t i = 0; i < num_requests; ++i)
+                {
+                    while (preprocessed.load(std::memory_order_acquire) <= i)
+                        std::this_thread::yield();
+                    commit(i);
+                    committed.store(i + 1, std::memory_order_release);
+                }
+            });
+
+            std::thread viewer([&]
+            {
+                std::string_view path;
+                std::string_view data;
+                KeeperNodeStats stats;
+                while (!stop_views.load(std::memory_order_acquire))
+                {
+                    auto view = storage->issueReadView();
+                    for (size_t n = 0; n < 64 && view->next(path, data, stats); ++n)
+                        ;
+                }
+            });
+
+            for (size_t i = 0; i < num_requests; ++i)
+            {
+                while (i - committed.load(std::memory_order_acquire) >= max_in_flight)
+                    std::this_thread::yield();
+                preprocess(i);
+                preprocessed.store(i + 1, std::memory_order_release);
+            }
+
+            committer.join();
+            stop_views.store(true, std::memory_order_release);
+            viewer.join();
+        }
+
+        Tree tree;
+        auto view = storage->issueReadView();
+        std::string_view path;
+        std::string_view data;
+        KeeperNodeStats stats;
+        while (view->next(path, data, stats))
+            tree.emplace(
+                std::string{path},
+                NodeState{std::string{data}, stats.version, stats.cversion, stats.getNumChildren(), stats.czxid, stats.mzxid, stats.pzxid, stats.mtime});
+        return RunResult{std::move(errors), std::move(created), std::move(digests), std::move(tree)};
+    };
+
+    const auto [expected_errors, expected_created, expected_digests, expected_tree] = run(/*concurrent=*/false);
+    const auto [errors, created, digests, tree] = run(/*concurrent=*/true);
+
+    const auto count_mismatches = [&](const auto & actual, const auto & expected, std::string_view what)
+    {
+        size_t mismatches = 0;
+        for (size_t i = 0; i < num_requests; ++i)
+            if (actual[i] != expected[i] && ++mismatches <= 10)
+                ADD_FAILURE() << "Request " << i << " got another " << what << ": " << requests[i]->toString(/*short_format=*/true);
+        return mismatches;
+    };
+    EXPECT_EQ(count_mismatches(errors, expected_errors, "response"), 0);
+    EXPECT_EQ(count_mismatches(created, expected_created, "created path"), 0);
+    EXPECT_EQ(count_mismatches(digests, expected_digests, "digest"), 0);
+    EXPECT_NE(expected_digests.front(), expected_digests.back());
+
+    if (tree != expected_tree)
+    {
+        for (const auto & [node_path, state] : expected_tree)
+        {
+            auto it = tree.find(node_path);
+            if (it == tree.end() || it->second != state)
+            {
+                ADD_FAILURE() << "First differing node: " << node_path;
+                break;
+            }
+        }
+        ADD_FAILURE() << "The trees differ: " << tree.size() << " vs " << expected_tree.size() << " nodes";
+    }
+
+    /// The workload must exercise what it is meant to: failed multis, and nodes that exist at the end.
+    size_t failed_multis = 0;
+    for (const auto & request_errors : expected_errors)
+        if (request_errors.size() > 1 && std::ranges::any_of(request_errors, [](Error e) { return e != Error::ZOK; }))
+            ++failed_multis;
+    EXPECT_GT(failed_multis, num_requests / 20);
+    EXPECT_GT(expected_tree.size(), num_parents * 8);
 }
 
 #endif

@@ -9,6 +9,7 @@
 #    include <mntent.h>
 #    include <sys/sysmacros.h>
 #endif
+#include <algorithm>
 #include <cerrno>
 #include <Poco/Timestamp.h>
 #include <filesystem>
@@ -133,7 +134,7 @@ std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & fol
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getBlockDeviceId([[maybe_unused]] const String & path)
+String getBlockDeviceId(const String & path)
 {
 #if defined(OS_LINUX)
     struct stat sb{};
@@ -143,12 +144,13 @@ String getBlockDeviceId([[maybe_unused]] const String & path)
     ss << major(sb.st_dev) << ":" << minor(sb.st_dev);
     return ss.str();
 #else
+    UNUSED(path);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceId is supported on Linux only");
 #endif
 }
 
 
-std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
+std::optional<String> tryGetBlockDeviceId(const String & path)
 {
 #if defined(OS_LINUX)
     struct stat sb{};
@@ -158,6 +160,7 @@ std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
     ss << major(sb.st_dev) << ":" << minor(sb.st_dev);
     return ss.str();
 #else
+    UNUSED(path);
     return {};
 #endif
 
@@ -166,7 +169,7 @@ std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
+BlockDeviceType getBlockDeviceType(const String & device_id)
 {
 #if defined(OS_LINUX)
     try
@@ -184,6 +187,7 @@ BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
         return BlockDeviceType::UNKNOWN;
     }
 #else
+    UNUSED(device_id);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceType is supported on Linux only");
 #endif
 }
@@ -191,7 +195,7 @@ BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id)
+UInt64 getBlockDeviceReadAheadBytes(const String & device_id)
 {
 #if defined(OS_LINUX)
     try
@@ -207,6 +211,7 @@ UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id)
         return static_cast<UInt64>(-1);
     }
 #else
+    UNUSED(device_id);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceType is supported on Linux only");
 #endif
 }
@@ -255,7 +260,7 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getFilesystemName([[maybe_unused]] const String & mount_point)
+String getFilesystemName(const String & mount_point)
 {
 #if defined(OS_LINUX)
     FILE * mounted_filesystems = setmntent("/etc/mtab", "r");
@@ -271,6 +276,7 @@ String getFilesystemName([[maybe_unused]] const String & mount_point)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot find name of filesystem by mount point {}", mount_point);
     return fs_info.mnt_fsname;
 #else
+    UNUSED(mount_point);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getFilesystemName is supported on Linux only");
 #endif
 }
@@ -341,6 +347,53 @@ bool pathStartsWith(const String & path, const String & prefix_path)
 bool fileOrSymlinkPathStartsWith(const String & path, const String & prefix_path)
 {
     return fileOrSymlinkPathStartsWith(pathFromString(path), pathFromString(prefix_path));
+}
+
+std::filesystem::path resolveDotDotForContainmentCheck(const std::filesystem::path & path, std::error_code & ec)
+{
+    fs::path head;
+    fs::path tail;
+    for (const auto & component : path)
+    {
+        tail /= component;
+        if (component == "..")
+        {
+            head /= tail;
+            tail.clear();
+        }
+    }
+
+    if (head.empty())
+        return path;
+
+    head = fs::weakly_canonical(head, ec);
+    if (ec)
+        return {};
+    return tail.empty() ? head : head / tail;
+}
+
+bool fileOrSymlinkPathStartsWithResolvingDotDot(const String & path, const String & prefix_path, std::error_code & ec)
+{
+    /// Resolving probes the filesystem, which would see a path truncated at an embedded NUL byte.
+    if (path.contains('\0') || prefix_path.contains('\0'))
+        return false;
+
+    const fs::path filesystem_path = pathFromString(path);
+    const fs::path filesystem_prefix_path = pathFromString(prefix_path);
+    if (std::none_of(filesystem_path.begin(), filesystem_path.end(), [](const fs::path & component) { return component == ".."; }))
+        return fileOrSymlinkPathStartsWith(filesystem_path, filesystem_prefix_path);
+
+    const fs::path resolved_path = resolveDotDotForContainmentCheck(filesystem_path, ec);
+    if (ec)
+        return false;
+
+    /// The resolved head is canonical, so the prefix must be too: a symlink in `prefix_path` itself
+    /// (e.g. `user_files_path` on another mount) must not put the paths through it outside.
+    const fs::path canonical_prefix_path = fs::weakly_canonical(filesystem_prefix_path, ec);
+    if (ec)
+        return false;
+
+    return fileOrSymlinkPathStartsWith(resolved_path, canonical_prefix_path);
 }
 
 size_t getSizeFromFileDescriptor(int fd, const String & file_name)

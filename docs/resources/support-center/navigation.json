@@ -31,6 +31,7 @@
           "group": "Cloud",
           "pages": [
             "resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes",
+            "resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
             "resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-msk-clickpipes",
             "resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster",
             "resources/support-center/knowledge-base/cloud-services/change-billing-email",
@@ -163,7 +164,8 @@
             "resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
             "resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
             "resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
-            "resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
+            "resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+            "resources/support-center/knowledge-base/tables-schema/change-table-or-database-engine"
           ]
         },
         {
@@ -185,7 +187,8 @@
             "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
             "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
             "resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+            "resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator"
           ]
         },
         {

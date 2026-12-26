@@ -149,11 +149,10 @@ bool optimizeVectorSearchWithQuantizedCodes(
         read_node = read_node->children.front();
     }
 
-    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, or it is a
-    /// distributed read, do not engage the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
+    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, do not engage
+    /// the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
+    /// A parallel-replicas read is rewritten too: each replica shortlists below its own LIMIT before the initiator merges.
     if (read_step->getVectorSearchParameters().has_value())
-        return false;
-    if (read_step->isParallelReadingFromReplicas())
         return false;
 
     /// The two-stage rewrite (shortlist over quantized codes + exact rescore) is an approximate search, so it is opt-in:
@@ -285,6 +284,10 @@ bool optimizeVectorSearchWithQuantizedCodes(
     for (const auto & col : expression_node->children.front()->step->getOutputHeader()->getColumnsWithTypeAndName())
         if (col.name.starts_with("__quantize_"))
             return false;
+    /// Lazy materialization moves columns of the read to a lazy read that adds them back above the LIMIT.
+    for (const auto & name : read_step->getColumnsReadLazily())
+        if (name.starts_with("__quantize_"))
+            return false;
 
     const String codes_column = search_column + "." + SerializationQuantizedVector::subcolumn_name;
     const String & method = params->method;
@@ -395,7 +398,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     ActionsDAG approx_dag(inner_input_header->getColumnsWithTypeAndName());
     const auto & code_node = approx_dag.findInOutputs(codes_column);
 
-    auto reference_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+    auto reference_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     Array reference_field_array;
     reference_field_array.reserve(reference_vector.size());
     for (Float64 value : reference_vector)
@@ -403,17 +406,17 @@ bool optimizeVectorSearchWithQuantizedCodes(
     const auto & reference_node = approx_dag.addColumn(
         reference_type->createColumnConst(1, Field(reference_field_array)), reference_type, "__quantize_reference");
 
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     const auto & method_node = approx_dag.addColumn(
         string_type->createColumnConst(1, Field(method)), string_type, "__quantize_method");
 
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     const auto & dimensions_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(dimensions)), uint64_type, "__quantize_dimensions");
     const auto & bits_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(bits)), uint64_type, "__quantize_bits");
 
-    auto uint8_type = std::make_shared<DataTypeUInt8>();
+    auto uint8_type = make_intrusive<DataTypeUInt8>();
     const auto & is_l2_node = approx_dag.addColumn(
         uint8_type->createColumnConst(1, Field(static_cast<UInt64>(is_l2_shortlist ? 1 : 0))), uint8_type, "__quantize_is_l2");
 
@@ -472,7 +475,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
         if (is_l2)
         {
             /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
-            auto float32_type = std::make_shared<DataTypeFloat32>();
+            auto float32_type = make_intrusive<DataTypeFloat32>();
             const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
             converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
             converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});

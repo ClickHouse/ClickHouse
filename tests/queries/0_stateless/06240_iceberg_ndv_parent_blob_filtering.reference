@@ -1,0 +1,4 @@
+an insert whose parent snapshot has no rows gets the sketch of its own rows only
+id:500/500
+a parent blob that is not a single-field theta sketch in a readable codec is not unioned
+id:1500/1500 s:none u:none v:none

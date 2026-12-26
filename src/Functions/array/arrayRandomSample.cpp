@@ -56,7 +56,7 @@ public:
         const DataTypePtr & array_type = arguments[0].type;
         const DataTypeArray * array_data_type = checkAndGetDataType<DataTypeArray>(array_type.get());
         const DataTypePtr & nested_type = array_data_type->getNestedType();
-        return std::make_shared<DataTypeArray>(nested_type);
+        return make_intrusive<DataTypeArray>(nested_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

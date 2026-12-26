@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <bit>
+
 #include <city.h>
 #include <Core/Defines.h>
+#include <Core/TypeId.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Columns/ColumnTuple.h>
@@ -35,6 +39,30 @@ struct UniqVariadicHash;
 bool isAllArgumentsContiguousInMemory(const DataTypes & argument_types);
 
 
+/// The hash of one value for the approximate calculation. The hashes are in the states of aggregate functions,
+/// and a state is the same on every platform, so a number is hashed as its little-endian bytes,
+/// whatever the byte order of the platform is.
+inline UInt64 uniqVariadicHashOfValue(const IColumn & column, size_t row_num)
+{
+    auto value = column.getDataAt(row_num);
+
+    if constexpr (std::endian::native != std::endian::little)
+    {
+        /// The widest number has 64 bytes. `FixedString` and `IPv6` are bytes in the same order on every platform.
+        constexpr size_t max_number_size = 64;
+        if (value.size() > 1 && value.size() <= max_number_size && column.isFixedAndContiguous()
+            && column.getDataType() != TypeIndex::FixedString && column.getDataType() != TypeIndex::IPv6)
+        {
+            char little_endian[max_number_size];
+            std::reverse_copy(value.data(), value.data() + value.size(), little_endian);
+            return CityHash_v1_0_2::CityHash64(little_endian, value.size());
+        }
+    }
+
+    return CityHash_v1_0_2::CityHash64(value.data(), value.size());
+}
+
+
 template <>
 struct UniqVariadicHash<false, false>
 {
@@ -46,15 +74,13 @@ struct UniqVariadicHash<false, false>
         const IColumn ** columns_end = column + num_args;
 
         {
-            auto value = (*column)->getDataAt(row_num);
-            hash = CityHash_v1_0_2::CityHash64(value.data(), value.size());
+            hash = uniqVariadicHashOfValue(**column, row_num);
             ++column;
         }
 
         while (column < columns_end)
         {
-            auto value = (*column)->getDataAt(row_num);
-            hash = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(CityHash_v1_0_2::CityHash64(value.data(), value.size()), hash));
+            hash = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(uniqVariadicHashOfValue(**column, row_num), hash));
             ++column;
         }
 
@@ -78,15 +104,13 @@ struct UniqVariadicHash<false, true>
         const auto * columns_end = column + num_args;
 
         {
-            auto value = column->get()->getDataAt(row_num);
-            hash = CityHash_v1_0_2::CityHash64(value.data(), value.size());
+            hash = uniqVariadicHashOfValue(**column, row_num);
             ++column;
         }
 
         while (column < columns_end)
         {
-            auto value = column->get()->getDataAt(row_num);
-            hash = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(CityHash_v1_0_2::CityHash64(value.data(), value.size()), hash));
+            hash = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(uniqVariadicHashOfValue(**column, row_num), hash));
             ++column;
         }
 

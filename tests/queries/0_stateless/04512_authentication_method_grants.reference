@@ -1,5 +1,5 @@
 -- SHOW CREATE USER shows the GRANTS clause with the database name bound
-CREATE USER user IDENTIFIED WITH plaintext_password, plaintext_password VALID UNTIL \'2077-01-01 00:00:00\' GRANTS (SELECT, INSERT ON db.t1)
+CREATE USER user IDENTIFIED WITH plaintext_password, plaintext_password VALID UNTIL \'2099-01-01 00:00:00\' GRANTS (SELECT, INSERT ON db.t1)
 -- system.users exposes the grants of each authentication method
 ['','SELECT, INSERT ON db.t1']
 -- Login with the full credential: both tables are accessible (t2 via the role)
@@ -22,7 +22,7 @@ ACCESS_DENIED
 ACCESS_DENIED
 2
 -- ALTER USER ADD IDENTIFIED with the GRANTS clause adds a new token
-CREATE USER user IDENTIFIED WITH plaintext_password, plaintext_password VALID UNTIL \'2077-01-01 00:00:00\' GRANTS (SELECT, INSERT ON db.t1), plaintext_password GRANTS (SELECT(x) ON db.t2)
+CREATE USER user IDENTIFIED WITH plaintext_password, plaintext_password VALID UNTIL \'2099-01-01 00:00:00\' GRANTS (SELECT, INSERT ON db.t1), plaintext_password GRANTS (SELECT(x) ON db.t2)
 2
 ACCESS_DENIED
 -- The GRANTS clause requires a non-empty list of grants in parentheses
@@ -74,4 +74,9 @@ AUTHENTICATION_FAILED
 1
 -- Default-role administration is denied for a limited credential even when ALTER USER is listed and granted
 ACCESS_DENIED
+ACCESS_DENIED
+-- A token does not get the implicit SELECT on system.user_query_log
+1
+ACCESS_DENIED
+1
 ACCESS_DENIED

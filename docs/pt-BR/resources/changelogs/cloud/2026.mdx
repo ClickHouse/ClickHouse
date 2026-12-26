@@ -4,30 +4,114 @@ sidebarTitle: '2026'
 title: 'Histórico de alterações do Cloud - 2026'
 description: 'Registro de alterações do ClickHouse Cloud com descrições das novidades de cada lançamento do ClickHouse Cloud'
 doc_type: 'changelog'
-keywords: ['registro de alterações', 'notas de lançamento', 'atualizações', 'novas funcionalidades', 'mudanças no cloud']
+keywords: ['registro de alterações', 'notas de lançamento', 'atualizações', 'novos recursos', 'alterações do cloud']
 rss: true
 ---
 
-Além deste registro de alterações do ClickHouse Cloud, consulte também a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+Além deste registro de alterações do ClickHouse Cloud, consulte a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-12-07">
+  Nesta semana, o roteamento com reconhecimento de réplicas passa a estar geralmente disponível para implantações elegíveis do ClickHouse Cloud e BYOC, e o Everpure FlashBlade passa a ser compatível com o ClickHouse Private e o ClickHouse Government. Os ClickPipes de CDC para Postgres e MySQL agora oferecem mapeamento nativo para o tipo JSON, e também destacamos um novo curso sob demanda sobre o uso do dbt com o ClickHouse.
+
+  ## Novos recursos {#2026-12-07-new-features}
+
+  ### Roteamento com reconhecimento de réplicas agora está geralmente disponível {#replica-aware-routing-is-now-generally-available}
+
+  O [roteamento com reconhecimento de réplicas](/pt-BR/products/cloud/features/infrastructure/replica-aware-routing) agora está geralmente disponível para implantações elegíveis do ClickHouse Cloud e BYOC. Ele direciona requisições relacionadas para a mesma réplica via HTTP/HTTPS ou pelo protocolo nativo, o que ajuda a manter o estado da sessão disponível, reaproveitar os caches locais da réplica e garantir consistência de leitura após escrita.
+
+  ### Suporte ao Everpure FlashBlade no ClickHouse Private e no ClickHouse Government {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  O Everpure FlashBlade agora é uma opção de armazenamento de objetos geralmente disponível para o [ClickHouse Private](/pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) e o [ClickHouse Government](/pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations), ao lado do MinIO AIStor. Organizações que já utilizam o FlashBlade podem usá-lo em implantações on-premises do ClickHouse sem precisar adicionar uma plataforma de armazenamento à parte.
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Mapeamento nativo de JSON para ClickPipes de CDC do Postgres e do MySQL {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  Colunas de origem `json` e `jsonb` do Postgres e `JSON` do MySQL/MariaDB agora podem ser replicadas como `JSON` nativo do ClickHouse em vez de `String`. Isso permite consultar subcolunas tipadas diretamente, sem precisar extrair valores repetidamente de strings JSON. Habilite o mapeamento nativo de JSON ao criar um novo pipe na Interface do ClickPipes, na OpenAPI ou no Terraform; pipes existentes precisam ser recriados. Como o `JSON` do ClickHouse aceita objetos no nível superior, valores escalares e arrays são encapsulados em `_value`. Consulte a documentação do [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) e do [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) para mais detalhes.
+
+  ## Integrações {#2026-12-07-integrations}
+
+  ### ClickHouse no dbt Platform entra em beta pública {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  O suporte oficial ao ClickHouse no dbt Platform agora está em beta pública. As equipes podem criar e executar transformações dbt no ClickHouse Cloud sem precisar gerenciar o adaptador por conta própria. A integração é baseada no novo adaptador v2 e no [driver ADBC do ClickHouse](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver), e o ClickHouse já aparece como adaptador no dbt Platform sem necessidade de uma feature flag no nível da conta. Veja o [anúncio no AWS re:Invent](https://clickhouse.com/blog/aws-reinvent-2026).
+
+  ### Novo curso sob demanda: ClickHouse com dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  O curso sob demanda [ClickHouse com dbt](https://learn.clickhouse.com/clickhouse-with-dbt) ensina a criar, testar, documentar e implantar um projeto dbt em múltiplas camadas no ClickHouse. Os tópicos incluem Medallion Architecture, materializações, estratégias incrementais, views materializadas, testes de qualidade de dados, validação de schema e implantação.
+</Update>
+
+<Update label="2026-11-30">
+  Esta semana traz um caminho mais rápido do ClickHouse para o Power BI e uma ampla renovação do ClickHouse Agents. O novo connector do Power BI, baseado no Arrow Flight SQL, já está em versão prévia pública e mantém os dados em formato colunar desde o ClickHouse até o Power BI. O ClickHouse Agents ganha uma interface nativa do ClickHouse, alternância mais fácil entre produtos Cloud e organizações, respostas em linha às perguntas do agente, mais visibilidade sobre o trabalho de agentes em paralelo e uma experiência de conversa mais fluida no dia a dia.
+
+  ## Integrações {#2026-11-30-integrations}
+
+  ### Connector do Power BI baseado em Arrow Flight SQL (versão prévia pública) {#power-bi-connector-on-arrow-flight-sql}
+
+  Um novo connector do Power BI baseado em ADBC / Arrow Flight SQL já está em versão prévia pública. Ele substitui o caminho ODBC baseado em linhas, de modo que importações e atualizações volumosas permanecem colunares de ponta a ponta. Ele também dispensa o uso de um Gateway e oferece mais controle sobre o SQL gerado. O Arrow Flight SQL com TLS precisa estar habilitado no seu Serviço do ClickHouse Cloud para que você possa se conectar. Consulte o [blog de lançamento](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview) para começar.
+
+  ## Console / UI {#2026-11-30-console-ui}
+
+  ### Alternância mais fácil entre produtos Cloud e organizações no ClickHouse Agents {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  Um novo seletor de aplicativos integra o ClickHouse Agents ao restante do ClickHouse Cloud e mantém sua organização atual quando você alterna entre Agents e Databases. A troca de organizações agora é mais fluida e confiável. As execuções ativas de agentes permanecem vinculadas à organização em que foram iniciadas, e a atividade de banco de dados ganhou rótulos mais claros.
+
+  ## Novos recursos {#2026-11-30-new-features}
+
+  ### Responda às perguntas do agente diretamente na conversa {#answer-agent-questions-directly-in-the-conversation}
+
+  Quando um agente precisa de esclarecimentos, suas perguntas agora aparecem em linha na conversa. Você pode responder usando cartões de opções ou texto livre. Interromper, retomar, redirecionar e enfileirar mensagens também ficou mais confiável durante trabalhos de agentes de longa duração.
+
+  ### Acompanhe o trabalho de agentes em paralelo em um só lugar {#follow-parallel-agent-work-from-one-place}
+
+  As execuções de subagentes agora exibem a atividade em tempo real com mais clareza, transmitem seu trabalho separadamente e facilitam a abertura de suas conversas. Um novo painel Session reúne subagentes e outros trabalhos em segundo plano da conversa atual em uma única visualização.
+
+  ## Melhorias {#2026-11-30-improvements}
+
+  ### Uma experiência de conversa mais fluida no dia a dia do ClickHouse Agents {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  Rascunhos salvos são restaurados de forma mais confiável, e o Read Aloud começa a transmitir mais rápido. Layouts da direita para a esquerda agora funcionam em mais partes da interface, e as conversas são carregadas e renderizadas com mais eficiência.
+</Update>
+
+<Update label="2026-11-23">
+  As novidades desta semana reforçam as proteções para bancos de dados de produção, aprimoram a comunicação sobre incidentes de segurança e adicionam uma nova opção de faturamento para o uso do Claude.
+
+  ## Novos recursos {#2026-11-23-new-features}
+
+  ### Proteção contra exclusão para o Managed Postgres {#deletion-protection-for-managed-postgres}
+
+  Agora você pode habilitar a proteção contra exclusão para um serviço do [ClickHouse Managed Postgres](/pt-BR/cloud/managed-postgres) na página **Settings** ou por meio da OpenAPI. Enquanto a proteção estiver habilitada, as solicitações de exclusão feitas pelo console ou pela API serão rejeitadas com `409` até que a proteção seja desativada, o que ajuda a evitar a exclusão acidental de bancos de dados de produção. A proteção contra exclusão ainda não está disponível para réplicas de leitura.
+
+  ## Integrações {#2026-11-23-integrations}
+
+  ### Faturamento vinculado à Claude Platform da Anthropic {#linked-billing-with-anthropics-claude-platform}
+
+  As organizações do ClickHouse Cloud agora podem vincular sua organização da Claude Platform em **Organization settings → Claude organization**. Após a vinculação, a Anthropic fatura o uso do Claude nos produtos compatíveis do ClickHouse Cloud, incluindo o [ClickHouse Agents](/pt-BR/agents/index), diretamente para essa organização, abatendo do compromisso já existente com a Anthropic. Você aprova o vínculo no Claude sem compartilhar uma chave de API, define um limite de gastos mensal que pode ser alterado no Claude Console e pode desfazer o vínculo de qualquer um dos lados. As organizações vinculadas podem usar os modelos Claude do catálogo do ClickHouse, incluindo Opus 5.5 e Haiku 5.5. Essa funcionalidade opcional está disponível para todas as organizações elegíveis; consulte [faturamento vinculado à Claude Platform](/pt-BR/products/cloud/features/ai-ml/linked-billing-claude-platform) para mais detalhes.
+
+  ## Segurança {#2026-11-23-security}
+
+  ### Defina contatos de segurança para sua organização {#designate-security-contacts-for-your-organization}
+
+  Os administradores da organização agora podem definir até três contatos de segurança. Se ocorrer um incidente de segurança, o ClickHouse saberá exatamente quem contatar na sua organização. Essa funcionalidade está geralmente disponível.
+</Update>
 
 <Update label="2026-11-16">
-  As atualizações desta semana trazem proteções para serviços do Cloud e sessões de suporte, além de uma prévia de um gerenciamento de credenciais mais seguro. O ClickHouse Observability e o ClickHouse Managed Postgres também já estão disponíveis.
+  As atualizações desta semana adicionam proteções para serviços Cloud e sessões de suporte, além de trazerem uma prévia de um gerenciamento de credenciais mais seguro. O ClickHouse Observability e o ClickHouse Managed Postgres também já estão disponíveis.
 
-  ### Proteção contra exclusão para serviços do Cloud {#deletion-protection-for-cloud-services}
+  ### Proteção contra exclusão para serviços Cloud {#deletion-protection-for-cloud-services}
 
-  Agora você pode proteger um serviço contra exclusão acidental. Enquanto a proteção contra exclusão estiver habilitada, o serviço só poderá ser excluído depois que alguém desativar a configuração, o que acrescenta uma etapa intencional de confirmação antes de uma operação destrutiva. A configuração está disponível no Console do Cloud e via OpenAPI para todas as organizações. Consulte [proteção contra exclusão](/pt-BR/products/cloud/guides/deletion-protection).
+  Agora você pode proteger um serviço contra exclusão acidental. Enquanto a proteção contra exclusão estiver habilitada, o serviço só poderá ser excluído depois que alguém desativar a configuração, o que adiciona uma etapa intencional de confirmação antes de uma operação destrutiva. A configuração está disponível no Console do Cloud e por meio da OpenAPI para todas as organizações. Consulte [proteção contra exclusão](/pt-BR/products/cloud/guides/deletion-protection).
 
   ### Restrição de acesso aos painéis de monitoramento {#restrict-access-to-monitoring-dashboards}
 
-  A permissão **View monitoring** agora pode ser configurada para cada função do Console do Cloud. Administradores podem desativá-la para impedir que usuários com essa função visualizem os painéis de monitoramento no console; por padrão, ela permanece habilitada.
+  A permissão **View monitoring** agora pode ser configurada para cada função do Console do Cloud. Administradores podem desabilitá-la para impedir que usuários com essa função visualizem os painéis de monitoramento do console; por padrão, ela permanece habilitada.
 
   ### Mascaramento de consultas para sessões de suporte {#query-masking-for-support-sessions}
 
-  Você pode solicitar o mascaramento de consultas em um serviço para limitar o texto das consultas visível ao Suporte do ClickHouse. Com o mascaramento habilitado, o Suporte vê `[REDACTED]` em `system.query_log`, e valores sensíveis em `system.text_log` são mascarados. O acesso a logs não mascarados exige sua aprovação explícita para uma investigação e usa uma conta separada e auditável. O mascaramento de consultas vem desativado por padrão e está disponível no ClickHouse `26.6.1-2397` ou posterior, `26.8.1-548` ou posterior, `26.10.2-15` ou posterior e `26.11`; entre em contato com o Suporte para habilitá-lo em um serviço.
+  Você pode solicitar o mascaramento de consultas para um serviço a fim de limitar o texto de consulta disponível para o Suporte do ClickHouse. Com o mascaramento habilitado, o Suporte vê `[REDACTED]` em `system.query_log`, e valores sensíveis em `system.text_log` são mascarados. O acesso a logs sem mascaramento exige sua aprovação explícita para uma investigação e utiliza uma conta separada e auditável. O mascaramento de consultas vem desativado por padrão e está disponível no ClickHouse `26.6.1-2397` ou posterior, `26.8.1-548` ou posterior, `26.10.2-15` ou posterior e `26.11`; entre em contato com o Suporte para habilitá-lo em um serviço.
 
   ### Coleções nomeadas seguras entram em Beta Pública {#secure-named-collections-entering-public-beta}
 
-  As coleções nomeadas seguras entrarão em Beta Pública em novembro de 2026 com o ClickHouse `26.10` no canal de lançamento rápido, em todos os provedores de nuvem. Com elas, você armazena credenciais, como chaves do S3, criptografadas uma única vez com `CREATE NAMED COLLECTION`, e depois referencia a coleção pelo nome em vez de incluir credenciais nas consultas. Consulte [coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections).
+  As coleções nomeadas seguras entrarão em Beta Pública em novembro de 2026 com o ClickHouse `26.10` no canal de lançamento rápido para todos os provedores de nuvem. Com elas, você pode armazenar credenciais, como chaves do S3, criptografadas uma única vez com `CREATE NAMED COLLECTION`, e depois referenciar a coleção pelo nome em vez de inserir credenciais nas consultas. Consulte [coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections).
 </Update>
 
 <Update label="Nov 11, 2026">
@@ -177,43 +261,27 @@ Além deste registro de alterações do ClickHouse Cloud, consulte também a pá
 <Update label="Sep 22, 2026">
   As atualizações desta semana ampliam a cobertura de compliance do ClickHouse Cloud para novas regiões da APAC, adicionam roteamento com reconhecimento de réplicas em beta pública e trazem novos recursos para métricas, compute e dbt. As cells reguladas por HIPAA e PCI já estão disponíveis em AWS Seoul e Sydney; clientes elegíveis podem avaliar cargas de trabalho de métricas compatíveis com Prometheus e o On-Demand Compute; e o ClickHouse está disponível por meio do dbt Core v2 e do dbt Platform.
 
-  <a id="security" />
-
-  ## Security {#security}
-
-  <a id="hipaa-and-pci-support-in-aws-seoul-and-sydney" />
+  ## Segurança {#security}
 
   ### Suporte a HIPAA e PCI em AWS Seoul e Sydney {#hipaa-and-pci-support-in-aws-seoul-and-sydney}
 
   As cells reguladas por HIPAA e PCI já estão disponíveis nas regiões AWS Seoul (`ap-northeast-2`) e AWS Sydney (`ap-southeast-2`). Selecione HIPAA ou PCI na criação do serviço para executar cargas de trabalho em conformidade nessas regiões; consulte a [visão geral de compliance](/pt-BR/products/cloud/reference/security/compliance-overview#hipaa-since-2024) e as [regiões compatíveis](/pt-BR/products/cloud/reference/supported-regions) para mais detalhes.
 
-  <a id="new-features" />
-
-  ## Novos recursos {#new-features}
-
-  <a id="replica-aware-routing-now-in-public-beta" />
+  ## Novos Recursos {#new-features}
 
   ### Roteamento com reconhecimento de réplicas agora em beta pública {#replica-aware-routing-now-in-public-beta}
 
   O [roteamento com reconhecimento de réplicas](/pt-BR/products/cloud/features/infrastructure/replica-aware-routing) está disponível em beta pública para clientes Enterprise, com suporte a implantações nativas do ClickHouse Cloud e BYOC. Depois de habilitado em sua conta, você pode ativá-lo diretamente nas configurações do serviço. Veja o [anúncio](https://clickhouse.com/blog/replica-aware-routing-public-beta).
 
-  <a id="promql-support-in-private-preview" />
-
   ### Suporte a PromQL em prévia privada {#promql-support-in-private-preview}
 
-  Agora você pode armazenar métricas do Prometheus no motor de tabela `TimeSeries` e consultá-las com PromQL diretamente no seu serviço ClickHouse — sem transpilador nem proxy, de modo que coletores, dashboards do Grafana e ferramentas Prometheus já existentes continuam funcionando sem nenhuma alteração. Escreva com o Prometheus remote-write v1 e leia pela Prometheus HTTP API, ou execute PromQL em uma sessão SQL usando as funções de tabela `prometheusQuery` e `prometheusQueryRange`. Disponível para clientes selecionados do ClickHouse Cloud e BYOC por meio da [lista de espera da prévia privada](https://clickhouse.com/cloud/promql-support-waitlist) na AWS, GCP e Azure. Consulte a [documentação da interface Prometheus](/pt-BR/concepts/features/interfaces/prometheus) e o [anúncio](https://clickhouse.com/blog/introducing-promql).
-
-  <a id="on-demand-compute-now-in-private-preview" />
+  Agora você pode armazenar métricas do Prometheus no motor de tabela `TimeSeries` e consultá-las com PromQL diretamente no seu serviço ClickHouse — sem transpilador nem proxy, de modo que coletores, dashboards do Grafana e ferramentas Prometheus já existentes continuam funcionando sem nenhuma alteração. Escreva com o Prometheus remote-write v1 e leia pela Prometheus HTTP API, ou execute PromQL em uma sessão SQL usando as funções de tabela `prometheusQuery` e `prometheusQueryRange`. Disponível para clientes selecionados do ClickHouse Cloud e BYOC por meio da [lista de espera da prévia privada](https://clickhouse.com/cloud/promql-support-waitlist) na AWS, GCP e Azure. Consulte a [documentação da interface Prometheus](/pt-BR/concepts/features/connect-to-clickhouse/prometheus) e o [anúncio](https://clickhouse.com/blog/introducing-promql).
 
   ### On-Demand Compute agora em prévia privada {#on-demand-compute-now-in-private-preview}
 
   O On-Demand Compute permite que consultas `SELECT` elegíveis e intensivas em compute utilizem workers adicionais do ClickHouse por meio do serviço e do endpoint que você já usa — sem necessidade de redimensionamento ou provisionamento extra. Você habilita consultas individuais pelas configurações de consulta, enquanto seu serviço continua responsável por autenticação, planejamento, coordenação e resultados; nos bastidores, o recurso introduz um cost-based optimizer e a execução de consultas em múltiplos estágios. É indicado para leituras ad hoc pesadas e ocasionais, grandes varreduras, junções e agregações sobre dados em `SharedMergeTree`, Apache Iceberg ou Delta Lake. Está disponível para clientes selecionados por meio da [lista de espera da prévia privada](https://clickhouse.com/cloud/on-demand-compute-waitlist). Consulte a [documentação do On-Demand Compute](/pt-BR/products/cloud/features/infrastructure/on-demand-compute) e o [anúncio](https://clickhouse.com/blog/on-demand-compute).
 
-  <a id="integrations" />
-
   ## Integrações {#integrations}
-
-  <a id="clickhouse-adapter-for-dbt-v2-and-clickhouse-in-dbt-platform" />
 
   ### Adaptador ClickHouse para dbt v2 e ClickHouse no dbt Platform {#clickhouse-adapter-for-dbt-v2-and-clickhouse-in-dbt-platform}
 

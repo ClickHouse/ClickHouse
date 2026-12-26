@@ -9,6 +9,7 @@
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -25,6 +26,8 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ParserKeyword s_clusters(Keyword::CLUSTERS);
     ParserKeyword s_cluster(Keyword::CLUSTER);
     ParserKeyword s_dictionaries(Keyword::DICTIONARIES);
+    ParserKeyword s_materialized(Keyword::MATERIALIZED);
+    ParserKeyword s_views(Keyword::VIEWS);
     ParserKeyword s_caches(Keyword::FILESYSTEM_CACHES);
     ParserKeyword s_settings(Keyword::SETTINGS);
     ParserKeyword s_merges(Keyword::MERGES);
@@ -168,6 +171,17 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         {
             if (s_dictionaries.ignore(pos, expected))
                 query->dictionaries = true;
+            else if (query->temporary)
+                return false;
+            else if (s_materialized.ignore(pos, expected))
+            {
+                query->views = true;
+                query->materialized = true;
+                if (!s_views.ignore(pos, expected))
+                    return false;
+            }
+            else if (s_views.ignore(pos, expected))
+                query->views = true;
             else
                 return false;
         }
@@ -216,9 +230,9 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserShowTablesQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserShowTablesQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SHOW"] =
     {
@@ -495,6 +509,40 @@ SHOW DICTIONARIES FROM db LIKE '%reg%' LIMIT 2
 └──────────────┘
 ```
 
+## SHOW VIEWS {#show-views}
+
+The `SHOW VIEWS` statement displays a list of [views](/reference/statements/create/view), both normal and materialized.
+`SHOW MATERIALIZED VIEWS` displays only the materialized views.
+
+### Syntax {#syntax-show-views}
+
+```sql title="Syntax"
+SHOW [FULL] [MATERIALIZED] VIEWS [{FROM | IN} <db>] [{[NOT] LIKE | ILIKE '<pattern>' | WHERE <expr>}] [LIMIT <N>] [INTO OUTFILE <filename>] [FORMAT <format>]
+```
+
+If the `FROM` clause is not specified, the query returns the list of views from the current database.
+
+With the `FULL` keyword, the result also contains the `engine` column, which is `View` or `MaterializedView`.
+
+This statement is identical to the query:
+
+```sql
+SELECT name FROM system.tables WHERE database = <db> AND engine IN ('View', 'MaterializedView') [AND name [NOT] LIKE | ILIKE '<pattern>'] [LIMIT <N>] [INTO OUTFILE <filename>] [FORMAT <format>]
+```
+
+### Examples {#examples-show-views}
+
+```sql title="Query"
+SHOW FULL VIEWS FROM db
+```
+
+```text title="Response"
+┌─name──────────┬─engine───────────┐
+│ daily_mv      │ MaterializedView │
+│ recent_events │ View             │
+└───────────────┴──────────────────┘
+```
+
 ## SHOW INDEX {#show-index}
 
 Displays a list of primary and data skipping indexes of a table.
@@ -726,6 +774,7 @@ All available clusters are listed in the [`system.clusters`](/reference/system-t
 
 <Note>
 The `SHOW CLUSTER name` query displays `cluster`, `shard_num`, `replica_num`, `host_name`, `host_address`, and `port` of the `system.clusters` table for the specified cluster name.
+The name can contain [macros](/reference/settings/server-settings/settings/other#macros), such as `{cluster}`. Macros that are not listed in the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros) require the `SELECT` privilege on `system.macros`.
 </Note>
 
 ### Syntax {#syntax-20}
@@ -913,6 +962,7 @@ All merges are listed in the [`system.merges`](/reference/system-tables/merges) 
 | `is_mutation`       | 1 if this process is a part mutation.                      |
 | `size_compressed`   | The total size of the compressed data of the merged parts. |
 | `memory_usage`      | Memory consumption of the merge process.                   |
+| `state`             | `Running`, or `WaitingForPoolSlot` if the merge is not being executed, because it waits for a free slot of the background pool. |
 
 ### Syntax {#syntax-25}
 
@@ -927,9 +977,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ```sql title="Query"
@@ -937,9 +987,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

@@ -1,0 +1,225 @@
+---
+sidebarTitle: 'Tutoriel'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'connect', 'integrate', 'etl', 'data integration', 'data ingestion']
+slug: /integrations/dlt/tutorial
+description: 'Chargez des données dans ClickHouse avec dltHub : créez un espace de travail, puis déployez, planifiez et exécutez un pipeline sur la plateforme dltHub'
+title: 'dltHub et ClickHouse Cloud'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/fr/components/PartnerBadge/PartnerBadge.jsx";
+import ConnectionDetails from '/snippets/fr/_gather_your_details_http.mdx';
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> fournit les outils agentiques et l&#39;infrastructure d&#39;ingestion gérée pour tout entrepôt de données, y compris ClickHouse Cloud.
+Les équipes et les agents peuvent concevoir et exploiter des pipelines de données à grande échelle, et produire des données auditables auxquelles toute l&#39;organisation peut se fier.
+
+<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a> est une <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">destination prise en charge par `dlt`</a> : vous pouvez donc répliquer des bases de données, charger des fichiers, ingérer des données depuis des applications SaaS ou charger des données depuis n&#39;importe quelle API REST.
+
+Ce tutoriel explique comment déployer et planifier un pipeline sur dltHub pour charger des données dans ClickHouse Cloud.
+
+## Prérequis {#prerequisites}
+
+* Python &gt;=3.11 et <a href="https://docs.astral.sh/uv/" target="_blank">uv</a>
+* Un compte [ClickHouse Cloud](https://clickhouse.com/cloud)
+* Un compte [dltHub](https://app.dlthub.com)
+
+<Steps>
+  <Step title="Munissez-vous de vos informations de connexion à ClickHouse" id="1-gather-your-connection-details">
+    <ConnectionDetails />
+
+    dlt se connecte à la fois via le protocole natif et via HTTP(S) ; vous aurez donc également besoin du port natif, à savoir `9440` (TLS). Le port HTTPS est `8443`.
+  </Step>
+
+  <Step title="Créez une base de données et un utilisateur pour dltHub" id="2-create-a-database-and-user">
+    Connectez-vous à ClickHouse via la [console SQL](/fr/integrations/connectors/sql-clients/sql-console), puis créez une base de données et un utilisateur dédié :
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED BY '<your-password>';
+    GRANT CREATE, ALTER, SELECT, INSERT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO dlt;
+    GRANT TABLE ENGINE ON * TO dlt;
+    ```
+  </Step>
+
+  <Step title="Créer un espace de travail dltHub" id="3-create-a-dlthub-workspace">
+    Dans un répertoire vide, exécutez :
+
+    ```bash
+    uvx dlthub-start@latest
+    ```
+
+    La commande crée un espace de travail, installe ses dépendances avec `uv`, vous connecte à dltHub et configure un agent de code. Choisissez un agent lorsque vous y êtes invité. Lorsqu&#39;il vous est proposé de le lancer, vous pouvez refuser : ce tutoriel n&#39;en a pas besoin.
+
+    <Note>
+      Pour ajouter dltHub à un projet dlt existant, exécutez plutôt `uvx dlthub-init@latest`. Consultez <a href="https://dlthub.com/docs/hub/getting-started/installation" target="_blank">Installer dltHub</a>.
+    </Note>
+
+    Ajoutez les dépendances ClickHouse à l&#39;espace de travail :
+
+    ```bash
+    uv add "dlt[clickhouse]"
+    ```
+  </Step>
+
+  <Step title="Ajouter un pipeline" id="4-add-a-pipeline">
+    L’espace de travail inclut un pipeline d’exemple. Remplacez le contenu de `pipeline.py` par un pipeline qui charge toutes les heures les tickets et les commits du dépôt `ClickHouse/ClickHouse` depuis l’<a href="https://docs.github.com/en/rest" target="_blank">API REST de GitHub</a> :
+
+    ```python
+    import dlt
+    from dlt.hub import run
+    from dlt.hub.run import trigger
+    from dlt.sources.rest_api import rest_api_source
+
+
+    @run.pipeline("github_pipeline", trigger=trigger.schedule("0 * * * *"))
+    def load_github():
+        source = rest_api_source(
+            {
+                "client": {
+                    "base_url": "https://api.github.com/repos/ClickHouse/ClickHouse/",
+                    "headers": {"Accept": "application/vnd.github+json"},
+                },
+                "resource_defaults": {"endpoint": {"params": {"per_page": 100}}},
+                "resources": [
+                    {
+                        "name": "issues",
+                        "primary_key": "id",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "issues",
+                            "params": {
+                                "state": "all",
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "updated_at",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                    {
+                        "name": "commits",
+                        "primary_key": "sha",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "commits",
+                            "params": {
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "commit.committer.date",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+
+        pipeline = dlt.pipeline(
+            pipeline_name="github_pipeline",
+            destination="clickhouse",
+            dataset_name="github_data",
+        )
+        print(pipeline.run(source))
+    ```
+
+    Le pipeline ne charge que les tickets et les commits mis à jour depuis `initial_value`, puis reprend à partir de la dernière valeur du curseur à chaque exécution. Définissez `initial_value` sur une date récente afin de limiter le volume du premier chargement. L’API GitHub autorise 60 requêtes non authentifiées par heure, et chaque page de 100 enregistrements correspond à une requête. Consultez la page <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank">limites de débit de GitHub</a>.
+
+    Le `trigger` planifie le job à l’aide d’une expression cron. Consultez la page <a href="https://dlthub.com/docs/hub/pipeline-operations/triggers" target="_blank">déclencheurs et ordonnancement</a> pour en savoir plus sur cron, les intervalles et les jobs de suivi.
+
+    Remplacez ensuite le contenu de `__deployment__.py` pour enregistrer le pipeline en tant que job déployable par dltHub :
+
+    ```python
+    """Loads GitHub issues and commits into ClickHouse."""
+
+    from pipeline import load_github
+
+    __all__ = ["load_github"]
+    ```
+  </Step>
+
+  <Step title="Configurez les identifiants ClickHouse sur dltHub" id="5-set-the-clickhouse-credentials">
+    dlt lit les identifiants de la destination dans les variables d’environnement. Stockez-les sous forme de <a href="https://dlthub.com/docs/hub/command-line-interface" target="_blank">variables d’espace de travail</a> sur dltHub, qui les injecte dans chaque exécution. Les valeurs secrètes sont en écriture seule et ne sont plus jamais réaffichées.
+
+    ```bash
+    # REPLACE <PLACEHOLDER> VALUES
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HOST --workspace --plain --value "<PLACEHOLDER>.clickhouse.cloud"
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PORT --workspace --plain --value 9440
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HTTP_PORT --workspace --plain --value 8443
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__SECURE --workspace --plain --value 1
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__DATABASE --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__USERNAME --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PASSWORD --workspace --secret
+    ```
+
+    La dernière commande lit le mot de passe depuis stdin, de sorte qu&#39;il n&#39;apparaisse pas dans l&#39;historique de votre interpréteur de commandes.
+  </Step>
+
+  <Step title="Déployer et exécuter le pipeline" id="6-deploy-and-run-the-pipeline">
+    Déployez l&#39;espace de travail sur dltHub. Cette opération synchronise votre code, enregistre le job et démarre son exécution planifiée toutes les heures :
+
+    ```bash
+    uv run dlthub deploy
+    ```
+
+    Lancez le Job immédiatement et suivez ses logs jusqu&#39;à la fin de son exécution :
+
+    ```bash
+    uv run dlthub run load_github -f
+    ```
+
+    Pour ouvrir l&#39;exécution et l&#39;espace de travail dans l&#39;application web dltHub, à l&#39;adresse <a href="https://app.dlthub.com/" target="_blank">app.dlthub.com</a>, exécutez :
+
+    ```bash
+    uv run dlthub show
+    ```
+  </Step>
+
+  <Step title="Vérifiez les données dans ClickHouse" id="7-verify-the-data">
+    Vous pouvez vérifier les données chargées depuis l&#39;interface utilisateur web ou avec la CLI [`clickhousectl`](/fr/concepts/features/connect-to-clickhouse/native-tools/clickhousectl). Authentifiez-vous une seule fois avec `clickhousectl cloud auth login`, puis listez les tables :
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    ```
+
+    ```response
+    github_data____dlt_loads
+    github_data____dlt_pipeline_state
+    github_data____dlt_version
+    github_data___commits
+    github_data___commits__parents
+    github_data___dlt_sentinel_table
+    github_data___issues
+    github_data___issues__assignees
+    github_data___issues__labels
+    ```
+
+    ClickHouse n&#39;a pas de notion de jeu de données ; dlt préfixe donc les noms de tables avec le nom du jeu de données (`github_data`) suivi du séparateur `___`. dlt aplatit les objets imbriqués en colonnes telles que `user__login` et `commit__author__name`, et éclate les listes imbriquées en tables enfants telles que `issues__labels` et `commits__parents`. Les tables `_dlt_*` contiennent les métadonnées propres à dlt concernant les chargements, l&#39;état du pipeline et les versions du schéma. Consultez la section <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a> de la documentation de dlt.
+
+    Vérifiez le statut des chargements et le nombre de lignes :
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    ```
+
+    Une valeur `0` pour `status` indique que le chargement s&#39;est terminé avec succès.
+  </Step>
+</Steps>
+
+Félicitations ! Vous avez créé un pipeline qui charge des données dans ClickHouse Cloud et l’avez déployé sur dltHub.
+
+## Étapes suivantes {#next-steps}
+
+* Remplacez la source GitHub par la vôtre. Demandez à votre agent de code d&#39;en créer une avec <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a>, ou utilisez les sources <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>, <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a> ou <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> de dlt.
+* Utilisez <a href="https://dlthub.com/blog/dlthub-clickhouse-ontology-agents" target="_blank">dltHub Ontology</a> pour générer du contexte métier au fil du chargement des données, à l&#39;intention de vos agents ClickHouse.

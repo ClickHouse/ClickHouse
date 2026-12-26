@@ -188,15 +188,17 @@ def test_main_http_prefixed_metadata_api():
 def test_main_http_prefixed_label_values_api():
     timestamp = 1_700_001_275.0
     metric_name = "main_http_prefixed_label_values_target"
+    # No other test of this module writes a time series with this label.
+    label_name = "main_http_prefixed_label"
     label_value = "integration_test"
 
     send_to_clickhouse(
-        [({"__name__": metric_name, "job": label_value}, {timestamp: 1.0})]
+        [({"__name__": metric_name, label_name: label_value}, {timestamp: 1.0})]
     )
 
     url = (
         f"http://{node.ip_address}:{MAIN_HTTP_PORT}"
-        f"/prometheus/api/v1/label/job/values"
+        f"/prometheus/api/v1/label/{label_name}/values"
         f"?start={int(timestamp - 1)}"
         f"&end={int(timestamp + 1)}"
     )

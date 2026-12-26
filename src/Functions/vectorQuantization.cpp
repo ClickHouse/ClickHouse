@@ -114,7 +114,7 @@ public:
         if (const auto err = VectorQuantizer::validateParams(method, dimensions, bits); !err.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {}: {}", name, err);
 
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

@@ -52,7 +52,6 @@ from ci.defs.job_configs import JobConfigs  # noqa: E402
 from ci.praktika.native_jobs import _publish_latest_docker_manifest  # noqa: E402
 from ci.workflows.master import workflow as master_workflow  # noqa: E402
 from ci.workflows.nightly_fuzzers import workflow as nightly_workflow  # noqa: E402
-from ci.workflows.nightly_sqlancer import workflow as sqlancer_workflow  # noqa: E402
 from ci.workflows.release_branches import (  # noqa: E402
     workflow as release_workflow,
 )
@@ -233,9 +232,9 @@ class TestLatestTagIsBaseBranchOnly:
         )
 
     def test_a_workflow_that_does_not_tag_latest_never_publishes(self):
-        assert not sqlancer_workflow.set_latest_for_docker_merged_manifest
-        for branch in (*sqlancer_workflow.branches, "some/other-branch"):
-            assert not _publish_latest_docker_manifest(sqlancer_workflow, branch)
+        assert not corpus_workflow.set_latest_for_docker_merged_manifest
+        for branch in (*corpus_workflow.branches, "some/other-branch"):
+            assert not _publish_latest_docker_manifest(corpus_workflow, branch)
 
     def _add_latest_reaching_the_merge(self, monkeypatch, branch):
         """The argument `Docker.merge_manifest` receives, not the decision alone.
@@ -316,24 +315,29 @@ class TestConsumerRequiresTheReleaseBinary:
     binary to run and the sharing asserted above is pointless.
     """
 
-    _CONSUMER = "libFuzzer tests"
+    # One job per shard.
+    _CONSUMERS = ["libFuzzer tests (1/2)", "libFuzzer tests (2/2)"]
 
     def test_job_config_requires_the_release_binary(self):
-        assert ArtifactNames.CH_ARM_RELEASE in JobConfigs.libfuzzer_job.requires
+        assert JobConfigs.libfuzzer_jobs
+        for job in JobConfigs.libfuzzer_jobs:
+            assert ArtifactNames.CH_ARM_RELEASE in job.requires
 
-    def test_the_workflow_job_requires_it_too(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_job_requires_it_too(self, consumer):
         # The workflow takes the shared config, but a workflow is free to
         # substitute a job, so assert the instance the workflow will run.
         assert (
             ArtifactNames.CH_ARM_RELEASE
-            in _job(nightly_workflow, self._CONSUMER).requires
+            in _job(nightly_workflow, consumer).requires
         )
 
-    def test_the_workflow_produces_what_the_consumer_requires(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_produces_what_the_consumer_requires(self, consumer):
         # An edge naming an artifact no job in this workflow provides would
         # never resolve.
         provided = {a for job in nightly_workflow.jobs for a in job.provides}
-        required = set(_job(nightly_workflow, self._CONSUMER).requires)
+        required = set(_job(nightly_workflow, consumer).requires)
         assert ArtifactNames.CH_ARM_RELEASE in provided
         assert required <= provided, sorted(required - provided)
 
@@ -342,7 +346,7 @@ class TestConsumerRequiresTheReleaseBinary:
         # update_dict.sh in turn runs generate_source_dict.sh for the
         # source-vs-binary coverage check, so a change to any of the three has
         # to re-run it rather than take a cache hit.
-        include_paths = JobConfigs.libfuzzer_job.digest_config.include_paths
+        include_paths = JobConfigs.libfuzzer_jobs[0].digest_config.include_paths
         missing = [
             path
             for path in (

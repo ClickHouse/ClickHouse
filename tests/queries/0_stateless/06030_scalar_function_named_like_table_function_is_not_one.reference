@@ -1,0 +1,6 @@
+select, local: 1
+select, on cluster: 1
+engine argument, local: 1
+engine argument, on cluster: 1
+table function argument, local: 1
+table function argument, on cluster: 1

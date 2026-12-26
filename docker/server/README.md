@@ -21,13 +21,12 @@ For more information and documentation see https://clickhouse.com/.
 -	The `latest` tag points to the latest release of the latest stable branch.
 -	Branch tags like `22.2` point to the latest release of the corresponding branch.
 -	Full version tags like `22.2.3` and `22.2.3.5` point to the corresponding release.
+-	Starting with ClickHouse 26.12, tags without a suffix use an [image without a shell](#image-without-a-shell) built `FROM scratch`. Earlier releases use Ubuntu.
 <!-- docker-official-library:off -->
 <!-- This is not related to the docker official library, remove it before commit to https://github.com/docker-library/docs -->
 -	The tag `head` is built from the latest commit to the default branch.
--	The tags without a suffix point to the image built `FROM scratch`: it contains only ClickHouse and the few system files it needs, without a shell, a package manager, or coreutils. See [Image without a shell](#image-without-a-shell) below.
 -	Each tag has optional `-ubuntu` suffix for the image built on top of `ubuntu`, with a shell and the usual tools, which runs the shell script `entrypoint.sh`.
 -	Each tag has optional `-alpine` suffix to reflect that it's built on top of `alpine`.
--	Each tag has optional `-distroless` suffix for the image built on top of a distroless base image, which runs as the `clickhouse` user (uid 101) from the start.
 <!-- REMOVE UNTIL HERE -->
 <!-- docker-official-library:on -->
 
@@ -45,9 +44,7 @@ For more information and documentation see https://clickhouse.com/.
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-By default, ClickHouse will be accessible only via the Docker network. See the **networking** section below.
-
-By default, the server instance runs as the `default` user without a password.
+By default, the server instance runs as the `default` user without a password. Without a password, the server listens only on the loopback interface inside the container, so it is accessible only from the container itself. See the **networking** section below.
 
 ### connect to it from a native client
 
@@ -76,7 +73,7 @@ docker rm some-clickhouse-server
 
 ### networking
 
-> ⚠️ Note: the predefined user `default` does not have the network access unless the password is set, see "How to create default database and user on starting" and "Managing `default` user" below
+> ⚠️ Note: unless a password is set, the server listens only on the loopback interface inside the container, and the predefined user `default` does not have the network access, see "How to create default database and user on starting", "Managing `default` user" and "Listening for connections from other hosts" below
 
 You can expose your ClickHouse running in docker by [mapping a particular port](https://docs.docker.com/config/containers/container-networking/) from inside the container using host ports:
 
@@ -96,7 +93,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 
 `22.6.3.35`
 
-> ⚠️ Note: the user `default` in the example above is available only for the localhost requests
+> ⚠️ Note: no password is set in the example above, so the server listens only on the loopback interface of the host, and the user `default` is available only for the localhost requests
 
 ### Volumes
 
@@ -198,42 +195,51 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 With the stock configuration, if you use the `default` user without a password and leave `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` unset or set it to `0`, the user retains SQL access management and can connect only from localhost.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` skips user configuration even if you set a username, password, or access-management flag. With the stock configuration, this allows network connections as the `default` user without a password.
+A user without a password can connect only from localhost in the other cases as well: a user created with `CLICKHOUSE_USER` without `CLICKHOUSE_PASSWORD`, and the `default` user with `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` without `CLICKHOUSE_PASSWORD`.
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` skips user configuration even if you set a username, password, or access-management flag. With the stock configuration, this allows network connections as the `default` user without a password, so use it only when the container is not reachable from untrusted networks, or when your own configuration protects the users.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
+#### Listening for connections from other hosts
+
+The server accepts connections from other hosts only if the access is protected:
+
+-	If a password is set with `CLICKHOUSE_PASSWORD` or `CLICKHOUSE_PASSWORD_FILE`, the server listens on all interfaces (`::` and `0.0.0.0`), and the user can connect from any host.
+-	If no password is set, the server listens only on the loopback interface inside the container (`::1` and `127.0.0.1`), and the user (`default`, or the one from `CLICKHOUSE_USER`) can connect only from localhost. The server is available to `docker exec`, to the containers that share its network namespace (`--network=container:...`, the containers of the same Kubernetes pod), and, with `--network=host`, on the loopback interface of the host. Published ports and other containers, including the other servers of a cluster, cannot reach it.
+-	If a mounted configuration file sets the password of the `default` user or removes the user, the server listens on all interfaces. If the `default` user has no password with your configuration files merged, that is, if the server would let it in with an empty password (`no_password`, an empty `password` or the hash of an empty password, also as one of several `auth_methods`: any of them lets the user in), the server listens only on the loopback interface, even if `CLICKHOUSE_PASSWORD` is set: a mounted file can define `default` again, after the user created from the environment variables. The same applies to the user from `CLICKHOUSE_USER`. A user that also needs a one-time password (`time_based_one_time_password`) is protected.
+-	With `CLICKHOUSE_SKIP_USER_SETUP=1`, you manage the users yourself: the server listens on all interfaces, and it is up to you to make sure that no user can connect from other hosts without a password.
+
+The wildcard addresses are in `/etc/clickhouse-server/config.d/docker_related_config.xml`, and the entrypoint of the image enables them. A `listen_host` in your own configuration files is used as is, with or without a password. If the server is started without the setup of the entrypoint, it listens only on the loopback interface unless your configuration specifies `listen_host`. This is the case with another entrypoint (for example, a custom `command` in Kubernetes), and with a command that runs `clickhouse-server` itself instead of passing the server arguments that start with `--`.
+
+The entrypoint checks the users in the configuration that the server loads. In images that use `entrypoint.sh`, it does not read the server arguments: if they select another configuration file or other users files (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), or if the configuration has several users files, the users cannot be checked, and the server listens only on the loopback interface. Select another configuration file with the `CLICKHOUSE_CONFIG` environment variable instead, or set `CLICKHOUSE_SKIP_USER_SETUP=1` if your configuration protects the users. Only the `default` user and the user from `CLICKHOUSE_USER` are checked, in the configuration files: other users, and users defined elsewhere (users created with SQL), are yours to protect. The entrypoint reads the configuration files as the server does, with the encrypted elements (`encrypted_by`) decrypted, but without ZooKeeper. If it cannot read the authentication of a user that it checks, for example, a password hash or an encryption key included from ZooKeeper with `from_zk`, the server listens only on the loopback interface: set `CLICKHOUSE_SKIP_USER_SETUP=1` in this case.
+
 ## How to extend this image
 
-To perform additional initialization in an image derived from this one, add one or more `*.sql`, `*.sql.gz`, or `*.sh` scripts under `/docker-entrypoint-initdb.d`. After the entrypoint calls `initdb`, it will run any `*.sql` files, run any executable `*.sh` scripts, and source any non-executable `*.sh` scripts found in that directory to do further initialization before starting the service.  
-Also, you can provide environment variables `CLICKHOUSE_USER` & `CLICKHOUSE_PASSWORD` that will be used for clickhouse-client during initialization.
+When initializing a new data directory, the entrypoint runs `*.sql` and `*.sql.gz` files in `/docker-entrypoint-initdb.d` using `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`. These files work in every image.
 
-For example, to add an additional user and database, add the following to `/docker-entrypoint-initdb.d/init-db.sh`:
+For example, to create a database and a table, add `/docker-entrypoint-initdb.d/init-db.sql` with the following contents.
 
-```bash
-#!/bin/bash
-set -e
-
-clickhouse client -n <<-EOSQL
-    CREATE DATABASE docker;
-    CREATE TABLE docker.docker (x Int32) ENGINE = Log;
-EOSQL
+```sql
+CREATE DATABASE docker;
+CREATE TABLE docker.docker (x Int32) ENGINE = Log;
 ```
+
+For `*.sh` scripts, supply a shell as described in [Image without a shell](#image-without-a-shell) or use an image that includes one. Images with `entrypoint.sh` run executable scripts directly and source non-executable scripts.
 
 ## Kubernetes
 
 To run ClickHouse on Kubernetes, use the official [ClickHouse Operator](https://clickhouse.com/docs/clickhouse-operator/overview). It deploys and manages ClickHouse and ClickHouse Keeper clusters through the `ClickHouseCluster` and `KeeperCluster` custom resources, and can be installed with Helm, `kubectl`, or Operator Lifecycle Manager.
-<!-- docker-official-library:off -->
-<!-- This is not related to the docker official library, remove it before commit to https://github.com/docker-library/docs -->
 
 ## Image without a shell
 
-The default image (the tags without a suffix) is built `FROM scratch`. It contains the statically linked `clickhouse` binary, its configuration, and the few system files it needs: CA certificates, `/etc/passwd`. There is no shell, no package manager, no C library, and no other programs, so the only software to keep patched is ClickHouse.
+The `FROM scratch` image contains the statically linked `clickhouse` binary, its configuration, CA certificates and a few system files such as `/etc/passwd`. It has no shell, package manager, shared C library or coreutils.
 
-The logic of the entrypoint (preparing the directories, creating the user from `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`, creating `CLICKHOUSE_DB`, running the scripts from `/docker-entrypoint-initdb.d`) is built into the binary as `clickhouse docker-init`, and is configured with the same environment variables. The differences from the `-ubuntu` image:
+The entrypoint is built into the binary as `clickhouse docker-init`. It prepares the directories, creates the user from `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`, creates `CLICKHOUSE_DB` and runs scripts from `/docker-entrypoint-initdb.d`.
 
--	The `*.sql` and `*.sql.gz` init scripts work as usual. A `*.sh` script needs a shell: an executable script is run directly, and a non-executable one is run by `sh -e` (instead of being sourced), so it stops at the first failed command, like with `set -e` in `entrypoint.sh`. If there is no shell, the container stops with an error, rather than starting without the initialization.
+-	For executable `*.sh` scripts, mount the interpreter named in the first line of the script. For non-executable scripts, the entrypoint runs `sh -e -o pipefail`. If the required shell is missing, initialization fails and the container stops.
 -	`docker run clickhouse/clickhouse-server <command>` and `docker exec` can run only the ClickHouse tools, such as `clickhouse-client` or `clickhouse-local`.
 
 When you need a shell, for example for troubleshooting, mount one into the container. It has to be statically linked, such as `busybox` from the `busybox-static` package of Debian and Ubuntu:
@@ -244,8 +250,10 @@ docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/c
 docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 docker exec -it some-clickhouse-server /bin/sh
 ```
+<!-- docker-official-library:off -->
 
 Alternatively, use the image with the `-ubuntu` suffix.
+<!-- docker-official-library:on -->
 
 ### User-defined functions and executable scripts
 
@@ -257,6 +265,7 @@ docker run -d \
     -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
     --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
+<!-- docker-official-library:off -->
 
 For scripts, build an image on top of the image with the `-ubuntu` suffix and install the interpreter:
 
@@ -266,10 +275,9 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 ```
+<!-- docker-official-library:on -->
 
 The configuration of the server sets [`filesystem_isolation`](https://clickhouse.com/docs/reference/settings/server-settings/settings/other#filesystem_isolation) to `best_effort`. Docker does not let the server create the namespaces it needs unless the container has `CAP_SYS_ADMIN`, so by default the server runs without the isolation and logs a warning. If the container has `CAP_SYS_ADMIN` and its security profile allows mounting filesystems, the server isolates itself, and the interpreters, libraries and data of the scripts have to be listed in `filesystem_isolation_paths`. [Driver-based user-defined functions](https://clickhouse.com/docs/sql-reference/functions/udf#driver-based-executable-user-defined-functions) need `dynamic_user_defined_executable_functions_path` declared as `<read_write_executable>` when the isolation is in force, and need the tools that the drivers run. See [Executable UDFs with filesystem isolation](https://clickhouse.com/docs/sql-reference/functions/udf#filesystem-isolation).
-<!-- REMOVE UNTIL HERE -->
-<!-- docker-official-library:on -->
 
 ## License
 

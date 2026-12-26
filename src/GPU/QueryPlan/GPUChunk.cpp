@@ -4,7 +4,7 @@
 
 #include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUColumns.h>
-#include <GPU/GPUFuture.h>
+#include <GPU/GPUDevice.h>
 
 #include <Core/Block.h>
 #include <Common/Exception.h>
@@ -49,15 +49,7 @@ GPUChunk::~GPUChunk()
 {
     if (current_stream != allocation_stream)
     {
-        try
-        {
-            GPU::GPUPromise<void>(stream()).fulfill().waitOn(cuda::stream_ref{allocation_stream->get()});
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-            cudaStreamSynchronize(current_stream->get());
-        }
+        GPU::waitForInDestructor(cuda::stream_ref{allocation_stream->get()}, stream());
     }
 
     while (!memory_of_columns.empty())
@@ -115,7 +107,7 @@ void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)
 {
     if (current_stream != allocation_stream)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU switched to another stream twice");
-    GPU::GPUPromise<void>(stream()).fulfill().waitOn(cuda::stream_ref{to->get()});
+    GPU::waitFor(cuda::stream_ref{to->get()}, stream());
     current_stream = std::move(to);
 }
 
@@ -171,6 +163,15 @@ SharedHeader gpuPortHeader()
 {
     static const SharedHeader header = std::make_shared<const Block>();
     return header;
+}
+
+Names namesOf(const std::vector<NameAndTypePair> & columns)
+{
+    Names names;
+    names.reserve(columns.size());
+    for (const auto & column : columns)
+        names.push_back(column.name);
+    return names;
 }
 
 std::vector<size_t> positionsIn(const Block & header, const Names & names, std::string_view step)

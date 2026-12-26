@@ -26,6 +26,7 @@ struct FullMatchImpl
 {
     static constexpr bool use_default_implementation_for_constants = UnderlyingMatchImpl::use_default_implementation_for_constants;
     static constexpr bool supports_start_pos = UnderlyingMatchImpl::supports_start_pos;
+    static constexpr bool is_boolean_valued = UnderlyingMatchImpl::is_boolean_valued;
     static constexpr auto name = NameFullMatch::name;
 
     static ColumnNumbers getArgumentsThatAreAlwaysConstant() { return UnderlyingMatchImpl::getArgumentsThatAreAlwaysConstant(); }

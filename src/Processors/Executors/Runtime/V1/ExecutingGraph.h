@@ -1,13 +1,14 @@
 #pragma once
 
 #include <Common/CacheLine.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
-#include <absl/container/inlined_vector.h>
+#include <Interpreters/Context_fwd.h>
 #include <Common/SharedMutex.h>
 #include <atomic>
 #include <list>
@@ -19,6 +20,7 @@ namespace DB
 {
 
 struct MemoryReservation;
+class StepProfiler;
 
 namespace Runtime::V1
 {
@@ -93,6 +95,9 @@ public:
         /// Stable, monotonically-assigned id. Never reused. Used only for diagnostics (logs, system.processors_profile_log).
         uint64_t processors_id = 0;
 
+        /// Node whose `updatePipeline` added this one.
+        Node * expanded_from = nullptr;
+
         [[nodiscard]] IProcessor * processor() const { return processor_ptr; }
 
         /// Direct edges are for output ports, back edges are for input ports.
@@ -105,7 +110,7 @@ public:
         std::mutex status_mutex;
         /// Non-null for an independently scheduled spill; normal `work` must not run for this task.
         ISpillable * spill_target = nullptr;
-        absl::InlinedVector<ISpillable *, 2> registered_spillables;
+        InlinedVectorWithMemoryTracking<ISpillable *, 2> registered_spillables;
 
         /// Last state for profiling.
         std::optional<IProcessor::Status> last_processor_status;
@@ -163,18 +168,13 @@ public:
     ExecutingGraph(std::shared_ptr<Processors> processors_, bool profile_processors_, MemoryReservation * memory_reservation_);
     ~ExecutingGraph();
 
-    /// Sets the list to which the graph adds the profiles of the processors that it removes from
-    /// `processors`. The caller sets it before the execution starts.
-    void setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles) { removed_processor_profiles = std::move(profiles); }
-
     /// Called after workers stop, including cancellation and exception paths.
     void detachSpillables();
     /// `thread_num` is the number of the calling thread, as in `updateNode`.
     void scheduleSpills(Queue & queue, size_t thread_num);
 
     /// Traverse graph the first time to update all the childless nodes.
-    /// `num_threads` is the maximum number of threads that will update the graph.
-    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads);
+    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_);
 
     enum class UpdateNodeStatus
     {
@@ -236,7 +236,7 @@ private:
         Nodes & nodes;
         /// Node lifetimes are protected by `nodes_mutex`; membership changes also take this mutex.
         std::mutex spillables_mutex;
-        UnorderedMapWithMemoryTracking<ISpillable *, absl::InlinedVector<Node *, 2>> spillable_owners;
+        UnorderedMapWithMemoryTracking<ISpillable *, InlinedVectorWithMemoryTracking<Node *, 2>> spillable_owners;
         MemoryReservation * memory_reservation = nullptr;
     };
 
@@ -266,10 +266,9 @@ private:
 
     /// Shared with QueryPipeline.
     std::shared_ptr<Processors> processors;
-    /// Shared with `QueryPipeline`. Null if `setRemovedProcessorProfiles` was not called: the graph then
-    /// keeps no profiles of the processors that it removes. `processors_mutex` guards it as well.
-    RemovedProcessorProfilesPtr removed_processor_profiles;
     std::mutex processors_mutex;
+    ContextPtr query_context;
+    StepProfiler * step_profiler = nullptr;
 
     struct PendingRemovalGroup
     {

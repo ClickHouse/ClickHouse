@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn_fwd.h>
 #include <Columns/IColumn.h>
+#include <Common/FailPoint.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -32,6 +33,12 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_QUERY;
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char text_index_preprocessor_analysis_throw[];
 }
 
 namespace
@@ -101,6 +108,11 @@ ActionsDAG createActionsDAGForPreprocessor(
     if (expression_ast == nullptr)
         return ActionsDAG();
 
+    fiu_do_on(FailPoints::text_index_preprocessor_analysis_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while analyzing a text index preprocessor");
+    });
+
     auto context = Context::getGlobalContextInstance();
     auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, source_columns, context);
 
@@ -151,9 +163,9 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         convertASTForIndexColumn(index_description, expression_ast, nullptr)))
     /// Take constant string and execute preprocessor expression.
     , actions_for_constant(createActionsDAGForPreprocessor(
-        {{preprocessor_column_name, std::make_shared<DataTypeString>()}},
+        {{preprocessor_column_name, make_intrusive<DataTypeString>()}},
         preprocessor_column_name,
-        std::make_shared<DataTypeString>(),
+        make_intrusive<DataTypeString>(),
         convertASTForConstant(index_description, expression_ast)))
 {
     if (expression_ast)
@@ -213,7 +225,7 @@ String MergeTreeIndexTextPreprocessor::processConstant(const String & input) con
     if (actions_for_constant.getActions().empty())
         return input;
 
-    auto input_type = std::make_shared<DataTypeString>();
+    auto input_type = make_intrusive<DataTypeString>();
     ColumnPtr input_column = input_type->createColumnConst(1, Field(input));
     ColumnPtr output_column = executeUnaryExpressionActions(actions_for_constant, input_column, input_type, preprocessor_column_name, 1);
     return String{output_column->getDataAt(0)};

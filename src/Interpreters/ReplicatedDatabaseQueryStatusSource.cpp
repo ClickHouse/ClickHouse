@@ -47,7 +47,7 @@ ReplicatedDatabaseQueryStatusSource::ReplicatedDatabaseQueryStatusSource(
 {
 }
 
-ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]] const String & host_id)
+ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus(const String & host_id)
 {
     /// A present finished/<host_id> for a Replicated database always holds status 0; an absent one is the benign
     /// cleaner/retry race, not a remote error. This is a debug/sanitizer-only cross-check.
@@ -99,6 +99,7 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
                     "surfacing it via the cross-check", status_path);
     return status;
 #else
+    UNUSED(host_id);
     return ExecutionStatus{0};
 #endif
 }
@@ -230,11 +231,11 @@ void ReplicatedDatabaseQueryStatusSource::fillHostStatus(const String & host_id,
 Block ReplicatedDatabaseQueryStatusSource::getSampleBlock()
 {
     return Block{
-        {std::make_shared<DataTypeString>(), "shard"},
-        {std::make_shared<DataTypeString>(), "replica"},
+        {make_intrusive<DataTypeString>(), "shard"},
+        {make_intrusive<DataTypeString>(), "replica"},
         {getStatusEnum(), "status"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_remaining"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_active"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_remaining"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_active"},
     };
 }
 }
