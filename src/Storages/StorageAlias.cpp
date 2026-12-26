@@ -304,10 +304,8 @@ public:
         /// Alias matches a direct insert: async batches select async dedup settings and skip the
         /// strict block-limit squashing that would slice their multi-token DeduplicationInfo and
         /// break its row/offset invariant.
-        ///
-        /// An INSERT that feeds this sink directly has already squashed these chunks. Squashing them again after the fan-out
-        /// would merge them in groups that depend on scheduling, and a retried INSERT would get other deduplication hashes.
-        /// Under strict limits the chunks of a view are also squashed before their deduplication info is attached.
+        /// A direct INSERT has already squashed these chunks, and groups squashed after the fan-out depend on scheduling, so a retry
+        /// would hash differently. Under strict limits the chunks of a view are also squashed before getting their deduplication info.
         const bool fed_by_view = getContext()->getInsertSource() == InsertSource::MaterializedView;
         const bool already_squashed
             = !fed_by_view || (!async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits]);
