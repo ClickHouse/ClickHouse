@@ -55,6 +55,9 @@ struct CollectedNames
     /// The operands of `IN` without a database: a mutation does not qualify the name of a temporary table, so it may be a column.
     NameSet in_operands_as_written;
 
+    /// The identifiers as written, except the parameters of lambdas and the names of tables.
+    NameSet names_as_written;
+
     Strings other_table_names;
 };
 
@@ -103,8 +106,12 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
     if (ast->as<ASTSubquery>())
         return;
 
-    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>()
-        && !lambda_parameters.contains(identifier->name_parts[0]))
+    const auto * identifier = ast->as<ASTIdentifier>();
+    const bool may_be_column = identifier && !identifier->as<ASTTableIdentifier>() && !lambda_parameters.contains(identifier->name_parts[0]);
+    if (may_be_column)
+        collected.names_as_written.insert(identifier->name());
+
+    if (may_be_column && identifier->compound())
     {
         collected.dotted_names_as_written.insert(identifier->name());
 
@@ -370,6 +377,7 @@ bool mayReadColumnsAddedLater(
     const ASTs & expressions,
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
+    const NameSet & columns_added_by_statement,
     const NameSet & nested_added_by_statement,
     const Strings & other_table_names,
     bool prefer_column_name_to_alias)
@@ -388,6 +396,20 @@ bool mayReadColumnsAddedLater(
     if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
         || std::ranges::any_of(collected.dotted_names_as_written, is_nested)
         || std::ranges::any_of(collected.in_operands_as_written, is_nested))
+        return true;
+
+    /// A name that is no column yet can become one, also while the statement waits for the lock of the table.
+    /// `dummy.public` and `x IN db.t` read a column `dummy` or `db` as soon as there is one.
+    NameSet known_names = columns_added_by_statement;
+    for (const auto & [alias, _] : collected.aliases)
+        known_names.insert(alias);
+    const auto is_unknown = [&](const String & name)
+    {
+        return metadata && !metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) && !metadata->isVirtualColumn(name)
+            && !isColumnOrSubcolumnOf(name, known_names);
+    };
+    if (std::ranges::any_of(collected.names_as_written, is_unknown)
+        || std::ranges::any_of(collected.in_operands, [&](const auto & operand) { return is_unknown(operand.getFullName()); }))
         return true;
 
     return std::ranges::any_of(expressions, [&](const ASTPtr & expression)

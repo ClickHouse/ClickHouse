@@ -1385,6 +1385,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     NameSet columns_added_by_statement;
 
     /// The default of a column is analyzed over the columns that the table has after the whole statement.
+    NameSet all_columns_added_by_statement;
     NameSet nested_added_by_statement;
     const auto add_nested_of = [&](const String & name)
     {
@@ -1397,6 +1398,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         if (command.type == ASTAlterCommand::ADD_COLUMN && command.col_decl)
         {
             const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            if (!command.if_not_exists)
+                all_columns_added_by_statement.insert(declaration.name);
             const auto type = declaration.getType() ? DataTypeFactory::instance().tryGet(declaration.getType()) : nullptr;
             if (!type || isNested(type))
                 nested_added_by_statement.insert(declaration.name);
@@ -1450,7 +1453,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             const bool prefer_column_name_to_alias = command.col_decl
                 || (command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias]);
             if (has_unchecked_subqueries
-                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, metadata, nested_added_by_statement, other_table_names, prefer_column_name_to_alias))
+                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, metadata, all_columns_added_by_statement,
+                        nested_added_by_statement, other_table_names, prefer_column_name_to_alias))
                 || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

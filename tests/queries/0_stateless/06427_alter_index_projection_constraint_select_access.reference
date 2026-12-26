@@ -3,6 +3,7 @@
 -- denied: an alias in the default of a column
 -- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
+-- denied: a name that is not a column of the table
 -- denied: a name that can become a SQL function
 -- denied: ON CLUSTER
 -- an alias of a projection: denied only if the server prefers a column that is added later

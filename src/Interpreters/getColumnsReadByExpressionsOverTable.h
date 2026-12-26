@@ -34,12 +34,15 @@ Names getColumnsReadByExpressionsOverTable(
 /// The text does not show which columns these read, so `SELECT` on the whole table is needed.
 bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 
-/// Whether stored `expressions` also read columns that are added later: through `*`, `COLUMNS(...)`, the name of a flattened `Nested`, or an
-/// alias with `prefer_column_name_to_alias`. `nested_added_by_statement`: the `Nested` whose new columns are not in `metadata` yet.
+/// Whether stored `expressions` may also read columns that are added later: through `*`, `COLUMNS(...)`, an alias with
+/// `prefer_column_name_to_alias`, or a name that is no column in `metadata` or `columns_added_by_statement`, such as the name of a
+/// flattened `Nested`. `nested_added_by_statement`: the `Nested` whose new columns are not in `metadata` yet.
+/// Note: without `metadata`, a name that is no column is not found.
 bool mayReadColumnsAddedLater(
     const ASTs & expressions,
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
+    const NameSet & columns_added_by_statement,
     const NameSet & nested_added_by_statement,
     const Strings & other_table_names,
     bool prefer_column_name_to_alias);

@@ -28,13 +28,14 @@ CREATE USER $user_revoked;
 CREATE TABLE $db.t (id UInt64, public String, secret String, tup Tuple(s String, p String), al String ALIAS secret,
     CONSTRAINT existing CHECK id < 100) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.t (id, public, secret, tup) VALUES (1, 'public_1', 'hidden_1', ('s_1', 'p_1'));
-CREATE TABLE $db.field (id UInt64, public String, secret String, one Tuple(secret String)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO $db.field VALUES (1, 'public_1', 'hidden_1', tuple('field_1'));
+CREATE TABLE $db.field (id UInt64, public String, secret String, one Tuple(secret String), dummy Tuple(p String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.field VALUES (1, 'public_1', 'hidden_1', tuple('field_1'), tuple('p_1'));
 CREATE TABLE $db.plain (id UInt64, public String, secret String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.plain VALUES (1, 'public_1', 'hidden_1');
 CREATE TABLE $db.nested (id UInt64, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.nested VALUES (1, ['public_1'], ['hidden_1']);
 CREATE TABLE $db.dotted (id UInt64, public Array(String)) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
 GRANT CLUSTER ON *.* TO $user, $user_revoked;
 GRANT SELECT(id, public), $alter ON $db.t TO $user;
 GRANT SELECT(id, public), $alter ON $db.plain TO $user;
@@ -47,6 +48,7 @@ GRANT SELECT, $alter ON $db.nested TO $user_revoked;
 REVOKE SELECT(nt) ON $db.nested FROM $user_revoked;
 GRANT SELECT, $alter, ALTER RENAME COLUMN(public) ON $db.dotted TO $user_revoked;
 REVOKE SELECT(id) ON $db.dotted FROM $user_revoked;
+GRANT SELECT ON $db.ids TO $user, $user_revoked;
 EOF
 
 echo "-- denied: expressions reading columns without SELECT"
@@ -111,7 +113,8 @@ ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.t ADD PROJECTION s7 (SELECT id, max(intDiv(1, toUInt8(1 IN (SELECT 1 FROM $db.t WHERE secret = 'hidden_1')))) GROUP BY id); -- { serverError ACCESS_DENIED }
 EOF
 
-# The table of a projection query is named `system.one`, the one of an index expression `_analyze_expression_table`.
+# The table of a projection query is named `system.one`, the one of an index expression `_analyze_expression_table`, the one of
+# a default `dummy.dummy`.
 echo "-- denied: a column with the internal name of the table"
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.t ADD PROJECTION n1 (SELECT upper(one.secret) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
@@ -120,6 +123,19 @@ ALTER TABLE $db.t ADD PROJECTION n3 (SELECT 'hidden_1' IN one.secret AS x ORDER 
 ALTER TABLE $db.t ADD PROJECTION n4 (SELECT toString(tuple(one.*)) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD PROJECTION n5 (SELECT toString(tuple(one.COLUMNS('^sec'))) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD INDEX n6 upper(_analyze_expression_table.secret) TYPE minmax; -- { serverError ACCESS_DENIED }
+EOF
+
+# A column `one`, `dummy` or `$db` that is added later takes over the names below. The last one is no column at all: another
+# `ALTER` can add it as a `Nested` between the check of the access and the lock of the table.
+echo "-- denied: a name that is not a column of the table"
+${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
+ALTER TABLE $db.t ADD INDEX u1 upper(_analyze_expression_table.public) TYPE minmax; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD PROJECTION u2 (SELECT upper(one.public) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN u3 String DEFAULT dummy.public; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN u4 UInt8 ALIAS 'x' IN dummy.public; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN u5 UInt8 DEFAULT id IN $db.ids; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN IF NOT EXISTS later Tuple(x String), ADD COLUMN u6 String ALIAS later.x; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN u7 String ALIAS toString(unknown); -- { serverError ACCESS_DENIED }
 EOF
 
 # A SQL function `sumIf` that is created later replaces the aggregate function in the stored query.
@@ -196,6 +212,7 @@ ALTER TABLE $db.nested ADD COLUMN a14 String DEFAULT toString(nt.public);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.nested ADD COLUMN a15 String DEFAULT toString(new8.x), ADD COLUMN new8 Nested(x String);
+ALTER TABLE $db.field ADD COLUMN a16 String DEFAULT dummy.p;
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;
