@@ -1,0 +1,11 @@
+table columns
+400
+256
+2000
+a computed column has a smaller type but needs s
+1000
+256
+1000
+2000
+a column of the outer query
+1000
