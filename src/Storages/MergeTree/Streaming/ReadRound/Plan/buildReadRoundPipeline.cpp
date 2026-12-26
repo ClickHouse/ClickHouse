@@ -246,7 +246,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
         /// Caught-up partitions have nothing to read but are active, so they hold the watermark of the source.
         if (stream_settings.time->proctime)
         {
-            if (!partitions.caught_up_partitions.empty())
+            if (partitions.pending_partitions.empty() && !partitions.caught_up_partitions.empty())
             {
                 const auto now = getSystemTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
                 pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
