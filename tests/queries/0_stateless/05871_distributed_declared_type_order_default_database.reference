@@ -7,3 +7,9 @@
 9
 8
 7
+-- a wider declared type is computed in the declared type on these replicas
+1	65534
+2	65533
+2	65533
+1	65534
+-- not cast when the tables of these replicas have the column in different types
