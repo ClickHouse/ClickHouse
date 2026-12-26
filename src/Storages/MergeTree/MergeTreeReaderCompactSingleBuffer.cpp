@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 
 namespace ProfileEvents
 {
@@ -79,16 +80,15 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     /// and it might be not empty inside res_columns (and SubstreamsCache contains the whole columns).
     std::unordered_map<String, ColumnPtr> columns_cache_for_subcolumns;
 
+    /// All full columns share one stream and the same right bound. Set it before the first seek.
+    if (!read_order.empty())
+        stream->adjustRightMark(last_mark_to_read);
+
     for (size_t pos : read_order)
     {
         if (!is_selected(pos))
             continue;
 
-        /// If we have substream marks, subcolumns will be read separately.
-        if (columns_to_read[pos].isSubcolumn() && has_substream_marks)
-            continue;
-
-        stream->adjustRightMark(last_mark_to_read); /// Must go before seek.
         stream->seekToMarkAndColumn(mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*column_positions[pos]) : *column_positions[pos]);
 
         auto * cache_for_subcolumns = columns_for_offsets[pos] ? nullptr : &columns_cache_for_subcolumns;
@@ -143,7 +143,29 @@ try
     if (initialized)
         return;
 
+    /// A full column can be requested together with some of its subcolumns. Count it once,
+    /// regardless of their order, and group adjacent full columns into a single read.
+    auto same_column = [&](size_t lhs, size_t rhs) { return column_positions[lhs] == column_positions[rhs]; };
+    auto partial_read = [&](size_t pos) { return columns_to_read[pos].isSubcolumn() || columns_for_offsets[pos]; };
+    MergeTreeReaderStreamAllOfMultipleColumns::ColumnRanges column_ranges;
+    for (auto requests : read_order | std::views::chunk_by(same_column))
+    {
+        const auto & position = column_positions[requests.front()];
+        if (!position)
+            break; /// Missing columns come last in `read_order`.
+
+        const size_t begin = has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*position) : *position;
+        const size_t end = (has_substream_marks ? columns_substreams.getLastSubstreamPosition(*position) : *position) + 1;
+        const bool may_skip_substreams = has_substream_marks && std::ranges::all_of(requests, partial_read);
+        if (!may_skip_substreams && !column_ranges.empty() && !column_ranges.back().may_skip_substreams
+            && column_ranges.back().end == begin)
+            column_ranges.back().end = end;
+        else
+            column_ranges.push_back({begin, end, may_skip_substreams});
+    }
+
     stream = std::make_unique<MergeTreeReaderStreamAllOfMultipleColumns>(
+        std::move(column_ranges),
         data_part_info_for_read->getDataPartStorage(), MergeTreeDataPartCompact::DATA_FILE_NAME,
         MergeTreeDataPartCompact::DATA_FILE_EXTENSION, data_part_info_for_read->getMarksCount(),
         all_mark_ranges, settings, uncompressed_cache,
@@ -157,6 +179,11 @@ try
         stream->setRangesReadSink(&ranges_read.ranges);
     }
 
+    /// Subcolumns with their own marks are read separately in `subcolumns_deserialization_order`.
+    std::erase_if(read_order, [&](size_t pos)
+    {
+        return !column_positions[pos] || (has_substream_marks && columns_to_read[pos].isSubcolumn());
+    });
     initialized = true;
 }
 catch (...)
