@@ -1,0 +1,40 @@
+v4	0.0.0.0	0	0	1	0	1	none	\N
+v4	8.8.8.8	32	0	0	0	0	none	\N
+v4	202.79.32.0	0	0	0	0	0	none	\N
+v4	202.79.32.0	20	1	0	1	0	a20	a20
+v4	202.79.32.0	24	1	1	1	1	a24	a24
+v4	202.79.32.0	25	0	0	0	0	none	\N
+v4	202.79.32.1	24	0	0	0	0	none	\N
+v4	202.79.32.7	32	1	0	1	0	a32	a32
+v4	202.79.32.7	33	0	0	0	0	none	\N
+v4	202.79.32.7	255	0	0	0	0	none	\N
+v6	::	0	0	0	0	0	none	\N
+v6	::ffff:0.0.0.0	96	0	1	0	1	any	any
+v6	::ffff:202.79.32.0	24	0	0	0	0	none	\N
+v6	::ffff:202.79.32.0	120	1	1	1	1	a24	a24
+v6	::ffff:202.79.32.7	128	1	0	1	0	none	\N
+v6	2001:db8::	0	0	0	0	0	none	\N
+v6	2001:db8::	32	0	1	0	1	b32	b32
+v6	2001:db8::	33	0	0	0	0	none	\N
+v6	2001:db8::	255	0	0	0	0	none	\N
+v6	2001:db8::1	32	0	0	0	0	none	\N
+column address	0.0.0.0	0	0
+column address	8.8.8.8	0	0
+column address	202.79.32.0	1	1
+column address	202.79.32.1	0	0
+column address	202.79.32.7	0	0
+column prefix	0	0	0
+column prefix	24	1	0
+column prefix	32	0	0
+column prefix	33	0	0
+column prefix	96	0	0
+column prefix	120	0	1
+column prefix	128	0	0
+column prefix	255	0	0
+const d4	1	1	0	0	0	1
+const d6	1	0	1	1	1
+const null	a24	\N
+one key d4	1	1	0	1	a24	a20	\N
+one key d6	1	0	1	a24	any
+count	10	3
+count	10	0.3
