@@ -20,6 +20,7 @@ set (JWT_CPP_INCLUDE_DIR "${ClickHouse_SOURCE_DIR}/contrib/jwt-cpp/include")
 
 add_library (_jwt-cpp INTERFACE)
 target_include_directories(_jwt-cpp SYSTEM BEFORE INTERFACE ${JWT_CPP_INCLUDE_DIR})
-# localeconv is trapped by base/harmful
-target_compile_definitions(_jwt-cpp INTERFACE PICOJSON_USE_LOCALE=0)
+# `PICOJSON_USE_LOCALE=0`: localeconv is trapped by base/harmful in debug and sanitizer builds.
+# `PICOJSON_USE_INT64`: `jwt-cpp/jwt.h` defines it before including picojson.
+target_compile_definitions(_jwt-cpp INTERFACE PICOJSON_USE_LOCALE=0 PICOJSON_USE_INT64)
 add_library(ch_contrib::jwt-cpp ALIAS _jwt-cpp)
