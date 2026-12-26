@@ -68,6 +68,8 @@ public:
 
     StoredObjects getStorageObjects(const String & local_path) const override;
 
+    [[nodiscard]] std::optional<String> getDirectoryIdentity(const String & path) const override;
+
     const std::string & getCacheName() const override { return object_storages->takePointingTo(cluster->getLocalLocation())->getCacheName(); }
 
     std::optional<UInt64> getTotalSpace() const override { return {}; }

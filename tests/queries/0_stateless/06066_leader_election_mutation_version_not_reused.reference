@@ -1,0 +1,8 @@
+-- a mutation that does not run while the merges are stopped
+1
+-- the mutation is killed, and the table is loaded again
+0
+-- the next mutation does not get the version of the killed one
+the version is greater
+-- and it is applied, while the killed one is not
+100	5050
