@@ -228,6 +228,7 @@ struct DecodeContext
     size_t max_depth;
     bool escape_dots_in_json_keys;
     bool check_conversion_from_numbers_to_enum;
+    bool precise_float_parsing;
     TypedPathCasts * typed_path_casts;
 };
 
@@ -718,7 +719,9 @@ void decodeValueIntoTypedPath(
     /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    const InternalCastSettings cast_settings{.check_conversion_from_numbers_to_enum = context.check_conversion_from_numbers_to_enum};
+    const InternalCastSettings cast_settings{
+        .check_conversion_from_numbers_to_enum = context.check_conversion_from_numbers_to_enum,
+        .precise_float_parsing = context.precise_float_parsing};
     auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type, cast_settings).first->second;
     const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
@@ -1092,7 +1095,9 @@ ColumnPtr convertDynamicToVariant(
         variants[local] = castColumnAccurate(
             {written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""},
             members[member],
-            InternalCastSettings{.check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum});
+            InternalCastSettings{
+                .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+                .precise_float_parsing = settings.precise_float_parsing});
         local_to_global[local] = static_cast<ColumnVariant::Discriminator>(member);
         member_used[member] = true;
     }
@@ -1589,6 +1594,7 @@ VariantSettings::VariantSettings(const FormatSettings & format_settings)
     , escape_dots_in_json_keys(format_settings.json.json_type_escape_dots_in_keys)
     , use_partial_match_to_skip_paths_by_regexp(format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
     , check_conversion_from_numbers_to_enum(format_settings.check_conversion_from_numbers_to_enum)
+    , precise_float_parsing(format_settings.precise_float_parsing)
 {
 }
 
@@ -1626,6 +1632,7 @@ void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_vie
         .max_depth = settings.max_depth,
         .escape_dots_in_json_keys = settings.escape_dots_in_json_keys,
         .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+        .precise_float_parsing = settings.precise_float_parsing,
         .typed_path_casts = &typed_path_casts};
 
     /// `Nullable(JSON)`: values are decoded into the nested column, nulls (of the whole group or a variant

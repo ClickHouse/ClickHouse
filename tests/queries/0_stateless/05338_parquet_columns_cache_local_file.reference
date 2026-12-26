@@ -56,3 +56,7 @@ recent	0	0
 e	1
 UNKNOWN_ELEMENT_OF_ENUM
 enum_checked	0	1
+--- a String read as a float with the imprecise parser is not served to a read with the precise one
+1
+f	1
+1.6725

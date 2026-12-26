@@ -1,0 +1,54 @@
+-- Tags: no-fasttest
+-- no-fasttest: Parquet, ORC and Arrow are not in the fast test build
+-- A text that an input format reads into a float column gives the same float as toFloat32 and toFloat64, for both values of precise_float_parsing.
+
+SET engine_file_truncate_on_insert = 1;
+SET allow_suspicious_low_cardinality_types = 1;
+
+{% for format in ['Parquet', 'ORC', 'Arrow', 'ArrowStream', 'Native'] -%}
+{% set STRUCTURE = 'id UInt64, f32 Float32, s Float64, n Nullable(Float64), nd Float64, lc LowCardinality(Float64), fs Float64, a Array(Float64), t Tuple(x Float64), m Map(Float64, Float64)' -%}
+SELECT '{{ format }}';
+INSERT INTO FUNCTION file(currentDatabase() || '_06492.{{ format }}', '{{ format }}') SELECT
+    number AS id,
+    '-7.887994e-21' AS f32,
+    '1.6725' AS s,
+    if(number = 0, '1.6725', NULL) AS n,
+    if(number = 0, '1.6725', NULL) AS nd,
+    toLowCardinality('1.6725') AS lc,
+    toFixedString('1.6725', 6) AS fs,
+    ['1.6725'] AS a,
+    CAST(tuple('1.6725'), 'Tuple(x String)') AS t,
+    map('1.6725', '1.6725') AS m
+FROM numbers(2);
+
+SELECT reinterpretAsUInt32(f32), reinterpretAsUInt32(toFloat32('-7.887994e-21')), s, n, nd, lc, fs, a, t, m
+FROM file(currentDatabase() || '_06492.{{ format }}', '{{ format }}', '{{ STRUCTURE }}') ORDER BY id;
+
+WITH toFloat64('1.6725') AS x
+SELECT x != 1.6725, f32 = toFloat32('-7.887994e-21'), s = x, n = x, nd = x, lc = x, fs = x, a = [x], t.x = x, mapKeys(m) = [x], mapValues(m) = [x]
+FROM file(currentDatabase() || '_06492.{{ format }}', '{{ format }}', '{{ STRUCTURE }}') ORDER BY id
+SETTINGS precise_float_parsing = 0;
+
+{% endfor -%}
+
+SELECT 'Arrow, BFloat16 as text';
+INSERT INTO FUNCTION file(currentDatabase() || '_06492_bfloat16.Arrow', 'Arrow')
+SELECT toUInt16(number) AS bits, reinterpretAsBFloat16(bits) AS f FROM numbers(65536) WHERE isFinite(f)
+SETTINGS output_format_arrow_unsupported_types = 'text';
+
+SELECT count(), countIf(reinterpretAsUInt16(f) != bits)
+FROM file(currentDatabase() || '_06492_bfloat16.Arrow', 'Arrow', 'bits UInt16, f BFloat16');
+SELECT countIf(reinterpretAsUInt16(f) != bits) > 0, countIf(reinterpretAsUInt16(f) != reinterpretAsUInt16(toBFloat16(toString(reinterpretAsBFloat16(bits)))))
+FROM file(currentDatabase() || '_06492_bfloat16.Arrow', 'Arrow', 'bits UInt16, f BFloat16')
+SETTINGS precise_float_parsing = 0;
+
+SELECT 'Parquet, variant values';
+INSERT INTO FUNCTION file(currentDatabase() || '_06492_variant.Parquet', 'Parquet') SELECT
+    '{"a": "1.6725"}'::JSON::Dynamic AS d,
+    ['1.6725']::Array(String)::Variant(Array(String), UInt64) AS v;
+
+SELECT d.a, v FROM file(currentDatabase() || '_06492_variant.Parquet', 'Parquet', 'd JSON(a Float64), v Variant(Array(Float64), UInt64)');
+WITH toFloat64('1.6725') AS x
+SELECT x != 1.6725, d.a = x, variantElement(v, 'Array(Float64)') = [x]
+FROM file(currentDatabase() || '_06492_variant.Parquet', 'Parquet', 'd JSON(a Float64), v Variant(Array(Float64), UInt64)')
+SETTINGS precise_float_parsing = 0;

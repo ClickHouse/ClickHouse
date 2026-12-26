@@ -1,0 +1,7 @@
+primary key	1
+bloom_filter	1
+partition key	1
+float set	1
+floats found by their own text	2000
+floats found by their own text	2000
+floats	2000
