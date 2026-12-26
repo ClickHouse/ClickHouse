@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Common/ZooKeeper/KeeperException.h>
 
 namespace DB
 {
@@ -58,13 +59,7 @@ void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjecti
         auto deduplication_blocks_ids = getDeduplicationBlockIds(deduplication_hashes);
         try
         {
-            auto [conflicts, _] = commitPart(
-                zookeeper,
-                part,
-                deduplication_hashes,
-                deduplication_blocks_ids,
-                /*deduplication_cache_min_version=*/ 0,
-                &update_holder.partition_block_numbers);
+            auto [conflicts, _] = commitPart(zookeeper, part, deduplication_hashes, deduplication_blocks_ids);
             if (!conflicts.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Patch part {} was deduplicated. It's a bug", part->name);
 
@@ -92,6 +87,26 @@ TemporaryPartPtr ReplicatedMergeTreeSinkPatch::writeNewTempPart(BlockWithPartiti
     auto patch_part_index = buildPatchPartIndex(*block.block, data_version, patch_metadata);
 
     return storage.writer.writeTempPatchPart(block, patch_metadata.metadata, std::move(partition_id), std::move(patch_part_index), context);
+}
+
+void ReplicatedMergeTreeSinkPatch::addCommitChecks(const IMergeTreeDataPart & part, Coordination::Requests & ops) const
+{
+    update_holder.partition_block_numbers.getCheckLockOp(part.info.getOriginalPartitionId(), ops);
+}
+
+void ReplicatedMergeTreeSinkPatch::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
+{
+    const auto partition_id = part.info.getOriginalPartitionId();
+    throw zkutil::KeeperException(
+        Coordination::Error::ZNONODE,
+        "Cannot commit patch part {}: the block number {} of the lightweight update in partition {} is not locked anymore: {}. "
+        "Patch parts the update has already committed are kept",
+        part.name,
+        update_holder.partition_block_numbers.getBlockNumbers().at(partition_id),
+        partition_id,
+        update_holder.zookeeper->expired()
+            ? "the Keeper session that held the lock expired"
+            : "the lock was removed from Keeper while its session was still active");
 }
 
 UInt64 ReplicatedMergeTreeSinkPatch::getDataVersionInPartition(const String & partition_id) const
