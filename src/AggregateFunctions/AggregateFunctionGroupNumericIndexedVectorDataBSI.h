@@ -1439,15 +1439,14 @@ public:
             BSINumericIndexedVectorBase rhs_negative_vector(rhs.value_type_id);
             filterWithMask(rhs, rhs_negative_indexes, rhs_negative_vector);
 
-            /// (lhs_zero_indexes | lhs_negative_indexes) & rhs_positive_indexes
+            /// lhs_zero_indexes & rhs_positive_indexes
             auto bm1 = std::make_shared<Roaring>();
             bm1->merge(*lhs.zero_indexes);
-            bm1->merge(*lhs_negative_indexes);
             bm1->rb_and(*rhs_positive_indexes);
-            /// lhs_negative_indexes & rhs_zero_indexes
+            /// A negative value is less than any nonnegative value, including the implicit zero at a missing index.
             auto bm2 = std::make_shared<Roaring>();
             bm2->merge(*lhs_negative_indexes);
-            bm2->rb_and(*rhs.zero_indexes);
+            bm2->rb_andnot(*rhs_negative_indexes);
             /// lhs_positive_vector less than rhs_positive_vector;
             auto bm3 = pointwiseLessUnsigned(lhs_positive_vector, rhs_positive_vector);
             /// lhs_negative_vector less than rhs_negative_vector;
