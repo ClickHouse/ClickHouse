@@ -1917,10 +1917,16 @@ void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} cannot be undropped because it could not be loaded",
                 dropped_table.table_id.getNameForLogs());
-        /// Check the limit before moving the metadata file: a table that cannot be attached must
-        /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
+        /// Check the limits before moving the metadata file: a table that cannot be attached must
+        /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot or rows.
+        /// This is a best-effort preflight: the attach checks both limits again, so a concurrent `CREATE`
+        /// or `INSERT` can still make it fail after the metadata file is moved.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
+        {
             database_on_disk->checkTablesLimit();
+            if (dropped_table.table)
+                database_on_disk->checkRowsLimit(dropped_table.table, dropped_table.table_id.table_name);
+        }
 
         latest_metadata_dropped_path = it_dropped_table->metadata_path;
         String table_metadata_path = getPathForMetadata(it_dropped_table->table_id);

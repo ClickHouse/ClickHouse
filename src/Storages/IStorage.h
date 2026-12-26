@@ -956,6 +956,9 @@ public:
     /// Passed context pointer must not be `nullptr`.
     virtual std::optional<UInt64> totalRowsByPartitionPredicate(const ActionsDAG &, ContextPtr) const { return {}; }
 
+    /// Rows this storage counts toward its database's `max_rows`: active rows for `MergeTree`, 0 otherwise.
+    virtual UInt64 rowsForDatabaseLimit() const { return 0; }
+
     /// Aggregated `(num_rows, num_defaults)` for `column_name` across all visible parts,
     /// taken from per-part `SerializationInfo`. Returns nullopt when the storage cannot
     /// supply an exact count -- see `Storages/MergeTree/SparsityFilter.h` for the precise
