@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Common/CurrentThread.h>
 
@@ -449,6 +450,69 @@ std::shared_ptr<DPJoinEntry> JoinOrderOptimizer::solve()
     return best_plan;
 }
 
+/// The join tree as the query wrote it: `conflict_ops` lists its joins in post-order, and each join takes the predicates of
+/// its own ON clause (`edge_conflict_ops`).
+static DPJoinEntryPtr buildWrittenJoinOrder(QueryGraph & query_graph)
+{
+    if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Join graph has {} predicates, but the joins of {} predicates are known",
+            query_graph.edges.size(), query_graph.edge_conflict_ops.size());
+
+    PlanMemo entries;
+    BitSet relations_without_statistics;
+    for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
+    {
+        const auto & relation = query_graph.relation_stats[i];
+        auto leaf = std::make_shared<DPJoinEntry>(i, relation.estimated_rows, relation.column_stats);
+        entries.emplace(leaf->relations, leaf);
+        if (isMissingStatisticsSource(relation.source))
+            relations_without_statistics.set(i);
+    }
+
+    SelectivityCache expression_selectivity;
+    DPJoinEntryPtr root;
+    for (size_t op_index = 0; op_index < query_graph.conflict_ops.size(); ++op_index)
+    {
+        const auto & op = query_graph.conflict_ops[op_index];
+        const auto left_it = entries.find(op.left);
+        const auto right_it = entries.find(op.right);
+        if (left_it == entries.end() || right_it == entries.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "An input of join {} of the written join tree is not built yet. Join graph: {}",
+                op_index, dumpJoinGraph(query_graph));
+        auto left = left_it->second;
+        auto right = right_it->second;
+
+        VectorWithMemoryTracking<JoinActionRef *> edges;
+        for (size_t i = 0; i < query_graph.edges.size(); ++i)
+            if (query_graph.edge_conflict_ops[i] == op_index && query_graph.edges[i])
+                edges.push_back(&query_graph.edges[i]);
+        const auto selectivity = computeSelectivity(query_graph, entries, expression_selectivity, edges, op.left, op.right);
+
+        JoinKind kind = isCrossOrComma(op.kind) ? JoinKind::Cross : op.kind;
+        if (kind == JoinKind::Inner && edges.empty() && !query_graph.areTransitivelyConnected(op.left, op.right))
+            kind = JoinKind::Cross;
+
+        const double cost = computeJoinCost(left, right, selectivity);
+        /// The count of a join over tables without column statistics is a guess, so the join above must not choose its
+        /// build side by it. The same holds for a join that is optimized on its own, see `isEstimatedWithoutStatistics`.
+        std::optional<UInt64> rows;
+        if (!areIntersecting(op.left | op.right, relations_without_statistics))
+            rows = estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, kind, op.strictness);
+
+        JoinOperator join_operator(kind, op.strictness, JoinLocality::Unspecified);
+        for (const auto * edge : edges)
+            join_operator.expression.push_back(*edge);
+
+        root = std::make_shared<DPJoinEntry>(left, right, cost, selectivity.reported_value, rows, std::move(join_operator));
+        entries[root->relations] = root;
+    }
+
+    if (!root || root->relations.count() != query_graph.relation_stats.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The written join tree does not join all the relations. Join graph: {}",
+            dumpJoinGraph(query_graph));
+    return root;
+}
+
 DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (query_graph.relation_stats.size() <= 1)
@@ -465,6 +529,7 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     /// Carry the conflict-detector setting on the graph so DPsub (which only receives the
     /// `QueryGraph`) can decide whether to build its reordering constraints from CD-A/CD-C.
     query_graph.conflict_detector = optimization_settings.query_plan_optimize_join_order_conflict_detector;
+    query_graph.join_swap_table = optimization_settings.join_swap_table;
     query_graph.use_interesting_orders = query_graph.use_interesting_orders && optimization_settings.enable_join_transitive_predicates;
     query_graph.reuse_join_output_order = optimization_settings.optimize_sorting_by_input_stream_properties;
     /// The runtime filter skips granules at read time only with `use_skip_indexes_on_data_read`, taken as the query runs it.
@@ -473,11 +538,19 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
         && optimization_settings.use_skip_indexes_on_data_read_at_execution;
     query_graph.shard_merge_by_pk_ranges = optimization_settings.query_plan_join_shard_by_pk_ranges;
 
-    JoinOrderOptimizer reorderer(
-        std::move(query_graph),
-        optimization_settings.query_plan_optimize_join_order_algorithm,
-        optimization_settings.query_plan_optimize_join_order_max_searched_plans);
-    auto best_plan = reorderer.solve();
+    DPJoinEntryPtr best_plan;
+    if (query_graph.keep_written_order)
+    {
+        best_plan = buildWrittenJoinOrder(query_graph);
+    }
+    else
+    {
+        JoinOrderOptimizer reorderer(
+            std::move(query_graph),
+            optimization_settings.query_plan_optimize_join_order_algorithm,
+            optimization_settings.query_plan_optimize_join_order_max_searched_plans);
+        best_plan = reorderer.solve();
+    }
     if (!best_plan)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Failed to find a valid join order");
 
@@ -487,4 +560,3 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
 }
 
 }
-    query_graph.join_swap_table = optimization_settings.join_swap_table;

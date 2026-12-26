@@ -74,7 +74,7 @@ struct DPJoinEntry
 };
 
 /// One binary join operator captured verbatim from the original (pre-flattening) join tree.
-/// Used only by the optional conflict detector for DPsub (CD-A or CD-C; see conflictDetector.h).
+/// Used by the optional conflict detector for DPsub (CD-A or CD-C; see conflictDetector.h) and to keep the written order.
 ///   - `left` / `right`: the relation sets of the operator's two input subtrees;
 ///   - `nel`: the relations referenced by the operator's ON clause;
 ///   - `kind`: the operator's join kind.
@@ -104,9 +104,8 @@ struct QueryGraph
     /// placed on its own still has to obey the conflict rules of its join step.
     VectorWithMemoryTracking<size_t> edge_conflict_ops;
 
-    /// Operators of the original join tree, in tree (not enumeration) order. Populated during
-    /// `buildQueryGraph` and consumed by the conflict detector (CD-A/CD-C) when it is enabled; empty
-    /// otherwise. See `ConflictJoinOp`.
+    /// Operators of the original join tree in post-order, filled by `buildQueryGraph` whatever the settings. Read by the
+    /// conflict detector (CD-A/CD-C) when it is enabled, and to keep the written order. See `ConflictJoinOp`.
     VectorWithMemoryTracking<ConflictJoinOp> conflict_ops;
 
     /// When not `NONE`, DPsub builds its reordering constraints from the selected conflict detector
@@ -121,6 +120,10 @@ struct QueryGraph
     /// `query_plan_join_swap_table`: empty when the planner may pick the build side itself, set when
     /// the query pinned it. Only when it is empty may a join's inputs be put round the cheaper way.
     std::optional<bool> join_swap_table;
+
+    /// Build the join tree as the query wrote it instead of searching for an order: the row count of some relation is
+    /// unknown because its table has no column statistics, so the orders cannot be compared.
+    bool keep_written_order = false;
 
     /// The strictness `chooseJoinOrder` stamps onto every join of this graph (unless a conflict
     /// detector reordered a semi/anti join, which keeps its own). DP entries are built as `All`

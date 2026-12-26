@@ -219,6 +219,8 @@ inline std::optional<UInt64> estimateJoinCardinality(
 
     double joined_rows = std::max(estimateJoinedRows(selectivity, left_rows, right_rows), 1.0);
 
+    /// Without NDV the only row count that is known for an outer equi join is the one of its preserved side: keep it, rather
+    /// than take the larger input as for an inner join.
     if (selectivity.assumesUniqueKey() && (join_kind == JoinKind::Left || join_kind == JoinKind::Right))
         joined_rows = std::max(join_kind == JoinKind::Left ? lhs : rhs, 1.0);
 
