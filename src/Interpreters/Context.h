@@ -1170,7 +1170,8 @@ public:
     ResourceManagerPtr getResourceManager() const;
     ClassifierPtr getWorkloadClassifier() const;
     /// Scheduling group of the query, created on first use. A copy of a query context uses the group of that
-    /// context, a part of a query the group of its query. NOTE: Workload cannot be changed after the group is created.
+    /// context, a part of a query and a secondary query the group of its query on this server.
+    /// NOTE: Workload cannot be changed after the group is created.
     QuerySchedulingGroupPtr getSchedulingGroup() const;
     /// Makes this query context a part of the query that owns `group`, scheduled under the settings of that
     /// query, not its own. Call after `makeQueryContext` and before the group is created.

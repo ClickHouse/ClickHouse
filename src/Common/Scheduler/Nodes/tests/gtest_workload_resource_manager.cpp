@@ -44,6 +44,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/QuerySlot.h>
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/IProcessor.h>
@@ -5661,6 +5662,32 @@ TEST(SchedulerWorkloadResourceManager, QuerySlotMaxConcurrentQueriesBlocksWithou
     EXPECT_TRUE(acquired.load());
     s2.reset();
     s3.reset();
+}
+
+TEST(SchedulerWorkloadResourceManager, QuerySchedulingGroupHoldsOneQuerySlot)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_queries = 1");
+
+    QuerySchedulingGroup group(t.manager->acquire("all"));
+    QuerySchedulingGroup other(t.manager->acquire("all"));
+    auto acquire = [](QuerySchedulingGroup & g)
+    {
+        return g.acquireQuerySlot("query", std::chrono::steady_clock::now() + std::chrono::milliseconds(100), "q");
+    };
+
+    // The second part of the query uses the only slot instead of waiting for another one
+    auto first = acquire(group);
+    auto second = acquire(group);
+    EXPECT_EQ(first, second);
+
+    // The slot is held until the last part drops it
+    first.reset();
+    EXPECT_THROW(acquire(other), Exception);
+    second.reset();
+    EXPECT_NE(acquire(other), nullptr);
 }
 
 TEST(SchedulerWorkloadResourceManager, QuerySlotAdmissionTimeout)

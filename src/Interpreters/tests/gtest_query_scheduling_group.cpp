@@ -17,6 +17,21 @@ ContextMutablePtr makeQuery()
     return query;
 }
 
+/// A query that knows the distributed query it belongs to, as the initial query or as a secondary one.
+ContextMutablePtr makeDistributedQuery(ClientInfo::QueryKind kind, const String & initial_query_id, Int64 start_time_microseconds)
+{
+    auto query = makeQuery();
+    auto client_info = query->getClientInfo();
+    client_info.query_kind = kind;
+    client_info.initial_query_id = initial_query_id;
+    client_info.initial_query_start_time_microseconds = start_time_microseconds;
+    query->setClientInfo(client_info);
+    return query;
+}
+
+constexpr auto INITIAL = ClientInfo::QueryKind::INITIAL_QUERY;
+constexpr auto SECONDARY = ClientInfo::QueryKind::SECONDARY_QUERY;
+
 }
 
 /// A copy of a query context, such as the context of a subquery, uses the group of its query, also when
@@ -65,4 +80,59 @@ TEST(QuerySchedulingGroup, NewQueryGetsItsOwnGroup)
     other->makeQueryContext();
 
     EXPECT_NE(other->getSchedulingGroup(), query->getSchedulingGroup());
+}
+
+/// A secondary query joins the group of its query on this server, also under another workload.
+TEST(QuerySchedulingGroup, SecondaryQueryJoinsGroupOfItsQuery)
+{
+    auto initial = makeDistributedQuery(INITIAL, "join", 1);
+    auto secondary = makeDistributedQuery(SECONDARY, "join", 1);
+    secondary->setSetting("workload", Field("other"));
+
+    auto group = initial->getSchedulingGroup();
+    EXPECT_EQ(secondary->getSchedulingGroup(), group);
+}
+
+/// Secondary queries of one query share a group on a server that does not run the initial query.
+TEST(QuerySchedulingGroup, SecondaryQueriesShareGroupWithoutInitialQuery)
+{
+    auto first = makeDistributedQuery(SECONDARY, "remote", 1);
+    auto second = makeDistributedQuery(SECONDARY, "remote", 1);
+
+    EXPECT_EQ(first->getSchedulingGroup(), second->getSchedulingGroup());
+}
+
+/// The query id is unique only on the server of the initial query, so the start time has to match too.
+TEST(QuerySchedulingGroup, SameQueryIdFromTwoServersIsTwoQueries)
+{
+    auto first = makeDistributedQuery(SECONDARY, "same", 1);
+    auto second = makeDistributedQuery(SECONDARY, "same", 2);
+    auto unknown_start = makeDistributedQuery(SECONDARY, "same", 0);
+
+    EXPECT_NE(first->getSchedulingGroup(), second->getSchedulingGroup());
+    EXPECT_NE(unknown_start->getSchedulingGroup(), first->getSchedulingGroup());
+}
+
+/// A query that runs inside another one with a copy of its client info does not join it and does not take its place.
+TEST(QuerySchedulingGroup, InnerQueryDoesNotReplaceGroup)
+{
+    auto outer = makeDistributedQuery(INITIAL, "inner", 1);
+    auto group = outer->getSchedulingGroup();
+    auto inner = makeDistributedQuery(INITIAL, "inner", 1);
+    EXPECT_NE(inner->getSchedulingGroup(), group);
+
+    auto secondary = makeDistributedQuery(SECONDARY, "inner", 1);
+    EXPECT_EQ(secondary->getSchedulingGroup(), group);
+}
+
+/// The registry does not keep a group alive.
+TEST(QuerySchedulingGroup, FinishedQueryIsForgotten)
+{
+    const QuerySchedulingGroup::DistributedQueryID id{"finished", 1};
+    auto query = makeDistributedQuery(INITIAL, "finished", 1);
+    auto group = query->getSchedulingGroup();
+    EXPECT_EQ(QuerySchedulingGroup::find(id), group);
+    group.reset();
+    query.reset();
+    EXPECT_EQ(QuerySchedulingGroup::find(id), nullptr);
 }

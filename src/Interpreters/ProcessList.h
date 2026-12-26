@@ -124,8 +124,7 @@ protected:
     std::optional<UUID> user_id;
 
     /// Acquired workload resources
-    mutable std::mutex query_slot_mutex;
-    QuerySlotPtr query_slot TSA_GUARDED_BY(query_slot_mutex);
+    QuerySlotPtr query_slot;
     mutable std::mutex memory_reservation_mutex;
     MemoryReservationPtr memory_reservation TSA_GUARDED_BY(memory_reservation_mutex);
 
@@ -374,9 +373,6 @@ public:
     /// pipeline threads do not access the query slot.
     void releaseQuerySlot();
 
-    /// The query slot, or nullptr if the query has none or has already released it.
-    QuerySlotPtr getQuerySlot() const;
-
     /// Release the memory reservation only. MUST NOT be called while the query pipeline is still
     /// running: pipeline threads hold raw pointers to `MemoryReservation` (see `WorkloadResources`
     /// in `PipelineExecutor`) and would race with its destruction.
@@ -532,9 +528,6 @@ protected:
 
     /// Finds process with specified query_id.
     QueryStatusPtr getProcessListElement(const String & query_id) const;
-
-    /// The query slot held by a running query with the specified `initial_query_id`, or nullptr.
-    QuerySlotPtr tryGetQuerySlotOfInitialQuery(const String & initial_query_id) const;
 
     /// limit for insert. 0 means no limit. Otherwise, when limit exceeded, an exception is thrown.
     size_t max_insert_queries_amount = 0;

@@ -1,0 +1,4 @@
+A secondary query of another user shares the slot of its query
+0
+Queries with the same query id from two initiators do not share a slot
+QUERY_SLOT_ACQUISITION_TIMEOUT

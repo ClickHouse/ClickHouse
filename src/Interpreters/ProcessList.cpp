@@ -6,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -224,19 +225,7 @@ ProcessList::EntryPtr ProcessList::insert(
         auto workload_entity_storage = query_context->getWorkloadEntityStoragePtr();
         String query_resource_name = workload_entity_storage->getQueryResourceName();
         if (!query_resource_name.empty())
-        {
-            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
-            {
-                // A secondary query runs for a query that can already hold a slot on this server (`remote` back to
-                // this server, also after more hops). A slot of its own would wait for the query it serves, so it
-                // shares that slot.
-                if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && !client_info.initial_query_id.empty())
-                    query_slot = tryGetQuerySlotOfInitialQuery(client_info.initial_query_id);
-                if (!query_slot)
-                    query_slot = std::make_shared<QuerySlot>(link, admission_deadline, client_info.current_query_id);
-            }
-        }
+            query_slot = query_context->getSchedulingGroup()->acquireQuerySlot(query_resource_name, admission_deadline, client_info.current_query_id);
         /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
         String memory_reservation_resource_name;
         if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
@@ -650,17 +639,7 @@ void QueryStatus::releaseWorkloadResources()
 
 void QueryStatus::releaseQuerySlot()
 {
-    QuerySlotPtr delete_query_slot;
-    {
-        std::lock_guard lock(query_slot_mutex);
-        delete_query_slot = std::move(query_slot);
-    }
-}
-
-QuerySlotPtr QueryStatus::getQuerySlot() const
-{
-    std::lock_guard lock(query_slot_mutex);
-    return query_slot;
+    query_slot.reset();
 }
 
 void QueryStatus::releaseMemoryReservation()
@@ -1267,20 +1246,6 @@ QueryStatusPtr ProcessList::getProcessListElement(const String & query_id) const
     {
         if (process->client_info.current_query_id == query_id)
             return process;
-    }
-
-    return nullptr;
-}
-
-QuerySlotPtr ProcessList::tryGetQuerySlotOfInitialQuery(const String & initial_query_id) const
-{
-    LockAndBlocker lock(mutex);
-    for (const auto & process : processes)
-    {
-        if (process->client_info.initial_query_id != initial_query_id)
-            continue;
-        if (auto query_slot = process->getQuerySlot())
-            return query_slot;
     }
 
     return nullptr;
