@@ -134,6 +134,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt64 polling_min_timeout_ms;
     extern const ObjectStorageQueueSettingsUInt64 polling_max_timeout_ms;
     extern const ObjectStorageQueueSettingsUInt64 polling_backoff_ms;
+    extern const ObjectStorageQueueSettingsUInt64 idle_unregister_threshold_ms;
     extern const ObjectStorageQueueSettingsUInt64 processing_threads_num;
     extern const ObjectStorageQueueSettingsBool parallel_inserts;
     extern const ObjectStorageQueueSettingsUInt64 buckets;
@@ -361,6 +362,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , polling_min_timeout_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_min_timeout_ms])
     , polling_max_timeout_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_max_timeout_ms])
     , polling_backoff_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_backoff_ms])
+    , idle_unregister_threshold_ms((*queue_settings_)[ObjectStorageQueueSetting::idle_unregister_threshold_ms])
     , list_objects_batch_size((*queue_settings_)[ObjectStorageQueueSetting::list_objects_batch_size])
     , enable_hash_ring_filtering((*queue_settings_)[ObjectStorageQueueSetting::enable_hash_ring_filtering])
     , commit_settings(CommitSettings{
@@ -1115,7 +1117,13 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
         task.holder->scheduleAfter(reschedule_interval_ms);
 
-        if (reschedule_interval_ms > 5000) /// TODO: Add a setting
+        UInt64 unregister_threshold_ms;
+        {
+            std::lock_guard lock(mutex);
+            unregister_threshold_ms = idle_unregister_threshold_ms;
+        }
+
+        if (unregister_threshold_ms > 0 && reschedule_interval_ms > unregister_threshold_ms)
         {
             try
             {
@@ -1655,6 +1663,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "polling_min_timeout_ms",
     "polling_max_timeout_ms",
     "polling_backoff_ms",
+    "idle_unregister_threshold_ms",
     "max_processed_files_before_commit",
     "max_processed_rows_before_commit",
     "max_processed_bytes_before_commit",
@@ -1691,6 +1700,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "polling_min_timeout_ms",
     "polling_max_timeout_ms",
     "polling_backoff_ms",
+    "idle_unregister_threshold_ms",
     "max_processed_files_before_commit",
     "max_processed_rows_before_commit",
     "max_processed_bytes_before_commit",
@@ -1728,6 +1738,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "polling_min_timeout_ms",
     "polling_max_timeout_ms",
     "polling_backoff_ms",
+    "idle_unregister_threshold_ms",
     "max_processed_files_before_commit",
     "max_processed_rows_before_commit",
     "max_processed_bytes_before_commit",
@@ -2181,6 +2192,8 @@ void StorageObjectStorageQueue::alter(
                 polling_max_timeout_ms = change.value.safeGet<UInt64>();
             else if (change.name == "polling_backoff_ms")
                 polling_backoff_ms = change.value.safeGet<UInt64>();
+            else if (change.name == "idle_unregister_threshold_ms")
+                idle_unregister_threshold_ms = change.value.safeGet<UInt64>();
             else if (change.name == "max_processed_files_before_commit")
                 commit_settings.max_processed_files_before_commit = change.value.safeGet<UInt64>();
             else if (change.name == "max_processed_rows_before_commit")
@@ -2346,6 +2359,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
         settings[ObjectStorageQueueSetting::polling_min_timeout_ms] = polling_min_timeout_ms;
         settings[ObjectStorageQueueSetting::polling_max_timeout_ms] = polling_max_timeout_ms;
         settings[ObjectStorageQueueSetting::polling_backoff_ms] = polling_backoff_ms;
+        settings[ObjectStorageQueueSetting::idle_unregister_threshold_ms] = idle_unregister_threshold_ms;
         settings[ObjectStorageQueueSetting::max_processed_files_before_commit] = commit_settings.max_processed_files_before_commit;
         settings[ObjectStorageQueueSetting::max_processed_rows_before_commit] = commit_settings.max_processed_rows_before_commit;
         settings[ObjectStorageQueueSetting::max_processed_bytes_before_commit] = commit_settings.max_processed_bytes_before_commit;

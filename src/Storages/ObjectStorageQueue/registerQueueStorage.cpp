@@ -326,6 +326,7 @@ CREATE TABLE s3_queue_engine_table (name String, value UInt32)
     [polling_min_timeout_ms = 1000,]
     [polling_max_timeout_ms = 600000,]
     [polling_backoff_ms = 30000,]
+    [idle_unregister_threshold_ms = 5000,]
     [cleanup_interval_min_ms = 60000,]
     [cleanup_interval_max_ms = 60000,]
     [buckets = 0,]
@@ -591,6 +592,16 @@ Possible values:
 - Positive integer.
 
 Default value: `30000`.
+
+### `idle_unregister_threshold_ms` {#idle_unregister_threshold_ms}
+
+Determines the reschedule interval above which the table unregisters itself from the active-processors registry until the next poll cycle. Setting `0` disables unregistration.
+
+Possible values:
+
+- Non-negative integer.
+
+Default value: `5000`.
 
 ### `tracked_files_limit` {#tracked_files_limit}
 
