@@ -119,7 +119,40 @@ void WriteBufferFromPocoSocketChunked::finishChunk()
     last_finish_chunk = chunk_size_ptr;
 }
 
+void WriteBufferFromPocoSocketChunked::setSavepoint()
+{
+    savepoint = Savepoint{pos, chunk_size_ptr, last_finish_chunk, chunk_started, finishing};
+}
+
+bool WriteBufferFromPocoSocketChunked::rollbackToSavepoint()
+{
+    auto to = std::exchange(savepoint, std::nullopt);
+    if (!to || isCanceled())
+        return false;
+
+    pos = to->pos;
+    chunk_size_ptr = to->chunk_size_ptr;
+    last_finish_chunk = to->last_finish_chunk;
+    chunk_started = to->chunk_started;
+    finishing = to->finishing;
+    return true;
+}
+
 void WriteBufferFromPocoSocketChunked::nextImpl()
+{
+    /// Nothing was written after the savepoint, so the flush sends only bytes written before it.
+    /// The savepoint is lost until the send succeeds.
+    bool keep_savepoint = savepoint && pos == savepoint->pos;
+    savepoint.reset();
+
+    sendBuffer();
+
+    /// `next` places `pos` here after this returns.
+    if (keep_savepoint)
+        savepoint = Savepoint{working_buffer.begin() + nextimpl_working_buffer_offset, chunk_size_ptr, last_finish_chunk, chunk_started, finishing};
+}
+
+void WriteBufferFromPocoSocketChunked::sendBuffer()
 {
     if (!chunked)
     {

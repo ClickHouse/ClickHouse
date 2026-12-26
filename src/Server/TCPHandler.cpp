@@ -156,6 +156,13 @@ namespace FailPoints
 extern const char parallel_replicas_delay_announcement[];
 extern const char parallel_replicas_reading_response_timeout[];
 extern const char tcp_handler_fail_connection_setup[];
+extern const char tcp_handler_throw_memory_limit_in_data_packet[];
+extern const char tcp_handler_throw_memory_limit_in_log_packet[];
+extern const char tcp_handler_throw_memory_limit_after_log_flush[];
+extern const char tcp_handler_throw_memory_limit_in_totals_packet[];
+extern const char tcp_handler_throw_memory_limit_in_extremes_packet[];
+extern const char tcp_handler_throw_memory_limit_in_profile_events_packet[];
+extern const char tcp_handler_throw_memory_limit_in_table_columns_packet[];
 extern const char tcp_handler_pause_before_query_plan_deserialization[];
 }
 }
@@ -298,6 +305,75 @@ void cancelExecutorOnException(Executor & executor, const LoggerPtr & log)
         LOG_DEBUG(log, "Exception of the cancelled query execution: {}", getCurrentExceptionMessage(/* with_stacktrace */ false));
     }
 }
+
+/// After a throw in a packet writer, the stream holds no byte of the packet, or it is canceled.
+class PacketWriteGuard
+{
+public:
+    PacketWriteGuard(QueryState & state_, std::shared_ptr<TCPHandlerPocoChunkedWriter> & out_)
+        : state(state_), out(out_)
+    {
+        out->setSavepoint();
+        if (hasCompressedOut())
+            compressed_count = state.maybe_compressed_out->count();
+    }
+
+    ~PacketWriteGuard()
+    {
+        if (std::uncaught_exceptions() > exception_level)
+            rollback();
+        else
+            out->releaseSavepoint();
+    }
+
+    PacketWriteGuard(const PacketWriteGuard &) = delete;
+    PacketWriteGuard & operator=(const PacketWriteGuard &) = delete;
+
+    /// The failpoint throws with the packet type written and nothing else of the packet.
+    void writeType(UInt64 type, [[maybe_unused]] const char * failpoint)
+    {
+        writeVarUInt(type, *out);
+        fiu_do_on(failpoint, { throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Memory tracker: fault injected"); });
+    }
+
+private:
+    [[nodiscard]] bool hasCompressedOut() const { return state.maybe_compressed_out && state.maybe_compressed_out != out; }
+
+    void rollback() noexcept
+    {
+        try
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+            if (out->rollbackToSavepoint())
+            {
+                /// Read now rather than at the start, so a packet that creates the compressed buffer is undone there too.
+                /// Without a flush since the start the packet is the last `written` bytes, otherwise all that is pending.
+                if (hasCompressedOut())
+                {
+                    WriteBuffer & compressed = *state.maybe_compressed_out;
+                    size_t written = compressed.count() - compressed_count;
+                    compressed.position() -= std::min(written, compressed.offset());
+                }
+                return;
+            }
+
+            if (!out->isCanceled())
+                LOG_WARNING(getLogger("TCPHandler"), "Part of the packet has already been sent and cannot be rolled back. Closing the connection.");
+        }
+        catch (...) // NOLINT(bugprone-empty-catch)
+        {
+            /// Ok: the stream is canceled below.
+        }
+
+        state.cancelOut(out);
+    }
+
+    QueryState & state;
+    std::shared_ptr<TCPHandlerPocoChunkedWriter> & out;
+    size_t compressed_count = 0;
+    int exception_level = std::uncaught_exceptions();
+};
 }
 
 namespace DB
@@ -1239,7 +1315,8 @@ void TCPHandler::runImpl()
             }
             catch (const Exception & e)
             {
-                if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                /// A canceled stream holds part of the log packet, so no exception may follow it.
+                if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED && !out->isCanceled())
                 {
                     tryLogCurrentException(log, "Can't send logs to client. But we will try to send the exception.");
                 }
@@ -2039,7 +2116,8 @@ void TCPHandler::sendTotals(QueryState & state, const Block & totals)
 
     initBlockOutput(state, totals);
 
-    writeVarUInt(Protocol::Server::Totals, *out);
+    PacketWriteGuard packet(state, out);
+    packet.writeType(Protocol::Server::Totals, FailPoints::tcp_handler_throw_memory_limit_in_totals_packet);
     writeStringBinary("", *out);
 
     state.block_out->write(totals);
@@ -2056,7 +2134,8 @@ void TCPHandler::sendExtremes(QueryState & state, const Block & extremes)
 
     initBlockOutput(state, extremes);
 
-    writeVarUInt(Protocol::Server::Extremes, *out);
+    PacketWriteGuard packet(state, out);
+    packet.writeType(Protocol::Server::Extremes, FailPoints::tcp_handler_throw_memory_limit_in_extremes_packet);
     writeStringBinary("", *out);
 
     state.block_out->write(extremes);
@@ -2089,7 +2168,8 @@ void TCPHandler::sendProfileEvents(QueryState & state)
     {
         initProfileEventsBlockOutput(state, block);
 
-        writeVarUInt(Protocol::Server::ProfileEvents, *out);
+        PacketWriteGuard packet(state, out);
+        packet.writeType(Protocol::Server::ProfileEvents, FailPoints::tcp_handler_throw_memory_limit_in_profile_events_packet);
         writeStringBinary("", *out);
 
         state.profile_events_block_out->write(block);
@@ -3452,11 +3532,10 @@ void TCPHandler::sendData(QueryState & state, const Block & block)
 
     initBlockOutput(state, block);
 
-    size_t prev_bytes_written_out = out->count();
-    size_t prev_bytes_written_compressed_out = state.maybe_compressed_out->count();
-
     try
     {
+        PacketWriteGuard packet(state, out);
+
         /// For testing hedged requests
         if (unknown_packet_in_send_data)
         {
@@ -3466,7 +3545,7 @@ void TCPHandler::sendData(QueryState & state, const Block & block)
                 writeVarUInt(marker, *out);
         }
 
-        writeVarUInt(Protocol::Server::Data, *out);
+        packet.writeType(Protocol::Server::Data, FailPoints::tcp_handler_throw_memory_limit_in_data_packet);
 
         /// For testing hedged requests
         if (block.rows() > 0 && state.query_context->getSettingsRef()[Setting::sleep_in_send_data_ms].totalMilliseconds())
@@ -3498,24 +3577,6 @@ void TCPHandler::sendData(QueryState & state, const Block & block)
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
-
-        /// In case of unsuccessful write, if the buffer with written data was not flushed,
-        ///  we will rollback write to avoid breaking the protocol.
-        /// (otherwise the client will not be able to receive exception after unfinished data
-        ///  as it will expect the continuation of the data).
-        /// It looks like hangs on client side or a message like "Data compressed with different methods".
-
-        if (state.compression == Protocol::Compression::Enable)
-        {
-            auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
-            if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
-                state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
-        }
-
-        auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
-        if (out->offset() >= extra_bytes_written_out)
-            out->position() -= extra_bytes_written_out;
-
         throw;
     }
 }
@@ -3528,11 +3589,19 @@ void TCPHandler::sendLogData(
     if (out->isCanceled())
         return;
 
-    writeVarUInt(Protocol::Server::Log, *out);
+    PacketWriteGuard packet(state, out);
+    packet.writeType(Protocol::Server::Log, FailPoints::tcp_handler_throw_memory_limit_in_log_packet);
     /// Send log tag (empty tag is the default tag)
     writeStringBinary("", *out);
 
     state.logs_block_out->write(block);
+
+    /// Without compression, a block larger than the buffer has been partly sent.
+    fiu_do_on(FailPoints::tcp_handler_throw_memory_limit_after_log_flush, {
+        if (block.bytes() > out->internalBuffer().size())
+            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Memory tracker: fault injected");
+    });
+
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_COMPRESSED_LOGS_PROFILE_EVENTS_COLUMNS
         && state.maybe_compressed_out != out)
         state.logs_block_out->flush();
@@ -3542,7 +3611,8 @@ void TCPHandler::sendLogData(
 
 void TCPHandler::sendTableColumns(QueryState & state, const ColumnsDescription & columns)
 {
-    writeVarUInt(Protocol::Server::TableColumns, *out);
+    PacketWriteGuard packet(state, out);
+    packet.writeType(Protocol::Server::TableColumns, FailPoints::tcp_handler_throw_memory_limit_in_table_columns_packet);
 
     WriteBuffer * columns_buf = out.get();
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_COMPRESSED_LOGS_PROFILE_EVENTS_COLUMNS)
