@@ -297,11 +297,12 @@ void registerCodecZXC(CompressionCodecFactory & factory)
             if (!literal || !isInt64OrUInt64orBoolFieldType(literal->value.getType()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZXC codec argument must be integer");
 
-            level = static_cast<int>(literal->value.safeGet<UInt64>());
-            if (level < zxc_min_level() || level > zxc_max_level())
+            const UInt64 level_value = literal->value.safeGet<UInt64>();
+            if (level_value < static_cast<UInt64>(zxc_min_level()) || level_value > static_cast<UInt64>(zxc_max_level()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER,
                     "ZXC codec level must be between {} and {}, given {}",
-                    zxc_min_level(), zxc_max_level(), level);
+                    zxc_min_level(), zxc_max_level(), fieldToString(literal->value));
+            level = static_cast<int>(level_value);
         }
         return std::make_shared<CompressionCodecZXC>(level);
     });

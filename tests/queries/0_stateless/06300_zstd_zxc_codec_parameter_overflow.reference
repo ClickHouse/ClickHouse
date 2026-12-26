@@ -1,0 +1,4 @@
+a	CODEC(ZSTD(-1))
+b	CODEC(ZSTD(22))
+c	CODEC(ZSTD(1, 20))
+d	CODEC(ZXC(7))
