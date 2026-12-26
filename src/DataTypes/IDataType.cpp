@@ -7,8 +7,6 @@
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 
-#include <base/defines.h>
-
 #include <IO/WriteHelpers.h>
 
 #include <DataTypes/IDataType.h>
@@ -40,20 +38,10 @@ void intrusive_ptr_add_ref(const IDataType * p) noexcept
     p->ref_counter.fetch_add(1, std::memory_order_relaxed);
 }
 
-namespace
-{
-
-NO_INLINE void deleteDataType(const IDataType * p) noexcept
-{
-    delete p;
-}
-
-}
-
 void intrusive_ptr_release(const IDataType * p) noexcept
 {
     if (p->ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
-        deleteDataType(p);
+        delete p;
 }
 
 String IDataType::getName() const
@@ -229,10 +217,10 @@ DataTypePtr IDataType::tryGetSubcolumnType(std::string_view subcolumn_name, cons
     return subcolumn_data ? subcolumn_data->data.type : nullptr;
 }
 
-DataTypePtr IDataType::getSubcolumnType(std::string_view subcolumn_name, size_t initial_array_level) const
+DataTypePtr IDataType::getSubcolumnType(std::string_view subcolumn_name) const
 {
     auto data = SubstreamData(getDefaultSerialization()).withType(getPtr());
-    return getSubcolumnInfo(subcolumn_name, data, initial_array_level, true)->data.type;
+    return getSubcolumnInfo(subcolumn_name, data, {}, true)->data.type;
 }
 
 std::optional<IDataType::SubcolumnInfo> IDataType::tryGetSubcolumnInfo(std::string_view subcolumn_name) const

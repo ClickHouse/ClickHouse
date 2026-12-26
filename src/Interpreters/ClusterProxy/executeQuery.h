@@ -10,7 +10,6 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <Common/Logger_fwd.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -241,10 +240,7 @@ void executeQueryWithParallelReplicas(
     std::shared_ptr<const StorageLimitsList> storage_limits,
     QueryPlanStepPtr read_from_merge_tree);
 
-/// `plan_fragment` is shipped to the remote replicas. `make_local_plan_fragment` makes the plan that the local replica executes; it is
-/// called only if the local replica takes part.
-QueryPlanPtr createParallelReplicasPlan(
-    QueryPlanPtr plan_fragment, ContextPtr context, const std::function<QueryPlanPtr()> & make_local_plan_fragment);
+QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr context);
 
 void executeQueryWithParallelReplicasCustomKey(
     QueryPlan & query_plan,

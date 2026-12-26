@@ -4,7 +4,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 #include <fmt/format.h>
 
 namespace DB::ErrorCodes
@@ -39,7 +38,13 @@ public:
 
     void addCredentialsToEngineArgs(DB::ASTs & engine_args) const override
     {
-        DB::addS3CredentialArguments(engine_args, access_key_id, String(secret_access_key), String(session_token), /* with_structure= */ false);
+        if (engine_args.size() != 1)
+            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Storage credentials specified in AST already");
+
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(access_key_id));
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(String(secret_access_key)));
+        if (!session_token.empty())
+            engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(String(session_token)));
     }
 
     [[nodiscard]] const String & getAccessKeyId() const

@@ -5,6 +5,7 @@
 #include <Client/JWTProvider.h>
 #include <Poco/Timestamp.h>
 #include <string>
+#include <iosfwd>
 #include <map>
 
 namespace DB
@@ -17,8 +18,8 @@ public:
     CloudJWTProvider(
         JWTProviderOptions options,
         std::string host,
-        WriteBuffer & out,
-        WriteBuffer & err);
+        std::ostream & out,
+        std::ostream & err);
 
     std::string getJWT() override;
 

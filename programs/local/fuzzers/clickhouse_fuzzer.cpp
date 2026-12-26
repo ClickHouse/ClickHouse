@@ -131,21 +131,6 @@ enum class FuzzerState
 std::atomic<FuzzerState> state{FuzzerState::NONE};
 String query;
 
-/// A fuzzer built from this file together with another source can override these: the queries an input
-/// runs, made while the runner waits, and the queries run once before the first input.
-String makeFuzzerQuery(const uint8_t * data, size_t size);
-String makeFuzzerSetupQuery();
-
-__attribute__((weak)) String makeFuzzerQuery(const uint8_t * data, size_t size)
-{
-    return {reinterpret_cast<const char *>(data), size};
-}
-
-__attribute__((weak)) String makeFuzzerSetupQuery()
-{
-    return {};
-}
-
 std::optional<std::thread> runner;
 pthread_t runner_thread_id{};
 struct sigaction original_sigalrm_action{};
@@ -353,40 +338,21 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
             abort();
     }
 
-    return 0;
-}
-
-/// `--wrap=exit` and `--wrap=main` send the calls of `exit` and `main`, also the ones in libFuzzer, here.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wreserved-identifier"
-extern "C" [[noreturn]] void __real_exit(int status);
-extern "C" [[noreturn]] void __wrap_exit(int status);
-extern "C" int __real_main(int argc, char ** argv);
-extern "C" int __wrap_main(int argc, char ** argv);
-#pragma clang diagnostic pop
-
-/// Shut the server down before `exit` starts to destroy the static objects. An `atexit` handler is too late:
-/// the static objects created after its registration are destroyed first, and the server still uses them.
-extern "C" [[noreturn]] void __wrap_exit(int status)
-{
-    if (runner.has_value())
+    int ret = std::atexit([]()
     {
         {
             std::lock_guard lock(mutex);
             state = FuzzerState::FINISHED;
         }
         cv.notify_one();
-        runner->join();
-    }
+        if (runner.has_value())
+            runner->join();
+    });
 
-    __real_exit(status);
-}
+    if (ret != 0)
+        abort();
 
-/// libFuzzer returns from `main` in some modes (`-help=1`, `-jobs=N`). The call of `exit` that follows is inside
-/// the C library, and `--wrap` does not apply to it if the library is linked dynamically.
-extern "C" int __wrap_main(int argc, char ** argv)
-{
-    __wrap_exit(__real_main(argc, argv));
+    return 0;
 }
 
 extern "C"
@@ -436,7 +402,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         std::unique_lock lock(mutex);
         cv.wait(lock, []{ return state == FuzzerState::WAITING_FOR_INPUT; });
-        query = makeFuzzerQuery(data, size);
+        query = {reinterpret_cast<const char *>(data), size};
         state = FuzzerState::DATA_READY;
         cv.notify_one();
 
@@ -466,17 +432,6 @@ void DB::ClientBase::runLibFuzzer()
         sigemptyset(&set);
         sigaddset(&set, SIGALRM);
         (void)pthread_sigmask(SIG_BLOCK, &set, nullptr);
-    }
-
-    /// Every input relies on the setup, so a failed one stops the fuzzer.
-    if (String setup = makeFuzzerSetupQuery(); !setup.empty())
-    {
-        processQueryText(setup);
-        if (have_error)
-        {
-            signalSafeWrite("[fuzzer] The setup queries failed\n");
-            abort();
-        }
     }
 
     {

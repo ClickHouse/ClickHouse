@@ -1,6 +1,5 @@
 #include <Core/QueryPlanSerializationCapabilities.h>
 
-#include <Core/QueryPlanProtocolDefines.h>
 #include <Common/Exception.h>
 
 #include <algorithm>

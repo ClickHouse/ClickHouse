@@ -2,12 +2,9 @@
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnMap.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
 #include <Core/Block.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -63,7 +60,6 @@ ColumnsDescription QueryViewsLogElement::getColumnsDescription()
         {"written_bytes", make_intrusive<DataTypeUInt64>(), "Number of written bytes."},
         {"peak_memory_usage", make_intrusive<DataTypeInt64>(), "The maximum difference between the amount of allocated and freed memory in context of this view."},
         {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "ProfileEvents that measure different metrics. The description of them could be found in the table system.events."},
-        {"Settings", make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string), "Settings that were changed for the insert into the view's target table. To log them, set the log_query_settings parameter to 1."},
 
         {"status", std::move(view_status_datatype), "Status of the view. Values: "
             "'QueryStart' = 1 — Successful start the view execution. Should not appear, "
@@ -80,9 +76,7 @@ NamesAndAliases QueryViewsLogElement::getNamesAndAliases()
 {
     return {
         {"ProfileEvents.Names", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}, "mapKeys(ProfileEvents)"},
-        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"},
-        {"Settings.Names", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))}, "mapKeys(Settings)"},
-        {"Settings.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))}, "mapValues(Settings)"}};
+        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"}};
 }
 
 void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
@@ -112,17 +106,13 @@ void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
 
     if (profile_counters)
     {
-        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
+        auto * column = columns[i++].get();
+        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {
         columns[i++]->insertDefault();
     }
-
-    if (view_settings)
-        Settings::insertPackedStringIntoMapColumn(*view_settings, *columns[i++]);
-    else
-        typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
 
     columns[i++]->insert(status);
     columns[i++]->insert(exception_code);

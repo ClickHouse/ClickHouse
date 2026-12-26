@@ -9,7 +9,9 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Parts: 2/3
       Granules: 2/3
     Partition
-      Condition: true
+      Keys:
+        toDate(ts)
+      Condition: (toDate(ts) in [20505, +Inf))
       Parts: 2/2
       Granules: 2/2
     PrimaryKey
@@ -53,7 +55,9 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Parts: 3/3
       Granules: 3/3
     Partition
-      Condition: true
+      Keys:
+        toDate(ts)
+      Condition: (toDate(ts) in [0, +Inf))
       Parts: 3/3
       Granules: 3/3
     PrimaryKey
@@ -119,7 +123,9 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Parts: 2/3
       Granules: 2/3
     Partition
-      Condition: true
+      Keys:
+        toDate(d)
+      Condition: (toDate(d) in [20505, +Inf))
       Parts: 2/2
       Granules: 2/2
     PrimaryKey

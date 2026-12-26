@@ -16,7 +16,6 @@ namespace DB
 class IDatabase;
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
-enum class DeferredTable : uint8_t;
 
 class StorageMaterializedView final : public StorageWithCommonVirtualColumns, WithMutableContext
 {
@@ -85,7 +84,6 @@ public:
     void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
-    StoragePtr getStorageForMutations(const ContextPtr & context) const override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
@@ -118,9 +116,8 @@ public:
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
-    /// a table that is not loaded (with `Skip`) or cannot be loaded yet, or a `Distributed` table whose
-    /// cluster is not known, e.g. before cluster discovery has started.
-    std::optional<bool> refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const;
+    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
+    std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
     StorageID getTargetTableId() const;
 
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
@@ -198,7 +195,7 @@ private:
     prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
         const CursorTreeNodePtr & stream_cursor) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;
-    void dropTempTable(const StorageID & table, ContextMutablePtr refresh_context, String & out_exception);
+    void dropTempTable(StorageID table, ContextMutablePtr refresh_context, String & out_exception);
 
     void updateTargetTableId(std::optional<String> database_name, std::optional<String> table_name);
 };

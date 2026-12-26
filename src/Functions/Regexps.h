@@ -6,7 +6,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
@@ -225,53 +224,24 @@ private:
     ScratchPtr scratch;
 };
 
-struct PatternRejection
-{
-    String pattern;
-    String message;
-
-    [[noreturn]] void throwException() const
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pattern '{}' failed with error '{}'", pattern, message);
-    }
-};
-
-using RegexpsOrRejection = std::variant<Regexps, PatternRejection>;
-
 class DeferredConstructedRegexps
 {
 public:
-    explicit DeferredConstructedRegexps(std::function<RegexpsOrRejection()> constructor_)
+    explicit DeferredConstructedRegexps(std::function<Regexps()> constructor_)
         : constructor(std::move(constructor_))
     {}
 
-    /// Returns nullptr if Vectorscan rejects a pattern, and then fills `rejection` if given. Only a compiled set is kept.
-    Regexps * tryGet(PatternRejection * rejection = nullptr)
+    Regexps * get()
     {
         std::lock_guard lock(mutex);
         if (regexps)
             return &*regexps;
-        auto result = constructor();
-        if (auto * rejected = std::get_if<PatternRejection>(&result))
-        {
-            if (rejection)
-                *rejection = std::move(*rejected);
-            return nullptr;
-        }
-        regexps.emplace(std::move(std::get<Regexps>(result)));
+        regexps = constructor();
         return &*regexps;
     }
 
-    Regexps * get()
-    {
-        PatternRejection rejection;
-        if (Regexps * result = tryGet(&rejection))
-            return result;
-        rejection.throwException();
-    }
-
 private:
-    std::function<RegexpsOrRejection()> constructor TSA_GUARDED_BY(mutex);
+    std::function<Regexps()> constructor TSA_GUARDED_BY(mutex);
     std::optional<Regexps> regexps TSA_GUARDED_BY(mutex);
     std::mutex mutex;
 };
@@ -279,7 +249,7 @@ private:
 using DeferredConstructedRegexpsPtr = std::shared_ptr<DeferredConstructedRegexps>;
 
 template <bool save_indices, bool with_edit_distance>
-inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String> & str_patterns, [[maybe_unused]] std::optional<UInt32> edit_distance)
+inline Regexps constructRegexps(const VectorWithMemoryTracking<String> & str_patterns, [[maybe_unused]] std::optional<UInt32> edit_distance)
 {
     /// Common pointers
     VectorWithMemoryTracking<const char *> patterns;
@@ -364,12 +334,8 @@ inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String
 
         if (error->expression < 0)
             throw Exception::createRuntime(ErrorCodes::LOGICAL_ERROR, String(error->message));
-        PatternRejection rejection{str_patterns[error->expression], String(error->message)};
-        /// Errors that hs_compile.h documents as not about the patterns: a failed allocation or an exception inside the compile.
-        if (rejection.message == "Unable to allocate memory." || rejection.message == "Allocator returned misaligned memory."
-            || rejection.message == "Internal error.")
-            rejection.throwException();
-        return rejection;
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Pattern '{}' failed with error '{}'", str_patterns[error->expression], String(error->message));
     }
 
     ProfileEvents::increment(ProfileEvents::RegexpWithMultipleNeedlesCreated);
@@ -383,7 +349,7 @@ inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String
     if (err != HS_SUCCESS)
         throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Could not allocate scratch space for vectorscan");
 
-    return Regexps(db, scratch);
+    return {db, scratch};
 }
 
 /// Maps string pattern vectors + edit distance to compiled vectorscan regexps. Uses the same eviction mechanism as the LocalCacheTable for

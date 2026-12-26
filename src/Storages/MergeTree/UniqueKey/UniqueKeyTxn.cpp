@@ -101,6 +101,7 @@ void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::stri
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation)
 {
     throwIfInsideTransaction(current, operation);
+
     return MergeTreeTransactionHolder(TransactionManager::instance().beginTransaction(), /*autocommit=*/false);
 }
 
@@ -122,18 +123,14 @@ CSN UniqueKeyTxnManager::commitTransaction(
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
 
-    /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
-    /// probes the partition only after.
-    std::optional<PartitionWriteGuard> write_guard;
+    LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
+        kind, partition_id, txn->tid);
+
+    /// Outside the `try`, so a failed write is rolled back before the next writer probes the partition.
+    std::optional<PartitionWriteGuard> write_guard(std::in_place, partitionLock(partition_id));
 
     try
     {
-        commit.prepare();
-
-        LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
-            kind, partition_id, txn->tid);
-        write_guard.emplace(partitionLock(partition_id));
-
         /// Before staging, it needs to see the latest state.
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
         throwIfUnresolvedPart(partition_id, kind);

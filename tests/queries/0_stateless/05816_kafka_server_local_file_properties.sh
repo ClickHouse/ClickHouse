@@ -23,14 +23,10 @@ required_keys="kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', ka
 table_settings="SETTINGS kafka_poll_timeout_ms = 100, kafka_flush_interval_ms = 100"
 all_collections=()
 all_tables=(kafka_table kafka_probe_table kafka_pem_table kafka_config_table kafka_scoped_table kafka_altered_table kafka_altered_null_table)
-db_r1="${CLICKHOUSE_DATABASE}_kafka_r1"
-db_r2="${CLICKHOUSE_DATABASE}_kafka_r2"
 
 function cleanup()
 {
-    # The databases go first: a replica that has not recovered its table yet does not hold the collection,
-    # and without the collection it would fail to recover the table at every start.
-    local queries="DROP DATABASE IF EXISTS ${db_r1} SYNC; DROP DATABASE IF EXISTS ${db_r2} SYNC;"
+    local queries=""
     for name in "${all_tables[@]}"
     do
         queries+=" DROP TABLE IF EXISTS ${name};"
@@ -183,6 +179,8 @@ rm -rf "$local_path"
 echo '--- A new replica of a Replicated database recovers a stored table, and its consumers are refused'
 replicated_collection="${collection}_replicated"
 all_collections+=("$replicated_collection")
+db_r1="${CLICKHOUSE_DATABASE}_kafka_r1"
+db_r2="${CLICKHOUSE_DATABASE}_kafka_r2"
 zk_path="/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/kafka_replicated"
 run "
     SET distributed_ddl_output_mode = 'none';

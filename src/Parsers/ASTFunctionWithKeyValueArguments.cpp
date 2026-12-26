@@ -1,5 +1,4 @@
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
-#include <Parsers/HiddenSecretsCollector.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Poco/String.h>
@@ -90,8 +89,6 @@ void ASTPair::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, Fo
         masked = temp_buf.str();
         if (!getSecretArgumentsFinder().maskDictionarySourceValue(first, masked))
             masked.clear();
-        else if (settings.hidden_secrets)
-            settings.hidden_secrets->add(*second, masked);
     }
 
     if (!masked.empty())

@@ -29,7 +29,6 @@ extern const int LOGICAL_ERROR;
 namespace FailPoints
 {
 extern const char distributed_plan_runtime_filter_merge_pause_before_finalize[];
-extern const char distributed_plan_runtime_filter_pause_after_register[];
 extern const char distributed_plan_runtime_filter_merge_fails_before_finalize[];
 }
 
@@ -239,7 +238,6 @@ void MergeRuntimeFiltersTransform::finalize()
         /// Every input has delivered, so the union is complete.
         registerCompleteRuntimeFilter(*filter_lookup, filter_key, filter_name, geometry, std::move(*accumulated), enable_index_analysis);
         accumulated.reset();
-        FailPointInjection::pauseFailPoint(FailPoints::distributed_plan_runtime_filter_pause_after_register);
         return;
     }
 

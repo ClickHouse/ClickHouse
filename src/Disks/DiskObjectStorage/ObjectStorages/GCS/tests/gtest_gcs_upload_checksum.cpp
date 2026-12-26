@@ -13,11 +13,14 @@
 #include <google/cloud/storage/options.h>
 #include <google/cloud/storage/retry_policy.h>
 
-#include <poco_rest_options.h>
-
+#include <Poco/Net/HTTPRequestHandler.h>
+#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
+#include <Poco/Net/HTTPServerRequest.h>
+#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
+#include <Poco/StreamCopier.h>
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -37,21 +40,22 @@ namespace
 
 /// A minimal resumable-upload endpoint: the `POST` that opens the session answers with its location, and
 /// the `PUT` that carries the data finalizes the object and reports `crc32c` as the stored object's hash.
-class ResumableUploadHandler : public DB::HTTPRequestHandler
+class ResumableUploadHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
     ResumableUploadHandler(std::string session_url_, std::string crc32c_) : session_url(std::move(session_url_)), crc32c(std::move(crc32c_)) { }
 
-    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
     {
-        const std::string request_body = DB::readRequestBody(request);
+        std::string request_body;
+        Poco::StreamCopier::copyToString(request.stream(), request_body);
 
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST)
         {
             response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
             response.set("Location", session_url);
             response.setContentLength(0);
-            DB::sendResponse(response);
+            response.send();
             return;
         }
 
@@ -62,7 +66,7 @@ public:
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentType("application/json");
         response.setContentLength(static_cast<std::streamsize>(body.size()));
-        DB::sendResponse(response, body);
+        response.send() << body;
     }
 
 private:
@@ -70,14 +74,14 @@ private:
     const std::string crc32c;
 };
 
-class ResumableUploadHandlerFactory : public DB::HTTPRequestHandlerFactory
+class ResumableUploadHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
 {
 public:
     ResumableUploadHandlerFactory(std::string session_url_, std::string crc32c_) : session_url(std::move(session_url_)), crc32c(std::move(crc32c_)) { }
 
-    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
     {
-        return std::make_unique<ResumableUploadHandler>(session_url, crc32c);
+        return new ResumableUploadHandler(session_url, crc32c);
     }
 
 private:
@@ -91,7 +95,7 @@ void uploadReportingChecksum(const std::string & data, const std::string & crc32
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
     const std::string endpoint = fmt::format("http://{}", server_socket.address().toString());
     DB::TestHTTPServer server(
-        std::make_shared<ResumableUploadHandlerFactory>(endpoint + "/upload/session", crc32c), server_socket, new Poco::Net::HTTPServerParams);
+        new ResumableUploadHandlerFactory(endpoint + "/upload/session", crc32c), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
@@ -100,8 +104,6 @@ void uploadReportingChecksum(const std::string & data, const std::string & crc32
     options.set<gcs::RetryPolicyOption>(gcs::LimitedErrorCountRetryPolicy(0).clone());
     auto client = std::make_shared<gcs::Client>(std::move(options));
 
-    /// The server waits for the connections that the client keeps, until their keep-alive timeout:
-    /// they are closed before it is stopped.
     try
     {
         /// A zero single-request limit makes the buffer switch to a resumable upload on the first flush.
@@ -112,11 +114,9 @@ void uploadReportingChecksum(const std::string & data, const std::string & crc32
     }
     catch (...)
     {
-        ClickHouse::dropPocoRestIdleSessions();
         server.stop();
         throw;
     }
-    ClickHouse::dropPocoRestIdleSessions();
     server.stop();
 }
 

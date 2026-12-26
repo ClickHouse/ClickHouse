@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/simd.h>
 #include <base/types.h>
 
 #include <bit>
@@ -16,10 +15,13 @@ class WriteBuffer;
 /// with the widest vectors of the target.
 inline const char * skipASCIIBlocks(const char * p, const char * end)
 {
-    using Bytes = Int8x16;
+    using Bytes = Int8 __attribute__((ext_vector_type(16)));
+    using Mask = bool __attribute__((ext_vector_type(16)));
 
-    /// Only the sign bits are tested: `vpmovmskb` on x86, `cmlt` plus `umaxv` on NEON.
-    auto has_non_ascii = [](const Bytes & bytes) { return SIMD::any(SIMD::highBit(bytes)); };
+    /// `bytes >> 7` is nonzero exactly where the sign bit (`bytes < 0`) is set: a comparison would depend
+    /// on `-faltivec-src-compat` on PowerPC. Only the sign bits are tested: `vpmovmskb` on x86, `cmlt`
+    /// plus `umaxv` on NEON.
+    auto has_non_ascii = [](Bytes bytes) { return __builtin_reduce_or(__builtin_convertvector(bytes >> 7, Mask)); };
 
     /// In non-ASCII text the next such byte is usually close, and then a 64-byte block would be checked
     /// in vain before the 16-byte one. The first block is checked again by the loops, so that they cover
@@ -27,21 +29,21 @@ inline const char * skipASCIIBlocks(const char * p, const char * end)
     if (end - p >= 16)
     {
         Bytes bytes;
-        SIMD::load(bytes, p);
+        memcpy(&bytes, p, sizeof(bytes));
         if (has_non_ascii(bytes))
             return p;
     }
 
     for (Bytes bytes[4]; end - p >= 64; p += 64)
     {
-        SIMD::load(bytes, p);
+        memcpy(bytes, p, sizeof(bytes));
         if (has_non_ascii(bytes[0] | bytes[1] | bytes[2] | bytes[3]))
             break;
     }
 
     for (Bytes bytes; end - p >= 16; p += 16)
     {
-        SIMD::load(bytes, p);
+        memcpy(&bytes, p, sizeof(bytes));
         if (has_non_ascii(bytes))
             break;
     }
@@ -73,9 +75,15 @@ inline const char * skipASCII(const char * begin, const char * p, const char * e
         if (end - p >= 16)
         {
             /// The block at `p` has a byte of `0x80` or more.
-            Int8x16 bytes;
-            SIMD::load(bytes, p);
-            return p + std::countr_zero(SIMD::bitMask<16>(SIMD::highBit(bytes)));
+            using Bytes = Int8 __attribute__((ext_vector_type(16)));
+            using Mask = bool __attribute__((ext_vector_type(16)));
+            Bytes bytes;
+            memcpy(&bytes, p, sizeof(bytes));
+            const auto mask = __builtin_bit_cast(UInt16, __builtin_convertvector(bytes >> 7, Mask));
+            /// Lane 0 is the lowest bit of `mask` on little-endian targets and the highest on big-endian ones.
+            if constexpr (std::endian::native == std::endian::big)
+                return p + std::countl_zero(mask);
+            return p + std::countr_zero(mask);
         }
     }
 
