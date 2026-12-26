@@ -7,10 +7,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/ColumnsHashing.h>
 
+#include <algorithm>
 #include <optional>
 
 
@@ -228,8 +230,18 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         ColumnUInt32::Container & res_values) const
 {
     typename Method::Set indices;
-    typename Method::Method method(columns, key_sizes, nullptr);
+    /// The state can prepare the keys of all the rows it is built for, so it is built for about one chunk of rows at a time.
+    std::optional<ColumnsHashing::SubRangeState<typename Method::Method>> method;
+    size_t method_end = 0;
     Arena pool; /// Won't use it;
+
+    const std::function<void()> check_cancellation = makeCancellationCheck(getName());
+    CancellationBudget budget(check_cancellation);
+    size_t bytes_per_element = 0;
+    for (const auto * column : columns)
+        bytes_per_element += column->byteSize() / std::max<size_t>(1, column->size());
+    const size_t units_per_element = 1 + bytes_per_element / CancellationBudget::bytes_per_unit;
+    const size_t elements_per_chunk = (CancellationBudget::units_per_check + units_per_element - 1) / units_per_element;
 
     ColumnArray::Offset prev_off = 0;
 
@@ -240,22 +252,33 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         {
             indices.clear();
             UInt32 null_count = 0;
-            for (size_t j = prev_off; j < off; ++j)
+            for (size_t chunk_begin = prev_off; chunk_begin < off;)
             {
-                if constexpr (has_null_map)
+                const size_t chunk_end = std::min<size_t>(off, chunk_begin + elements_per_chunk);
+                if (chunk_end > method_end)
                 {
-                    if ((*null_map)[j])
-                    {
-                        res_values[j] = ++null_count;
-                        continue;
-                    }
+                    method_end = chunk_begin + elements_per_chunk;
+                    method.emplace(columns, key_sizes, nullptr, ColumnsHashing::RowRange{chunk_begin, method_end});
                 }
+                for (size_t j = chunk_begin; j < chunk_end; ++j)
+                {
+                    if constexpr (has_null_map)
+                    {
+                        if ((*null_map)[j])
+                        {
+                            res_values[j] = ++null_count;
+                            continue;
+                        }
+                    }
 
-                auto emplace_result = method.emplaceKey(indices, j, pool);
-                auto idx = emplace_result.getMapped() + 1;
-                emplace_result.setMapped(idx);
+                    auto emplace_result = method->emplaceKey(indices, j, pool);
+                    auto idx = emplace_result.getMapped() + 1;
+                    emplace_result.setMapped(idx);
 
-                res_values[j] = idx;
+                    res_values[j] = idx;
+                }
+                budget.chargeUnits((chunk_end - chunk_begin) * units_per_element);
+                chunk_begin = chunk_end;
             }
             prev_off = off;
         }
@@ -268,30 +291,41 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
             indices.clear();
             UInt32 rank = 0;
             [[maybe_unused]] UInt32 null_index = 0;
-            for (size_t j = prev_off; j < off; ++j)
+            for (size_t chunk_begin = prev_off; chunk_begin < off;)
             {
-                if constexpr (has_null_map)
+                const size_t chunk_end = std::min<size_t>(off, chunk_begin + elements_per_chunk);
+                if (chunk_end > method_end)
                 {
-                    if ((*null_map)[j])
+                    method_end = chunk_begin + elements_per_chunk;
+                    method.emplace(columns, key_sizes, nullptr, ColumnsHashing::RowRange{chunk_begin, method_end});
+                }
+                for (size_t j = chunk_begin; j < chunk_end; ++j)
+                {
+                    if constexpr (has_null_map)
                     {
-                        if (!null_index)
-                            null_index = ++rank;
+                        if ((*null_map)[j])
+                        {
+                            if (!null_index)
+                                null_index = ++rank;
 
-                        res_values[j] = null_index;
-                        continue;
+                            res_values[j] = null_index;
+                            continue;
+                        }
                     }
+
+                    auto emplace_result = method->emplaceKey(indices, j, pool);
+                    auto idx = emplace_result.getMapped();
+
+                    if (!idx)
+                    {
+                        idx = ++rank;
+                        emplace_result.setMapped(idx);
+                    }
+
+                    res_values[j] = idx;
                 }
-
-                auto emplace_result = method.emplaceKey(indices, j, pool);
-                auto idx = emplace_result.getMapped();
-
-                if (!idx)
-                {
-                    idx = ++rank;
-                    emplace_result.setMapped(idx);
-                }
-
-                res_values[j] = idx;
+                budget.chargeUnits((chunk_end - chunk_begin) * units_per_element);
+                chunk_begin = chunk_end;
             }
             prev_off = off;
         }
