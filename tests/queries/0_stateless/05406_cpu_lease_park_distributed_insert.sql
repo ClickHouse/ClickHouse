@@ -1,5 +1,5 @@
 -- Tags: no-parallel, shard
--- no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time.
+-- no-parallel: the server allows only one CPU resource at a time.
 
 DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_local;
@@ -12,7 +12,7 @@ DROP TABLE IF EXISTS t_big;
 DROP WORKLOAD IF EXISTS 05406_wl;
 DROP WORKLOAD IF EXISTS 05406_all;
 DROP RESOURCE IF EXISTS 05406_cpu;
-CREATE RESOURCE 05406_cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE 05406_cpu (CONSUME CPU);
 CREATE WORKLOAD 05406_all;
 CREATE WORKLOAD 05406_wl IN 05406_all SETTINGS max_concurrent_threads = 1;
 
