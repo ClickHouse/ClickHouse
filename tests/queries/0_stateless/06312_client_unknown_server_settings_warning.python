@@ -10,11 +10,11 @@ import sys
 CURDIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(CURDIR, "helpers"))
 
-from fake_native_server import runClientAgainstFakeServer
-
-END_OF_STREAM = b"\x05"
+from fake_native_server import END_OF_STREAM, runClientWithFakeServer, serveOneQuery
 
 settings = ["unknown_" + "x" * 200, "max_threads"] + [f"unknown_setting_{i}" for i in range(1, 5)]
-output = runClientAgainstFakeServer(END_OF_STREAM, settings=settings)
-assert "Exception" not in output, output
+output, status = runClientWithFakeServer(
+    lambda listener: serveOneQuery(listener, END_OF_STREAM, settings=settings)
+)
+assert status == 0, (status, output)
 print(output.strip())
