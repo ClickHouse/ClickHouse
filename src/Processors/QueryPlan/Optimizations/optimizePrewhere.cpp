@@ -676,9 +676,13 @@ bool optimizePrewhere(
         const auto & columns = queried_columns_without_text_index;
         if (auto filter_dag = replaceTextIndexColumnsInFilter(filter_step->getExpression(), read_from_merge_tree_step->getIndexReadTasks()))
         {
-            UnorderedMapWithMemoryTracking<std::string, UInt64> sizes;
-            for (const auto & [name, size] : read_from_merge_tree_step->getColumnSizesForPrewhere(columns, prewhere_parts.parts))
-                sizes[name] = size.data_compressed;
+            UnorderedMapWithMemoryTracking<std::string, UInt64> compressed_sizes;
+            UnorderedMapWithMemoryTracking<std::string, UInt64> uncompressed_sizes;
+            for (const auto & [name, sizes] : read_from_merge_tree_step->getColumnSizesForPrewhere(columns, prewhere_parts.parts))
+            {
+                compressed_sizes[name] = sizes.data_compressed;
+                uncompressed_sizes[name] = sizes.data_uncompressed;
+            }
 
             ConditionSelectivityEstimatorPtr estimator;
             if (!statistics_columns.empty() && prewhere_parts.use_statistics)
@@ -686,7 +690,8 @@ bool optimizePrewhere(
                     get_statistics_columns(filter_dag->findInOutputs(filter_step->getFilterColumnName()), columns), prewhere_parts.parts);
 
             MergeTreeWhereOptimizer optimizer{
-                std::move(sizes),
+                std::move(compressed_sizes),
+                std::move(uncompressed_sizes),
                 storage_snapshot,
                 std::move(estimator),
                 columns,
