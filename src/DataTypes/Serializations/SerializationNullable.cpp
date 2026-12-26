@@ -29,8 +29,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -317,7 +317,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
 
     if (null_map_size != nested_column.size())
         throw Exception(
-            settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+            settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
             "Sizes of nested column and null map of Nullable column are not equal after deserialization (null map size = {}, nested "
             "column size = {})",
             null_map_size,
