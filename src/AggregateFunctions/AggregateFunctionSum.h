@@ -458,6 +458,7 @@ struct AggregateFunctionSumKahanData
         ptr += start;
         const auto * begin = ptr;
         size_t count = end - start;
+        const T old_sum = sum;
 
         const auto * end_ptr = ptr + count;
         const auto * unrolled_end = ptr + (count / unroll_count * unroll_count);
@@ -469,26 +470,27 @@ struct AggregateFunctionSumKahanData
             ptr += unroll_count;
         }
 
-        /// The loop above does not check for infinity. The compensation of a sum that was not finite is not finite
-        /// till the end, and then the rows are added again as in `sum`.
-        if constexpr (is_floating_point<Value>)
-        {
-            if (!std::ranges::all_of(partial_compensations, [](T x) { return std::isfinite(x); })) [[unlikely]]
-            {
-                AggregateFunctionSumData<T> uncompensated;
-                uncompensated.addMany(begin, 0, count);
-                mergeImpl(sum, compensation, uncompensated.get(), 0);
-                return;
-            }
-        }
-
         for (size_t i = 0; i < unroll_count; ++i)
             mergeImpl(sum, compensation, partial_sums[i], partial_compensations[i]);
 
         while (ptr < end_ptr)
         {
-            add(static_cast<T>(*ptr));
+            addImpl(*ptr, sum, compensation);
             ++ptr;
+        }
+
+        /// Infinity or an overflow leaves a compensation that is not finite, and it stays so until here.
+        /// Then the rows are added again as in `sum`.
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::isfinite(compensation)) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.add(old_sum);
+                uncompensated.addMany(begin, 0, count);
+                sum = uncompensated.get();
+                compensation = 0;
+            }
         }
     }
 
@@ -504,6 +506,7 @@ struct AggregateFunctionSumKahanData
         const auto * begin = ptr;
         const auto * condition_begin = condition_map;
         size_t count = end - start;
+        const T old_sum = sum;
 
         const auto * end_ptr = ptr + count;
         const auto * unrolled_end = ptr + (count / unroll_count * unroll_count);
@@ -517,27 +520,28 @@ struct AggregateFunctionSumKahanData
             condition_map += unroll_count;
         }
 
-        /// As in `addMany`.
-        if constexpr (is_floating_point<Value>)
-        {
-            if (!std::ranges::all_of(partial_compensations, [](T x) { return std::isfinite(x); })) [[unlikely]]
-            {
-                AggregateFunctionSumData<T> uncompensated;
-                uncompensated.template addManyConditionalInternal<Value, add_if_zero>(begin, condition_begin, 0, count);
-                mergeImpl(sum, compensation, uncompensated.get(), 0);
-                return;
-            }
-        }
-
         for (size_t i = 0; i < unroll_count; ++i)
             mergeImpl(sum, compensation, partial_sums[i], partial_compensations[i]);
 
         while (ptr < end_ptr)
         {
             if ((!*condition_map) == add_if_zero)
-                add(static_cast<T>(*ptr));
+                addImpl(*ptr, sum, compensation);
             ++ptr;
             ++condition_map;
+        }
+
+        /// As in `addMany`.
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::isfinite(compensation)) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.add(old_sum);
+                uncompensated.template addManyConditionalInternal<Value, add_if_zero>(begin, condition_begin, 0, count);
+                sum = uncompensated.get();
+                compensation = 0;
+            }
         }
     }
 
@@ -556,24 +560,23 @@ struct AggregateFunctionSumKahanData
     void ALWAYS_INLINE mergeImpl(T & to_sum, T & to_compensation, T from_sum, T from_compensation)
     {
         auto raw_sum = to_sum + from_sum;
-        if (!std::isfinite(raw_sum)) [[unlikely]]
-        {
-            to_sum = raw_sum;
-            to_compensation = 0;
-            return;
-        }
-
         auto rhs_compensated = raw_sum - to_sum;
         /// Kahan summation is tricky because it depends on non-associativity of float arithmetic.
         /// Do not simplify this expression if you are not sure.
         auto compensations = ((from_sum - rhs_compensated) + (to_sum - (raw_sum - rhs_compensated))) + compensation + from_compensation;
         to_sum = raw_sum + compensations;
-        to_compensation = std::isfinite(to_sum) ? compensations - (to_sum - raw_sum) : 0;
+        to_compensation = compensations - (to_sum - raw_sum);
     }
 
     void merge(const AggregateFunctionSumKahanData & rhs)
     {
+        const T uncompensated = sum + rhs.sum;
         mergeImpl(sum, compensation, rhs.sum, rhs.compensation);
+        if (!std::isfinite(compensation)) [[unlikely]]
+        {
+            sum = uncompensated;
+            compensation = 0;
+        }
     }
 
     static constexpr size_t serialized_size_bound = sizeof(T) * 2;

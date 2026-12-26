@@ -1,4 +1,4 @@
--- If the sum is not finite, `sumKahan` returns the same as `sum`: for any order of the rows, and however they are added and merged.
+-- If the compensated sum is not finite, `sumKahan` returns what `sum` returns, however the rows are added and merged.
 
 SELECT 'no key';
 SELECT sumKahan(x), sum(x) FROM (SELECT arrayJoin([inf, 1.]) AS x);
@@ -22,6 +22,15 @@ FROM (SELECT number % 3 != 1 AS c, if(number = 0, inf, toFloat64(number)) AS x, 
 SELECT sumKahan(y), sum(y), sumKahanIf(x, c), sumIf(x, c), sumKahanIf(y, c), sumIf(y, c)
 FROM (SELECT number % 3 != 1 AS c, if(number = 1, inf, toFloat64(number)) AS x, if(number % 4 = 1, NULL, x) AS y FROM numbers(13));
 
+SELECT 'infinity in the first of two blocks';
+SELECT sumKahan(x), sum(x), sumKahanIf(x, c), sumIf(x, c)
+FROM (SELECT number != 1 AS c, if(number = 0, inf, toFloat64(number)) AS x FROM numbers(24)) SETTINGS max_block_size = 12, max_threads = 1;
+
+SELECT 'finite values, only an intermediate sum overflows';
+SELECT sumKahan(x), sum(x) FROM (SELECT multiIf(number IN (4, 9), 1.7e308, number IN (6, 11), -1.7e308, 0.) AS x FROM numbers(12));
+SELECT sumKahan(y), sum(y), sumKahanIf(x, c), sumIf(x, c), sumKahanIf(y, c), sumIf(y, c)
+FROM (SELECT number != 0 AS c, multiIf(number IN (4, 9), 1.7e308, number IN (6, 11), -1.7e308, 0.) AS x, if(number = 1, NULL, x) AS y FROM numbers(12));
+
 SELECT 'GROUP BY UInt8 and UInt64';
 SELECT toUInt8(number % 3) AS k, sumKahan(x), sum(x) FROM (SELECT number, if(number = 500, inf, toFloat64(number)) AS x FROM numbers(1000)) GROUP BY k ORDER BY k;
 SELECT number % 3 AS k, sumKahan(x), sum(x) FROM (SELECT number, if(number = 500, inf, toFloat64(number)) AS x FROM numbers(1000)) GROUP BY k ORDER BY k;
@@ -36,8 +45,10 @@ SELECT sumKahanMerge(s) FROM (SELECT arrayJoin([arrayReduce('sumKahanState', [in
 SELECT sumKahanMerge(s) FROM (SELECT arrayJoin([arrayReduce('sumKahanState', [1.7e308]), arrayReduce('sumKahanState', [1.7e308]), arrayReduce('sumKahanState', [1.])]) AS s);
 
 SELECT 'the correction of the largest Float64 overflows';
-SELECT sumKahan(x) FROM (SELECT arrayJoin([1.7976931348623157e308, 0., 9e291, 9e291, 1.]) AS x);
+SELECT sumKahan(x), sum(x) FROM (SELECT arrayJoin([1.7976931348623157e308, 0., 9e291, 9e291, 1.]) AS x);
+SELECT sumKahan(x), sum(x) FROM (SELECT arrayJoin([-2.9937604643020797e292, 1.7976931348623157e308, 0., 0.]) AS x);
 SELECT hex(sumKahanMergeState(s)) FROM (SELECT arrayJoin([arrayReduce('sumKahanState', [1.7976931348623157e308]), arrayReduce('sumKahanState', [9e291]), arrayReduce('sumKahanState', [9e291])]) AS s);
+SELECT sumKahanMerge(s) FROM (SELECT arrayJoin([arrayReduce('sumKahanState', [-2.9937604643020797e292]), arrayReduce('sumKahanState', [1.7976931348623157e308])]) AS s);
 
 SELECT 'states that older versions wrote for an infinite sum: the compensation is nan or inf';
 SELECT finalizeAggregation(s), arrayReduce('sumKahanMerge', [s, arrayReduce('sumKahanState', [1.])])
