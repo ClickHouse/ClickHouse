@@ -2206,8 +2206,8 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     }
     int32_t num_children = 0;
     readBinary(num_children, *in);
-    /// The loader can add `/keeper` to the children of the root.
-    if (num_children == INT32_MAX)
+    /// A wrong number of children is loaded, but it must leave room for the children that are added later.
+    if (num_children > INT32_MAX / 2)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} of the snapshot has too many children: {}", path, num_children);
 
     if (ephemeral_owner == KeeperNodeStats::CONTAINER_EPHEMERAL_OWNER)
