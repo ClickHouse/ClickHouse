@@ -18,9 +18,15 @@ DelayedPorts 2 → 1
     (ReadFromMemoryStorage)
 -- moved to PREWHERE by the optimizer, after applyFilters already ran
 (CreatingSets)
+DelayedPorts 2 → 1
   (Expression)
   ExpressionTransform
     (ReadFromMemoryStorage)
+  (CreatingSet)
+  CreatingSetsTransform
+    (Expression)
+    ExpressionTransform
+      (ReadFromMemoryStorage)
 -- the shape that motivated this: a downstream JOIN with an empty right side closes its inputs early
 -- a row policy with IN (subquery) is built in place as well
 (CreatingSets)
