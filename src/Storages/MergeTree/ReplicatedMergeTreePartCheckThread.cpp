@@ -438,6 +438,22 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(
                 return result;
             }
 
+            /// `checkDataPart` returns empty checksums instead of throwing when it hits a retryable error
+            /// (e.g. a transient S3 authentication or network error). The part was not verified in this case,
+            /// so do not report it as good and do not treat it as broken: check it again later.
+            /// A real part always has files, so a successful check never yields empty checksums.
+            if (checked_checksums.empty())
+            {
+                result.recheck_after_seconds = 60;
+                auto message = PreformattedMessage::create(
+                    "Could not verify part {} because of a transient error, will check again after {}s",
+                    part_name, result.recheck_after_seconds);
+                LOG_WARNING(log, message);
+                result.status = {part_name, false, message.text};
+                result.action = ReplicatedCheckResult::RecheckLater;
+                return result;
+            }
+
             LOG_INFO(log, "Part {} looks good.", part_name);
             if (after_read_error && checked_with_direct_io && !is_broken_projection)
             {
