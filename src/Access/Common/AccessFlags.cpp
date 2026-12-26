@@ -265,6 +265,11 @@ namespace
 
 #           undef MAKE_ACCESS_FLAGS_NODE
 
+            static_assert(
+                std::ranges::count_if(node_descriptors, [](const NodeDescriptor & descriptor) { return descriptor.node_type != GROUP; })
+                    <= static_cast<std::ptrdiff_t>(AccessFlags::SIZE),
+                "There are more access types than bits in `AccessFlags`, increase `AccessFlags::SIZE`");
+
             for (const auto & descriptor : node_descriptors)
                 makeNode(
                     descriptor.access_type, descriptor.name, descriptor.aliases, descriptor.node_type,
