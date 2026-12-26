@@ -184,6 +184,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 max_number_of_merges_with_ttl_in_pool;
+    extern const MergeTreeSettingsUInt64 max_postpone_time_for_failed_merges_ms;
     extern const MergeTreeSettingsUInt64 max_postpone_time_for_failed_mutations_ms;
     extern const MergeTreeSettingsMergeSelectorAlgorithm merge_selector_algorithm;
     extern const MergeTreeSettingsUInt64 merge_tree_clear_old_parts_interval_seconds;
@@ -1997,7 +1998,7 @@ void StorageMergeTree::updateMutationEntriesErrors(FutureMergedMutatedPartPtr re
 
                 if (static_cast<UInt64>(result_part->part_info.mutation) == it->first)
                 {
-                    mutation_backoff_policy.addPartMutationFailure(failed_part->name, (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_mutations_ms]);
+                    mutation_backoff_policy.addPartFailure(failed_part->name, (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_mutations_ms]);
                 }
             }
         }
@@ -2010,6 +2011,26 @@ void StorageMergeTree::updateMutationEntriesErrors(FutureMergedMutatedPartPtr re
 
     std::unique_lock lock(mutation_wait_mutex);
     mutation_wait_event.notify_all();
+}
+
+void StorageMergeTree::addMergeFailure(const FutureMergedMutatedPartPtr & result_part)
+{
+    /// A failure is not attributable to one source part, so every part of the range carries it.
+    auto max_postpone_time_ms = (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_merges_ms];
+
+    for (const auto & part : result_part->parts)
+    {
+        merge_backoff_policy.addPartFailure(part->name, max_postpone_time_ms);
+
+        if (max_postpone_time_ms != 0)
+            LOG_DEBUG(log, "According to exponential backoff policy, do not perform merges for the part {} yet. Put it aside.", part->name);
+    }
+}
+
+void StorageMergeTree::removeMergeFailures(const DataPartsVector & parts)
+{
+    for (const auto & part : parts)
+        merge_backoff_policy.removePartFromFailed(part->name);
 }
 
 void StorageMergeTree::addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows)
@@ -2620,7 +2641,7 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         }
     }
 
-    mutation_backoff_policy.resetMutationFailures();
+    mutation_backoff_policy.resetFailures();
 
     /// A concurrent eraser may have taken the entry after our claim, which already cancelled it.
     if (!to_kill)
@@ -2840,7 +2861,10 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             .explanation = PreformattedMessage::create("Merges are disabled for UNIQUE KEY tables with TTL"),
         });
 
-    auto merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+    /// `aggressive` is set only by `OPTIMIZE`, which must get the merge's own error instead.
+    UInt64 max_postpone_time_for_failed_merges_ms
+        = aggressive ? 0 : (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_merges_ms];
+    auto merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock, max_postpone_time_for_failed_merges_ms);
     auto parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
 
     const auto is_background_memory_usage_ok = []() -> std::expected<void, PreformattedMessage>
@@ -3108,7 +3132,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                     /// The wait released `lock`: select again from the metadata, mutations and parts as they are now.
                     auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
                     metadata_snapshot = metadata_snapshot_handle;
-                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock, max_postpone_time_for_failed_merges_ms);
                     parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
 
                     continue;
@@ -3302,6 +3326,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     }
 
     size_t max_ast_elements = getContext()->getSettingsRef()[Setting::max_expanded_ast_elements];
+    UInt64 max_postpone_time_for_failed_mutations_ms = (*getSettings())[MergeTreeSetting::max_postpone_time_for_failed_mutations_ms];
 
     auto future_part = std::make_shared<FutureMergedMutatedPart>();
     if ((*storage_settings.get())[MergeTreeSetting::assign_part_uuids])
@@ -3408,7 +3433,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
         TransactionID first_mutation_tid = mutations_begin_it->second.tid;
         MergeTreeTransactionPtr txn;
 
-        if (!mutation_backoff_policy.partCanBeMutated(part->name))
+        if (!mutation_backoff_policy.partCanBeProcessed(part->name, max_postpone_time_for_failed_mutations_ms))
         {
             LOG_DEBUG(log, "According to exponential backoff policy, do not perform mutations for the part {} yet. Put it aside.", part->name);
             current_parts_postpone_reasons[part->name] = PostponeReasons::HIT_MUTATION_BACKOFF;
