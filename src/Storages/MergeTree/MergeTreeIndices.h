@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <Common/Documentation.h>
+#include <Core/Defines.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Storages/IndicesDescription.h>
 #include <Interpreters/ActionsDAG.h>
@@ -12,6 +13,7 @@
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -140,9 +142,42 @@ using MergeTreeIndexGranules = std::vector<MergeTreeIndexGranulePtr>;
 struct IMergeTreeIndexBulkGranules
 {
     virtual ~IMergeTreeIndexBulkGranules() = default;
+
+    /// `granule_num` is the number the caller assigns to the granule; it does not have to be the index mark.
+    /// The numbers must ascend, and `IMergeTreeIndexCondition::getPossibleGranules` returns the same numbers.
     virtual void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) = 0;
     /// Number of index values read so far.
     [[nodiscard]] virtual size_t numValues() const = 0;
+
+    /// Read up to `count` consecutive granules starting from `first_granule_num` from `istr` in one call.
+    /// Returns the number of granules read, which is at least one when `count` is not zero.
+    ///
+    /// A granule of an index like `set` stores a variable number of values, so the default implementation
+    /// loops over the per-granule API and stops once at least `DEFAULT_BLOCK_SIZE` values are read: the
+    /// batch stays bounded by the number of values rather than by the number of granules. Implementations
+    /// such as `minmax` can override it to read fixed-width values in bulk or stop at a byte limit.
+    /// Used by `MergeTreeIndexReader::readRange`.
+    [[nodiscard]] virtual size_t deserializeBinaryBulk(size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version)
+    {
+        size_t granules_read = 0;
+        while (granules_read < count)
+        {
+            deserializeBinary(first_granule_num + granules_read, istr, version);
+            ++granules_read;
+            if (numValues() >= DEFAULT_BLOCK_SIZE)
+                break;
+        }
+        return granules_read;
+    }
+
+    /// How many more granules can be added before the batch has to be evaluated. Zero means the batch is full.
+    /// `max_granules` limits a batch of an index with a fixed number of values per granule (e.g. `minmax`). The
+    /// default is for indexes like `set`: the batch is bounded only by the number of values, the same way as
+    /// in the default `deserializeBinaryBulk`, so that a small `max_granules` does not split it.
+    [[nodiscard]] virtual size_t batchCapacity(size_t /*max_granules*/) const
+    {
+        return numValues() >= DEFAULT_BLOCK_SIZE ? 0 : std::numeric_limits<size_t>::max();
+    }
 };
 
 using MergeTreeIndexBulkGranulesPtr = std::shared_ptr<IMergeTreeIndexBulkGranules>;
@@ -181,6 +216,26 @@ public:
     [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support filtering in bulk");
+    }
+
+    /// Whether `getPossibleGranules` can evaluate this condition, given that the index `supportsBulkFiltering`.
+    [[nodiscard]] virtual bool supportsBulkFiltering() const { return true; }
+
+    /// Whether to evaluate the granules of a part with `getPossibleGranules`, given the number of granules of the index in
+    /// the part. A condition whose bulk evaluation has a fixed cost may prefer `mayBeTrueOnGranule` for a small part.
+    [[nodiscard]] virtual bool useBulkFilteringForPart(size_t /*num_index_granules*/) const { return supportsBulkFiltering(); }
+
+    /// Whether bulk filtering stays as precise as `mayBeTrueOnGranule` with `use_skip_indexes_for_disjunctions`.
+    /// `getPossibleGranules` does not report the partial results of the atoms, so a rejected granule is recorded
+    /// with `reportBulkRejectedGranule` instead.
+    [[nodiscard]] virtual bool bulkFilteringPreservesPartialDisjunctions() const { return false; }
+
+    /// Record into the partial-disjunction bitset that `getPossibleGranules` rejected a granule, so that
+    /// `mergePartialResultsForDisjunctions` excludes its marks even when a later index restores them.
+    /// Called only when `bulkFilteringPreservesPartialDisjunctions`.
+    virtual void reportBulkRejectedGranule(const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support partial disjunction results in bulk filtering");
     }
 
     /// Special method for vector similarity indexes:
@@ -479,13 +534,11 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+/// Checks the properties of a text index that depend on the table settings.
+/// Properties inherited from `old_index` are accepted, so that existing tables can still be altered.
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
-/// A text index with scoring requires `allow_experimental_text_index_scoring` in `settings`, the settings the table has after
-/// the statement. The check is done only for indexes being declared, not on `ATTACH` and not for scoring indexes inherited from
-/// `old_index`, so that a table keeps loading and can be altered after the setting is turned off. Does nothing for other indexes.
-void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
-/// The same for a text index with `coarse_granularity` and `allow_experimental_text_index_coarse_granularity`.
-void textIndexCheckCoarseGranularityAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

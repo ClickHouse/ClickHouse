@@ -528,7 +528,7 @@ void QueryOracle::generateRoundtripOracleQueries(RandomGenerator & rg, Statement
             }
             break;
         case 3:
-            /// reverse (byte-level only; reverseUTF8 has undefined behavior on invalid UTF-8)
+            /// reverse
             roundtrip_pred = fmt::format("reverse(reverse({0})) = {0}", val);
             break;
         default: {

@@ -5,7 +5,7 @@
     "version": "1.0",
     "contact": {
       "name": "ClickHouse Support",
-      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1669298",
+      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1731224",
       "email": "support@clickhouse.com"
     }
   },
@@ -82,7 +82,7 @@
     "/v1/whoami": {
       "get": {
         "summary": "Resolve the caller identity",
-        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the identity of the authenticated caller. For a user (JWT or clickhousectl token) the result carries the user fields; for an organization API key it carries the key fields instead. Use `actorType` to tell the two apart.",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the identity of the authenticated caller. For a user (JWT or clickhousectl token) the result carries the user fields; for an organization API key it carries the key fields instead. Use `actorType` to tell the two apart. For an API key, `attrs` carries optional facts about the key and is left out when there is nothing to add. `attrs.claimable` is present while the key's organization waits for a person to claim it, and gone once it is claimed.",
         "operationId": "whoamiGet",
         "parameters": [],
         "responses": {
@@ -3946,7 +3946,7 @@
     "/v1/organizations/{organizationId}/services/{serviceId}/replicaScaling": {
       "patch": {
         "summary": "Update service auto scaling settings",
-        "description": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.",
+        "description": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. On restricted-access BYOC infrastructure, minReplicaMemoryGb must always equal maxReplicaMemoryGb: a multiple of 4 within the memory bounds the infrastructure reports, and the memory can't change when the infrastructure has no autoscaler. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.",
         "operationId": "instanceReplicaScalingUpdate",
         "parameters": [
           {
@@ -4062,7 +4062,7 @@
           "Service"
         ],
         "x-mint": {
-          "content": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-scaling-config` permission.\n\n</div>\n</div>"
+          "content": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. On restricted-access BYOC infrastructure, minReplicaMemoryGb must always equal maxReplicaMemoryGb: a multiple of 4 within the memory bounds the infrastructure reports, and the memory can't change when the infrastructure has no autoscaler. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-scaling-config` permission.\n\n</div>\n</div>"
         }
       }
     },
@@ -4419,6 +4419,351 @@
         "x-mint": {
           "content": "Returns prometheus metrics for a service.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:view` permission.\n\n</div>\n</div>"
         }
+      }
+    },
+    "/v1/organizations/{organizationId}/services/{serviceId}/crossRegion": {
+      "get": {
+        "summary": "Get cross-region replication status",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the cross-region replication status of a service: which region serves traffic, the failover status, and the endpoints of each region. Returns 404 for a service without cross-region replication.",
+        "operationId": "instanceCrossRegionGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization that owns the service.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "serviceId",
+            "description": "ID of the service with cross-region replication.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/ServiceCrossRegion"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The service does not exist or has no cross-region replication.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 404
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Trigger cross-region failover or recovery",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Moves a cross-region service between its regions. `failover` moves traffic to the secondary region and is accepted while the primary region serves traffic (`failoverStatus` is `not_in_failover_recovery`). `recovery` moves traffic back to the primary region and is accepted once a failover has completed (`failoverStatus` is `failover_complete`). Both commands return as soon as the move starts, with `failoverStatus` set to the in-progress value and no `activeRegion`; poll the \"Get cross-region replication status\" endpoint (`GET …/crossRegion`) until `failoverStatus` settles. A 500 means the data plane did not accept the command or the status could not be read afterwards; the move may still have started, so read the status before retrying. The move takes minutes, and clients that use regional hostnames must reconnect to the new active region. Requires the `control-plane:service:manage` permission on the service and may only be used on the primary service of a warehouse.",
+        "operationId": "instanceCrossRegionUpdate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization that owns the service.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "serviceId",
+            "description": "ID of the service with cross-region replication.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceCrossRegionPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/ServiceCrossRegion"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The command is not allowed: the service is not the primary service of its warehouse, or the request used an MCP token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 403
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The service does not exist or has no cross-region replication.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 404
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The service is not in a state that accepts the command, for example a failover while a failover or recovery is already in progress, or the data plane reported a conflicting state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 409
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
       }
     },
     "/v1/organizations/{organizationId}/services/{serviceId}/scalingSchedule": {
@@ -5231,7 +5576,7 @@
       },
       "post": {
         "summary": "Create service JWT provider",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Adds a JWT authentication provider to the service. Users can then connect to the service with a JWT issued by the provider; they are signed in as the `default` user and receive the roles listed in the roles claim. The JWKS URL is fetched and validated before the provider is saved. If the service already has a provider with this name and the same configuration, the request succeeds without changing it, so it is safe to retry.\n\nErrors:\n- 400: invalid field values, the JWKS URL is unreachable or does not return a key set with a supported signing key, or the service already has 5 providers.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist or is not visible to the caller.\n- 409: the service already has a provider with this name and a different configuration.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Adds a JWT authentication provider to the service. Users can then connect to the service with a JWT issued by the provider; they are signed in as the `default` user and receive the roles listed in the roles claim. The JWKS URL is fetched and validated before the provider is saved. If the service already has a provider with this name and the same configuration, the request succeeds without changing it, so it is safe to retry.\n\nErrors:\n- 400: invalid field values, the JWKS URL is unreachable or does not return a key set with a supported signing key, or the service already has 5 providers, or the service is on restricted-access BYOC infrastructure.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist or is not visible to the caller.\n- 409: the service already has a provider with this name and a different configuration.",
         "operationId": "jwtProviderCreate",
         "parameters": [
           {
@@ -5482,7 +5827,7 @@
       },
       "put": {
         "summary": "Update service JWT provider",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Replaces the configuration of a JWT authentication provider. The JWKS URL is fetched and validated before the change is saved.\n\nErrors:\n- 400: invalid provider name or field values, or the JWKS URL is unreachable or does not return a key set with a supported signing key.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Replaces the configuration of a JWT authentication provider. The JWKS URL is fetched and validated before the change is saved.\n\nErrors:\n- 400: invalid provider name or field values, the JWKS URL is unreachable or does not return a key set with a supported signing key, or the service is on restricted-access BYOC infrastructure.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name.",
         "operationId": "jwtProviderUpdate",
         "parameters": [
           {
@@ -5616,7 +5961,7 @@
       },
       "delete": {
         "summary": "Delete service JWT provider",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Removes a JWT authentication provider from the service. Tokens issued by the provider are no longer accepted.\n\nErrors:\n- 400: invalid provider name.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Removes a JWT authentication provider from the service. Tokens issued by the provider are no longer accepted.\n\nErrors:\n- 400: invalid provider name, or the service is on restricted-access BYOC infrastructure.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name.",
         "operationId": "jwtProviderDelete",
         "parameters": [
           {
@@ -10388,6 +10733,685 @@
         "x-mint": {
           "content": "Sets the notification settings an organization member has explicitly chosen. Each rule names notification types, resources and channels, and applies one effect to every combination of them. A notification type no rule names keeps the setting it had, so this endpoint never has to carry a member's whole configuration. Three effects: 'enabled' and 'disabled' store an explicit choice, and 'inherit' removes the stored setting so the notification follows the platform default again. Sending the same body twice changes nothing the second time. The request either applies completely or changes nothing: a rule naming a notification type that does not exist, that the member cannot configure, or a resource the caller cannot access is rejected whole, as is a request that names the same type, resource and channel twice. A request carries at most 100 rules, addressing at most 1000 settings in total.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:organization:manage-notification-settings` permission.\n\n</div>\n</div>"
         }
+      }
+    },
+    "/v1/organizations/{organizationId}/notificationDestinations": {
+      "get": {
+        "summary": "List notification destinations",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the destinations an organization sends notifications to: its connected Slack channels and the email addresses it has added. A destination belongs to the whole organization rather than to a member, and is what a routing rule sends a notification to. The address or channel of a destination is returned, never the credentials behind it. A page holds at most `limit` destinations (default 100, maximum 250; a larger value is clamped) and the server may return fewer. Every response carries `limit` and `nextCursor`; pass `nextCursor` as the `cursor` query parameter to fetch the next page, repeating until it is null.",
+        "operationId": "notificationDestinationGetList",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization the destinations belong to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of results to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 250,
+              "default": 100
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Opaque cursor from a previous response's `nextCursor`, marking where to resume the list.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace",
+            "description": "Filter to the Slack channels of this workspace, named as `workspace` reports it. Only `slack` destinations have a workspace, so no `custom-email` destination is returned when this is given.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "acme"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "type": "array",
+                      "description": "List of results.",
+                      "items": {
+                        "$ref": "#/components/schemas/NotificationDestination"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Maximum number of results returned in this page."
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Cursor for the next page, to be sent as the `cursor` query parameter. Null on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Notifications"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      },
+      "post": {
+        "summary": "Create a notification destination",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Adds an email address an organization can route notifications to, and returns it as a destination. Only `custom-email` can be created here: connecting a Slack channel installs a Slack app, which needs a person to approve it in Slack, so it is done in the ClickHouse console and an API key can route to a channel it finds but cannot connect one. Adding an address that is already a destination of this organization changes nothing and returns the destination it already is, so a repeated request is safe. A new destination receives nothing until a routing rule names it: see [Update a destination's routing](#tag/Notifications/operation/notificationRoutingUpdate).",
+        "operationId": "notificationDestinationCreate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization to add the destination to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationDestinationPostRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/NotificationDestination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Notifications"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      }
+    },
+    "/v1/organizations/{organizationId}/notificationDestinations/{destinationId}": {
+      "delete": {
+        "summary": "Delete a notification destination",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Removes a destination from an organization, together with its routing: every rule that sent a notification to this destination is deleted with it, so nothing is left pointing at an address or a channel that no longer exists. The routing of other destinations, and what members receive on their own channels, are untouched. Deleting a `slack` destination disconnects that channel from this organization; the Slack app itself stays installed, so the channel can be connected again in the console. Deleting a destination that is already gone returns 404.",
+        "operationId": "notificationDestinationDelete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization the destination belongs to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "destinationId",
+            "description": "ID of the destination to delete.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Notifications"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      }
+    },
+    "/v1/organizations/{organizationId}/notificationDestinations/{destinationId}/routing": {
+      "get": {
+        "summary": "List a destination's routing",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns what one destination has been told to receive. A destination starts with no routing and receives nothing, so an empty list means this Slack channel or email address is never written to — unlike a member, a destination has no defaults to fall back on. Routing for a notification type the organization is no longer entitled to is omitted, as is routing for a type you do not hold the permission to see. A page holds at most `limit` rules (default 100, maximum 250; a larger value is clamped) and the server may return fewer. Every response carries `limit` and `nextCursor`; pass `nextCursor` as the `cursor` query parameter to fetch the next page, repeating until it is null.",
+        "operationId": "notificationRoutingGetList",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization the destination belongs to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "destinationId",
+            "description": "ID of the destination whose routing is returned.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of results to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 250,
+              "default": 100
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Opaque cursor from a previous response's `nextCursor`, marking where to resume the list.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "description": "Filter to the routing of this notification type.",
+            "schema": {
+              "type": "string",
+              "example": "service_backup_failed"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_id",
+            "description": "Filter to the routing for this resource.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_type",
+            "description": "Filter to the routing for resources of this kind. One of 'service', 'organization', 'clickpipe', 'postgres'.",
+            "schema": {
+              "type": "string",
+              "example": "service"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "type": "array",
+                      "description": "List of results.",
+                      "items": {
+                        "$ref": "#/components/schemas/NotificationRouting"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Maximum number of results returned in this page."
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Cursor for the next page, to be sent as the `cursor` query parameter. Null on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Notifications"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Update a destination's routing",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Sets what one destination receives. Each rule names notification types and resources, and applies one effect to every combination of them. A notification type no rule names keeps the routing it had, so this endpoint never has to carry a destination's whole configuration. A rule names no channel: a destination is one channel, so routing to a Slack destination is Slack delivery and routing to an email destination is email delivery. Three effects: 'enabled' sends the notification here, 'disabled' records that it must not be sent here, and 'inherit' removes the rule. The last two both stop delivery and differ only in what this endpoint reports afterwards. Sending the same body twice changes nothing the second time. The request either applies completely or changes nothing: a rule naming a notification type that does not exist, that cannot be configured, that the organization cannot receive, that you do not hold the permission to receive, or a resource you cannot access is rejected whole, as is a request that names the same type and resource twice. A request carries at most 100 rules, addressing at most 1000 rules in total.",
+        "operationId": "notificationRoutingUpdate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization the destination belongs to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "destinationId",
+            "description": "ID of the destination whose routing is updated.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationRoutingPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/NotificationRoutingPatchResponse"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Notifications"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
       }
     },
     "/v1/organizations/{organizationId}/usageCost": {
@@ -36142,11 +37166,11 @@
             ]
           },
           "byocId": {
-            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'.",
+            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'. On restricted-access BYOC infrastructure, minReplicaMemoryGb must always equal maxReplicaMemoryGb: a multiple of 4 within the memory bounds the infrastructure reports, or the infrastructure's default size when it has no autoscaler.",
             "type": "string"
           },
           "hasTransparentDataEncryption": {
-            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organizations tiers and can only be enabled at service creation.",
+            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organization tiers and for BYOC organizations where it has been enabled (contact support), and can only be enabled at service creation. On BYOC, the infrastructure must also have TDE enabled, and restricted-access BYOC infrastructure does not support it.",
             "type": "boolean"
           },
           "profile": {
@@ -43096,6 +44120,36 @@
           "variableName"
         ]
       },
+      "ClickStackDashboardFilterOptionsFilter": {
+        "properties": {
+          "type": {
+            "description": "How options are matched.",
+            "type": "string",
+            "enum": [
+              "regex"
+            ],
+            "example": "regex"
+          },
+          "pattern": {
+            "description": "JavaScript regex. The dropdown only offers options whose target it matches (partial match, ignoring case; write it as `/regex/` to match case). It may reference other variables: `$env` inserts their values regex-escaped, `${env:csv}` inserts them raw, and `${src.name}` inserts the name a data source or connection variable selects. Variables must not depend on themselves through patterns or connectionId.",
+            "type": "string",
+            "example": "^$env"
+          },
+          "target": {
+            "description": "What each option is compared on. `label` is the source or connection name.",
+            "type": "string",
+            "enum": [
+              "label"
+            ],
+            "example": "label"
+          }
+        },
+        "required": [
+          "type",
+          "pattern",
+          "target"
+        ]
+      },
       "ClickStackDataSourceFilterInput": {
         "properties": {
           "type": {
@@ -43161,6 +44215,9 @@
             "description": "Optional connection the offered sources are limited to: a connection ID, or `$name` of a CONNECTION filter on the dashboard.",
             "type": "string",
             "example": "$conn"
+          },
+          "optionsFilter": {
+            "$ref": "#/components/schemas/ClickStackDashboardFilterOptionsFilter"
           }
         },
         "required": [
@@ -43193,6 +44250,9 @@
             "description": "Blocks every tile on the dashboard until a value is selected. False (the default) blocks only the tiles that reference the variable.",
             "type": "boolean",
             "example": true
+          },
+          "optionsFilter": {
+            "$ref": "#/components/schemas/ClickStackDashboardFilterOptionsFilter"
           },
           "minSelections": {
             "description": "Must be 1 if provided. The variable always requires a selection.",
@@ -43587,6 +44647,64 @@
           }
         ]
       },
+      "ClickStackRelativeSavedDateRange": {
+        "properties": {
+          "type": {
+            "description": "Range kind.",
+            "type": "string",
+            "enum": [
+              "relative"
+            ],
+            "example": "relative"
+          },
+          "value": {
+            "description": "Duration in seconds.",
+            "type": "number",
+            "example": 3600
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ]
+      },
+      "ClickStackHistoricalSavedDateRange": {
+        "properties": {
+          "type": {
+            "description": "Range kind.",
+            "type": "string",
+            "enum": [
+              "historical"
+            ],
+            "example": "historical"
+          },
+          "value": {
+            "type": "array",
+            "description": "[startMs, endMs] in epoch milliseconds, start before end.",
+            "items": {
+              "type": "number"
+            },
+            "example": [
+              1700000000000,
+              1700003600000
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ]
+      },
+      "ClickStackSavedDateRange": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ClickStackRelativeSavedDateRange"
+          },
+          {
+            "$ref": "#/components/schemas/ClickStackHistoricalSavedDateRange"
+          }
+        ]
+      },
       "ClickStackCreateDashboardRequest": {
         "properties": {
           "name": {
@@ -43644,6 +44762,16 @@
             "items": {
               "$ref": "#/components/schemas/ClickStackSavedFilterValue"
             }
+          },
+          "savedDateRange": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClickStackSavedDateRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "containers": {
             "type": "array",
@@ -43768,6 +44896,16 @@
               "$ref": "#/components/schemas/ClickStackSavedFilterValue"
             }
           },
+          "savedDateRange": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClickStackSavedDateRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "containers": {
             "type": "array",
             "description": "Optional grouping containers. Each tile may join a container via tile.containerId, and a tab inside it via tile.tabId.",
@@ -43844,6 +44982,16 @@
             "items": {
               "$ref": "#/components/schemas/ClickStackSavedFilterValue"
             }
+          },
+          "savedDateRange": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClickStackSavedDateRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "containers": {
             "type": "array",
@@ -47444,7 +48592,7 @@
             "example": false
           },
           "useJsonNativeFormat": {
-            "description": "Store json and jsonb columns in native ClickHouse JSON format (requires ClickHouse 25.3+). Non-object values are wrapped as {\"_value\": ...}, and json[]/jsonb[] become Array(JSON). When disabled, JSON data is stored as String. Can only be set at creation. Must be enabled for your organization.",
+            "description": "Store json and jsonb columns in native ClickHouse JSON format. Non-object values are wrapped as {\"_value\": ...}, and json[]/jsonb[] become Array(JSON). When disabled, JSON data is stored as String. Can only be set at creation.",
             "type": "boolean",
             "example": false
           }
@@ -48002,7 +49150,7 @@
             "example": false
           },
           "useJsonNativeFormat": {
-            "description": "Store JSON columns in native ClickHouse JSON format (requires ClickHouse 25.3+). Non-object values are wrapped as {\"_value\": ...}. When disabled, JSON data is stored as String. Can only be set at creation. Must be enabled for your organization.",
+            "description": "Store JSON columns in native ClickHouse JSON format. Non-object values are wrapped as {\"_value\": ...}. When disabled, JSON data is stored as String. Can only be set at creation.",
             "type": "boolean",
             "example": false
           }
@@ -48562,6 +49710,39 @@
           "replicationMode"
         ]
       },
+      "ClickPipePatchBigQueryPipeSettings": {
+        "properties": {
+          "syncIntervalSeconds": {
+            "description": "Interval in seconds between CDC syncs. Setting it replaces a cron schedule set with syncCron.",
+            "type": "integer",
+            "minimum": 1,
+            "example": 60
+          },
+          "queryCdcPullSyncParallelism": {
+            "description": "Number of tables pulled in parallel during a CDC sync. Not allowed for \"snapshot\" replication mode.",
+            "type": "integer",
+            "minimum": 1,
+            "example": 4
+          },
+          "syncDelaySeconds": {
+            "description": "Each CDC sync reads data only up to now minus this delay, giving recently written rows time to become visible in BigQuery. Increase it if your tables are loaded via batch jobs or Google Cloud Dataflow; if set too low, late-visible rows may be skipped. Not allowed for \"snapshot\" replication mode.",
+            "type": "integer",
+            "minimum": 0,
+            "example": 60
+          },
+          "pullWindowSizeSeconds": {
+            "description": "Maximum amount of time one pull (query) can cover. Applies when the pipe has fallen behind, e.g. on the first CDC sync or when resuming after a pause: with a 6 hour limit, a pipe that is 3 days behind catches up in 12 smaller pulls instead of one large query. If a pull fails, only that pull is retried. Not allowed for \"snapshot\" replication mode.",
+            "type": "integer",
+            "minimum": 1,
+            "example": 86400
+          },
+          "syncCron": {
+            "description": "Standard 5-field cron expression (or a descriptor such as \"@hourly\") that schedules CDC syncs, e.g. \"0 * * * *\" to sync every hour sharp. Evaluated in UTC unless prefixed with \"CRON_TZ=<zone>\". Must not fire more than once a minute. Syncs run on this schedule instead of every syncIntervalSeconds, so the two cannot both be set. To go back to interval-based syncs, set syncIntervalSeconds.",
+            "type": "string",
+            "example": "0 * * * *"
+          }
+        }
+      },
       "ClickPipeBigQueryPipeTableMapping": {
         "properties": {
           "sourceDatasetName": {
@@ -48603,6 +49784,11 @@
               "Null"
             ]
           },
+          "partitionByExpr": {
+            "description": "ClickHouse PARTITION BY expression applied to the destination table when ClickPipes creates it.",
+            "type": "string",
+            "example": "toYYYYMM(created_at)"
+          },
           "queryCdcWatermarkColumn": {
             "description": "Source column of type TIMESTAMP used as the CDC watermark. Required for every table when replicationMethod is \"query_based\"; not allowed otherwise.",
             "type": "string"
@@ -48617,6 +49803,22 @@
           "sourceDatasetName",
           "sourceTable",
           "targetTable"
+        ]
+      },
+      "ClickPipePatchBigQueryPipeRemoveTableMapping": {
+        "properties": {
+          "sourceDatasetName": {
+            "description": "Source BigQuery dataset name.",
+            "type": "string"
+          },
+          "sourceTable": {
+            "description": "Source table name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceDatasetName",
+          "sourceTable"
         ]
       },
       "ClickPipeBigQueryServiceAccountSource": {
@@ -48789,6 +49991,38 @@
             "$ref": "#/components/schemas/ClickPipePostBigQueryWorkloadIdentitySource"
           }
         ]
+      },
+      "ClickPipePatchBigQuerySource": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/ClickPipePatchBigQueryPipeSettings"
+          },
+          "tableMappingsToAdd": {
+            "type": "array",
+            "description": "Table mappings to add to the pipe. queryCdcWatermarkColumn or eventsFunction follows the replicationMethod of the pipe. Not allowed for pipes in \"snapshot\" replication mode. The pipe must be paused; adding tables resumes it.",
+            "items": {
+              "$ref": "#/components/schemas/ClickPipeBigQueryPipeTableMapping"
+            },
+            "minItems": 0
+          },
+          "tableMappingsToRemove": {
+            "type": "array",
+            "description": "Table mappings to remove from the pipe. Not allowed for pipes in \"snapshot\" replication mode. The pipe must be paused; removing tables resumes it.",
+            "items": {
+              "$ref": "#/components/schemas/ClickPipePatchBigQueryPipeRemoveTableMapping"
+            },
+            "minItems": 0
+          },
+          "tableMappingsToResync": {
+            "type": "array",
+            "description": "New mappings for tables already in the pipe. Each table is copied again from BigQuery with its new mapping (excluded columns, sorting key, table engine, watermark column or events function), then replaces its current destination table. targetTable must stay the same. A table cannot be resynced and added or removed in the same request. Not allowed for pipes in \"snapshot\" replication mode. The pipe must be paused; resyncing tables resumes it.",
+            "items": {
+              "$ref": "#/components/schemas/ClickPipeBigQueryPipeTableMapping"
+            },
+            "minItems": 0
+          }
+        },
+        "additionalProperties": false
       },
       "ClickPipeMongoDBPipeSettings": {
         "properties": {
@@ -50204,6 +51438,9 @@
           "mysql": {
             "$ref": "#/components/schemas/ClickPipePatchMySQLSource"
           },
+          "bigquery": {
+            "$ref": "#/components/schemas/ClickPipePatchBigQuerySource"
+          },
           "mongodb": {
             "$ref": "#/components/schemas/ClickPipePatchMongoDBSource"
           },
@@ -50452,6 +51689,54 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ServiceCrossRegionRegion": {
+        "properties": {
+          "region": {
+            "description": "Region ID.",
+            "type": "string",
+            "example": "us-east-1"
+          },
+          "role": {
+            "description": "Role of the region in the replication pair. One of 'primary', 'secondary'. The primary region is where the service was created; the secondary region takes over on failover. New values may be added over time.",
+            "type": "string",
+            "example": "primary"
+          },
+          "endpoints": {
+            "type": "array",
+            "description": "Endpoints that connect to the service in this region. Each region keeps its own hostnames; the region named by `activeRegion` answers queries.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceEndpoint"
+            }
+          }
+        }
+      },
+      "ServiceCrossRegion": {
+        "properties": {
+          "failoverStatus": {
+            "description": "Failover status of the service; with `activeRegion`, authoritative for which region serves traffic and whether a move has settled. One of 'not_in_failover_recovery', 'failover_in_progress', 'failover_complete', 'recovery_in_progress'. `not_in_failover_recovery`: the primary region serves traffic. `failover_complete`: the secondary region serves traffic. `failover_in_progress` and `recovery_in_progress`: traffic is moving. New values may be added over time.",
+            "type": "string",
+            "example": "not_in_failover_recovery"
+          },
+          "activeRegion": {
+            "description": "ID of the region serving traffic, derived from `failoverStatus`. Absent while a failover or recovery is in progress.",
+            "type": "string",
+            "example": "us-east-1"
+          },
+          "lastFailoverAt": {
+            "description": "Timestamp of the most recent completed failover or recovery. Absent until a failover has happened. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          },
+          "regions": {
+            "type": "array",
+            "description": "The primary and secondary regions of the service, with their roles and endpoints.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceCrossRegionRegion"
+            }
           }
         }
       },
@@ -52303,6 +53588,26 @@
           "organizations"
         ]
       },
+      "WhoamiApiKeyClaimable": {
+        "properties": {
+          "expiresAt": {
+            "description": "When the organization and all its resources are deleted if nobody claims it. This is the organization's deadline, not the API key's expiry.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          }
+        },
+        "required": [
+          "expiresAt"
+        ]
+      },
+      "WhoamiApiKeyAttrs": {
+        "properties": {
+          "claimable": {
+            "$ref": "#/components/schemas/WhoamiApiKeyClaimable"
+          }
+        }
+      },
       "WhoamiApiKey": {
         "properties": {
           "actorType": {
@@ -52322,6 +53627,9 @@
             "description": "ID of the organization that owns the API key.",
             "type": "string",
             "format": "uuid"
+          },
+          "attrs": {
+            "$ref": "#/components/schemas/WhoamiApiKeyAttrs"
           }
         },
         "required": [
@@ -52432,6 +53740,159 @@
         },
         "required": [
           "settings"
+        ]
+      },
+      "SlackNotificationDestination": {
+        "properties": {
+          "id": {
+            "description": "Unique destination ID.",
+            "type": "string",
+            "format": "uuid",
+            "example": "1b7e0a94-2d0f-4c3a-8f1e-6c9b2d5a4e7f"
+          },
+          "type": {
+            "description": "Kind of destination: a channel of a connected Slack workspace.",
+            "type": "string",
+            "const": "slack"
+          },
+          "createdAt": {
+            "description": "When the destination was connected. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-10-07T09:30:00Z"
+          },
+          "channel": {
+            "description": "Slack channel notifications are posted to. Absent when the stored connection records no channel.",
+            "type": "string",
+            "example": "#cloud-alerts"
+          },
+          "workspace": {
+            "description": "Slack workspace domain the channel belongs to, such as `acme` for acme.slack.com. Present only when the stored connection records the workspace. A channel name is unique inside one workspace only, so two connected workspaces can each hold a channel of the same name.",
+            "type": "string",
+            "example": "acme"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "createdAt"
+        ]
+      },
+      "CustomEmailNotificationDestination": {
+        "properties": {
+          "id": {
+            "description": "Unique destination ID.",
+            "type": "string",
+            "format": "uuid",
+            "example": "1b7e0a94-2d0f-4c3a-8f1e-6c9b2d5a4e7f"
+          },
+          "type": {
+            "description": "Kind of destination: an email address added to the organization.",
+            "type": "string",
+            "const": "custom-email"
+          },
+          "createdAt": {
+            "description": "When the destination was added. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-10-07T09:30:00Z"
+          },
+          "email": {
+            "description": "Address notifications are sent to. Absent when the stored destination records no address.",
+            "type": "string",
+            "example": "cloud-alerts@example.com"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "createdAt"
+        ]
+      },
+      "NotificationDestination": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SlackNotificationDestination"
+          },
+          {
+            "$ref": "#/components/schemas/CustomEmailNotificationDestination"
+          }
+        ]
+      },
+      "NotificationRouting": {
+        "properties": {
+          "type": {
+            "description": "Notification type the rule applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList). New types are added over time, so treat this as an open set.",
+            "type": "string",
+            "example": "service_backup_failed"
+          },
+          "resourceType": {
+            "description": "Kind of resource `resourceId` identifies. Current values: service, organization, clickpipe, postgres. New values may be added over time.",
+            "type": "string",
+            "example": "service"
+          },
+          "resourceId": {
+            "description": "ID of the resource the rule applies to, of the kind `resourceType` gives. Rules that apply to the organization itself, such as billing notifications, carry the organization ID.",
+            "type": "string"
+          },
+          "effect": {
+            "description": "Whether this destination receives this notification for this resource. One of 'enabled', 'disabled'.",
+            "type": "string",
+            "example": "enabled"
+          }
+        },
+        "required": [
+          "type",
+          "resourceType",
+          "resourceId",
+          "effect"
+        ]
+      },
+      "NotificationRoutingRule": {
+        "properties": {
+          "effect": {
+            "description": "What the rule does to the routing it names. One of 'enabled', 'disabled', 'inherit'. 'inherit' removes the rule, so nothing is recorded for that notification and resource and the destination stops receiving it, while 'disabled' records that it must not be sent here.",
+            "type": "string",
+            "example": "enabled"
+          },
+          "notifications": {
+            "type": "array",
+            "description": "Notification types the rule applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList).",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "service_backup_failed"
+            ],
+            "minItems": 1
+          },
+          "resources": {
+            "type": "array",
+            "description": "IDs of the resources the rule applies to, of the kind each notification type reports as its `resourceType`. Name every ID: there are no wildcards, and a rule covers no resource created afterwards. Notification types that apply to the organization itself, such as billing, take the organization ID.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "effect",
+          "notifications",
+          "resources"
+        ]
+      },
+      "NotificationRoutingPatchResponse": {
+        "properties": {
+          "routing": {
+            "type": "array",
+            "description": "The destination's routing for what the request addressed, after the change. A rule the request set to 'inherit' is absent, because it no longer exists.",
+            "items": {
+              "$ref": "#/components/schemas/NotificationRouting"
+            }
+          }
+        },
+        "required": [
+          "routing"
         ]
       },
       "NotificationType": {
@@ -54316,11 +55777,11 @@
             ]
           },
           "byocId": {
-            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'.",
+            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'. On restricted-access BYOC infrastructure, minReplicaMemoryGb must always equal maxReplicaMemoryGb: a multiple of 4 within the memory bounds the infrastructure reports, or the infrastructure's default size when it has no autoscaler.",
             "type": "string"
           },
           "hasTransparentDataEncryption": {
-            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organizations tiers and can only be enabled at service creation.",
+            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organization tiers and for BYOC organizations where it has been enabled (contact support), and can only be enabled at service creation. On BYOC, the infrastructure must also have TDE enabled, and restricted-access BYOC infrastructure does not support it.",
             "type": "boolean"
           },
           "endpoints": {
@@ -54723,11 +56184,11 @@
             ]
           },
           "byocId": {
-            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'.",
+            "description": "This is the ID returned after setting up a region for Bring Your Own Cloud (BYOC). When the byocId parameter is specified, the minReplicaMemoryGb and maxReplicaMemoryGb parameters are required too. With a BYOC profile, both must equal that profile's memory size. Without a profile, equal values must be one of the following sizes: 48, 116, 172, 232. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb, without a profile, creates a service that scales vertically between the two. Both values must be memory sizes listed by the serviceProfiles endpoint, and the service reports the profile 'v1-default'. On restricted-access BYOC infrastructure, minReplicaMemoryGb must always equal maxReplicaMemoryGb: a multiple of 4 within the memory bounds the infrastructure reports, or the infrastructure's default size when it has no autoscaler.",
             "type": "string"
           },
           "hasTransparentDataEncryption": {
-            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organizations tiers and can only be enabled at service creation.",
+            "description": "True if the service should have the Transparent Data Encryption (TDE) enabled. TDE is only available for ENTERPRISE organization tiers and for BYOC organizations where it has been enabled (contact support), and can only be enabled at service creation. On BYOC, the infrastructure must also have TDE enabled, and restricted-access BYOC infrastructure does not support it.",
             "type": "boolean"
           },
           "profile": {
@@ -54862,7 +56323,7 @@
             "type": "number"
           },
           "profile": {
-            "description": "Custom instance profile. Omit to leave the current profile unchanged. Profiles other than v1-default and v2-default are only available for ENTERPRISE and BYOC organization tiers. Standard values: 'v1-default', 'v2-default', 'v1-highmem-xs', 'v1-highmem-s', 'v1-highmem-m', 'v1-highmem-l', 'v1-highmem-xl'. A BYOC profile (e.g. 'v1-standard-byoc-16') is a pin: minReplicaMemoryGb and maxReplicaMemoryGb must both be sent and equal that profile's memory size, and a memory range cannot be combined with it. To move a pinned BYOC service to a memory range, send the range without a profile, or with 'v1-default'. A non-BYOC custom profile other than v2-default cannot be combined with a memory change; send the profile alone to change only the name. An organization enabled for Gen 2 can switch a service between Gen 1 and Gen 2 hardware in either direction by sending 'v2-default' or 'v1-default'. In either direction, a Gen 1 / Gen 2 switch from or to a custom profile is not available this way (contact support to move the service), and the service's schedule entries must be deleted first. Moving onto Gen 2 also needs Gen 2 included in the organization plan (SCALE or ENTERPRISE) or settings, an AWS region where Gen 2 is available, and a service that is not on BYOC infrastructure. Gen 2 services use a fixed size and cannot idle, so after a move onto Gen 2 minReplicaMemoryGb must equal maxReplicaMemoryGb (and fit the Gen 2 maximum memory per replica where the region sets a separate one), the replica count must be fixed (equal minReplicas and maxReplicas, or numReplicas in vertical mode) and idleScaling cannot be true (send idleScaling as false if the service idles today); omitted fields keep the service's current values, so send any that need to change in the same request. A switch that does not meet these conditions is rejected with a 400 error. While a schedule entry is active, a profile change within the same generation is stored on the schedule base config and the running service keeps the entry profile until the window ends. Use the serviceProfiles endpoint to list the profiles available to the organization.",
+            "description": "Custom instance profile. Omit to leave the current profile unchanged. Profiles other than v1-default and v2-default are only available for ENTERPRISE and BYOC organization tiers. Standard values: 'v1-default', 'v2-default', 'v1-highmem-xs', 'v1-highmem-s', 'v1-highmem-m', 'v1-highmem-l', 'v1-highmem-xl'. A BYOC profile (e.g. 'v1-standard-byoc-16') is a pin: minReplicaMemoryGb and maxReplicaMemoryGb must both be sent and equal that profile's memory size, and a memory range cannot be combined with it. To move a pinned BYOC service to a memory range, send the range without a profile, or with 'v1-default'. A non-BYOC custom profile other than v2-default cannot be combined with a memory change; send the profile alone to change only the name. An organization enabled for Gen 2 can switch a service between Gen 1 and Gen 2 hardware by sending 'v2-default' or 'v1-default'. In a region that offers only Gen 2 hardware, a Gen 2 service cannot switch to Gen 1, and support cannot move it there either. In either direction, a Gen 1 / Gen 2 switch from or to a custom profile is not available this way (contact support to move the service), and the service's schedule entries must be deleted first. Moving onto Gen 2 also needs Gen 2 included in the organization plan (SCALE or ENTERPRISE) or settings, an AWS region where Gen 2 is available, and a service that is not on BYOC infrastructure. In a region that offers only Gen 2 hardware, Gen 2 is available to every organization tier except BYOC, unless the organization settings turn it off. Gen 2 services use a fixed size and cannot idle, so after a move onto Gen 2 minReplicaMemoryGb must equal maxReplicaMemoryGb (and fit the Gen 2 maximum memory per replica where the region sets a separate one), the replica count must be fixed (equal minReplicas and maxReplicas, or numReplicas in vertical mode) and idleScaling cannot be true (send idleScaling as false if the service idles today); omitted fields keep the service's current values, so send any that need to change in the same request. A switch that does not meet these conditions is rejected with a 400 error. While a schedule entry is active, a profile change within the same generation is stored on the schedule base config and the running service keeps the entry profile until the window ends. Use the serviceProfiles endpoint to list the profiles available to the organization.",
             "type": "string"
           }
         }
@@ -54900,6 +56361,21 @@
         },
         "required": [
           "id"
+        ]
+      },
+      "ServiceCrossRegionPatchRequest": {
+        "properties": {
+          "command": {
+            "description": "Command to run: 'failover', 'recovery'.",
+            "type": "string",
+            "enum": [
+              "failover",
+              "recovery"
+            ]
+          }
+        },
+        "required": [
+          "command"
         ]
       },
       "ServiceClickhouseSettingsPatchRequest": {
@@ -55145,6 +56621,40 @@
             "description": "Rules to apply. Every rule is applied, in the order given.",
             "items": {
               "$ref": "#/components/schemas/NotificationSettingRule"
+            },
+            "minItems": 1,
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "rules"
+        ]
+      },
+      "NotificationDestinationPostRequest": {
+        "properties": {
+          "type": {
+            "description": "Kind of destination to create. Only `custom-email` is accepted.",
+            "type": "string",
+            "example": "custom-email"
+          },
+          "email": {
+            "description": "Address to send notifications to. Required for a `custom-email` destination.",
+            "type": "string",
+            "format": "email",
+            "example": "cloud-alerts@example.com"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "NotificationRoutingPatchRequest": {
+        "properties": {
+          "rules": {
+            "type": "array",
+            "description": "Rules to apply. Every rule is applied, in the order given.",
+            "items": {
+              "$ref": "#/components/schemas/NotificationRoutingRule"
             },
             "minItems": 1,
             "maxItems": 100

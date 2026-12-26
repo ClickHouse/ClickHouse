@@ -47,7 +47,7 @@ data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-608875997
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6126470891372544	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6177196536889344	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6240547580936192	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
-data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6295340960776192	Arrow	f0 Array(Nullable(Int32)), f1 Array(Array(Nullable(Int32))), f2 Array(Nullable(Int32))	200	17295380152672196451
+data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6295340960776192	Arrow	f0 Array(Nullable(Int32)), f1 Array(Array(Nullable(Int32))), f2 Array(Nullable(Int32))	Error: CANNOT_DECOMPRESS
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6298268401401856	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6318558565498880.fuzz	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE
 data/arrow-ipc-file/clusterfuzz-testcase-minimized-arrow-ipc-file-fuzz-6376454879969280	Arrow	Error: CANNOT_EXTRACT_TABLE_STRUCTURE

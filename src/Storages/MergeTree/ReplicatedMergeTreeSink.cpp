@@ -1070,6 +1070,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It will simultaneously add information about the part to all the necessary places in ZooKeeper and remove block_number_lock.
         Coordination::Requests ops;
 
+        size_t commit_check_ops_id_begin = ops.size();
+        addCommitChecks(*part, ops);
+        size_t commit_check_ops_id_end = ops.size();
+
         get_logs_ops(ops);
 
         /// Deletes the information that the block number is used for writing.
@@ -1298,6 +1302,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         transaction.rollback();
 
+        /// Must stay before the errors below: the last one would report a failed check as an unexpected logical error.
+        if (commit_check_ops_id_begin <= failed_op_idx && failed_op_idx < commit_check_ops_id_end)
+            throwCommitCheckFailed(*part);
+
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
                             "Insert query (for block {}) was canceled by concurrent ALTER PARTITION or TRUNCATE",
@@ -1412,6 +1420,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     }
 
     return {std::move(retry_context.conflict_deduplication_hashes), deduplication_cache_min_version};
+}
+
+void ReplicatedMergeTreeSink::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A commit check of part {} failed, but this sink adds no checks", part.name);
 }
 
 void ReplicatedMergeTreeSink::onStart()
@@ -1630,7 +1643,7 @@ ZooKeeperWithFaultInjectionPtr ReplicatedMergeTreeSink::createKeeper(String name
         static_cast<double>(settings[Setting::insert_keeper_fault_injection_probability]),
         settings[Setting::insert_keeper_fault_injection_seed],
         storage.getZooKeeper(),
-        name,
+        std::move(name),
         log);
 }
 }

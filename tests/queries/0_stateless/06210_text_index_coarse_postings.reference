@@ -7,21 +7,22 @@
 6 310
 7 18
 8 31
-tab_0: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 9 filters match
-tab_0: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 9 filters match
-tab_0: text_index_posting_list_apply_mode = materialize: 9 filters match
-tab_1: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 9 filters match
-tab_1: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 9 filters match
-tab_1: text_index_posting_list_apply_mode = materialize: 9 filters match
-tab_2: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 9 filters match
-tab_2: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 9 filters match
-tab_2: text_index_posting_list_apply_mode = materialize: 9 filters match
-tab_3: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 9 filters match
-tab_3: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 9 filters match
-tab_3: text_index_posting_list_apply_mode = materialize: 9 filters match
-tab_4: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 9 filters match
-tab_4: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 9 filters match
-tab_4: text_index_posting_list_apply_mode = materialize: 9 filters match
-tab_4: use_skip_indexes_on_data_read = 0: 9 filters match
-tab_4: query_plan_direct_read_from_text_index = 0: 9 filters match
-tab_4: query_plan_text_index_add_hint = 0: 9 filters match
+9 10
+tab_0: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 10 filters match
+tab_0: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 10 filters match
+tab_0: text_index_posting_list_apply_mode = materialize: 10 filters match
+tab_1: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 10 filters match
+tab_1: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 10 filters match
+tab_1: text_index_posting_list_apply_mode = materialize: 10 filters match
+tab_2: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 10 filters match
+tab_2: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 10 filters match
+tab_2: text_index_posting_list_apply_mode = materialize: 10 filters match
+tab_3: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 10 filters match
+tab_3: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 10 filters match
+tab_3: text_index_posting_list_apply_mode = materialize: 10 filters match
+tab_4: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = bruteforce: 10 filters match
+tab_4: text_index_posting_list_apply_mode = lazy, text_index_postings_intersection_algorithm = leapfrog: 10 filters match
+tab_4: text_index_posting_list_apply_mode = materialize: 10 filters match
+tab_4: use_skip_indexes_on_data_read = 0: 10 filters match
+tab_4: query_plan_direct_read_from_text_index = 0: 10 filters match
+tab_4: query_plan_text_index_add_hint = 0: 10 filters match

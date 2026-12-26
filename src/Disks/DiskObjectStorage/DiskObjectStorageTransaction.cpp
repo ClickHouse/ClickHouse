@@ -475,7 +475,7 @@ void DiskObjectStorageTransaction::writeFileUsingBlobWritingFunction(
         runner.waitForAllToFinishAndRethrowFirstError();
     }
 
-    addOperation([object, mode, missing_locations = cluster->findComplement(std::move(written_locations))](MetadataTransactionPtr tx)
+    addOperation([object, mode, missing_locations = cluster->findComplement(written_locations)](MetadataTransactionPtr tx)
     {
         if (mode == WriteMode::Rewrite)
         {

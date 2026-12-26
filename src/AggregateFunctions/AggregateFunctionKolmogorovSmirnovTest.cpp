@@ -52,13 +52,11 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         UInt64 n1 = x.size();
         UInt64 n2 = y.size();
 
-        const Float64 tol = 1e-7;
-
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
         while (pos_x < x.size() && pos_y < y.size())
         {
-            /// Compare with == first: equal infinities differ by NaN.
-            if (likely(x[pos_x] != y[pos_y] && fabs(x[pos_x] - y[pos_y]) >= tol))
+            /// Only equal values are ties: with a tolerance the statistic would depend on the scale of the values.
+            if (likely(x[pos_x] != y[pos_y]))
             {
                 if (x[pos_x] < y[pos_y])
                 {
@@ -72,11 +70,11 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
             else
             {
                 pos_tmp = pos_x + 1;
-                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
+                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x]))
                     pos_tmp++;
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
-                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
+                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y]))
                     pos_tmp++;
                 pos_y = pos_tmp;
             }
@@ -108,6 +106,7 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         else if (method == "exact" && nx_g >= std::numeric_limits<Int32>::max() / ny_g)
             method = "asymptotic";
 
+        const Float64 tol = 1e-7;
         Float64 p_value = std::numeric_limits<Float64>::infinity();
 
         if (method == "exact")

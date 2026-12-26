@@ -28,6 +28,7 @@ filters=(
     "hasAllTokens(s, 'row17') AND NOT hasAnyTokens(s, 'unique')"
     "id BETWEEN 3000 AND 21000 AND hasAnyTokens(s, 'needle')"
     "id BETWEEN 15200 AND 15230 AND hasAllTokens(s, 'cluster')"
+    "id BETWEEN 12000 AND 13000 AND hasAllTokens(s, 'row17')"
 )
 
 # Ways to apply the posting lists, checked for all configs.

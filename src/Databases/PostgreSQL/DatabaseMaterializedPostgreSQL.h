@@ -70,11 +70,16 @@ public:
 
     void dropTable(ContextPtr local_context, const String & name, bool sync) override;
 
+    /// A DROP must also drop the nested table and update the replication state, which needs the storage.
+    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
+
     void drop(ContextPtr local_context) override;
 
     bool hasReplicationThread() const override { return true; }
 
     void stopReplication() override;
+
+    void assertCanBeDetached(bool cleanup) override;
 
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
 
