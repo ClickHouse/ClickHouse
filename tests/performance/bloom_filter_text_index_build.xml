@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: skip indexes, and OPTIMIZE DRY RUN is only supported for MergeTree family tables. -->
     <!-- Building tokenbf_v1, ngrambf_v1 and sparse_grams indexes on INSERT and on merge, over log lines
          whose tokens repeat from row to row and over random numbers whose tokens mostly do not. -->
 
