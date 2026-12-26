@@ -26,21 +26,21 @@ void CachedCompressedReadBuffer::initInput()
 
         if (profile_callback)
             file_in->setProfileCallback(profile_callback, clock_type);
-    }
 
-    if (has_pending_read_until)
-    {
-        has_pending_read_until = false;
-        if (read_until_position)
-            file_in->setReadUntilPosition(*read_until_position);
-        else
-            file_in->setReadUntilEnd();
-    }
+        if (has_pending_read_until)
+        {
+            has_pending_read_until = false;
+            if (read_until_position)
+                file_in->setReadUntilPosition(*read_until_position);
+            else
+                file_in->setReadUntilEnd();
+        }
 
-    if (pending_request_map)
-    {
-        auto ranges = std::move(pending_request_map);
-        file_in->setRequestMap(std::move(*ranges));
+        if (pending_request_map)
+        {
+            auto ranges = std::move(pending_request_map);
+            file_in->setRequestMap(std::move(*ranges));
+        }
     }
 }
 
