@@ -27,6 +27,7 @@
 #include <Disks/IO/getThreadPoolReader.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/StreamingCursor.h>
 #include <Parsers/StorageID.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/MergeTreeTransactionHolder.h>
@@ -886,6 +887,10 @@ protected:
 
     ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
 
+    /// Final `STREAM [BOUNDED]` cursor holder (tree + its mutex), shared across `Context::createCopy` so
+    /// parallel reading streams serialize their merges into the one tree.
+    std::shared_ptr<StreamingCursor> streaming_cursor;
+
     QueryExecutionStartedCallback query_execution_started_callback;
 
     /// Use copy constructor or createGlobal() instead
@@ -1598,6 +1603,11 @@ public:
 
     std::shared_ptr<BackupsInMemoryHolder> getBackupsInMemory();
     std::shared_ptr<const BackupsInMemoryHolder> getBackupsInMemory() const;
+
+    /// The outer query sets an empty holder before a `STREAM [BOUNDED]` read; the reading sources merge into
+    /// it (under its mutex), and the outer query reads it back.
+    void setStreamingCursor(std::shared_ptr<StreamingCursor> cursor);
+    std::shared_ptr<StreamingCursor> getStreamingCursor() const;
 
     /// I/O formats.
     /// The overloads without FormatSettings exist so that this header does not need its definition.

@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
@@ -26,9 +27,15 @@ bool hasUnboundedStream(const QueryPlan & query_plan)
         const auto * node = nodes.back();
         nodes.pop_back();
 
+        const SelectQueryInfo * query_info = nullptr;
         if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(node->step.get()))
+            query_info = &source->getQueryInfo();
+        else if (const auto * storage_source = typeid_cast<const ReadFromStorageStep *>(node->step.get()))
+            query_info = &storage_source->getQueryInfo(); /// E.g. a `STREAM` from a `FileLog` table.
+
+        if (query_info)
         {
-            if (isUnboundedStream(source->getQueryInfo().table_expression_modifiers))
+            if (isUnboundedStream(query_info->table_expression_modifiers))
                 return true;
         }
         else if (const auto * read_nothing = typeid_cast<const ReadNothingStep *>(node->step.get()))
