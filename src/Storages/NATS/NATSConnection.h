@@ -15,6 +15,7 @@ struct NATSConfiguration
 {
     String url;
     std::vector<String> servers;
+    String inbox_prefix;
 
     String username;
     SecretString password;
