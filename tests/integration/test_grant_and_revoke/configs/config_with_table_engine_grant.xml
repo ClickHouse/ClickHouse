@@ -1,5 +1,6 @@
 <clickhouse>
     <access_control_improvements>
         <table_engines_require_grant>true</table_engines_require_grant>
+        <inherit_table_secrets_requires_grant>true</inherit_table_secrets_requires_grant>
     </access_control_improvements>
 </clickhouse>

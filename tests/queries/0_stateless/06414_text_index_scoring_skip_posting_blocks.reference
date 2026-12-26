@@ -1,0 +1,27 @@
+The posting list has weights
+50000	1	300
+50000	1	300
+All, embedded postings folded first
+78778
+78778
+78778
+All, a read posting list folded first
+950000
+950000
+950000
+Readable rows
+15249500
+15249500
+15249500
+Repeated reads through the postings cache
+950000
+15249500
+2499950000
+2499950000
+Decoded and skipped blocks
+scoring_skip_blocks_01_pfor_all_embedded	2	389
+scoring_skip_blocks_02_bitpacking_all_embedded	2	389
+scoring_skip_blocks_03_pfor_all_read	20	371
+scoring_skip_blocks_04_bitpacking_all_read	20	371
+scoring_skip_blocks_05_pfor_readable	9	382
+scoring_skip_blocks_06_bitpacking_readable	9	382

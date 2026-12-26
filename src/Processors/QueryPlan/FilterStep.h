@@ -37,6 +37,7 @@ public:
         , filter_column_name(other.filter_column_name)
         , remove_filter_column(other.remove_filter_column)
         , condition(other.condition)
+        , condition_from_plan(other.condition_from_plan)
         , prefiltered_conditions(other.prefiltered_conditions)
         , optimize_constant_columns_after_filter(other.optimize_constant_columns_after_filter)
     {}
@@ -179,6 +180,9 @@ private:
     bool remove_filter_column;
 
     std::optional<std::pair<UInt64, String>> condition; /// for query condition cache
+    /// The `condition` was read from a serialized plan, and nothing verified that it describes this filter.
+    /// Such a key may feed only a per-query sink, never the shared cache (see `transformPipeline`).
+    bool condition_from_plan = false;
 
     struct PrefilteredConditions
     {

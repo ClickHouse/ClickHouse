@@ -5,6 +5,8 @@ materialized CTE built for the primary key analysis
 99990
 dictGet on a direct dictionary
 10
+dictGet on a direct dictionary with a distributed plan
+10
 A lease that cannot be parked
 materialized CTE
 10000000	9999999
@@ -12,3 +14,8 @@ materialized CTE built for the primary key analysis
 99990
 dictGet on a direct dictionary
 10
+dictGet on a direct dictionary with a distributed plan
+10
+The dictionary's plan dispatched remote tasks
+dict_distributed_not_parkable	0
+dict_distributed_parkable	1

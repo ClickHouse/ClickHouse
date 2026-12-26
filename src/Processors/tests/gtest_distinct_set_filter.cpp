@@ -1055,7 +1055,12 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
                 Chunk input(Columns{ColumnUInt64::create(num_rows), keys}, num_rows);
                 filter.prepareForInsert(input);
                 ASSERT_EQ(input.getColumns()[1]->getName(), value->getName());
-                for (size_t row = 0; row < num_rows; ++row)
+                /// Rows of a replicated key that refer to the same value have equal keys,
+                /// so the preparation keeps only the first of them.
+                const size_t prepared_rows = keys->isReplicated() ? 1 : num_rows;
+                ASSERT_EQ(input.getNumRows(), prepared_rows);
+                ASSERT_EQ(input.getColumns()[0]->size(), prepared_rows);
+                for (size_t row = 0; row < prepared_rows; ++row)
                     EXPECT_EQ((*input.getColumns()[1])[row], (*keys)[row]);
 
                 const size_t before = filter.getTotalByteCount();
@@ -1104,7 +1109,7 @@ TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
 
     for (const auto & types : key_types)
     {
-        for (const size_t rows : {0, 1, 256})
+        for (const size_t rows : {0, 1, 256, 1 << 20})
         {
             Columns columns;
             ColumnRawPtrs key_columns;
@@ -1126,6 +1131,10 @@ TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
                 size_t actual_bytes = 0;
                 if constexpr (requires { state.prepared_keys; })
                 {
+                    /// A state may pack its keys when the first row is asked for.
+                    Arena arena;
+                    if (rows)
+                        state.getKeyHolder(0, arena);
                     /// An empty array uses shared static padding without allocating a batch buffer.
                     if (!state.prepared_keys.empty())
                         actual_bytes = state.prepared_keys.allocated_bytes();

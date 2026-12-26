@@ -35,4 +35,23 @@
     <query>SELECT id, timeSeriesQuantileToGrid(3600, 86400, 60, 300)(timestamp, value, 0.95) FROM ts_order_statistics GROUP BY id FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS ts_order_statistics</drop_query>
+
+    <!-- The same series with about every 37th sample NaN: windows of one bucket with NaN. -->
+    <create_query>
+        CREATE TABLE ts_order_statistics_nan (id UInt16, timestamp DateTime, value Float64) ENGINE = MergeTree ORDER BY (id, timestamp)
+    </create_query>
+    <fill_query>
+        INSERT INTO ts_order_statistics_nan
+        SELECT
+            (number % 1000)::UInt16 AS id,
+            toDateTime((intDiv(number, 1000) + 1) * 15) AS timestamp,
+            if(sipHash64(number) % 37 = 0, nan, (sipHash64(number) % 1000000) / 1000) AS value
+        FROM numbers_mt(1000 * 5760)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE ts_order_statistics_nan FINAL</fill_query>
+
+    <query>SELECT id, timeSeriesQuantileToGrid(86400, 86400, 0, 86400)(timestamp, value, 0.95) FROM ts_order_statistics_nan GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesQuantileToGrid(600, 86400, 600, 600)(timestamp, value, 0.95) FROM ts_order_statistics_nan GROUP BY id FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS ts_order_statistics_nan</drop_query>
 </test>

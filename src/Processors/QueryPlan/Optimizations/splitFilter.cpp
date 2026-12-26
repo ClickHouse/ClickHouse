@@ -62,7 +62,7 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
     /// the two optimizations from moving the same nodes in opposite directions forever.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> volume_reducing_functions;
     if (settings.push_down_volume_reducing_functions)
-        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expr, filter_dag_node);
+        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expr, {filter_dag_node}, /*is_filter=*/ true);
 
     auto split = expr.splitActionsForFilter(filter_column_name, std::move(volume_reducing_functions));
 
@@ -90,6 +90,8 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
             std::move(split_filter_name),
             remove_filter);
     new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+    /// The filter split after the move to PREWHERE stays above the read, so it keeps skipping the prefiltered conditions.
+    new_filter_step->copyPrefilteredConditions(*filter_step);
     filter_node.step = std::move(new_filter_step);
 
     auto expression_step = std::make_unique<ExpressionStep>(filter_node.step->getOutputHeader(), std::move(split.second));

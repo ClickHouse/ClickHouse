@@ -56,17 +56,30 @@ $CLICKHOUSE_CLIENT -q "ALTER TABLE tx_vis DROP PARTITION 0"
 echo -e "visible_to_transactions\t$(count_in_state tx_vis 'Part maybe visible for transactions' 1 2)"
 tx 1 "ROLLBACK" >/dev/null
 
-#### "Holds the delete bitmap of another part ...": the marker carries the only copy of the kills.
+#### "Holds the delete bitmap of another part ...": the marker carries the only copy of the kills
+#### of a part that a transaction still reads.
+# The `Manual` selector leaves merging to the SYSTEM SCHEDULE MERGE below.
 $CLICKHOUSE_CLIENT --enable_unique_key 1 -m -q "
     CREATE TABLE pin_marker (id UInt64, v String) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id
-    SETTINGS $CLEANUP, old_parts_lifetime = 3600;
-    SYSTEM STOP MERGES pin_marker;
+    SETTINGS $CLEANUP, old_parts_lifetime = 3600, merge_selector_algorithm = 'Manual';
     INSERT INTO pin_marker SELECT number, 'x' FROM numbers(6);
-    DELETE FROM pin_marker WHERE id < 3;
-    -- Outdates both parts and runs one cleanup round synchronously. The data part has not reached
-    -- its removal time, so it stays in the part set and the marker keeps holding its kills.
+    INSERT INTO pin_marker SELECT number, 'y' FROM numbers(10, 6);
+    DELETE FROM pin_marker WHERE id < 3;"
+# Precondition: the marker is the only part with no rows, so `rows > 0` names the two data parts.
+data_parts=$($CLICKHOUSE_CLIENT -q "
+    SELECT arrayStringConcat(groupArray(concat('''', name, '''')), ', ') FROM system.parts
+    WHERE database = currentDatabase() AND table = 'pin_marker' AND active AND rows > 0 FORMAT TSVRaw")
+# This transaction only holds a snapshot: the part merged away below stays visible to it.
+tx 2 "BEGIN TRANSACTION" >/dev/null
+$CLICKHOUSE_CLIENT -m -q "
+    -- A merge of a UNIQUE KEY table is transactional, so the part the marker's kills are for
+    -- is outdated, and still read by the transaction above.
+    SYSTEM SCHEDULE MERGE pin_marker PARTS $data_parts;
+    SYSTEM SYNC MERGES pin_marker;
+    -- Outdates the marker without a transaction and runs one cleanup round synchronously.
     TRUNCATE TABLE pin_marker;"
-echo -e "pinned_by_delete_bitmap\t$(count_in_state pin_marker 'Holds the delete bitmap of another part that is still in the part set' 1 1)"
+echo -e "pinned_by_delete_bitmap\t$(count_in_state pin_marker 'Holds the delete bitmap of another part that is still visible to readers' 1 1)"
+tx 2 "ROLLBACK" >/dev/null
 
 #### "Part ownership is not unique" on a mutation parent, "Waiting mutation parent" on its child.
 $CLICKHOUSE_CLIENT -m -q "

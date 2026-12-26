@@ -14,9 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # exceed the limit together while each lane stays under it. The dropping modes (break, any)
 # stay rejected. Both external thresholds are pinned off, so that each cell runs the path it
 # names: the ratio threshold defaults to a half of the memory limit, and a pressured runner could
-# spill. A run that spills only its staged records keeps the bucket-parallel merge, which reads
-# them back (its own cell below). A run whose frozen tables spill merges externally, which
-# `05386_adaptive_aggregator_max_rows_throw_external_merge` covers.
+# spill. The merge also reads back what a run writes to disk: its staged records (their own cell
+# below) and its tables, which `05386_adaptive_aggregator_max_rows_throw_table_spill` covers.
 # The two-level thresholds are pinned high so the baseline spill branch stays out of the way.
 # The test runs in one `clickhouse-local` process per cell, so the `system.events` counters
 # belong to that cell alone.

@@ -3,6 +3,7 @@
 #include <Columns/FilterDescription.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Interpreters/SetSpillable.h>
+#include <Interpreters/Cache/IQueryConditionCacheSink.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <utility>
 
@@ -13,7 +14,6 @@ class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class ActionsDAG;
-class QueryConditionCache;
 
 /// All rows of the chunk passed the conditions that the reader applied before the `FilterStep` with `token` evaluates them
 /// again, e.g. the conditions that a `FINAL` read applies as PREWHERE to its non-intersecting ranges. `num_rows` is the
@@ -68,6 +68,14 @@ public:
         bool update_row_numbers_info_ = false,
         std::optional<bool> optimize_constant_columns_after_filter_ = std::nullopt);
 
+    /// Records the marks without matches into `sink` instead of the global query condition cache (a stateless worker
+    /// sends them to the coordinator). Has no effect without a `condition`.
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink)
+    {
+        if (condition)
+            query_condition_cache = std::move(sink);
+    }
+
     static Block
     transformHeader(const Block & header, const ActionsDAG * expression, const String & filter_column_name, bool remove_filter_column);
 
@@ -100,6 +108,8 @@ private:
     /// (the data lake read filters: every transform above them preserves or updates it).
     bool update_row_numbers_info;
     bool always_false = false;
+    /// Counting survivors first avoids reserving space for every input row when a runtime filter drops most rows.
+    bool count_rows_before_filtering = false;
     size_t filter_column_position = 0;
 
     std::shared_ptr<std::atomic<size_t>> rows_filtered;
@@ -107,7 +117,7 @@ private:
     /// If set, we need to update the query condition cache at runtime for every processed chunk
     std::optional<std::pair<UInt64, String>> condition;
 
-    std::shared_ptr<QueryConditionCache> query_condition_cache;
+    QueryConditionCacheSinkPtr query_condition_cache;
 
     MarkRangesInfoPtr buffered_mark_ranges_info; /// Buffers mark info for chunks from the same table and part.
                                                  /// The goal is to write less often into the query condition cache (reduce lock contention).

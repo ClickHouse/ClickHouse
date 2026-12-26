@@ -14,9 +14,12 @@ u_alias="u_alias_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_view="u_view_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_def="u_def_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 p_def="p_def_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_src="u_src_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_cred="u_cred_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 $CLICKHOUSE_CLIENT -n -q "
 DROP USER IF EXISTS $u_low, $u_alias, $u_view, $u_def;
+DROP USER IF EXISTS $u_src, $u_cred;
 DROP SETTINGS PROFILE IF EXISTS $p_def;
 
 CREATE TABLE t (id UInt8, public_label String, secret_token String, tup Tuple(a String), alias_col String ALIAS secret_token) ENGINE = MergeTree ORDER BY id;
@@ -73,6 +76,27 @@ GRANT SELECT ON $DB.v_def_sample TO $u_view;
 GRANT SELECT ON $DB.v_none_sample TO $u_view;
 GRANT SELECT ON $DB.d_def_sample TO $u_view;
 GRANT SELECT ON $DB.d_none_sample TO $u_view;
+
+-- The user of the credentials stored in the views below: it reads every column of t.
+CREATE USER $u_src IDENTIFIED WITH plaintext_password BY 'password';
+GRANT SELECT ON $DB.t TO $u_src;
+CREATE VIEW v_cred_remote SQL SECURITY INVOKER AS SELECT id FROM remote('127.0.0.2', '$DB', 't', '$u_src', 'password') AS r;
+CREATE VIEW v_cred_url AS SELECT id FROM url('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+id,secret_token+FROM+$DB.t+FORMAT+TSV', 'TSV', 'id UInt8, secret_token String', headers('X-ClickHouse-User' = '$u_src', 'X-ClickHouse-Key' = 'password')) AS r;
+CREATE VIEW pv_cred SQL SECURITY INVOKER AS SELECT id FROM remote('127.0.0.2', '$DB', 't', '$u_src', 'password') AS r WHERE id >= {min_id:UInt8};
+-- The reader: it can use the views and the table functions, but not read t.
+CREATE USER $u_cred IDENTIFIED WITH plaintext_password BY 'password';
+GRANT SELECT ON $DB.v_cred_remote TO $u_cred;
+GRANT SELECT ON $DB.v_cred_url TO $u_cred;
+GRANT SELECT ON $DB.pv_cred TO $u_cred;
+GRANT REMOTE, URL, CREATE TEMPORARY TABLE ON *.* TO $u_cred;
+-- The same view over one shard with two replicas, for the parallel replicas custom key.
+CREATE VIEW v_cred_remote2 SQL SECURITY INVOKER AS SELECT id FROM remote('127.0.0.{2|3}', '$DB', 't', '$u_src', 'password') AS r;
+GRANT SELECT ON $DB.v_cred_remote2 TO $u_cred;
+-- A parameterized view without credentials, and an ordinary view over it.
+CREATE VIEW pv_plain SQL SECURITY INVOKER AS SELECT id, public_label FROM t WHERE id >= {min_id:UInt8};
+CREATE VIEW v_over_pv SQL SECURITY INVOKER AS SELECT id, public_label FROM pv_plain(min_id = 1);
+GRANT SELECT ON $DB.pv_plain TO $u_low;
+GRANT SELECT ON $DB.v_over_pv TO $u_low;
 "
 
 # Every case is a separate query, so run them over HTTP: a client process per query is too slow under sanitizers.
@@ -232,6 +256,60 @@ run "$u_view" "SELECT sum(c) FROM d_def_sample SETTINGS max_parallel_replicas = 
 echo "-- 41 SQL SECURITY NONE view with SAMPLE read through Distributed by three followers in sampling_key mode"
 run "$u_view" "SELECT sum(c) FROM d_none_sample SETTINGS max_parallel_replicas = 3, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'sampling_key', prefer_localhost_replica = 0"
 
+# The body of these views reads with credentials the invoker cannot see, as a DEFINER body does, so the invoker's
+# filters are not applied in it. With serialize_query_plan = 1 the remote leg runs as the invoker (ACCESS_DENIED).
+P="prefer_localhost_replica = 0, serialize_query_plan = 0"
+
+echo "-- 42 view with stored credentials, control"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P"
+
+echo "-- 43 view with stored credentials, filter keyed by the table function alias over a column the view hides"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 0, additional_table_filters = {'r': 'secret_token = ''$T'''}"
+
+echo "-- 44 view with stored credentials inlined by the analyzer, filter keyed by the table function alias"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, additional_table_filters = {'r': 'secret_token = ''$T'''}"
+
+echo "-- 45 view with stored credentials, filter keyed by the table read by the table function"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, additional_table_filters = {'$DB.t': 'secret_token = ''$T'''}"
+
+echo "-- 46 view with stored credentials, filter keyed by the view itself"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 0, additional_table_filters = {'$DB.v_cred_remote': 'id = 1'}"
+
+echo "-- 47 view without SQL SECURITY over url() with credential headers, filter keyed by the table function alias"
+run "$u_cred" "SELECT count() FROM v_cred_url SETTINGS additional_table_filters = {'r': 'secret_token = ''$T'''}"
+
+echo "-- 48 parameterized view with stored credentials, filter keyed by the table function alias"
+run "$u_cred" "SELECT count() FROM pv_cred(min_id = 1) SETTINGS $P, additional_table_filters = {'r': 'secret_token = ''$T'''}"
+
+echo "-- 49 view() written in the query with the credentials, filter keyed by the table function alias"
+run "$u_cred" "SELECT count() FROM view(SELECT id, secret_token FROM remote('127.0.0.2', '$DB', 't', '$u_src', 'password') AS r) SETTINGS $P, additional_table_filters = {'r': 'secret_token = ''$T'''}"
+
+# The invoker's parallel replicas custom key is not applied in such a body either.
+echo "-- 50 view with stored credentials inlined by the analyzer, custom key over a column the view hides, replica slice"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 2, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'secret_token = ''$T''', parallel_replicas_custom_key_range_lower = 0, parallel_replicas_custom_key_range_upper = 2, parallel_replicas_count = 2, parallel_replica_offset = 0"
+
+echo "-- 51 view with stored credentials over two replicas, custom key over a column the view hides"
+run "$u_cred" "SELECT count() FROM v_cred_remote2 SETTINGS $P, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 2, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'throwIf(secret_token = ''$T'')'"
+
+echo "-- 52 the same, custom key over another value"
+run "$u_cred" "SELECT count() FROM v_cred_remote2 SETTINGS $P, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 2, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'throwIf(secret_token = ''other'')'"
+
+echo "-- 53 ordinary view over a parameterized view without credentials, filter keyed by the table"
+run "$u_low" "SELECT count() FROM v_over_pv SETTINGS analyzer_inline_views = 0, additional_table_filters = {'$DB.t': 'public_label = ''customer_1'''}"
+
+echo "-- 54 the same, inlined by the analyzer"
+run "$u_low" "SELECT count() FROM v_over_pv SETTINGS analyzer_inline_views = 1, additional_table_filters = {'$DB.t': 'public_label = ''customer_1'''}"
+
+# Such a view is not inlined: the custom key and a filter keyed by the view apply to the columns of the view.
+echo "-- 55 view with stored credentials, analyzer_inline_views = 1, custom key over a view column, replica slice"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 2, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id', parallel_replicas_count = 2, parallel_replica_offset = 1"
+
+echo "-- 56 the same view read by two shards of three replicas, custom key over a view column"
+run "$u_cred" "SELECT count() FROM cluster('test_cluster_two_shard_three_replicas_localhost', '$DB', v_cred_remote) SETTINGS $P, analyzer_inline_views = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id'"
+
+echo "-- 57 view with stored credentials, analyzer_inline_views = 1, filter keyed by the view itself"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, additional_table_filters = {'$DB.v_cred_remote': 'id = 1'}"
+
 $CLICKHOUSE_CLIENT -n -q "
 DROP TABLE IF EXISTS d_none_sample;
 DROP TABLE IF EXISTS d_def_sample;
@@ -251,5 +329,12 @@ DROP TABLE IF EXISTS d;
 DROP TABLE IF EXISTS t;
 DROP USER IF EXISTS $u_low, $u_alias, $u_view, $u_def;
 DROP SETTINGS PROFILE IF EXISTS $p_def;
+DROP VIEW IF EXISTS v_cred_remote;
+DROP VIEW IF EXISTS v_cred_url;
+DROP VIEW IF EXISTS pv_cred;
+DROP USER IF EXISTS $u_src, $u_cred;
+DROP VIEW IF EXISTS v_cred_remote2;
+DROP VIEW IF EXISTS v_over_pv;
+DROP VIEW IF EXISTS pv_plain;
 "
 

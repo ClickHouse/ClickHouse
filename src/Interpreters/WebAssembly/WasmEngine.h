@@ -19,9 +19,7 @@ constexpr size_t WASM_PAGE_SIZE = 65536;
 /// so it can never hold more than 4 GiB: `memory.grow` past 65536 pages fails inside the guest
 /// however much the host allows. A ceiling reported above this would be unreachable.
 ///
-/// Typed as `uint64_t` rather than `size_t` because this header is also compiled for a `wasm32`
-/// target itself - the standalone SQL parser of `Build (wasm_parser)` reaches it through
-/// `ASTCreateWasmFunctionQuery.h` - where a `size_t` is 32 bits and cannot hold 4 GiB at all.
+/// Typed as `uint64_t` rather than `size_t`, so that it does not depend on the width of `size_t`.
 constexpr uint64_t WASM_MAX_LINEAR_MEMORY_SIZE = static_cast<uint64_t>(1) << 32;
 
 enum class FuelMode : uint8_t
