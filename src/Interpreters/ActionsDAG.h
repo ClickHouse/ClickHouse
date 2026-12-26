@@ -406,8 +406,12 @@ public:
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
     /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
     /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
+    /// With `runtime_filters_read_value`, a JOIN runtime filter (`__applyFilter`) is not counted as such a function:
+    /// it is `!isDeterministic()` because the filter it looks up differs between executions of the plan, not because of what it reads from its key.
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const Node & root, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
 

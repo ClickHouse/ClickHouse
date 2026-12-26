@@ -1019,17 +1019,23 @@ void ColumnTypeInferrer::add(const Cell & cell)
         case CellType::Number:
             switch (cell.format)
             {
-                case NumberFormatKind::Date:
-                    has_date = true;
-                    return;
-                case NumberFormatKind::DateTime:
-                    has_date_time = true;
-                    return;
                 case NumberFormatKind::Time:
                 case NumberFormatKind::Duration:
                     /// There are no data types for a time of day and a duration by default, so they are read as text like `12:30:00` or `60:00:00`.
                     has_string = true;
                     return;
+                case NumberFormatKind::Date:
+                case NumberFormatKind::DateTime:
+                    /// A number that is not a valid Excel date (Excel shows `#####` for it) is read as a plain number.
+                    if (serialToLocalDateTime(cell.number, /*date1904=*/ false))
+                    {
+                        if (cell.format == NumberFormatKind::Date)
+                            has_date = true;
+                        else
+                            has_date_time = true;
+                        return;
+                    }
+                    [[fallthrough]];
                 case NumberFormatKind::Number:
                     if (cell.text.empty())
                     {
