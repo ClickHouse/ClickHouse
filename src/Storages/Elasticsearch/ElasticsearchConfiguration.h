@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/SecretString.h>
 #include <Interpreters/SecretArgumentsSpec.h>

@@ -84,7 +84,9 @@ bool isCrashed();
 
 void blockSignals(const std::vector<int> & signals);
 
-/// The handled signals a sender directs at the whole process. In a daemon only the signal listener thread takes them.
+/// The handled signals a sender directs at the whole process. In a daemon on Linux only the signal listener thread takes them.
+/// Not elsewhere: XNU leaves such a signal, when every thread blocks it, pending on one thread, where the listener's unblock
+/// does not take it.
 const std::vector<int> & processDirectedHandledSignals();
 
 /// The handled signals that are delivered asynchronously, as opposed to the deadly signals

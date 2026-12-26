@@ -1,0 +1,12 @@
+hash	0
+hash	10	20
+parallel	0
+parallel	10	20
+any	0
+any	5	10
+setonfly	0
+setonfly	10	20
+multiway	1
+multiway	10	20
+off	0
+off	10	20

@@ -92,7 +92,6 @@ namespace CoordinationSetting
     extern const CoordinationSettingsMilliseconds session_shutdown_timeout;
     extern const CoordinationSettingsMilliseconds session_timeout_ms;
     extern const CoordinationSettingsMilliseconds sleep_before_leader_change_ms;
-    extern const CoordinationSettingsBool use_new_dispatcher;
 }
 
 namespace ErrorCodes
@@ -142,38 +141,24 @@ void KeeperDispatcher::initialize(const Poco::Util::AbstractConfiguration & conf
 
             if (tryRouteSpecialResponse(response))
                 return;
-            if (dispatcher_old)
-                dispatcher_old->onResponse(std::move(response));
-            else
-                dispatcher->onResponse(std::move(response));
+            dispatcher->onResponse(std::move(response));
         },
         snapshots_queue,
         keeper_context,
         snapshot_s3,
         [this](uint64_t /*log_idx*/, const KeeperRequestForSession & request_for_session, int32_t dispatcher_server_id)
         {
-            if (dispatcher_old)
-                dispatcher_old->onCommit(request_for_session);
-            else
-                dispatcher->onCommit(request_for_session, dispatcher_server_id);
+            dispatcher->onCommit(request_for_session, dispatcher_server_id);
         });
 
-    bool new_dispatcher_response_thread_started = false;
+    bool response_thread_started = false;
 
     try
     {
-        if (keeper_context->getCoordinationSettings()[CoordinationSetting::use_new_dispatcher])
-        {
-            dispatcher = std::make_unique<KeeperRequestDispatcher>(
-                server.get(), [this](const KeeperResponseForSession & response) { return tryRouteSpecialResponse(response); });
-            dispatcher->startupResponseThread();
-            new_dispatcher_response_thread_started = true;
-        }
-        else
-        {
-            dispatcher_old = std::make_unique<KeeperRequestDispatcherOld>(
-                server.get(), [this](const KeeperResponseForSession & response) { return tryRouteSpecialResponse(response); });
-        }
+        dispatcher = std::make_unique<KeeperRequestDispatcher>(
+            server.get(), [this](const KeeperResponseForSession & response) { return tryRouteSpecialResponse(response); });
+        dispatcher->startupResponseThread();
+        response_thread_started = true;
 
         LOG_DEBUG(log, "Waiting server to initialize");
         server->startup(config, server_config->enable_ipv6);
@@ -189,14 +174,13 @@ void KeeperDispatcher::initialize(const Poco::Util::AbstractConfiguration & conf
             LOG_INFO(log, "Starting Keeper asynchronously, server will accept connections to Keeper when it will be ready");
         }
 
-        if (dispatcher)
-            dispatcher->startupDispatchThread(); // after `server->startup` to avoid using `raft_instance` before it exists
+        dispatcher->startupDispatchThread(); // after `server->startup` to avoid using `raft_instance` before it exists
     }
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
 
-        if (new_dispatcher_response_thread_started && dispatcher)
+        if (response_thread_started)
         {
             /// Raft startup failed, so we can't join nuraft's commit thread here.
             dispatcher->shutdownRequests();
@@ -274,8 +258,6 @@ void KeeperDispatcher::shutdownBeforeConnectionsFinish()
                 update_configuration_thread.join();
         }
 
-        if (dispatcher_old)
-            dispatcher_old->shutdown();
         /// Stop accepting requests and close the sessions first: that needs a live raft instance,
         /// which server->shutdown destroys.
         if (dispatcher)
@@ -510,19 +492,13 @@ void KeeperDispatcher::waitForFourLetterCommands()
 
 bool KeeperDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
 {
-    if (dispatcher_old)
-        return dispatcher_old->putRequest(request, session_id, use_xid_64);
-    else
-        return dispatcher->putRequest(request, session_id, use_xid_64);
+    return dispatcher->putRequest(request, session_id, use_xid_64);
 }
 
 PutRequestResult KeeperDispatcher::tryPutRequest(
     const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
 {
-    if (dispatcher_old)
-        return dispatcher_old->putRequest(request, session_id, use_xid_64) ? PutRequestResult::Queued : PutRequestResult::ShuttingDown;
-    else
-        return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
+    return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
 }
 
 void KeeperDispatcher::forceRecovery()
@@ -537,10 +513,7 @@ KeeperDispatcher::~KeeperDispatcher()
 
 void KeeperDispatcher::registerSession(int64_t session_id, ZooKeeperResponseCallback callback)
 {
-    if (dispatcher_old)
-        dispatcher_old->registerSession(session_id, std::move(callback));
-    else
-        dispatcher->registerSession(session_id, std::move(callback));
+    dispatcher->registerSession(session_id, std::move(callback));
 }
 
 void KeeperDispatcher::sessionCleanerTask()
@@ -591,10 +564,7 @@ void KeeperDispatcher::sessionCleanerTask()
 
 void KeeperDispatcher::finishSession(int64_t session_id)
 {
-    if (dispatcher_old)
-        dispatcher_old->finishSession(session_id);
-    else
-        dispatcher->finishSession(session_id);
+    dispatcher->finishSession(session_id);
 }
 
 bool KeeperDispatcher::tryRouteSpecialResponse(const KeeperResponseForSession & response) noexcept
