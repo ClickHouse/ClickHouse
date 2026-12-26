@@ -1,0 +1,24 @@
+one chunk in one segment
+1	101
+2	7
+3	8
+4	9
+5	105
+several chunks in one segment
+1	101
+2	7
+3	8
+4	9
+5	105
+several segments
+1	101
+2	7
+3	8
+4	9
+5	105
+parallel parsing off
+1	101
+2	7
+3	8
+4	9
+5	105
