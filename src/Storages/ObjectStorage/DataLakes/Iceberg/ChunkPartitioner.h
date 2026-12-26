@@ -5,6 +5,8 @@
 #include <Poco/JSON/Parser.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/NamesAndTypes.h>
 #include <Core/Range.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
@@ -15,6 +17,25 @@ namespace DB
 {
 
 #if USE_AVRO
+
+namespace Iceberg
+{
+
+/// Metadata callers already have the source type by field ID and need no physical table header.
+struct PartitionTransform
+{
+    PartitionTransform(const String & transform, const NameAndTypePair & source, const ContextPtr & context);
+
+    FunctionOverloadResolverPtr function;
+    std::optional<size_t> argument;
+    bool is_truncate;
+    /// The SQL result type also covers legacy `long` partition keys for `truncate` of an `int`.
+    DataTypePtr transform_type;
+
+    [[nodiscard]] DataTypePtr getPartitionType(bool source_is_int) const;
+};
+
+}
 
 class ChunkPartitioner
 {
@@ -43,18 +64,13 @@ public:
     /// Types of the keys `partitionChunk` returns: Iceberg `int` for `truncate[W]` of an `int` column, else the transform function's type.
     [[nodiscard]] const DataTypes & getResultTypes() const { return result_data_types; }
 
-    /// Types of the transform functions. They also hold the `long` keys older ClickHouse versions recorded for `int` columns.
-    [[nodiscard]] const DataTypes & getTransformResultTypes() const { return transform_result_data_types; }
-
 private:
     SharedHeader sample_block;
 
-    std::vector<FunctionOverloadResolverPtr> functions;
-    std::vector<std::optional<size_t>> function_params;
+    VectorWithMemoryTracking<Iceberg::PartitionTransform> transforms;
     std::vector<String> columns_to_apply;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
-    DataTypes transform_result_data_types;
     std::vector<bool> is_truncate_of_int;
 
     size_t max_partitions_count;
