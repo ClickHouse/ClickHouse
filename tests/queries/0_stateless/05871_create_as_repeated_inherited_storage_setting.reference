@@ -1,1 +1,4 @@
-['index_granularity = 128','min_bytes_for_wide_part = 2']
+cloned	['min_bytes_for_wide_part = 2','index_granularity = 8192']
+dst	['index_granularity = 128','min_bytes_for_wide_part = 2']
+keyed	['min_bytes_for_wide_part = 2','index_granularity = 8192']
+plain	['min_bytes_for_wide_part = 2','index_granularity = 8192']

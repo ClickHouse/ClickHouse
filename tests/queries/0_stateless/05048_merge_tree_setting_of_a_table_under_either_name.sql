@@ -23,20 +23,10 @@ SELECT * FROM v_stored_setting;
 ALTER TABLE t_either_name RESET SETTING object_shared_data_serialization_version_for_small_parts;
 SELECT * FROM v_stored_setting;
 
--- A definition can state the setting under each of its names, and the last of them is in effect.
--- Writing it then leaves one entry behind, and resetting it leaves none.
+-- A new definition cannot state the setting under both of its names.
+-- Older definitions which do are covered by 06415_merge_tree_legacy_definition_setting_under_both_names.
 DROP TABLE t_either_name;
 CREATE TABLE t_either_name (a UInt64) ENGINE = MergeTree ORDER BY a
-SETTINGS object_shared_data_serialization_version_for_zero_level_parts = 'advanced', object_shared_data_serialization_version_for_small_parts = 'map';
-SELECT * FROM v_stored_setting;
-ALTER TABLE t_either_name MODIFY SETTING object_shared_data_serialization_version_for_small_parts = 'advanced';
-SELECT * FROM v_stored_setting;
-
-DROP TABLE t_either_name;
-CREATE TABLE t_either_name (a UInt64) ENGINE = MergeTree ORDER BY a
-SETTINGS object_shared_data_serialization_version_for_zero_level_parts = 'advanced', object_shared_data_serialization_version_for_small_parts = 'map';
-ALTER TABLE t_either_name RESET SETTING object_shared_data_serialization_version_for_zero_level_parts;
-SELECT * FROM v_stored_setting;
+SETTINGS object_shared_data_serialization_version_for_zero_level_parts = 'advanced', object_shared_data_serialization_version_for_small_parts = 'map'; -- { serverError BAD_ARGUMENTS }
 
 DROP VIEW v_stored_setting;
-DROP TABLE t_either_name;

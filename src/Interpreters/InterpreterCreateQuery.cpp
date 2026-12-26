@@ -27,6 +27,7 @@
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/atomicRename.h>
 #include <Common/filesystemHelpers.h>
@@ -1479,6 +1480,40 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
 }
 
+void InterpreterCreateQuery::removeOverriddenStorageSettings(ASTStorage & storage)
+{
+    if (!storage.settings || !storage.engine || !storage.engine->name.ends_with("MergeTree"))
+        return;
+
+    auto keep_last = [](auto & names_list, auto get_name)
+    {
+        UnorderedSetWithMemoryTracking<String> names;
+        std::decay_t<decltype(names_list)> effective;
+        for (auto it = names_list.rbegin(); it != names_list.rend(); ++it)
+            if (names.emplace(MergeTreeSettings::resolveName(get_name(*it))).second)
+                effective.push_back(*it);
+
+        if (effective.size() == names_list.size())
+            return;
+
+        std::reverse(effective.begin(), effective.end());
+        names_list = std::move(effective);
+    };
+
+    keep_last(storage.settings->changes, [](const SettingChange & change) -> std::string_view { return change.name; });
+    keep_last(storage.settings->default_settings, [](const String & name) -> std::string_view { return name; });
+}
+
+void InterpreterCreateQuery::removeOverriddenStorageSettings(ASTCreateQuery & create)
+{
+    if (create.storage)
+        removeOverriddenStorageSettings(*create.storage);
+    if (create.targets)
+        for (const auto & target : create.targets->targets)
+            if (auto * inner_engine = typeid_cast<ASTStorage *>(target.inner_engine.get()))
+                removeOverriddenStorageSettings(*inner_engine);
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -1546,6 +1581,31 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// in Keeper (`SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES`), can arrive as a plain `CREATE`,
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
+
+    /// Check before applying the settings, so a duplicate is reported regardless of its values.
+    /// System logs combine engine defaults with overrides from the server configuration.
+    if (is_fresh_definition && !is_system_log_table && create.storage && create.storage->engine
+        && create.storage->engine->name.ends_with("MergeTree") && create.storage->settings)
+    {
+        /// A `name = DEFAULT` is not compared with the assignments of values: the settings of a `MergeTree` table are
+        /// loaded from the assignments only, so a reset next to a value has no effect. ClickHouse produces such pairs
+        /// itself: `MergeTreeSettings::loadFromQuery` stores the value of an immutable setting (`index_granularity`)
+        /// next to its reset, and a refreshable materialized view, `RESTORE` and the inner tables of `TimeSeries`
+        /// pass the stored or normalized definition here.
+        auto check_duplicates = [](const auto & names_list, auto get_name)
+        {
+            UnorderedSetWithMemoryTracking<std::string_view> names;
+            for (const auto & element : names_list)
+            {
+                std::string_view name = get_name(element);
+                if (!names.emplace(MergeTreeSettings::resolveName(name)).second)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(name));
+            }
+        };
+
+        check_duplicates(create.storage->settings->changes, [](const SettingChange & change) -> std::string_view { return change.name; });
+        check_duplicates(create.storage->settings->default_settings, [](const String & name) -> std::string_view { return name; });
+    }
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
@@ -2219,6 +2279,42 @@ namespace
         storage.set(storage.engine, engine_ast);
     }
 
+    /// Older versions accepted a repeated setting in a `MergeTree` table definition, and the last occurrence is the
+    /// effective one. A copy of such a table (`CREATE TABLE x AS y`, `CLONE AS`) inherits only the effective
+    /// occurrences, so that its definition passes the check of duplicate settings for new tables.
+    /// A stored definition can also hold both `name = value` and `name = DEFAULT`: `MergeTreeSettings::loadFromQuery`
+    /// stores the concrete value of an immutable setting (such as `index_granularity`) next to a reset of it.
+    /// The settings of a `MergeTree` table are loaded from `changes` only, so the concrete value is the effective one.
+    ASTPtr removeOverriddenSourceStorageSettings(const ASTPtr & storage_ast)
+    {
+        const auto & storage = storage_ast->as<const ASTStorage &>();
+        if (!storage.settings || !storage.engine || !storage.engine->name.ends_with("MergeTree"))
+            return storage_ast;
+
+        const auto & changes = storage.settings->changes;
+        UnorderedSetWithMemoryTracking<String> names;
+        SettingsChanges effective;
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+            if (names.emplace(MergeTreeSettings::resolveName(it->name)).second)
+                effective.push_back(*it);
+
+        const auto & default_settings = storage.settings->default_settings;
+        Strings effective_default_settings;
+        for (const auto & name : default_settings)
+            if (names.emplace(MergeTreeSettings::resolveName(name)).second)
+                effective_default_settings.push_back(name);
+
+        if (effective.size() == changes.size() && effective_default_settings.size() == default_settings.size())
+            return storage_ast;
+
+        std::reverse(effective.begin(), effective.end());
+        auto result = storage_ast->clone();
+        auto & result_settings = *result->as<ASTStorage &>().settings;
+        result_settings.changes = std::move(effective);
+        result_settings.default_settings = std::move(effective_default_settings);
+        return result;
+    }
+
     /// Merge the storage settings of the source table (in `CREATE TABLE x AS y`) into the settings
     /// explicitly specified for the new table. The explicitly specified settings take precedence;
     /// the rest are inherited from the source table.
@@ -2233,18 +2329,20 @@ namespace
             return;
         }
 
-        /// A later occurrence of a repeated source setting replaces the earlier one, as it does in the source table.
-        /// It moves to the end, so it also stays after an alias of the same setting, which is applied in order too.
-        /// An explicit setting wins over an inherited one also when either is spelled as an alias.
+        /// Older tables can repeat a setting under different names. Inherit only its effective value
+        /// unless the new table specifies the setting itself, including through an alias.
         std::unordered_set<String> explicit_names;
         for (const auto & change : storage.settings->changes)
             explicit_names.emplace(MergeTreeSettings::resolveName(change.name));
+        for (const auto & name : storage.settings->default_settings)
+            explicit_names.emplace(MergeTreeSettings::resolveName(name));
         auto & changes = storage.settings->changes;
         for (const auto & change : source_settings->changes)
         {
-            if (explicit_names.contains(String(MergeTreeSettings::resolveName(change.name))))
+            const auto name = MergeTreeSettings::resolveName(change.name);
+            if (explicit_names.contains(String(name)))
                 continue;
-            std::erase_if(changes, [&](const SettingChange & existing) { return existing.name == change.name; });
+            std::erase_if(changes, [&](const SettingChange & existing) { return MergeTreeSettings::resolveName(existing.name) == name; });
             changes.push_back(change);
         }
     }
@@ -2606,6 +2704,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
         if (storage_def)
         {
+            storage_def = boost::static_pointer_cast<ASTStorage>(removeOverriddenSourceStorageSettings(storage_def));
+
             /// check what the server stores: settings in this query replace the source settings, and
             /// Null can replace an external engine
             auto inherited = boost::static_pointer_cast<ASTStorage>(storage_def->clone());

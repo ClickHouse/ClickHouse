@@ -92,7 +92,7 @@ run_batch
 echo "-- the same rows under constant granularity"
 $CLICKHOUSE_CLIENT -n -q "
 DROP TABLE IF EXISTS t_const;
-CREATE TABLE t_const (x UInt64, y UInt64, json $SHARED) ENGINE = MergeTree ORDER BY x SETTINGS $LAYOUT, index_granularity_bytes = 0;
+CREATE TABLE t_const (x UInt64, y UInt64, json $SHARED) ENGINE = MergeTree ORDER BY x SETTINGS ${LAYOUT/index_granularity_bytes = 10485760/index_granularity_bytes = 0};
 INSERT INTO t_const SELECT * FROM t;
 "
 reads t_const "t_const" "max_threads = 16"

@@ -3050,6 +3050,8 @@ namespace
                 if (const auto * old_inner_engine = old_create_query.getTargetInnerEngine(kind))
                 {
                     auto new_inner_engine = boost::static_pointer_cast<ASTStorage>(old_inner_engine->clone());
+                    /// Older versions accepted a repeated setting in an inner engine, the copy keeps its effective occurrence.
+                    InterpreterCreateQuery::removeOverriddenStorageSettings(*new_inner_engine);
                     /// The generated clauses are recognized by the spelling of the old table first: removing the clauses of the old
                     /// layout before that could leave a generated clause unrecognized, e.g. `allow_nullable_key` without the key it was
                     /// generated for.
