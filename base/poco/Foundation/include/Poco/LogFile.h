@@ -59,7 +59,10 @@ public:
     /// Returns the date and time the log file was created.
 
     const std::string & path() const;
-    /// Returns the path given in the constructor.
+    /// Returns the path given in the constructor or to `renameTo`.
+
+    void renameTo(const std::string & path);
+    /// Renames the open log file.
 
 protected:
     virtual void writeMessage(const std::string & text, bool flush);
@@ -99,6 +102,12 @@ inline Timestamp LogFile::creationDate() const
 inline const std::string & LogFile::path() const
 {
     return pathImpl();
+}
+
+
+inline void LogFile::renameTo(const std::string & path)
+{
+    renameToImpl(path);
 }
 
 
