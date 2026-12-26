@@ -1,0 +1,28 @@
+-- sync
+200 -
+['SETTINGS max_threads = 1','row2']
+-- async
+200 -
+['SETTINGS max_threads = 1','row2']
+-- compressed
+200 -
+['SETTINGS max_threads = 1','row2']
+-- CSVWithNames with the column name settings
+200 -
+[('a','b')]
+-- SETTINGS database in the body of an unqualified upload
+200 -
+1	0
+-- X-ClickHouse-100-Continue: defer
+200 -
+['SETTINGS max_threads = 1','row2']
+-- X-ClickHouse-100-Continue: defer with Expect: 100-continue
+200 -
+['SETTINGS max_threads = 1','row2']
+-- create mode, existing table
+200 -
+['SETTINGS max_threads = 1','row2']
+-- default parser settings
+200 -
+200 -
+[';DROP TABLE x','SETTINGS max_threads = 1']
