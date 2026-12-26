@@ -82,7 +82,7 @@ private:
     [[nodiscard]] std::optional<Identifier> getPossibleTable(Identifier identifier) const;
     [[nodiscard]] bool mayBeTable(const Identifier & identifier, const ContextPtr & identifier_context) const;
 
-    void visitSQLUserDefinedFunction(const String & function_name);
+    void visitSQLUserDefinedFunction(const String & function_name, const NameSet & enclosing_parameter_names = {});
     void visitSQLUserDefinedFunctionBody(const ASTPtr & ast, const NameSet & parameter_names);
 
     /// `with_in`: take the `IN` found by `other`, `with_counts`: its tables, subqueries and joins.
@@ -106,7 +106,7 @@ private:
     std::shared_ptr<NameSet> table_expression_names;
     /// Whether to look for `IN` with a subquery, or only count the tables, subqueries and joins.
     bool analyze_in = false;
-    /// The SQL user-defined functions whose bodies this visitor has visited.
+    /// The SQL user-defined functions whose bodies this visitor has visited, with the parameters of the enclosing functions.
     NameSet visited_sql_user_defined_functions;
 
     size_t table_count = 0;

@@ -26,6 +26,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <base/sort.h>
 
 #include <set>
 
@@ -519,19 +520,20 @@ bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier &
     storage_id = identifier_context->tryResolveStorageID(storage_id);
     if (storage_id.empty())
         return false;
-    auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, identifier_context);
-    if (!storage)
-        return false;
     /// The analyzer resolves the identifier to a table that the user cannot see only to throw (see
     /// `IdentifierResolver::tryResolveTableIdentifier`), so such a table counts as missing: neither its existence nor its
-    /// engine may change the plan. Nothing is read from the table before this check, as that may throw. `SHOW_TABLES` is
-    /// enough, as it shows the engine too. The raw rights are probed, so that `used_privileges` of the query log stay clean.
+    /// engine may change the plan. So the check is by name, before the catalog is searched, as even the search may throw
+    /// (`DatabaseURL` checks the access). `SHOW_TABLES` is enough, as it shows the engine too. The raw rights are probed,
+    /// so that `used_privileges` of the query log stay clean.
     auto access_rights = identifier_context->getAccess()->getAccessRightsWithImplicit();
     auto is_visible = [&](const String & database, const String & table)
     {
         return database == DatabaseCatalog::TEMPORARY_DATABASE || access_rights->isGranted(AccessType::SHOW_TABLES, database, table);
     };
     if (!is_visible(storage_id.database_name, storage_id.table_name))
+        return false;
+    auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, identifier_context);
+    if (!storage)
         return false;
 
     /// An `Alias` counts as an ordinary table unless the user can see every table it resolves through.
@@ -547,19 +549,34 @@ bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier &
 
 /// Account for `IN` and `EXISTS` with a subquery in the body of the SQL user-defined function `function_name`, which
 /// appear once it is expanded.
-void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(const String & function_name)
+void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(
+    const String & function_name, const NameSet & enclosing_parameter_names)
 {
-    /// The body is visited once in the scopes of this visitor, as it brings in the same `IN` wherever it is called. This
-    /// also stops a recursive call, which is rejected when the body is expanded.
-    if (function_name.empty() || !visited_sql_user_defined_functions.insert(function_name).second)
+    if (function_name.empty())
+        return;
+    /// The body is visited once in the scopes of this visitor with the same parameters of the enclosing functions, as it
+    /// brings in the same `IN` wherever it is called so. This also stops a recursive call, which is rejected when the body
+    /// is expanded.
+    std::vector<String> sorted_enclosing_parameter_names(enclosing_parameter_names.begin(), enclosing_parameter_names.end());
+    ::sort(sorted_enclosing_parameter_names.begin(), sorted_enclosing_parameter_names.end());
+    String key = function_name;
+    for (const auto & name : sorted_enclosing_parameter_names)
+    {
+        key += '\0';
+        key += name;
+    }
+    if (!visited_sql_user_defined_functions.insert(std::move(key)).second)
         return;
     auto lambda_arguments = tryGetSQLUserDefinedFunctionLambdaArguments(function_name);
     if (!lambda_arguments)
         return;
 
     /// The arguments of the call are resolved before they are bound to the parameters, so a subquery argument is a
-    /// scalar subquery, and a parameter on the right side of `IN` is never a set built from a subquery.
-    visitSQLUserDefinedFunctionBody(lambda_arguments->children.at(1), getParameterNames(lambda_arguments));
+    /// scalar subquery, and a parameter on the right side of `IN` is never a set built from a subquery. The body is
+    /// expanded inside the lambda of an enclosing function, so it sees the parameters of that one as well.
+    NameSet parameter_names = enclosing_parameter_names;
+    parameter_names.merge(getParameterNames(lambda_arguments));
+    visitSQLUserDefinedFunctionBody(lambda_arguments->children.at(1), parameter_names);
 }
 
 /// A scalar subquery in the body is executed before the query is sent to the replicas, so only a subquery on the right
@@ -602,18 +619,18 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBo
         else
         {
             if (!is_lambda)
-                visitSQLUserDefinedFunction(function->name);
+                visitSQLUserDefinedFunction(function->name, parameter_names);
 
             if (arguments && function->name == function_composition_name && function->isOperator())
             {
                 for (const auto & argument : arguments->children)
-                    visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument, parameter_names));
+                    visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument, parameter_names), parameter_names);
             }
             else if (arguments && arguments->children.size() >= 2)
             {
                 auto reference = getSQLUserDefinedFunctionReference(arguments->children[0], parameter_names);
                 if (!reference.empty() && isHigherOrderFunction(function->name))
-                    visitSQLUserDefinedFunction(reference);
+                    visitSQLUserDefinedFunction(reference, parameter_names);
             }
         }
     }

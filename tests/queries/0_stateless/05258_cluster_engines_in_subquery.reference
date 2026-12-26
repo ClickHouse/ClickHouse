@@ -45,4 +45,7 @@ IN a Set table, not allowed: ReadFromCluster 4
 IN an Alias of a Set table, not allowed: ReadFromCluster 4
 IN a column named as a table that the user cannot see, not allowed: ReadFromCluster
 IN a tuple element named as an Alias that the user cannot see, not allowed: 1
+IN a tuple element named as a table of a URL database that the user cannot see, not allowed: 1
 SQL UDFs referring to each other twice, not allowed: ReadFromCluster 6
+IN a parameter of a calling SQL UDF named as a table, not allowed: ReadFromCluster 4
+IN a table in a SQL UDF called in a lambda, not allowed: ReadFromURL 4

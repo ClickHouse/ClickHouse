@@ -136,6 +136,11 @@ echo "IN a column named as a table that the user cannot see, not allowed: $($CLI
 # Nothing is read from such a table, such as the target of an `Alias` whose target is dropped.
 $CLICKHOUSE_CLIENT -q "CREATE TABLE dangling_target (x UInt64) ENGINE = TinyLog; CREATE TABLE dangling ENGINE = Alias(dangling_target); DROP TABLE dangling_target;" --multiquery
 echo "IN a tuple element named as an Alias that the user cannot see, not allowed: $($CLICKHOUSE_CLIENT --user "$PROBE_USER" -q "WITH CAST(tuple([toUInt64(1)]), 'Tuple(dangling Array(UInt64))') AS ${CLICKHOUSE_DATABASE} SELECT 1 IN ${CLICKHOUSE_DATABASE}.dangling SETTINGS $SETTINGS, parallel_replicas_allow_in_with_subquery = 0" 2>&1)"
+# Not even the database catalog is searched for such a table, as a `URL` database checks the access then.
+URL_DATABASE="${CLICKHOUSE_DATABASE}_url"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE $URL_DATABASE ENGINE = URL('http://127.0.0.1:1/')"
+echo "IN a tuple element named as a table of a URL database that the user cannot see, not allowed: $($CLICKHOUSE_CLIENT --user "$PROBE_USER" -q "WITH CAST(tuple([toUInt64(1)]), 'Tuple(arr Array(UInt64))') AS ${URL_DATABASE} SELECT 1 IN ${URL_DATABASE}.arr SETTINGS $SETTINGS, parallel_replicas_allow_in_with_subquery = 0" 2>&1)"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE $URL_DATABASE"
 $CLICKHOUSE_CLIENT -q "DROP USER $PROBE_USER"
 # The body of a SQL user-defined function is visited once, so references to it do not multiply the work.
 for i in $(seq 0 23); do
@@ -146,3 +151,10 @@ echo "SQL UDFs referring to each other twice, not allowed: $(run "SELECT sum(n) 
 for i in $(seq 0 24); do
     $CLICKHOUSE_CLIENT -q "DROP FUNCTION dag_${i}_${CLICKHOUSE_DATABASE}"
 done
+# The body of a SQL user-defined function is expanded inside the lambda of the calling one, so it sees its parameters.
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION inner_${CLICKHOUSE_DATABASE} AS v -> v IN in_set"
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION outer_${CLICKHOUSE_DATABASE} AS (in_set, v) -> inner_${CLICKHOUSE_DATABASE}(v)"
+echo "IN a parameter of a calling SQL UDF named as a table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE outer_${CLICKHOUSE_DATABASE}([1, 3], n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a table in a SQL UDF called in a lambda, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists(x -> inner_${CLICKHOUSE_DATABASE}(x), [n])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION outer_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION inner_${CLICKHOUSE_DATABASE}"
