@@ -3478,6 +3478,11 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         return {std::move(variant_column), variant_type, column_name};
     }
 
+    /// `IPv4`, `IPv6` and big integers are raw values in an `int` or `binary` column, which the final cast cannot decode:
+    /// read them as the plain type. The cast adds `LowCardinality`. The text of the other string kinds is parsed by the cast.
+    if (type_hint && (orc_type->getKind() == ORC::INT || orc_type->getKind() == ORC::BINARY))
+        type_hint = removeLowCardinalityAndNullable(type_hint);
+
     switch (orc_type->getKind())
     {
         case ORC::STRING:
