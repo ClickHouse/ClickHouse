@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/convertFieldToType.h>
@@ -161,6 +162,7 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
     const ActionsDAG::Node * predicate,
     ContextPtr context,
     const Block & index_sample_block,
+    const ActionsDAG & index_dag,
     const BloomFilterParameters & params_,
     TokenizerPtr token_extactor_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
@@ -185,6 +187,11 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
         [&](const RPNBuilderTreeNode & node, RPNElement & out)
         {
             if (!extractAtomFromTree(node, out))
+                return false;
+            /// only a comparison derives a key name, IN matches its operands by name
+            const auto * derived_key = out.set_key_position.empty() && out.function != RPNElement::ALWAYS_TRUE && out.function != RPNElement::ALWAYS_FALSE
+                ? &index_dag.findInOutputs(index_columns.at(out.key_column)) : nullptr;
+            if (hasKeyNameCollision(node, index_dag, derived_key))
                 return false;
             out.cannot_reject_granule = !canRejectSomeGranule(out);
             return true;
@@ -1153,7 +1160,8 @@ MergeTreeIndexConditionPtr MergeTreeIndexBloomFilterText::createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeConditionBloomFilterText>(
-        predicate, context, index.sample_block, params, tokenizer.get(), getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression));
+        predicate, context, index.sample_block, index.expression->getActionsDAG(), params, tokenizer.get(),
+        getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression));
 }
 
 MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)

@@ -70,6 +70,7 @@ public:
             const ActionsDAG::Node * predicate,
             ContextPtr context,
             const Block & index_sample_block,
+            const ActionsDAG & index_dag,
             const BloomFilterParameters & params_,
             TokenizerPtr token_extactor_,
             IsShadowingColumn is_column_shadowing_map_subcolumn_,

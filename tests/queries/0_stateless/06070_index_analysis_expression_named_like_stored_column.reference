@@ -1,0 +1,10 @@
+primary key	1
+set	1
+tokenbf_v1	1
+text	1
+text, direct read	['WORLD']
+the index is still used	1
+map element, tokenbf_v1	1
+map element, text	1
+ARRAY JOIN	1
+lambda	1

@@ -424,6 +424,9 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     if (!filter_dag.predicate)
         return;
 
+    if (hasKeyNameCollision(RPNBuilderTreeNode(filter_dag.predicate, context), index_description.expression->getActionsDAG()))
+        return;
+
     std::vector<FutureSetPtr> sets_to_prepare;
     if (checkDAGUseless(*filter_dag.predicate, context, sets_to_prepare))
         return;

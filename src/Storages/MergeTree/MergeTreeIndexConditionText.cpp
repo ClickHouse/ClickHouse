@@ -30,6 +30,7 @@
 #include <Interpreters/TokenizerFactory.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
@@ -255,6 +256,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     const ActionsDAG::Node * predicate,
     ContextPtr context_,
     const Block & index_sample_block,
+    ExpressionActionsPtr index_expression_,
     const std::optional<String> & normalized_index_column_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
@@ -265,6 +267,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
+    , index_expression(std::move(index_expression_))
     , json_argument_types(std::move(json_argument_types_))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
@@ -810,6 +813,10 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
 
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
+    const auto & index_dag = index_expression->getActionsDAG();
+    if (hasKeyNameCollision(node, index_dag, index_dag.getOutputs().front()))
+        return false;
+
     {
         Field const_value;
         DataTypePtr const_type;

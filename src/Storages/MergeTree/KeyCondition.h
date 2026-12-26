@@ -49,6 +49,8 @@ struct ActionsDAGWithInversionPushDown
     explicit ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context);
 };
 
+/// a predicate node has the name of a key node but does not compute the same values
+bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key = nullptr);
 
 struct DeterministicKeyTransformDag
 {
@@ -658,9 +660,6 @@ private:
         const NameSet key_subexpr_names;
         /// Set if the filter matches the key by structure, not by names.
         const std::shared_ptr<KeyStructure> key_structure;
-        /// Filter columns named like a node the key computes (not like a column it reads).
-        /// An atom reading one of them is not analyzed against this key.
-        const NameSet columns_named_like_key_expressions;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;

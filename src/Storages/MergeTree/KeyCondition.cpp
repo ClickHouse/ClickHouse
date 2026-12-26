@@ -43,6 +43,7 @@
 #include <Common/likePatternToRegexp.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
@@ -1788,15 +1789,21 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
     return names;
 }
 
+static std::unique_ptr<ActionsDAGStructuralClasses> classifyKey(const ActionsDAG & key_dag)
+{
+    /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
+    auto classes = std::make_unique<ActionsDAGStructuralClasses>(
+        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
+
+    classes->addNodes(key_dag);
+    return classes;
+}
+
 std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
 {
     auto result = std::make_shared<KeyStructure>();
-    /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
-    result->classes = std::make_unique<ActionsDAGStructuralClasses>(
-        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
-
     const auto & key_dag = key_expr.getActionsDAG();
-    result->classes->addNodes(key_dag);
+    result->classes = classifyKey(key_dag);
     /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
     for (const auto & node : key_dag.getNodes())
@@ -1813,50 +1820,79 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
     return result;
 }
 
-/// A filter names a column by its raw name and a key node by its expression, so a column
-/// named `f(x)` and the key node computing `f(x)` look the same.
-static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPushDown & filter_dag, const ExpressionActions & key_expr)
+static auto collectNodes(const ActionsDAG::Node & root)
 {
-    if (!filter_dag.dag)
-        return {};
-
-    NameSet computed_names;
-    NameSet input_names;
-    for (const auto & node : key_expr.getActionsDAG().getNodes())
-    {
-        if (node.type == ActionsDAG::ActionType::INPUT)
-            input_names.insert(node.result_name);
-        else if (node.type != ActionsDAG::ActionType::COLUMN)
-            computed_names.insert(node.result_name);
-    }
-
-    NameSet result;
-    for (const auto * input : filter_dag.dag->getInputs())
-        if (computed_names.contains(input->result_name) && !input_names.contains(input->result_name))
-            result.insert(input->result_name);
-
-    return result;
-}
-
-static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names)
-{
-    std::unordered_set<const ActionsDAG::Node *> visited;
-    std::vector<const ActionsDAG::Node *> stack{&root};
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    ActionsDAG::NodeRawConstPtrs stack{&root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
         stack.pop_back();
-        if (!visited.insert(node).second)
+        if (!nodes.insert(node).second)
             continue;
 
-        if (node->type == ActionsDAG::ActionType::INPUT && names.contains(node->result_name))
-            return true;
-
-        for (const auto * child : node->children)
-            stack.push_back(child);
+        stack.append_range(node->children);
+        /// indexHint keeps its arguments in a separate dag
+        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node->function_base.get()))
+            if (const auto * hint = typeid_cast<const FunctionIndexHint *>(adaptor->getFunction().get()))
+                stack.append_range(hint->getActions().getOutputs());
     }
+    return nodes;
+}
 
-    return false;
+static Names getInputNames(const auto & nodes)
+{
+    return nodes
+        | std::views::filter([](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT; })
+        | std::views::transform(&ActionsDAG::Node::result_name)
+        | std::ranges::to<Names>();
+}
+
+/// only a column with a name like f(x) can be taken for an expression
+static bool isNamedLikeExpression(const ActionsDAG::Node * node)
+{
+    return node->type == ActionsDAG::ActionType::INPUT && node->result_name.contains('(');
+}
+
+/// the columns read every column of the key node, maybe as a subcolumn
+static bool readColumnsOf(const Names & columns, const ActionsDAG::Node & key_node)
+{
+    auto is_read = [&](const String & key_column)
+    {
+        return std::ranges::any_of(columns, [&](const String & column) { return column == key_column || column.starts_with(key_column + "."); });
+    };
+    return std::ranges::all_of(getInputNames(collectNodes(key_node)), is_read);
+}
+
+static bool hasNameOfOtherKeyNode(const RPNBuilderTreeNode & node, const ActionsDAG & key_dag, ActionsDAGStructuralClasses & classes)
+{
+    const Names names{node.getColumnName(), node.getColumnNameWithModuloLegacy()};
+    return std::ranges::any_of(key_dag.getNodes(), [&](const ActionsDAG::Node & key_node)
+    {
+        if (!std::ranges::contains(names, key_node.result_name))
+            return false;
+
+        const auto key_class = classes.tryGetClass(&key_node);
+        return classes.addSubtree(node.getDAGNode()) != key_class && classes.tryGetSubstituteClass(node.getDAGNode()) != key_class;
+    });
+}
+
+bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key)
+{
+    const auto nodes = collectNodes(*atom.getDAGNode());
+    if (std::ranges::none_of(nodes, isNamedLikeExpression) && std::ranges::none_of(key_dag.getInputs(), isNamedLikeExpression))
+        return false;
+
+    /// a derived name like mapKeys(m) from m['key'] has no node in the atom
+    const auto columns = getInputNames(nodes);
+    if (derived_key && !columns.empty() && !readColumnsOf(columns, *derived_key))
+        return true;
+
+    const auto classes = classifyKey(key_dag);
+    return std::ranges::any_of(nodes, [&](const auto * node)
+    {
+        return hasNameOfOtherKeyNode(RPNBuilderTreeNode(node, atom.getContext()), key_dag, *classes);
+    });
 }
 
 void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
@@ -1973,8 +2009,6 @@ KeyCondition::KeyCondition(
         .key_expr = key_expr_,
         .key_subexpr_names = std::move(key_subexpr_names),
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
-        /// A filter column matches only a key column with its name when the nodes match by structure.
-        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
@@ -6114,8 +6148,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         return;
     }
 
-    if (node_dag && !info.columns_named_like_key_expressions.empty()
-        && readsInputNamedIn(*node_dag, info.columns_named_like_key_expressions))
+    if (!info.key_structure && node_dag && hasKeyNameCollision(node, info.key_expr->getActionsDAG()))
         return;
 
     /// A key expression is never non-deterministic, so a predicate that calls `rand` or `blockSize` (also inside a
