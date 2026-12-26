@@ -6,6 +6,8 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/RowRefs.h>
+#include <Interpreters/Squashing.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentThread.h>
@@ -22,6 +24,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
+#include <optional>
 #include <fmt/format.h>
 
 
@@ -63,33 +66,37 @@ namespace
     public:
         AccumulatedBlockReader(TemporaryBlockStreamReaderHolder reader_,
                                std::mutex & mutex_,
-                               size_t result_block_size_ = 0,
+                               size_t min_block_rows_,
+                               size_t min_block_bytes_,
                                bool inject_read_failure_ = false)
             : reader(std::move(reader_))
             , mutex(mutex_)
-            , result_block_size(result_block_size_)
+            , min_block_rows(min_block_rows_)
+            , min_block_bytes(min_block_bytes_)
             , inject_read_failure(inject_read_failure_)
         {
             if (!reader)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Reader is nullptr");
         }
 
+        /// Each input block is split between all buckets, so a read merges the small parts back up to the join's input block size.
         Block read()
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
 
             if (eof)
                 return {};
 
             Blocks blocks;
             size_t rows_read = 0;
+            size_t bytes_read = 0;
             // One AccumulatedBlockReader is shared between concurrent DelayedJoinedBlocksWorkerTransform
             // threads. If reader->read() throws (e.g. a mid-read MEMORY_LIMIT_EXCEEDED cancels the
             // underlying ReadBuffer), mark the reader finished before propagating so a sibling worker
             // does not re-enter read() on the now-canceled buffer (which trips chassert(!isCanceled())).
             try
             {
-                do
+                while (true)
                 {
                     // Only the left (delayed) reader arms this, so the failure can only be injected
                     // into the reader that several workers share. Canceling the buffer before
@@ -101,15 +108,26 @@ namespace
                             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in delayed block read");
                         });
 
-                    Block block = reader->read();
-                    rows_read += block.rows();
+                    Block block = pending ? std::move(*std::exchange(pending, std::nullopt)) : reader->read();
                     if (block.empty())
                     {
                         eof = true;
-                        return concatenateBlocks(blocks);
+                        break;
                     }
+                    /// `HashJoin` takes at most `RowRef::row_no`'s maximum rows per block.
+                    if (!blocks.empty() && rows_read + block.rows() > std::numeric_limits<decltype(RowRef::row_no)>::max())
+                    {
+                        pending = std::move(block);
+                        break;
+                    }
+                    rows_read += block.rows();
+                    bytes_read += block.bytes();
                     blocks.push_back(std::move(block));
-                } while (rows_read < result_block_size);
+
+                    if ((!min_block_rows && !min_block_bytes) || (min_block_rows && rows_read >= min_block_rows)
+                        || (min_block_bytes && bytes_read >= min_block_bytes))
+                        break;
+                }
             }
             catch (...)
             {
@@ -117,16 +135,33 @@ namespace
                 throw;
             }
 
-            return concatenateBlocks(blocks);
+            lock.unlock();
+
+            if (blocks.size() <= 1)
+                return blocks.empty() ? Block{} : std::move(blocks.front());
+
+            /// Unlike `concatenateBlocks`, reserves the exact size: the bucket's hash join keeps this block.
+            Block header = blocks.front().cloneEmpty();
+            Chunks chunks;
+            chunks.reserve(blocks.size());
+            for (auto & block : blocks)
+            {
+                size_t rows = block.rows();
+                chunks.emplace_back(block.getColumns(), rows);
+                block.clear();
+            }
+            return header.cloneWithColumns(Squashing::squashWithoutChunkInfo(std::move(chunks)).detachColumns());
         }
 
     private:
         TemporaryBlockStreamReaderHolder reader;
         std::mutex & mutex;
 
-        const size_t result_block_size;
+        const size_t min_block_rows;
+        const size_t min_block_bytes;
         const bool inject_read_failure;
         bool eof = false;
+        std::optional<Block> pending;
     };
 
     std::vector<size_t> generateRandomPermutation(size_t from, size_t to)
@@ -208,10 +243,10 @@ public:
         return parts;
     }
 
-    AccumulatedBlockReader getRightTableReader()
+    AccumulatedBlockReader getRightTableReader(size_t min_block_rows, size_t min_block_bytes)
     {
         ensureState(State::JOINING_BLOCKS);
-        return AccumulatedBlockReader(right_file.getReadStream(), right_file_mutex);
+        return AccumulatedBlockReader(right_file.getReadStream(), right_file_mutex, min_block_rows, min_block_bytes);
     }
 
     TemporaryBlockStreamReaderHolder getRightTableReader(const RightPart & part)
@@ -220,10 +255,11 @@ public:
         return right_file.getReadStream(part.position, part.end);
     }
 
-    AccumulatedBlockReader getLeftTableReader()
+    AccumulatedBlockReader getLeftTableReader(size_t min_block_rows, size_t min_block_bytes)
     {
         ensureState(State::JOINING_BLOCKS);
-        return AccumulatedBlockReader(left_file.getReadStream(), left_file_mutex, 0, /*inject_read_failure_=*/true);
+        return AccumulatedBlockReader(
+            left_file.getReadStream(), left_file_mutex, min_block_rows, min_block_bytes, /*inject_read_failure_=*/true);
     }
 
     /// Spilled bytes for this bucket. Only called after the join
@@ -720,11 +756,13 @@ public:
         Buckets buckets_,
         InMemoryJoinPtr hash_join_,
         const Names & left_key_names_,
-        const Names & right_key_names_)
+        const Names & right_key_names_,
+        size_t min_block_rows,
+        size_t min_block_bytes)
         : current_bucket(current_bucket_)
         , buckets(std::move(buckets_))
         , hash_join(std::move(hash_join_))
-        , left_reader(buckets[current_bucket]->getLeftTableReader())
+        , left_reader(buckets[current_bucket]->getLeftTableReader(min_block_rows, min_block_bytes))
         , left_key_names(left_key_names_)
         , right_key_names(right_key_names_)
     {
@@ -1044,7 +1082,11 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
     }
     else
     {
-        auto right_reader = current_bucket->getRightTableReader();
+        /// An ALL join stores every right block it is given. The ANY, SEMI and ANTI maps of a LEFT or INNER join
+        /// drop a block that adds no new key, and a merged read would keep the rows of the parts they drop.
+        const bool merge_right_reads = table_join->strictness() == JoinStrictness::All;
+        auto right_reader = current_bucket->getRightTableReader(
+            merge_right_reads ? table_join->minJoinedBlockRows() : 0, merge_right_reads ? table_join->minJoinedBlockBytes() : 0);
         for (Block block = right_reader.read(); !block.empty(); block = right_reader.read())
         {
             num_rows += block.rows();
@@ -1062,7 +1104,9 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
     LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
         bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
-    return std::make_unique<DelayedBlocks>(bucket_idx, buckets, hash_join, left_key_names, right_key_names);
+    return std::make_unique<DelayedBlocks>(
+        bucket_idx, buckets, hash_join, left_key_names, right_key_names,
+        table_join->minJoinedBlockRows(), table_join->minJoinedBlockBytes());
 }
 
 GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, size_t parallel_streams)
