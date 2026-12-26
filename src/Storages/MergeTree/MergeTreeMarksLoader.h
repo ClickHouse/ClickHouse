@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <future>
+#include <optional>
 
 namespace DB
 {
@@ -14,6 +15,7 @@ namespace DB
 struct MergeTreeIndexGranularityInfo;
 using MarksPtr = MarkCache::MappedPtr;
 class Threadpool;
+class ReadBuffer;
 
 /// Class that helps to get marks by indexes.
 /// Always thread safe.
@@ -43,6 +45,14 @@ private:
 
 using MergeTreeMarksGetterPtr = std::unique_ptr<const MergeTreeMarksGetter>;
 
+/// Marks stored as a byte range of a file rather than as a marks file of their own: compressed blocks of non-adaptive
+/// marks, whatever the part's mark type.
+struct MergeTreeMarksSlice
+{
+    size_t begin = 0;
+    size_t end = 0;
+};
+
 /// Class that helps to load marks on demand.
 /// Thread safe, but locks while loading marks.
 class MergeTreeMarksLoader
@@ -61,7 +71,8 @@ public:
         ThreadPool * load_marks_threadpool_,
         size_t num_columns_in_mark_,
         bool use_streaming_compression_,
-        bool decode_all_marks_ = false);
+        bool decode_all_marks_ = false,
+        std::optional<MergeTreeMarksSlice> slice_ = {});
 
     ~MergeTreeMarksLoader();
 
@@ -80,15 +91,28 @@ private:
     const size_t num_columns_in_mark;
     const bool use_streaming_compression;
     const bool decode_all_marks;
+    const std::optional<MergeTreeMarksSlice> slice;
 
     std::mutex load_mutex;
     MarkCache::MappedPtr marks;
 
+    /// The decompressed marks and their format, or the marks of a compressed file kept in memory as it is.
+    struct OpenedMarks
+    {
+        std::unique_ptr<ReadBuffer> reader;
+        bool adaptive = false;
+        size_t mark_size = 0;
+        String path_for_errors;
+        /// Set instead of `reader` when the marks are decoded on demand from the file in memory.
+        MarkCache::MappedPtr retained_marks;
+    };
+    /// Opens the marks file, or the slice of it.
+    OpenedMarks openMarksReader();
     MarkCache::Key getCacheKey() const;
     MergeTreeMarksGetterPtr makeGetter() const;
+    MarkCache::MappedPtr loadMarksImpl();
     MarkCache::MappedPtr loadMarksSync();
     std::future<MarkCache::MappedPtr> loadMarksAsync();
-    MarkCache::MappedPtr loadMarksImpl();
 
     std::future<MarkCache::MappedPtr> future;
     ThreadPool * load_marks_threadpool;

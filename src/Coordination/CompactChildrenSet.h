@@ -1,6 +1,6 @@
 #pragma once
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Coordination/ChildNameHash.h>
 
 #include <cstddef>
@@ -9,7 +9,7 @@
 namespace DB
 {
 
-using ChildrenSet = absl::flat_hash_set<std::string_view, ChildNameHash>;
+using ChildrenSet = AbslFlatHashSet<std::string_view, ChildNameHash>;
 
 /// A compact representation of a set of children for Keeper nodes.
 /// Uses a tagged-pointer scheme to avoid the 32-byte overhead of

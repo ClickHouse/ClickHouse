@@ -1,0 +1,5 @@
+CREATE TABLE t (`x` UInt64, PROJECTION p (SELECT count() GROUP BY (x) AS k)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE t (`x` UInt64, PROJECTION p (SELECT count() GROUP BY x AS k, x + 1 AS l)) ENGINE = MergeTree ORDER BY x
+0	4
+1	3
+2	3

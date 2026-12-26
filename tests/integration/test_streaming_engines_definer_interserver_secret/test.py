@@ -262,6 +262,7 @@ def test_rabbitmq(user):
         f"""
         CREATE TABLE {db}.rabbitmq (key Int) ENGINE = RabbitMQ
         SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                 rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                  rabbitmq_exchange_name = '{exchange}',
                  rabbitmq_format = 'JSONEachRow',
                  rabbitmq_flush_interval_ms = 1000,

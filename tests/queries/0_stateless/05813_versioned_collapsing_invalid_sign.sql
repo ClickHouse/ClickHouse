@@ -9,16 +9,18 @@ DROP TABLE IF EXISTS t_block;
 
 CREATE TABLE t_horizontal (id UInt64, sign Int8, version UInt8, payload UInt64)
 ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id
-SETTINGS enable_vertical_merge_algorithm = 0;
+SETTINGS enable_vertical_merge_algorithm = 0, add_implicit_sign_column_constraint_for_collapsing_engine = 0;
 
 CREATE TABLE t_vertical (id UInt64, sign Int8, version UInt8, payload UInt64)
 ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id
 SETTINGS enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1,
          vertical_merge_algorithm_min_bytes_to_activate = 0, vertical_merge_algorithm_min_columns_to_activate = 1,
-         min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+         min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+         add_implicit_sign_column_constraint_for_collapsing_engine = 0;
 
 CREATE TABLE t_insert (id UInt64, sign Int8, version UInt8, payload UInt64)
-ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id;
+ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id
+SETTINGS add_implicit_sign_column_constraint_for_collapsing_engine = 0;
 
 SET optimize_on_insert = 0;
 
@@ -49,7 +51,8 @@ SELECT 'insert', * FROM t_insert ORDER BY id, payload;
 
 -- A run of such rows read one row per chunk is still returned in blocks of max_block_size rows.
 CREATE TABLE t_block (id UInt64, sign Int8, version UInt8, payload UInt64)
-ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id;
+ENGINE = VersionedCollapsingMergeTree(sign, version) ORDER BY id
+SETTINGS add_implicit_sign_column_constraint_for_collapsing_engine = 0;
 
 SYSTEM STOP MERGES t_block;
 

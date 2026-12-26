@@ -134,7 +134,7 @@ IProcessor::Status MergeTreeUnboundedStream::handleShutdown()
     return Status::Finished;
 }
 
-IProcessor::Status MergeTreeUnboundedStream::handleReconfiguration(const ClassifiedPartitions & partitions)
+IProcessor::Status MergeTreeUnboundedStream::handleReconfiguration(bool has_work)
 {
     auto & output = outputs.front();
 
@@ -151,7 +151,7 @@ IProcessor::Status MergeTreeUnboundedStream::handleReconfiguration(const Classif
         return Status::Finished;
     }
 
-    if (read_state.hasWork(partitions))
+    if (has_work)
         return Status::Ready;
 
     if (finished_round.has_value())
@@ -179,36 +179,6 @@ void MergeTreeUnboundedStream::finishRound()
         current_round.reset();
 }
 
-bool MergeTreeUnboundedStream::needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated)
-{
-    if (!stream_settings.watermark)
-        return false;
-
-    /// Idle decisions are meaningful only against an applied partition assignment.
-    if (!subscription_updated)
-        return false;
-
-    /// The idle marker must not overtake the watermark extension emitted by the last idle-triggered rebuild.
-    if (read_state.hasWork(partitions) || pending_round.has_value())
-        return false;
-
-    const bool all_non_idle_empty = partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty();
-    return !read_state.isSourceMarkedIdle() && all_non_idle_empty;
-}
-
-IProcessor::Status MergeTreeUnboundedStream::handleEmitGlobalIdle()
-{
-    auto & output = outputs.front();
-
-    if (!output.canPush())
-        return Status::PortFull;
-
-    LOG_DEBUG(log, "Source is idle - emitting an idle marker");
-    output.push(IdleMarker::create(*header));
-    read_state.markSourceIdle();
-    return Status::PortFull;
-}
-
 IProcessor::Status MergeTreeUnboundedStream::prepare()
 {
     subscription->drain();
@@ -231,11 +201,8 @@ IProcessor::Status MergeTreeUnboundedStream::prepare()
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool need_mark_source_idle = needToEmitGlobalIdle(classification, subscription_updated);
-    if (need_mark_source_idle)
-        return handleEmitGlobalIdle();
-
-    return handleReconfiguration(classification);
+    const bool has_work = subscription_updated && read_state.hasWork(classification);
+    return handleReconfiguration(has_work);
 }
 
 void MergeTreeUnboundedStream::work()
@@ -253,7 +220,7 @@ void MergeTreeUnboundedStream::work()
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool has_work = read_state.hasWork(classification);
+    const bool has_work = subscription_updated && read_state.hasWork(classification);
     if (!has_work)
         return;
 

@@ -7,8 +7,8 @@
 #include <Common/quoteString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/IdentifierSemanticImpl.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <IO/Operators.h>
 
