@@ -341,6 +341,14 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
                     auto literal = evaluateConstantExpressionOrIdentifierAsLiteral(path_ast, context);
                     part.relative_path = checkAndGetLiteralArgument<String>(literal, "path");
 
+                    /// No file system and no object storage takes a path that is longer than this, and the checks
+                    /// below take time that grows with the length of the path, which a short constant expression
+                    /// can make long, so a longer path is rejected before them.
+                    static constexpr size_t max_part_path_size = 4096;
+                    if (part.relative_path.size() > max_part_path_size)
+                        throw_bad_argument(arg_num, fmt::format(
+                            "`path` is too long: {} bytes, the maximum is {}", part.relative_path.size(), max_part_path_size));
+
                     /// The path is joined onto the root of the disk when the part is read, and
                     /// `std::filesystem` drops the left-hand side of the join for an absolute right-hand
                     /// side and keeps `..` components. Without this check a part path could step outside
@@ -712,7 +720,7 @@ parts(
 
 | Part argument            | Description                                                        |
 |--------------------------|--------------------------------------------------------------------|
-| `path`                   | Path of the part directory, relative to the root of the disk. It must not have a `..` component, also not a percent-encoded one (`%2e%2e`). |
+| `path`                   | Path of the part directory, relative to the root of the disk, at most 4096 bytes. It must not have a `..` component, also not a percent-encoded one (`%2e%2e`). |
 | `marks_count`            | Number of marks in the part (`marks` in `system.parts`).             |
 | `ranges`                 | Mark ranges to read, as an array of half-open `(begin, end)` tuples. The ranges must be non-empty, sorted, non-overlapping, and end at or before `marks_count`. |
 | `has_lightweight_delete` | Whether the part has a materialized lightweight delete mask.         |
