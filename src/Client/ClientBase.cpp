@@ -950,43 +950,61 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
 }
 
 
+/// At statement boundaries the client also accepts SQL comments (including test hints).
+/// Handle PromQL '#' separately because it needs no following space and ends at CR or LF.
+static const char * skipPromQLComment(const char * pos, const char * end)
+{
+    if (*pos == '#')
+        return find_first_symbols<'\r', '\n'>(pos, end);
+
+    if (*pos == '-' || *pos == '/')
+    {
+        const auto token = Lexer(pos, end).nextToken();
+        if (token.type == TokenType::Comment)
+            return token.end;
+    }
+    return pos;
+}
+
+
 /// Consumes trailing semicolons and tries to consume the same-line trailing comment.
 void ClientBase::adjustQueryEnd(
     const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
 {
     if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
     {
-        /// The SQL lexer treats `#` comments differently from PromQL (e.g. it ends them only at LF),
-        /// so it can swallow the next PromQL statement after a CR-terminated comment.
-        /// Skip the trailing semicolons and find the next statement with PromQL comment rules.
         const char * pos = this_query_end;
-        const char * next_query_begin = all_queries_end;
+        const char * line_end = nullptr;
         while (pos < all_queries_end)
         {
-            if (isWhitespaceASCII(*pos))
+            if (*pos == ';')
             {
-                ++pos;
+                this_query_end = ++pos;
+                line_end = nullptr;
             }
-            else if (*pos == ';')
+            else if (isWhitespaceASCII(*pos))
             {
+                if (!line_end && (*pos == '\r' || *pos == '\n'))
+                    line_end = pos;
                 ++pos;
-                this_query_end = pos;
-            }
-            else if (*pos == '#')
-            {
-                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
             }
             else
             {
-                next_query_begin = pos;
-                break;
+                const char * comment_end = skipPromQLComment(pos, all_queries_end);
+                if (comment_end == pos)
+                    break;
+                /// Never split a block comment across two statements.
+                if (!line_end && find_first_symbols<'\r', '\n'>(pos, comment_end) != comment_end)
+                    line_end = pos;
+                pos = comment_end;
             }
         }
 
         /// Include the trailing same-line comment, as for SQL below.
-        const char * newline = find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end);
-        if (newline <= next_query_begin)
-            this_query_end = newline;
+        if (line_end)
+            this_query_end = line_end;
+        else if (pos == all_queries_end)
+            this_query_end = pos;
         return;
     }
 
@@ -4118,20 +4136,19 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
         }
         else if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
         {
-            /// The SQL lexer rejects PromQL comments without a space after '#'.
-            /// Check for comment-only input using PromQL's line comment rules,
-            /// but let the PromQL parser handle any other SQL lexer errors.
             const char * pos = this_query_begin;
             while (pos < all_queries_end)
             {
-                while (pos < all_queries_end && isWhitespaceASCII(*pos))
+                if (isWhitespaceASCII(*pos))
+                {
                     ++pos;
-                if (pos == all_queries_end || *pos != '#')
+                    continue;
+                }
+                const char * comment_end = skipPromQLComment(pos, all_queries_end);
+                if (comment_end == pos)
                     break;
-                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+                pos = comment_end;
             }
-            /// The SQL lexer can consume the query after a CR-terminated '#!' or '# ' comment.
-            /// Rely on the PromQL scan, which recognizes both CR and LF as comment terminators.
             only_comments_left = pos == all_queries_end;
             /// Start parsing after leading PromQL comments. Otherwise tryParseQuery still sees the
             /// SQL lexer's EndOfStream token when a comment ends at CR instead of LF.
