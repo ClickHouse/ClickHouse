@@ -11,11 +11,13 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeMap.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnMap.h>
 #include <Core/NamesAndTypes.h>
 #include <Processors/Formats/Impl/Parquet/FooterMetadata.h>
 
@@ -41,6 +43,7 @@ static NamesAndTypesList getHeaderForParquetMetadata()
         {"metadata_size", make_intrusive<DataTypeUInt64>()},
         {"total_uncompressed_size", make_intrusive<DataTypeUInt64>()},
         {"total_compressed_size", make_intrusive<DataTypeUInt64>()},
+        {"key_value_metadata", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
         {"columns",
          make_intrusive<DataTypeArray>(
              make_intrusive<DataTypeTuple>(
@@ -134,7 +137,7 @@ static void checkHeader(const Block & header)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Unexpected column: {}. ParquetMetadata format allows only the next columns: num_columns, num_rows, num_row_groups, "
-                "format_version, metadata_size, total_uncompressed_size, total_compressed_size, columns, row_groups", name);
+                "format_version, metadata_size, total_uncompressed_size, total_compressed_size, key_value_metadata, columns, row_groups", name);
 
         if (!it->second->equals(*type))
             throw Exception(
@@ -293,17 +296,24 @@ Chunk ParquetMetadataInputFormat::read()
             assert_cast<ColumnUInt64 &>(*column).insertValue(total_compressed_size);
             res.addColumn(std::move(column));
         }
-        /// columns
+        /// key_value_metadata
         else if (name == names[7])
         {
             auto column = types[7]->createColumn();
+            fillKeyValueMetadata(metadata, *column);
+            res.addColumn(std::move(column));
+        }
+        /// columns
+        else if (name == names[8])
+        {
+            auto column = types[8]->createColumn();
             fillColumnsMetadata(metadata, *column);
             res.addColumn(std::move(column));
         }
         /// row_groups
-        else if (name == names[8])
+        else if (name == names[9])
         {
-            auto column = types[8]->createColumn();
+            auto column = types[9]->createColumn();
             fillRowGroupsMetadata(metadata, *column);
             res.addColumn(std::move(column));
         }
@@ -311,6 +321,20 @@ Chunk ParquetMetadataInputFormat::read()
 
     done = true;
     return res;
+}
+
+void ParquetMetadataInputFormat::fillKeyValueMetadata(const Parquet::FooterMetadata & metadata, IColumn & column)
+{
+    auto & map_column = assert_cast<ColumnMap &>(column);
+    auto & key_column = assert_cast<ColumnString &>(map_column.getNestedData().getColumn(0));
+    auto & value_column = assert_cast<ColumnString &>(map_column.getNestedData().getColumn(1));
+    /// If a Parquet file doesn't contain any key-value metadata, the result is an empty map.
+    for (const auto & key_value : metadata.metadata().key_value_metadata)
+    {
+        key_column.insertData(key_value.key.data(), key_value.key.size());
+        value_column.insertData(key_value.value.data(), key_value.value.size());
+    }
+    map_column.getNestedColumn().getOffsets().push_back(key_column.size());
 }
 
 void ParquetMetadataInputFormat::fillColumnsMetadata(const Parquet::FooterMetadata & metadata, IColumn & column)
@@ -574,6 +598,7 @@ Special format for reading Parquet file metadata (https://parquet.apache.org/doc
 - `format_version` - parquet format version, always 1.0 or 2.6
 - `total_uncompressed_size` - total uncompressed bytes size of the data, calculated as the sum of total_byte_size from all row groups
 - `total_compressed_size` - total compressed bytes size of the data, calculated as the sum of total_compressed_size from all row groups
+- `key_value_metadata` - the map with custom key-value metadata from the file (empty if the file doesn't contain any key-value metadata)
 - `columns` - the list of columns metadata with the next structure:
   - `name` - column name
   - `path` - column path (differs from name for nested column)
@@ -632,6 +657,7 @@ FORMAT PrettyJSONEachRow
     "metadata_size": "577",
     "total_uncompressed_size": "282436",
     "total_compressed_size": "26633",
+    "key_value_metadata": {},
     "columns": [
         {
             "name": "number",

@@ -18,6 +18,7 @@ namespace DB
  * format_version - parquet format version, always 1.0 or 2.6
  * total_uncompressed_size - total bytes size of the data, calculated as the sum of total_uncompressed_size from all row groups
  * total_compressed_size - total compressed bytes size of the data, calculated as the sum of total_compressed_size from all row groups
+ * key_value_metadata - the map with custom key-value metadata from the file (empty if the file doesn't contain any key-value metadata)
  * columns - the list of columns metadata with the next structure:
  *     name - column name
  *     path - column path (differs from name for nested column)
@@ -75,6 +76,7 @@ private:
         is_stopped = 1;
     }
 
+    static void fillKeyValueMetadata(const Parquet::FooterMetadata & metadata, IColumn & column);
     static void fillColumnsMetadata(const Parquet::FooterMetadata & metadata, IColumn & column);
     static void fillRowGroupsMetadata(const Parquet::FooterMetadata & metadata, IColumn & column);
     static void fillColumnChunksMetadata(const Parquet::FooterMetadata & metadata, size_t row_group, IColumn & column);
