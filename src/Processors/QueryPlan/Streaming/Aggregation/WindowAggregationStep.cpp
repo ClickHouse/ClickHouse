@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Streaming/Aggregation/WindowAggregationStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/QueryPlan/Streaming/Aggregation/describeStreamingAggregation.h>
 #include <Processors/Streaming/Aggregation/States/KeysCounter.h>
 #include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
 #include <Processors/Streaming/Aggregation/Window/PaneAggregationTransform.h>
@@ -41,49 +42,6 @@ SharedHeader makeOutputHeader(const Block & input_header, const StreamingAggrega
     return std::make_shared<const Block>(WindowAggregationTransform::transformHeader(params, time_attribute_type));
 }
 
-void describeKeys(const Names & keys, IQueryPlanStep::FormatSettings & settings)
-{
-    settings.out << settings.detail_prefix << "Keys:";
-    for (size_t i = 0; i < keys.size(); ++i)
-        settings.out << (i == 0 ? " " : ", ") << keys[i];
-    settings.out << '\n';
-}
-
-void describeKeys(const Names & keys, JSONBuilder::JSONMap & map)
-{
-    auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & key : keys)
-        keys_array->add(key);
-
-    map.add("Keys", std::move(keys_array));
-}
-
-void describeAggregates(const AggregateDescriptions & aggregates, IQueryPlanStep::FormatSettings & settings)
-{
-    if (aggregates.empty())
-        return;
-
-    settings.out << settings.detail_prefix << "Aggregates:\n";
-    for (const auto & aggregate : aggregates)
-        aggregate.explain(settings.out, settings.detail_prefix, 4);
-}
-
-void describeAggregates(const AggregateDescriptions & aggregates, JSONBuilder::JSONMap & map)
-{
-    if (aggregates.empty())
-        return;
-
-    auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & aggregate : aggregates)
-    {
-        auto aggregate_map = std::make_unique<JSONBuilder::JSONMap>();
-        aggregate.explain(*aggregate_map);
-        aggregates_array->add(std::move(aggregate_map));
-    }
-
-    map.add("Aggregates", std::move(aggregates_array));
-}
-
 }
 
 void WindowAggregationStep::updateOutputHeader()
@@ -123,8 +81,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 void WindowAggregationStep::describeActions(FormatSettings & settings) const
 {
-    describeKeys(params.keys, settings);
-    describeAggregates(params.aggregates, settings);
+    describeStreamingAggregation(params, settings);
 
     settings.out << settings.detail_prefix << "Window: size " << grid.size << ", slide " << grid.slide << '\n';
     settings.out << settings.detail_prefix << "Partitions: " << partitions << '\n';
@@ -132,8 +89,7 @@ void WindowAggregationStep::describeActions(FormatSettings & settings) const
 
 void WindowAggregationStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    describeKeys(params.keys, map);
-    describeAggregates(params.aggregates, map);
+    describeStreamingAggregation(params, map);
 
     map.add("Window Size", grid.size);
     map.add("Window Slide", grid.slide);

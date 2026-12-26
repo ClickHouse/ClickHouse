@@ -36,7 +36,7 @@ void buildStreamingPlan(
         addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ false);
 
     if (expression_analysis_result.hasAggregation())
-        addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+        addStreamingAggregationStep(query_plan, expression_analysis_result, useful_sets, planner_context, query_node, select_query_options);
 
     if (expression_analysis_result.hasHaving())
         addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);
