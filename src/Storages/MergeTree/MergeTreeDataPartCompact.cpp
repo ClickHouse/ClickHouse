@@ -22,6 +22,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int NO_FILE_IN_DATA_PART;
     extern const int BAD_SIZE_OF_FILE_IN_DATA_PART;
+    extern const int CORRUPTED_DATA;
 }
 
 namespace MergeTreeSetting
@@ -196,6 +197,9 @@ void MergeTreeDataPartCompact::loadIndexGranularityImpl(
         marks_reader->ignore(marks_per_granule * sizeof(MarkInCompressedFile));
         size_t granularity = 0;
         readBinaryLittleEndian(granularity, *marks_reader);
+        if (index_granularity_ptr->hasFinalMark())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Marks file '{}' is corrupted: a mark with 0 rows is not the last mark",
+                pathToGenericString(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
         index_granularity_ptr->appendMark(granularity);
     }
 
