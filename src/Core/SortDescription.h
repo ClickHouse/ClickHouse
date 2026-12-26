@@ -4,7 +4,6 @@
 
 
 #include <Core/Field.h>
-#include <Core/SerializationVersions.h>
 #include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
@@ -38,13 +37,6 @@ struct FillColumnDescription
     std::optional<IntervalKind> step_kind;
     Field fill_staleness;   /// Default = Null - should not be considered
     std::optional<IntervalKind> staleness_kind;
-    DataTypePtr fill_column_type;
-    /// The inclusive range of the values a fill column of `fill_column_type` can hold - the range of the storage
-    /// type intersected with the calendar window for `Date32`/`DateTime64` - precomputed once so that the per-row
-    /// representability check is two comparisons. Null bounds mean the type is not checked (see
-    /// `fillRepresentableRangeOfColumnType`).
-    Field fill_representable_min;
-    Field fill_representable_max;
 
     using StepFunction = std::function<void(Field &, Int64 jumps_count)>;
     StepFunction step_func;
@@ -155,7 +147,7 @@ public:
     size_t min_count_to_compile_sort_description = 3;
     bool compile_sort_description = false;
 
-    [[nodiscard]] bool hasPrefix(const SortDescription & prefix) const;
+    bool hasPrefix(const SortDescription & prefix) const;
 };
 
 /// Returns a copy of lhs containing only the prefix of columns matching rhs's columns.
@@ -176,9 +168,6 @@ bool comparisonCanMergeDistinctValues(const IDataType & type);
 /// If the result has `columns.size()` entries, then `columns` -- in any order -- form such a prefix, so
 /// grouping by them yields contiguous groups.
 SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns, const Block & header);
-
-/// True when every key of `description` is constant in `header`, so all rows compare equal under it.
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header);
 
 /** Compile sort description for header_types.
   * Description is compiled only if compilation attempts to compile identical description is more than min_count_to_compile_sort_description.
@@ -205,15 +194,16 @@ String checkFillDescription(const FillColumnDescription & fill, int direction);
 class WriteBuffer;
 class ReadBuffer;
 
-/// `version` is the query-plan serialization version of the stream. `for_cache_key` and `input_header` make the sort
-/// columns build-independent; see `writeCacheKeyColumnName`.
+/// `version` is the query-plan serialization version of the stream: a `WITH FILL` column carries its
+/// bounds only since DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP. `for_cache_key` and
+/// `input_header` make the sort columns build-independent; see `writeCacheKeyColumnName`.
 void serializeSortDescription(
     const SortDescription & sort_description,
     WriteBuffer & out,
-    QueryPlanSerializationVersion version,
+    UInt64 version,
     bool for_cache_key = false,
     const Block * input_header = nullptr);
 void deserializeSortDescription(
-    SortDescription & sort_description, ReadBuffer & in, size_t max_type_complexity = 0);
+    SortDescription & sort_description, ReadBuffer & in, UInt64 version, size_t max_type_complexity = 0);
 
 }

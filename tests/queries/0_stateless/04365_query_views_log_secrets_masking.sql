@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: Depends on OpenSSL
+
 DROP TABLE IF EXISTS src_04365;
 DROP TABLE IF EXISTS dst_04365;
 DROP TABLE IF EXISTS mv_04365;

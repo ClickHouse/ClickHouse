@@ -25,7 +25,4 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
 
-/// Writes the `expression` of an expression matcher (`expression.*`, `expression.COLUMNS(...)`) followed by the dot.
-void formatMatcherExpression(const IAST & expression, WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame);
-
 }

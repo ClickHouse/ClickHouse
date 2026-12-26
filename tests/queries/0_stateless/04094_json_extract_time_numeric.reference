@@ -19,8 +19,3 @@ DateTime from Int64
 2009-02-13 23:31:30
 1970-01-01 00:00:00
 1970-01-01 00:00:00
-Time64 out of range, RapidJSON
-\N
-\N
-999:59:59.999
-String

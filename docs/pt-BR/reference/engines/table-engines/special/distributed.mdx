@@ -18,7 +18,7 @@ doc_type: 'reference'
 As tabelas com o motor Distributed não armazenam dados próprios, mas permitem o processamento distribuído de consultas em vários servidores.
 A leitura é paralelizada automaticamente. Durante a leitura, os índices da tabela nos servidores remotos são usados, se existirem.
 
-## Criando uma tabela {#distributed-creating-a-table}
+## Criando uma tabela
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -30,7 +30,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 [SETTINGS name=value, ...]
 ```
 
-### Com base em uma tabela {#distributed-from-a-table}
+### Com base em uma tabela
 
 Quando a tabela `Distributed` aponta para uma tabela no servidor atual, você pode adotar o schema dessa tabela:
 
@@ -38,7 +38,7 @@ Quando a tabela `Distributed` aponta para uma tabela no servidor atual, você po
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster] AS [db2.]name2 ENGINE = Distributed(cluster, database, table[, sharding_key[, policy_name]]) [SETTINGS name=value, ...]
 ```
 
-### Motores Remote e RemoteSecure {#distributed-remote-engines}
+### Motores Remote e RemoteSecure
 
 `Remote` e `RemoteSecure` são motores de tabela persistentes que aceitam as mesmas expressões de endereço e credenciais que as funções de tabela [`remote` e `remoteSecure`](/pt-BR/reference/functions/table-functions/remote):
 
@@ -67,7 +67,7 @@ Este é o equivalente persistente de `CREATE TABLE ... AS remote(...)`. Assim co
 
 O destino também pode ser uma função de tabela, por exemplo `Remote('127.0.0.1', numbers(10))` ou `Remote('127.0.0.1', merge(db, '^table_'))`. Essa tabela é somente leitura: não há tabela remota na qual inserir dados, portanto `INSERT` é rejeitado com uma exceção `NOT_IMPLEMENTED`. Essa limitação de somente leitura se aplica igualmente às funções de tabela `remote` e `remoteSecure`: `SELECT` e `INSERT` são compatíveis com um destino `db`/`table` comum, mas um destino de função de tabela (`remote('127.0.0.1', numbers(10))`) é somente leitura pelo mesmo motivo.
 
-### Parâmetros da Distributed {#distributed-parameters}
+### Parâmetros da Distributed
 
 | Parâmetro                 | Descrição                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -82,13 +82,13 @@ O destino também pode ser uma função de tabela, por exemplo `Remote('127.0.0.
 * configuração [distributed&#95;foreground&#95;insert](/pt-BR/reference/settings/session-settings/distributed#distributed_foreground_insert)
 * [MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-multiple-volumes) para ver exemplos
 
-### Configurações do Distributed {#distributed-settings}
+### Configurações do Distributed
 
 | Configuração                               | Descrição                                                                                                                                                                                                                                                                                                                                                               | Valor padrão                   |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | `fsync_after_insert`                       | Executa `fsync` nos dados do arquivo após a inserção em segundo plano no Distributed. Garante que o SO gravou todos os dados inseridos em um arquivo **no disco do nó iniciador**.                                                                                                                                                                                      | `false`                        |
 | `fsync_directories`                        | Executa `fsync` nos diretórios. Garante que o SO atualizou os metadados do diretório após operações relacionadas a `INSERT`s em segundo plano na tabela Distributed (após a inserção, após enviar os dados para o shard etc.).                                                                                                                                          | `false`                        |
-| `skip_unavailable_shards`                  | Se true, o ClickHouse ignora silenciosamente shards indisponíveis, a menos que uma leitura tenha ignorado todos os shards antes de qualquer um deles retornar dados; nesse caso, a consulta lança `ALL_CONNECTION_TRIES_FAILED`. Quais erros contam como indisponibilidade é controlado pelo parâmetro `skip_unavailable_shards_mode`.                                  | `false`                        |
+| `skip_unavailable_shards`                  | Se true, o ClickHouse ignora silenciosamente shards indisponíveis. O comportamento dessa configuração é controlado pelo parâmetro `skip_unavailable_shards_mode`.                                                                                                                                                                                                       | `false`                        |
 | `skip_unavailable_shards_mode`             | Controla quais exceções de um shard remoto são ignoradas quando `skip_unavailable_shards` está habilitado: `unavailable` ignora apenas erros de conexão; `unavailable_or_table_missing` também ignora a ausência de uma tabela ou banco de dados; `unavailable_or_exception_before_processing` também ignora qualquer exceção recebida antes de o shard retornar dados. | `unavailable_or_table_missing` |
 | `bytes_to_throw_insert`                    | Se mais do que esse número de bytes comprimidos ficar pendente para `INSERT` em segundo plano, uma exceção será lançada. `0` - não lançar.                                                                                                                                                                                                                              | `0`                            |
 | `bytes_to_delay_insert`                    | Se mais do que esse número de bytes comprimidos ficar pendente para `INSERT` em segundo plano, a consulta será atrasada. `0` - não atrasar.                                                                                                                                                                                                                             | `0`                            |
@@ -127,7 +127,7 @@ Os dados serão lidos de todos os servidores do cluster `logs`, a partir da tabe
 
 Em vez do nome do banco de dados, você pode usar uma expressão constante que retorne uma string. Por exemplo: `currentDatabase()`.
 
-## Clusters {#distributed-clusters}
+## Clusters
 
 Os clusters são configurados no [arquivo de configuração do servidor](/pt-BR/concepts/features/configuration/server-config/configuration-files):
 
@@ -135,12 +135,7 @@ Os clusters são configurados no [arquivo de configuração do servidor](/pt-BR/
 <remote_servers>
     <logs>
         <!-- Inter-server per-cluster secret for Distributed queries
-             default: no secret (no authentication will be performed). Shards will
-             execute Distributed queries received over a remote connection as the
-             user configured for the replica. The initiator checks only the
-             privileges on the Distributed table, and the shard checks the
-             privileges of the configured user. A local replica
-             (prefer_localhost_replica) executes the query as the querying user.
+             default: no secret (no authentication will be performed)
 
              If set, then Distributed queries will be validated on shards, so at least:
              - such cluster should exist on the shard,
@@ -199,26 +194,26 @@ Os parâmetros `host`, `port` e, opcionalmente, `user`, `password`, `secure`, `c
 | Parâmetro     | Descrição                                                                                                                                                                                                                                                                                                                                        | Valor padrão |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
 | `host`        | O endereço do servidor remoto. Você pode usar o domínio ou um endereço IPv4 ou IPv6. Se especificar o domínio, o servidor fará uma solicitação DNS ao iniciar, e o resultado será armazenado enquanto o servidor estiver em execução. Se a solicitação DNS falhar, o servidor não iniciará. Se você alterar o registro DNS, reinicie o servidor. | -            |
-| `port`        | A porta TCP para atividade de mensageria (`tcp_port` na configuração, geralmente definida como 9000). Não confundir com `http_port`.                                                                                                                                                                                                                   | -            |
+| `port`        | A porta TCP para atividade de mensageria (`tcp_port` na config, geralmente definida como 9000). Não confundir com `http_port`.                                                                                                                                                                                                                   | -            |
 | `user`        | Nome do usuário para se conectar a um servidor remoto. Esse usuário deve ter acesso para se conectar ao servidor especificado. O acesso é configurado no arquivo `users.xml`. Para mais informações, consulte a seção [Direitos de acesso](/pt-BR/concepts/features/security/access-rights).                                                           | `default`    |
 | `password`    | A senha para se conectar a um servidor remoto (não mascarada).                                                                                                                                                                                                                                                                                   | &#39;&#39;   |
 | `secure`      | Define se deve ser usada uma conexão SSL/TLS segura. Normalmente, isso também exige especificar a porta (a porta segura padrão é `9440`). O servidor deve escutar em `<tcp_port_secure>9440</tcp_port_secure>` e estar configurado com os certificados corretos.                                                                                 | `false`      |
 | `compression` | Usa compressão de dados.                                                                                                                                                                                                                                                                                                                         | `true`       |
 | `bind_host`   | O endereço de origem a ser usado ao se conectar ao servidor remoto a partir deste nó. Compatível apenas com endereço IPv4. Destina-se a casos de uso avançados de implantação em que é necessário definir o endereço IP de origem usado pelas consultas distribuídas do ClickHouse.                                                              | -            |
 
-Ao especificar réplicas, uma das réplicas disponíveis será selecionada para cada um dos shards durante a leitura. Você pode configurar o algoritmo de load balancing (a preferência de qual réplica acessar) – consulte a configuração [load&#95;balancing](/pt-BR/reference/settings/session-settings/load-balancing#load_balancing). Se a conexão com o servidor não for estabelecida, será feita uma tentativa de conexão com um timeout curto. Se a conexão falhar, a próxima réplica será selecionada, e assim por diante para todas as réplicas. Se a tentativa de conexão falhar para todas as réplicas, ela será repetida da mesma forma, várias vezes. Isso favorece a resiliência, mas não garante tolerância a falhas completa: um servidor remoto pode aceitar a conexão, mas não funcionar ou funcionar mal.
+Ao especificar réplicas, uma das réplicas disponíveis será selecionada para cada shard durante a leitura. Você pode configurar o algoritmo de balanceamento de carga (a preferência de qual réplica acessar) — veja a configuração [load&#95;balancing](/pt-BR/reference/settings/session-settings/load-balancing#load_balancing). Se a conexão com o servidor não for estabelecida, será feita uma tentativa de conexão com um timeout curto. Se a conexão falhar, a próxima réplica será selecionada, e assim por diante para todas as réplicas. Se a tentativa de conexão falhar para todas as réplicas, ela será repetida da mesma forma várias vezes. Isso favorece a resiliência, mas não fornece tolerância a falhas completa: um servidor remoto pode aceitar a conexão, mas pode não funcionar ou funcionar mal.
 
-Você pode especificar apenas um dos shards (nesse caso, o processamento de consultas deve ser chamado de remoto, e não de distribuído) ou qualquer número de shards. Em cada shard, você pode especificar de uma a qualquer número de réplicas. Também é possível especificar um número diferente de réplicas para cada shard.
+Você pode especificar apenas um shard (nesse caso, o processamento da consulta deve ser chamado de remote, e não de distribuído) ou quantos shards quiser. Em cada shard, você pode especificar de uma a quantas réplicas quiser. Você pode especificar um número diferente de réplicas para cada shard.
 
 Você pode especificar quantos clusters quiser na configuração.
 
-Para visualizar seus clusters, use a tabela `system.clusters`.
+Para ver seus clusters, use a tabela `system.clusters`.
 
-O motor `Distributed` permite trabalhar com um cluster como se fosse um servidor local. No entanto, a configuração do cluster não pode ser especificada dinamicamente; ela precisa ser definida no arquivo de configuração do servidor. Normalmente, todos os servidores de um cluster têm a mesma configuração de cluster (embora isso não seja obrigatório). Os clusters do arquivo de configuração são atualizados dinamicamente, sem necessidade de reiniciar o servidor.
+O motor `Distributed` permite trabalhar com um cluster como se fosse um servidor local. No entanto, a configuração do cluster não pode ser especificada dinamicamente; ela precisa ser definida no arquivo de configuração do servidor. Normalmente, todos os servidores em um cluster terão a mesma configuração de cluster (embora isso não seja obrigatório). Os clusters do arquivo de configuração são atualizados em tempo real, sem reiniciar o servidor.
 
-Se você precisar enviar uma consulta a um conjunto desconhecido de shards e réplicas a cada vez, não é necessário criar uma tabela `Distributed` – use a função de tabela `remote`. Consulte a seção [Funções de tabela](/pt-BR/reference/functions/table-functions/index).
+Se você precisar enviar uma consulta para um conjunto desconhecido de shards e réplicas a cada vez, não é necessário criar uma tabela `Distributed` — use a função de tabela `remote` em vez disso. Veja a seção [Funções de tabela](/pt-BR/reference/functions/table-functions/index).
 
-## Gravação de dados {#distributed-writing-data}
+## Gravação de dados
 
 Há dois métodos para gravar dados em um cluster:
 
@@ -251,7 +246,7 @@ Os dados são gravados em segundo plano. Quando inserido na tabela, o bloco de d
 
 Se o servidor não estiver mais disponível ou tiver sofrido uma reinicialização abrupta (por exemplo, devido a uma falha de hardware) após um `INSERT` em uma tabela `Distributed`, os dados inseridos poderão ser perdidos. Se uma parte de dados danificada for detectada no diretório da tabela, ela será transferida para o subdiretório `broken` e não será mais usada.
 
-## Leitura de dados {#distributed-reading-data}
+## Leitura de dados
 
 Ao consultar uma tabela `Distributed`, as consultas `SELECT` são enviadas para todos os shards e funcionam independentemente de como os dados estão distribuídos entre eles (podem até estar distribuídos de forma totalmente aleatória). Quando você adiciona um novo shard, não precisa transferir os dados antigos para ele. Em vez disso, pode escrever novos dados nele atribuindo um peso maior — os dados ficarão distribuídos de forma ligeiramente desigual, mas as consultas continuarão funcionando de forma correta e eficiente.
 
@@ -259,9 +254,9 @@ Quando a opção `max_parallel_replicas` está ativada, o processamento de consu
 
 Para saber mais sobre como as consultas distribuídas `in` e `global in` são processadas, consulte [esta](/pt-BR/reference/statements/in#distributed-subqueries) documentação.
 
-## Colunas virtuais {#virtual-columns}
+## Colunas virtuais
 
-#### _Shard_num {#_shard_num}
+#### _Shard_num
 
 `_shard_num` — Contém o valor de `shard_num` da tabela `system.clusters`. Tipo: [UInt32](/pt-BR/reference/data-types/int-uint).
 
