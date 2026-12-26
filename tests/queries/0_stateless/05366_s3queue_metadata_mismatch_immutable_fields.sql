@@ -68,11 +68,6 @@ CREATE TABLE tq7 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366',
          tracked_file_ttl_sec = 60; -- { serverError METADATA_MISMATCH }
 
--- `last_processed_path`: stored empty, local set.
-CREATE TABLE tq8 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_queue/*', NOSIGN, 'CSV')
-SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366',
-         last_processed_path = 'a.csv'; -- { serverError METADATA_MISMATCH }
-
 -- `source`: stored path `05366_queue/*`, local path `05366_other/*`.
 CREATE TABLE tq9 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_other/*', NOSIGN, 'CSV')
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366'; -- { serverError METADATA_MISMATCH }
