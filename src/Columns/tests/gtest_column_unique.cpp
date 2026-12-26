@@ -276,3 +276,24 @@ TEST(ColumnUnique, NullableViewIsRestoredWhenItsReconstructionHitsMemoryLimit)
     ASSERT_EQ(column_unique->getNestedColumn()->size(), size + 1);
 }
 #endif
+
+TEST(ReverseIndex, AllocatedBytesCountsSavedHash)
+{
+    auto column = ColumnString::create();
+    const size_t num_values = 1000;
+    for (size_t i = 0; i < num_values; ++i)
+    {
+        String str = toString(i);
+        column->insertData(str.data(), str.size());
+    }
+
+    ReverseIndex<UInt64, ColumnString> reverse_index(0, 0);
+    reverse_index.setColumn(column.get());
+    ASSERT_EQ(reverse_index.allocatedBytes(), 0u);
+
+    ASSERT_EQ(reverse_index.getInsertionPoint("42"), 42u);
+
+    const size_t index_bytes = ReverseIndexHashTable<UInt64, ColumnString, true>(num_values).getBufferSizeInBytes();
+    const size_t saved_hash_bytes = ColumnUInt64::create(num_values)->allocatedBytes();
+    ASSERT_EQ(reverse_index.allocatedBytes(), index_bytes + saved_hash_bytes);
+}
