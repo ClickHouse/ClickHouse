@@ -459,6 +459,9 @@ private:
 
     InterserverIOEndpointPtr data_parts_exchange_endpoint;
 
+    /// Set by the attach thread from getMetadataCommittedByPendingAlter, published by the restarting thread.
+    StorageMetadataPtr metadata_committed_by_pending_alter;
+
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
 
@@ -612,12 +615,23 @@ private:
                              const ZooKeeperRetriesInfo & zookeeper_retries_info);
     bool checkTableStructureAttempt(const String & zookeeper_prefix, const StorageMetadataPtr & metadata_snapshot, int32_t * metadata_version, bool strict_check) const;
 
+    StorageInMemoryMetadata getAlteredMetadata(
+        const ContextPtr & local_context, const StorageInMemoryMetadata & old_metadata,
+        ColumnsDescription new_columns, const ReplicatedMergeTreeTableMetadata::Diff & metadata_diff,
+        int32_t new_metadata_version);
+
     /// A part of ALTER: apply metadata changes only (data parts are altered separately).
     /// Must be called under IStorage::lockForAlter() lock.
     void setTableStructure(
         const StorageID & table_id, const ContextPtr & local_context,
         ColumnsDescription new_columns, const ReplicatedMergeTreeTableMetadata::Diff & metadata_diff,
         int32_t new_metadata_version);
+
+    /// The metadata in this replica's znodes, or nullptr if it equals `current_metadata` or no queued ALTER_METADATA entry matches it.
+    StorageMetadataPtr getMetadataCommittedByPendingAlter(const zkutil::ZooKeeperPtr & zookeeper, const StorageMetadataPtr & current_metadata);
+
+    /// Changes only the metadata in memory: the queue writes the local metadata file when it executes the entry.
+    void adoptMetadataCommittedByPendingAlter(int32_t metadata_version);
 
     /** Check that the set of parts corresponds to that in ZK (/replicas/me/parts/).
       * If any parts described in ZK are not locally, throw an exception.
