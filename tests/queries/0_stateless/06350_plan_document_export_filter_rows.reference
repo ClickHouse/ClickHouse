@@ -1,0 +1,18 @@
+-- a filter that returns a column of a function that depends on the rows has no document
+-- such a function only in the condition has a document
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n"], "filter": "(rowNumberInBlock() % 2) = 0"}]}
+-- the node `r` has two uses and only one of them has a filter
+50
+-- the document of that plan keeps the filter out of the node with two uses
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n"]},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "n < 5"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["n AS ln"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["n AS rn"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "kind": "inner", "on": "(ln % 1) = (rn % 1)"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_7", "op": "aggregate", "input": "project_6", "keys": [], "aggregates": ["count() AS count_1"]},
+  {"id": "project_8", "op": "project", "input": "aggregate_7", "columns": ["count_1 AS c"]}]}
+-- that document gives the rows of the plan
+50

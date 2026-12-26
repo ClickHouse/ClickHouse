@@ -1,0 +1,57 @@
+-- one node: the set of a read node, then the same query
+2000	997000
+2000	997000
+-- the set of a filter node, whose plan uses another set
+60	310
+60	310
+-- a set with two columns, and two sets in one node
+32	155017
+32	155017
+-- the document of a query with IN (subquery)
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust"], "filter": "o_cust IN (project_3)", "sets": ["project_3"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS `count()`"]}]}
+-- the same with the condition in PREWHERE: the optimization of the plan fills the set
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust"], "filter": "o_cust IN (project_3)", "sets": ["project_3"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS `count()`"]}]}
+-- the document of a document
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_total", "o_cust"], "filter": "o_cust NOT IN (project_5)", "sets": ["project_5"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region IN (project_4)", "sets": ["project_4"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_regions", "columns": ["r_name", "r_active"], "filter": "r_active = 1"},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_name"]},
+  {"id": "project_5", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "project_6", "op": "project", "input": "read_1", "columns": ["o_total"]},
+  {"id": "aggregate_7", "op": "aggregate", "input": "project_6", "keys": [], "aggregates": ["count() AS count_1", "sum(o_total) AS sum_1"]},
+  {"id": "project_8", "op": "project", "input": "aggregate_7", "columns": ["count_1 AS orders", "sum_1 AS total"]}]}
+-- a cluster: the plan of the set has its own exchanges
+2000	997000
+Output: o_total
+
+DelayedCreatingSets
+└──GatherExchange
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──Filter (WHERE)
+            └──Expression (Change column names to column identifiers)
+               └──ReadFromMergeTree (ParallelRead default.t_doc_orders)
+-- a cluster: a set whose plan uses another set, and a result node that is an exchange
+1
+-- the document of a document for a cluster
+{"version": 1, "result": "exchange_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id", "o_cust"], "filter": "(o_cust IN (project_6)) AND (o_id < 7)", "mode": "parallel", "sets": ["project_6"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'", "mode": "parallel"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "exchange_4", "op": "exchange", "input": "project_3", "kind": "gather"},
+  {"id": "project_5", "op": "project", "input": "exchange_4", "columns": ["c_id AS c_id_2"]},
+  {"id": "project_6", "op": "project", "input": "project_5", "columns": ["c_id_2 AS c_id"]},
+  {"id": "project_7", "op": "project", "input": "read_1", "columns": ["o_id"]},
+  {"id": "exchange_8", "op": "exchange", "input": "project_7", "kind": "gather"}]}
+-- sets that are not correct

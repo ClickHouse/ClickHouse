@@ -30,6 +30,14 @@ std::optional<PreformattedMessage> getReasonSetsCannotBeShipped(const DelayedCre
 /// plan, so the fragments never carry them; the caller re-adds the sets to the initiator plan.
 PreparedSets::Subqueries extractSetsForDistributedPlan(QueryPlan::Node *& root);
 
+/// The first part of `convertSetSourceForDistributedPlan`: adds the step that deduplicates the values and
+/// optimizes the source with `optimization_settings`. Returns true when the optimized source is a distributed
+/// plan. Returns false when the source builds the set locally on the initiator: a source with a step that cannot
+/// be serialized is left as it is, and a source that cannot be distributed is optimized as a local plan, with
+/// `make_distributed_plan` turned off in `optimization_settings`.
+bool optimizeSetSourceForDistributedPlan(
+    QueryPlan & source_plan, const ContextPtr & context, QueryPlanOptimizationSettings & optimization_settings);
+
 /// Makes a set subquery source run as a distributed plan: the values are deduplicated on the
 /// workers (bounded by `max_rows_to_transfer`, so an over-limit set fails during the build)
 /// while the set itself is still filled on the initiator. A source that collapses to a single

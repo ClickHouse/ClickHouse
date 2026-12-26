@@ -326,7 +326,8 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
     /// cannot show this, and a wrong shuffle of the input rows moves much more data than a wrong
     /// shuffle of the states. The Shuffle strategy then takes only an input that already has the
     /// distribution, for example the output of a shuffle join by a key. For other inputs the two-stage
-    /// aggregation is the distributed alternative.
+    /// aggregation is the distributed alternative. A plan document names its exchanges itself, so the
+    /// search for such a plan keeps the alternative.
     const auto & context = memo.getContext();
     const bool can_shuffle_partial_states = context.distributed_plan_partial_aggregation_before_shuffle
         && !context.distributed_plan_force_shuffle_aggregation
@@ -337,7 +338,7 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
     const bool group_count_is_unknown
         = isGroupCountUnknown(agg_step->getParams().keys, *memo.getGroup(expression->inputs.front().group_id));
 
-    if (can_shuffle_partial_states && group_count_is_unknown)
+    if (can_shuffle_partial_states && group_count_is_unknown && !context.plan_is_given)
         strategies.requireShuffleInputWithoutExchange();
 
     if (strategies.isShuffleApplicable())

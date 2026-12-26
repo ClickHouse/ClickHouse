@@ -1,5 +1,5 @@
 
-#include <Processors/ChunkBuffer.h>
+#include <Core/UUID.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -37,15 +37,16 @@ void useMemoryBufferForCommonSubplanResult(QueryPlan::Node & node, const QueryPl
 
     auto columns_to_use = subplan_reference->extractColumnsToUse();
 
-    auto common_buffer = std::make_shared<ChunkBuffer>();
+    /// The two steps find one buffer by this id when the pipeline is built.
+    const auto buffer_id = UUIDHelpers::generateV4();
     node.step = std::make_unique<ReadFromCommonBufferStep>(
         subplan_reference->getOutputHeader(),
-        common_buffer,
+        buffer_id,
         settings.max_threads);
     subplan_reference_root->step = std::make_unique<SaveSubqueryResultToBufferStep>(
         subplan_reference_root->step->getOutputHeader(),
         std::move(columns_to_use),
-        common_buffer);
+        buffer_id);
 }
 
 }

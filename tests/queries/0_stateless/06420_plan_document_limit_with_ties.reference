@@ -1,0 +1,39 @@
+-- the first 2 rows and the 2 rows that are equal to the last of them, then the same query
+36	9
+37	9
+38	9
+39	9
+36	9
+37	9
+38	9
+39	9
+-- with an offset: 2 rows of the first score and all rows of the next score, then the same query
+6	50
+6	50
+-- the sort below knows the limit, so it does not keep all rows
+Output: s_id, s_score
+
+Limit
+│  Limit 2
+│  Offset 0
+│  WITH TIES
+└──Sorting (Sorting for ORDER BY)
+   │  Sort description: s_score DESC
+   │  Limit 2 with ties
+   └──ReadFromMergeTree (default.t_doc_ties)
+         Read type: Default
+         Parts: 1 | Granules: 1
+         Output: s_id, s_score
+-- the document of a query
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_ties", "columns": ["s_id", "s_score"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["s_score DESC"]},
+  {"id": "limit_3", "op": "limit", "input": "sort_2", "limit": 2, "offset": 1, "with_ties": true, "sorted_by": ["s_score DESC"]},
+  {"id": "project_4", "op": "project", "input": "limit_3", "columns": ["s_id"]}]}
+-- the node needs the columns to compare
+-- and they are columns of its input
+-- a plan for a cluster: the sort and the limit above the rows of all nodes
+36	9
+37	9
+38	9
+39	9

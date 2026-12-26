@@ -32,6 +32,7 @@ struct DistributedPlanLocalObject;
 class QueryFoldedConstantsCache;
 
 struct TableOccurrences;
+struct PlanShape;
 
 /// The read of the single-node plan that a read of the plan with parallel replicas stands for, or nullptr.
 using FindSingleNodeRead = std::function<const ReadFromMergeTree *(const ReadFromMergeTree &)>;
@@ -355,7 +356,8 @@ struct QueryPlanOptimizationSettings
     /// plan; see `parallelReplicasBoundarySettingsHash`.
     UInt64 parallel_replicas_boundary_settings_hash = 0;
     /// What the query folded its non-deterministic constants from, for the keys of the statistics automatic
-    /// parallel replicas collect (see `QueryFoldedConstantsCache::recordSource`). Null unless they consider the query.
+    /// parallel replicas collect and for the labels of the Cascades choices (see `QueryFoldedConstantsCache::recordSource`).
+    /// Null unless automatic parallel replicas consider the query, or it has those labels.
     std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
@@ -363,6 +365,22 @@ struct QueryPlanOptimizationSettings
     bool keep_logical_steps;
 
     bool is_explain;
+
+    /// `EXPLAIN cascades_choices = <level>`: the level of the report of the Cascades choices, and the report the
+    /// optimizer writes it to. Zero and null outside that `EXPLAIN`.
+    struct CascadesChoicesReport
+    {
+        String text;
+        /// The plans in the report: the next plan gets the label `P<plans + 1>`.
+        size_t plans = 0;
+    };
+    UInt64 cascades_choices_level = 0;
+    std::shared_ptr<CascadesChoicesReport> cascades_choices_report;
+
+    /// Set for the plan of a plan document that has exchanges: the tree of the document's operators with the
+    /// exchanges between them. Cascades then builds the plan that has this tree instead of the cheapest plan,
+    /// and throws when the search did not find such a plan.
+    std::shared_ptr<const PlanShape> plan_shape;
 
     /// Assigns a unique id to each join cluster during reordering so EXPLAIN ANALYZE scopes actual cost
     /// per cluster like the optimizer scopes the estimated cost

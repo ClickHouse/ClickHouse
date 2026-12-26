@@ -4,6 +4,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/calculateStepContentHash.h>
 
 #include <Analyzer/TableFunctionNode.h>
 #include <Client/ConnectionPool.h>
@@ -18,6 +19,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
@@ -78,8 +80,11 @@ UInt64 calculateHashFromStep(const ReadFromRemote & source)
     return hash.get64();
 }
 
+/// With `table_by_name` a table is identified by its name, not by its UUID, so a table that is created again with the same
+/// definition, or on another server, hashes the same.
 UInt64 calculateHashFromStep(
-    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants,
+    bool table_by_name = false)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -95,7 +100,7 @@ UInt64 calculateHashFromStep(
     if (const auto & snapshot = read.getStorageSnapshot())
     {
         StorageID storage_id = snapshot->storage.getStorageID();
-        if (storage_id.hasUUID())
+        if (storage_id.hasUUID() && !table_by_name)
             hash.update(storage_id.uuid.toUnderType());
         else
             update_with_size(storage_id.getFullTableName());
@@ -216,6 +221,53 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
+/// Whether `step` writes its parameters in the form that `hashSerializedStep` hashes.
+bool writesSerializedForm(const IQueryPlanStep & step)
+{
+    return step.isSerializable() && QueryPlanStepRegistry::instance().has(step.getSerializationName());
+}
+
+/// A hash of the serialized form of `step`: its name, and every parameter that it serializes when it writes them.
+UInt64 hashSerializedStep(const IQueryPlanStep & step, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+{
+    /// This serialized form is only ever hash input - nothing reads the bytes back - so it is
+    /// hashed as it is produced rather than accumulated. With `for_cache_key` the actions DAGs are
+    /// written without the values of constants that can be arbitrarily large (a folded scalar
+    /// subquery); see `ActionsDAG::updateHash` for what that lets collide. The DAGs of a read
+    /// step and of a join are hashed with `updateHash` under the same contract.
+    SipHash hash;
+    SipHashingWriteBuffer wbuf(hash);
+    SerializedSetsRegistry registry;
+    registry.for_cache_key = true;
+    registry.folded_constants = folded_constants;
+    registry.for_autopr_plan_matching = for_autopr_plan_matching;
+    /// The bytes are hashed in-process by the same binary that wrote them and never reach another
+    /// node, so the version to write with is simply the one this binary speaks. The key then varies
+    /// across server versions, which only invalidates in-memory cache entries.
+    /// Give the step its own input header: a column name in its payload is then identified by where it
+    /// sits in that header as well as by its (normalized) text, which is what keeps the same name taken
+    /// from two different join inputs apart. See `writeCacheKeyColumnName`.
+    /// `step_version` is set below, inside the `isSerializable` guard: `versionToWrite` throws for a step
+    /// the registry does not know, and this runs for every transforming step in the plan, serializable or
+    /// not - a `FilledJoin` (a direct join) reached it and the query failed with `Unknown query plan step`.
+    const Block * input_header = nullptr;
+    if (!step.getInputHeaders().empty())
+        input_header = step.getInputHeaders().front().get();
+    IQueryPlanStep::Serialization ctx(
+        wbuf, registry, QueryPlanSerializationVersion(), /*step_version=*/ 0, /*for_cache_key=*/ true, input_header);
+
+    const auto step_name = step.getSerializationName();
+    writeStringBinary(step_name, wbuf);
+    if (writesSerializedForm(step))
+    {
+        ctx.step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+        step.serialize(ctx);
+    }
+
+    wbuf.finalize();
+    return hash.get64();
+}
+
 UInt64 calculateHashFromStep(
     const ITransformingStep & transform, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
 {
@@ -263,42 +315,7 @@ UInt64 calculateHashFromStep(
         return 0;
     }
 
-    /// This serialized form is only ever hash input - nothing reads the bytes back - so it is
-    /// hashed as it is produced rather than accumulated. With `for_cache_key` the actions DAGs are
-    /// written without the values of constants that can be arbitrarily large (a folded scalar
-    /// subquery); see `ActionsDAG::updateHash` for what that lets collide. The DAGs of a read
-    /// step and of a join are hashed with `updateHash` under the same contract.
-    SipHash hash;
-    SipHashingWriteBuffer wbuf(hash);
-    SerializedSetsRegistry registry;
-    registry.for_cache_key = true;
-    registry.folded_constants = folded_constants;
-    registry.for_autopr_plan_matching = for_autopr_plan_matching;
-    /// The bytes are hashed in-process by the same binary that wrote them and never reach another
-    /// node, so the version to write with is simply the one this binary speaks. The key then varies
-    /// across server versions, which only invalidates in-memory cache entries.
-    /// Give the step its own input header: a column name in its payload is then identified by where it
-    /// sits in that header as well as by its (normalized) text, which is what keeps the same name taken
-    /// from two different join inputs apart. See `writeCacheKeyColumnName`.
-    /// `step_version` is set below, inside the `isSerializable` guard: `versionToWrite` throws for a step
-    /// the registry does not know, and this runs for every transforming step in the plan, serializable or
-    /// not - a `FilledJoin` (a direct join) reached it and the query failed with `Unknown query plan step`.
-    const Block * input_header = nullptr;
-    if (!transform.getInputHeaders().empty())
-        input_header = transform.getInputHeaders().front().get();
-    IQueryPlanStep::Serialization ctx(
-        wbuf, registry, QueryPlanSerializationVersion(), /*step_version=*/ 0, /*for_cache_key=*/ true, input_header);
-
-    const auto step_name = transform.getSerializationName();
-    writeStringBinary(step_name, wbuf);
-    if (transform.isSerializable())
-    {
-        ctx.step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
-        transform.serialize(ctx);
-    }
-
-    wbuf.finalize();
-    return hash.get64();
+    return hashSerializedStep(transform, for_autopr_plan_matching, folded_constants);
 }
 
 }
@@ -387,6 +404,51 @@ static bool forwardsInputsInOrder(const IQueryPlanStep & step)
             return false;
 
     return true;
+}
+
+UInt64 calculateStepContentHash(const IQueryPlanStep & step, const QueryFoldedConstantsCache * folded_constants)
+{
+    /// The hashes above leave out constant values over 1 KiB, so two filters that differ only in such a value would hash
+    /// the same. Here the predicates and expressions are hashed again with every value: a folded `now()` still counts
+    /// as its expression (`folded_constants`), so the hash stays the same in every execution.
+    const auto update_with_all_constant_values = [folded_constants](SipHash & hash, const ActionsDAG & dag)
+    {
+        dag.updateHash(
+            hash,
+            /*build_independent=*/true,
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/true,
+            /*for_autopr_plan_matching=*/false,
+            folded_constants);
+    };
+
+    SipHash hash;
+    if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
+    {
+        hash.update(calculateHashFromStep(*read, /*for_autopr_plan_matching=*/false, folded_constants, /*table_by_name=*/true));
+        if (const auto & prewhere = read->getPrewhereInfo())
+            update_with_all_constant_values(hash, prewhere->prewhere_actions);
+        return hash.get64();
+    }
+
+    hash.update(hashSerializedStep(step, /*for_autopr_plan_matching=*/false, folded_constants));
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        update_with_all_constant_values(hash, expression->getExpression());
+    else if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        update_with_all_constant_values(hash, filter->getExpression());
+    /// A step that does not write its parameters gives only its name; its header then tells apart at least the columns it emits.
+    if (!writesSerializedForm(step) && step.hasOutputHeader())
+    {
+        for (const auto & column : *step.getOutputHeader())
+        {
+            hash.update(column.name.size());
+            hash.update(column.name);
+            const auto type_name = column.type->getName();
+            hash.update(type_name.size());
+            hash.update(type_name);
+        }
+    }
+    return hash.get64();
 }
 
 UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching)

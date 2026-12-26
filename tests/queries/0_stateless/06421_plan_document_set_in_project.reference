@@ -1,0 +1,30 @@
+-- an IN in a column of a project node, then the same query
+0	8000	3998000
+1	2000	997000
+0	8000	3998000
+1	2000	997000
+-- a read node and a project node name one set, then the same query
+2008	8
+2008	8
+-- the document of a query with IN (subquery) in an argument of an aggregate function
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_in_orders", "columns": ["o_cust"]},
+  {"id": "read_2", "op": "read", "table": "default.t_in_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["o_cust IN (project_3) AS in_1"], "sets": ["project_3"]},
+  {"id": "aggregate_5", "op": "aggregate", "input": "project_4", "keys": [], "aggregates": ["countIf(in_1) AS countIf_1"]},
+  {"id": "project_6", "op": "project", "input": "aggregate_5", "columns": ["countIf_1 AS countIf_2"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["countIf_2 AS `countIf(in(o_cust, _subquery_1))`"]}]}
+-- the document of a document
+{"version": 1, "result": "sort_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_in_orders", "columns": ["o_cust", "o_total"]},
+  {"id": "read_2", "op": "read", "table": "default.t_in_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["o_cust IN (project_3) AS is_r1", "o_total"], "sets": ["project_3"]},
+  {"id": "aggregate_5", "op": "aggregate", "input": "project_4", "keys": ["is_r1"], "aggregates": ["count() AS count_1", "sum(o_total) AS sum_1"]},
+  {"id": "project_6", "op": "project", "input": "aggregate_5", "columns": ["is_r1", "count_1 AS orders", "sum_1 AS total"]},
+  {"id": "sort_7", "op": "sort", "input": "project_6", "by": ["is_r1 ASC"]}]}
+-- sets of a project node that are not correct
+-- a cluster: the rows of the set go to one node, and the project node is on each node that reads
+0	8000	3998000
+1	2000	997000

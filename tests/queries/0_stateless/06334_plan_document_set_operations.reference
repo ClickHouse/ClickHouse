@@ -1,0 +1,85 @@
+-- union: all rows of three inputs, the column types become one type
+20	37	UInt64
+-- intersect: a row is in the result as many times as both inputs have it
+1
+2
+2
+-- intersect with distinct
+1
+2
+-- except: the rows of the first input that are left after one row is taken for each equal row of the second
+0
+0
+0
+0
+1
+1
+1
+2
+2
+-- except with distinct
+0
+-- the document of a plan from a document has the same nodes
+{"version": 1, "result": "except_14", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS l_kind"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS l_kind"]},
+  {"id": "union_5", "op": "union", "inputs": ["project_2", "project_4"]},
+  {"id": "project_6", "op": "project", "input": "union_5", "columns": ["_CAST(l_kind, \'UInt64\') AS l_kind"]},
+  {"id": "read_7", "op": "read", "table": "default.t_doc_right", "columns": ["r_id"]},
+  {"id": "project_8", "op": "project", "input": "read_7", "columns": ["r_id AS l_kind"]},
+  {"id": "intersect_9", "op": "intersect", "inputs": ["project_6", "project_8"], "distinct": true},
+  {"id": "read_10", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind", "r_id"], "filter": "r_id > 4"},
+  {"id": "project_11", "op": "project", "input": "read_10", "columns": ["r_kind"]},
+  {"id": "project_12", "op": "project", "input": "project_11", "columns": ["_CAST(r_kind, \'UInt64\') AS l_kind"]},
+  {"id": "project_13", "op": "project", "input": "intersect_9", "columns": ["l_kind"]},
+  {"id": "except_14", "op": "except", "inputs": ["project_13", "project_12"]}]}
+-- the documents of queries: `INTERSECT DISTINCT` is a join in the plan of a query, `EXCEPT ALL` is its own step
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS __set_operation_0_0"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS __set_operation_1_0"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "kind": "inner", "strictness": "any", "algorithm": "hash", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0)"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["__set_operation_0_0 AS l_kind"]}]}
+{"version": 1, "result": "except_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS l_kind"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS l_kind"]},
+  {"id": "except_5", "op": "except", "inputs": ["project_2", "project_4"]}]}
+-- nodes that are not correct
+-- a union of the rows that all nodes of the cluster read
+18	26
+Output: CAST(r_kind AS UInt16)
+
+GatherExchange
+└──Union
+   ├──Expression (Conversion before UNION)
+   │  └──Expression (Project names)
+   │     └──Expression (Projection)
+   │        └──Expression (Change column names to column identifiers)
+   │           └──Expression (Project names)
+   │              └──Expression (Projection)
+   │                 └──Expression (Change column names to column identifiers)
+   │                    └──ReadFromMergeTree (ParallelRead default.t_doc_left)
+   └──Expression (Conversion before UNION)
+      └──Expression (Project names)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──Expression (Change column names to column identifiers)
+                        └──ReadFromMergeTree (ParallelRead default.t_doc_right)
+-- an except on one node, after a gather of each input
+0
+0
+0
+0
+1
+1
+1
+2
+2

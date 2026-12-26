@@ -1,0 +1,64 @@
+-- a scalar in an expression of the filter of a read, then the same query
+2500	2186250
+2500	2186250
+-- a filter node and a project node name one scalar, then the same query
+25	2.002
+30	2.022
+35	2.042
+40	2.062
+45	2.082
+25	2.002
+30	2.022
+35	2.042
+40	2.062
+45	2.082
+-- the plan of that scalar ran one time: it read the 10000 orders, and the plan of the result read them one time
+20000
+-- a plan without rows gives NULL, then the same query
+0	\N	Nullable(UInt64)
+1	\N	Nullable(UInt64)
+0	\N	Nullable(UInt64)
+1	\N	Nullable(UInt64)
+-- the plan of a scalar uses another scalar and a set, then the same query
+10	48010
+10	48010
+-- a node of the plan of a scalar is also an input of the plan of the result, then the same query
+10	9990
+10	9990
+-- a value that is an array, then the same query
+0	[0,100,200]	Array(UInt64)
+100	[0,100,200]	Array(UInt64)
+200	[0,100,200]	Array(UInt64)
+0	[0,100,200]	Array(UInt64)
+100	[0,100,200]	Array(UInt64)
+200	[0,100,200]	Array(UInt64)
+-- the plan of the result has no step of the plan of the scalar
+Output: count(), sum(o_total)
+
+Expression ((Project names + Projection))
+└──Aggregating
+   └──Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+      └──Filter ((WHERE + Change column names to column identifiers))
+         └──ReadFromMergeTree (default.t_scalar_orders)
+-- the document of a plan has the value of the scalar, and not its plan. A column that is only the value has the id as its name
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_scalar_orders", "columns": ["o_id"], "filter": "o_id < _CAST(300, \'Nullable(UInt64)\')"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["o_id", "_CAST(300, \'Nullable(UInt64)\') AS lim", "o_id + _CAST(300, \'Nullable(UInt64)\') AS next"]}]}
+-- scalars that are not correct
+-- the plan of the scalar and the plan of the result are plans for a cluster, then the same query
+2500	2186250
+2500	2186250
+-- the plan of the scalar is a plan for one node, and the plan of the result is a plan for a cluster
+6990	4543500
+6990	4543500
+-- the plan of the scalar is a plan for a cluster, and the plan of the result is a plan for one node
+0	0
+1	100
+2	200
+3	300
+4	400
+0	0
+1	100
+2	200
+3	300
+4	400

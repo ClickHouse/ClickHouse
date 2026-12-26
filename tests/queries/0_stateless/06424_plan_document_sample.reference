@@ -1,0 +1,41 @@
+-- a ratio, then the same query
+954	4881348	47748
+954	4881348	47748
+-- a ratio as a decimal number and an offset, then the same query
+990	4882838	49138
+990	4882838	49138
+-- a ratio with a filter and FINAL, then the same query
+249	241234	255234
+249	241234	255234
+-- the column _sample_factor, then the same query
+477480
+477480
+-- the documents of queries: a ratio, a ratio with an offset
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sample_visits", "columns": ["amount"], "filter": "amount < 50", "sample": "1 / 10"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1", "sum(amount) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["count_1 AS `count()`", "sum_2 AS `sum(amount)`"]}]}
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sample_visits", "columns": ["amount"], "sample": "1 / 10", "sample_offset": "1 / 2"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1", "sum(amount) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1", "sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["count_1 AS `count()`", "sum_2 AS `sum(amount)`"]}]}
+-- the document of a document
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sample_visits", "columns": ["amount"], "sample": "1 / 10", "sample_offset": "1 / 2"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1", "sum(amount) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1 AS c", "sum_1 AS total"]}]}
+-- an offset without a ratio
+-- a ratio that is not a number
+-- a ratio with more text after it
+-- a table without a sampling key
+-- a cluster: every node reads a part of the sampled rows
+954	4881348	47748
+-- the document of that plan
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_sample_visits", "columns": ["user", "amount"], "mode": "parallel", "sample": "1 / 10"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": [], "aggregates": ["count() AS count_1", "sum(user) AS sum_1", "sum(amount) AS sum_2"], "phase": "partial"},
+  {"id": "exchange_3", "op": "exchange", "input": "aggregate_2", "kind": "gather"},
+  {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": [], "aggregates": ["count() AS count_1", "sum(user) AS sum_1", "sum(amount) AS sum_2"], "phase": "final"},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS c", "sum_1 AS users", "sum_2 AS total"]}]}

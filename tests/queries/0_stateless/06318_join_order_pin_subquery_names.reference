@@ -1,0 +1,83 @@
+The second copy first
+Output: count(), sum(max(kind)), sum(count())
+
+Aggregating
+│  Keys:
+│  Aggregates: count(), sum(max(kind)), sum(count())
+│  Skip merging: 0
+└──JoinLogical
+   │  Join: names_fact[no_stats~1000] ⋈ {names_dim}#2[no_stats~100] ⋈ {names_dim}#1[no_stats~100]
+   │  ResultRows: ~~1000
+   │  Type: INNER
+   │  Strictness: ALL
+   │  Locality: UNSPECIFIED
+   │  Expression: equals(__table1.k, __table2.k)
+   ├──JoinLogical
+   │  │  Join: names_fact[no_stats~1000] ⋈ {names_dim}#2[no_stats~100]
+   │  │  ResultRows: ~~1000
+   │  │  Type: INNER
+   │  │  Strictness: ALL
+   │  │  Locality: UNSPECIFIED
+   │  │  Expression: equals(__table1.k, __table4.k)
+   │  ├──ReadFromMergeTree (default.names_fact)
+   │  │     Read type: Default
+   │  │     Parts: 1 | Granules: 1
+   │  │     Output: k
+   │  └──Aggregating
+   │     │  Keys: k
+   │     │  Aggregates: count()
+   │     │  Skip merging: 0
+   │     └──ReadFromMergeTree (default.names_dim)
+   │           Read type: Default
+   │           Parts: 1 | Granules: 1
+   │           Output: k
+   └──Aggregating
+      │  Keys: k
+      │  Aggregates: max(kind)
+      │  Skip merging: 0
+      └──ReadFromMergeTree (default.names_dim)
+            Read type: Default
+            Parts: 1 | Granules: 1
+            Output: k, kind
+The first copy first
+Output: count(), sum(max(kind)), sum(count())
+
+Aggregating
+│  Keys:
+│  Aggregates: count(), sum(max(kind)), sum(count())
+│  Skip merging: 0
+└──JoinLogical
+   │  Join: names_fact[no_stats~1000] ⋈ {names_dim}#1[no_stats~100] ⋈ {names_dim}#2[no_stats~100]
+   │  ResultRows: ~~1000
+   │  Type: INNER
+   │  Strictness: ALL
+   │  Locality: UNSPECIFIED
+   │  Expression: equals(__table1.k, __table4.k)
+   ├──JoinLogical
+   │  │  Join: names_fact[no_stats~1000] ⋈ {names_dim}#1[no_stats~100]
+   │  │  ResultRows: ~~1000
+   │  │  Type: INNER
+   │  │  Strictness: ALL
+   │  │  Locality: UNSPECIFIED
+   │  │  Expression: equals(__table1.k, __table2.k)
+   │  ├──ReadFromMergeTree (default.names_fact)
+   │  │     Read type: Default
+   │  │     Parts: 1 | Granules: 1
+   │  │     Output: k
+   │  └──Aggregating
+   │     │  Keys: k
+   │     │  Aggregates: max(kind)
+   │     │  Skip merging: 0
+   │     └──ReadFromMergeTree (default.names_dim)
+   │           Read type: Default
+   │           Parts: 1 | Granules: 1
+   │           Output: k, kind
+   └──Aggregating
+      │  Keys: k
+      │  Aggregates: count()
+      │  Skip merging: 0
+      └──ReadFromMergeTree (default.names_dim)
+            Read type: Default
+            Parts: 1 | Granules: 1
+            Output: k
+1000	990	1000

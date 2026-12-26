@@ -364,6 +364,18 @@ static size_t countHashTableKeys(const JoinStepLogical & join_step)
     return count;
 }
 
+RuntimeFilterGeometry makeJoinRuntimeFilterGeometry(const QueryPlanOptimizationSettings & optimization_settings)
+{
+    return RuntimeFilterGeometry{
+        .exact_values_limit = optimization_settings.join_runtime_filter_exact_values_limit,
+        .bloom_filter_bytes = optimization_settings.join_runtime_bloom_filter_bytes,
+        .bloom_filter_hash_functions = optimization_settings.join_runtime_bloom_filter_hash_functions,
+        .pass_ratio_threshold_for_disabling = optimization_settings.join_runtime_filter_pass_ratio_threshold_for_disabling,
+        .blocks_to_skip_before_reenabling = optimization_settings.join_runtime_filter_blocks_to_skip_before_reenabling,
+        .max_ratio_of_set_bits_in_bloom_filter = optimization_settings.join_runtime_bloom_filter_max_ratio_of_set_bits,
+    };
+}
+
 bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this a join step?
@@ -593,14 +605,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         return RuntimeFilterId{.name = runtimeFilterName(structural_hash), .key = random_key};
     };
 
-    const RuntimeFilterGeometry filter_geometry{
-        .exact_values_limit = optimization_settings.join_runtime_filter_exact_values_limit,
-        .bloom_filter_bytes = optimization_settings.join_runtime_bloom_filter_bytes,
-        .bloom_filter_hash_functions = optimization_settings.join_runtime_bloom_filter_hash_functions,
-        .pass_ratio_threshold_for_disabling = optimization_settings.join_runtime_filter_pass_ratio_threshold_for_disabling,
-        .blocks_to_skip_before_reenabling = optimization_settings.join_runtime_filter_blocks_to_skip_before_reenabling,
-        .max_ratio_of_set_bits_in_bloom_filter = optimization_settings.join_runtime_bloom_filter_max_ratio_of_set_bits,
-    };
+    const auto filter_geometry = makeJoinRuntimeFilterGeometry(optimization_settings);
 
     /// Compute common types for each key pair
     DataTypes common_types;

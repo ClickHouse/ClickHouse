@@ -1,0 +1,7 @@
+-- the query: the subtotal has the rows of the two groups
+0	10	0
+0	30	0
+-- no subtotals: the filter drops all rows of a group
+0	10	0
+-- ROLLUP
+-- CUBE

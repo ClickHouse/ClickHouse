@@ -30,6 +30,9 @@ using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 class IQueryConditionCacheSink;
 using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
+class ChunkBufferLookup;
+using ChunkBufferLookupPtr = std::shared_ptr<ChunkBufferLookup>;
+
 [[noreturn]] void throwMissingDistributedPlanTaskLookup();
 
 /// A lookup that only the pipeline of a task of a distributed query plan has. The steps that use it can also
@@ -77,6 +80,8 @@ struct BuildQueryPipelineSettings
     /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
     WorkerPayloadsPtr worker_payloads;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
+    /// The buffers that one step of the plan fills and another step of the plan reads.
+    ChunkBufferLookupPtr chunk_buffer_lookup;
 
     size_t max_threads;
     size_t aggregation_memory_efficient_merge_threads;
