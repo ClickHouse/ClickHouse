@@ -1,0 +1,54 @@
+0	1
+1	2
+2	3
+-- ROLLUP by positions
+0	1
+0	\N
+1	2
+1	\N
+2	3
+2	\N
+\N	\N
+-- positions after untuple
+x	0	1	1
+x	1	2	1
+x	2	3	1
+x	\N	1	1
+x	\N	2	1
+x	\N	3	1
+x	\N	\N	3
+-- CUBE and ORDER BY ALL
+0	1	UInt64
+0	\N	UInt64
+1	2	UInt64
+1	\N	UInt64
+\N	1	UInt64
+\N	2	UInt64
+\N	\N	UInt64
+-- LIMIT BY ALL
+0	0
+1	1
+2	0
+3	1
+\N	0
+\N	1
+\N	\N
+-- LIMIT BY position
+0	0
+0	\N
+1	1
+-- explicit keys
+0	1
+0	\N
+1	2
+1	\N
+\N	\N
+0	1
+0	\N
+1	2
+1	\N
+\N	\N
+-- without group_by_use_nulls
+0	1
+1	2
+2	3
