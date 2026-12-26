@@ -1115,6 +1115,8 @@ void Client::connect()
 
     for (const auto & [key, value] : prompt_substitutions)
         boost::replace_all(prompt, "{" + key + "}", value);
+
+    syncDefaultDatabase();
 }
 
 // Prints changed settings to stderr. Useful for debugging fuzzing failures.

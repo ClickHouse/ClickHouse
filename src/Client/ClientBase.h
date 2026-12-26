@@ -641,6 +641,9 @@ protected:
 
     static String appendSmileyIfNeeded(const String & prompt);
 
+    /// Look up the server's current database for the prompt on connect and after a `database` reset.
+    void syncDefaultDatabase();
+
     /// Should be one of the first, to be destroyed the last,
     /// since other members can use them.
     /// This holder may not be initialized in case if we run the client in the embedded mode (SSH).
