@@ -105,11 +105,9 @@ private:
 
     void updateFormatSettings(bool is_last_column);
 
-    /// Reads an `Escaped` value that can be the last one in the row, without unescaping it.
     template <typename Output>
     void readEscapedBeforeEndOfRow(Output & out);
 
-    /// Checks if the value that was just read is an element of a `Tuple` and more elements follow.
     bool isInsideCSVTuple(bool is_last);
 
     PeekableReadBuffer * buf;

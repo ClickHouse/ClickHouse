@@ -36,8 +36,7 @@ namespace
         return settings.custom.row_after_delimiter.contains('\n') && !settings.custom.field_delimiter.contains('\n');
     }
 
-    /// An `Escaped` value read without its type ends at a tab or a line feed,
-    /// so the last value would swallow a row delimiter that starts with another character.
+    /// An `Escaped` value read without its type ends only at a tab or a line feed.
     bool needsRowEndLookup(const FormatSettings & settings)
     {
         const auto & row_after_delimiter = settings.custom.row_after_delimiter;
@@ -45,8 +44,7 @@ namespace
             || row_after_delimiter.front() == '\t' || row_after_delimiter.front() == '\n')
             return false;
 
-        /// With a variable number of columns every value can be the last one in its row,
-        /// so a delimiter that can be a part of a value does not show where the row ends.
+        /// With a variable number of columns every value can be the last one in its row.
         return !settings.custom.allow_variable_number_of_columns || isRowEndExact(settings);
     }
 }
@@ -121,11 +119,10 @@ bool CustomSeparatedRowInputFormat::allowSyncAfterError() const
 
 bool CustomSeparatedRowInputFormat::supportsCountRows() const
 {
-    /// `countRows` splits rows without the types, which gives a wrong number if a value can contain an unescaped delimiter.
+    /// `countRows` splits rows without the types, and the `CSV` rule writes a `Tuple` as several values.
     if (needsRowEndLookup(format_settings))
         return false;
 
-    /// The elements of a `Tuple` are several values of the `CSV` rule, so a row cannot be split without the types.
     if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && format_settings.csv.deserialize_separate_columns_into_tuple)
         return std::ranges::none_of(data_types, [](const auto & type) { return isTuple(type); });
 
@@ -256,7 +253,6 @@ void CustomSeparatedFormatReader::readEscapedBeforeEndOfRow(Output & out)
         if (*buf->position() == row_end_start && checkForEndOfRow())
             break;
 
-        /// The character after a backslash is always a part of the value.
         const size_t size = *buf->position() == '\\' ? 2 : 1;
         for (size_t i = 0; i != size && !buf->eof(); ++i)
         {
@@ -266,7 +262,6 @@ void CustomSeparatedFormatReader::readEscapedBeforeEndOfRow(Output & out)
     }
 }
 
-/// The `CSV` rule writes a `Tuple` as several values separated by `csv.tuple_delimiter`.
 bool CustomSeparatedFormatReader::isInsideCSVTuple(bool is_last)
 {
     const auto & csv = format_settings.csv;
@@ -280,8 +275,7 @@ bool CustomSeparatedFormatReader::isInsideCSVTuple(bool is_last)
         return checkString(delimiter, *buf);
     };
 
-    /// `csv.tuple_delimiter` can be the first character of these delimiters, so compare the whole strings.
-    /// The field delimiter cannot follow the last value, but it can be the same as `csv.tuple_delimiter`.
+    /// `csv.tuple_delimiter` can be equal to these delimiters or be their first character.
     if ((!is_last && is_at(format_settings.custom.field_delimiter)) || is_at(format_settings.custom.row_after_delimiter))
         return false;
 
@@ -358,8 +352,7 @@ VectorWithMemoryTracking<String> CustomSeparatedFormatReader::readRowImpl()
 
             values.push_back(readFieldIntoString<mode>(values.empty(), false, true));
 
-            /// A row with a `Tuple` is not a header. An empty string is never the name of a column or of a type,
-            /// so the caller returns to the start of this row.
+            /// An empty string is never the name of a column or of a type, so the caller returns to the start of this row.
             if constexpr (mode == ReadFieldMode::AS_POSSIBLE_STRING)
                 if (isInsideCSVTuple(/*is_last=*/ false))
                     return {String{}};
