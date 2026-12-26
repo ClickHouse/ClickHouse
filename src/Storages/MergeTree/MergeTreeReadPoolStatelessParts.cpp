@@ -560,7 +560,12 @@ MergeTreeReadTaskInfoPtr MergeTreeReadPoolStatelessParts::buildTaskInfoForPart(c
     /// and a local disk follows symlinks, so check where the path actually leads. The same holds for every
     /// file inside the part (metadata, marks, data, projections): a file of a part directory inside the root
     /// can be a symlink to a file outside of it, so check every entry before anything is read from the part.
-    if (disk->getDataSourceDescription().type == DataSourceType::Local)
+    ///
+    /// An object storage disk with `local` metadata keeps a file for every file of the part in its metadata
+    /// directory, which is the path of the disk, and reads them through a local disk, so the same is checked
+    /// for it. The files of a local object storage are checked by the object storage when it reads them.
+    const auto data_source = disk->getDataSourceDescription();
+    if (data_source.type == DataSourceType::Local || data_source.metadata_type == MetadataStorageType::Local)
     {
         fs::path disk_root = disk->getPath();
         fs::path part_full_path = disk_root / part_relative_path;
