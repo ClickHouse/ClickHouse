@@ -175,3 +175,15 @@ CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d
 SAMPLES INNER ENGINE = AggregatingMergeTree TTL toDateTime(bucket) + toIntervalDay(365) GROUP BY id, bucket SET min_time = min(min_time); -- { serverError INCORRECT_QUERY }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m'
 SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
+
+-- Even without downsampling, merging different buckets or series would hide samples.
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 13, recent_samples_ttl_seconds = 0
+SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
+CREATE TABLE ts ENGINE = TimeSeries
+SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY bucket; -- { serverError INCORRECT_QUERY }
+CREATE TABLE ts ENGINE = TimeSeries
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id; -- { serverError INCORRECT_QUERY }
+
+CREATE TABLE ts ENGINE = TimeSeries
+SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY (bucket, id);
+DROP TABLE ts;

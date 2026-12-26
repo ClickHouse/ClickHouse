@@ -2167,14 +2167,17 @@ namespace
         return key_columns;
     }
 
-    /// Checks the sorting key of the tags table with a row per time bucket whose engine merges the rows with the same sorting key:
+    /// Checks the sorting key of bucketed tags and samples tables whose engines merge rows with the same sorting key:
     /// the key must contain `id` and `bucket`, otherwise a merge would make one row from the rows of different time series or buckets.
     /// The key can contain other columns too. An engine which doesn't merge rows can have any sorting key.
-    /// TODO: Check the other inner tables too: their sorting keys and the engine of the time ranges table.
+    /// TODO: Check the sorting key and engine of the time ranges table.
     void checkInnerSortingKey(
         const ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings, const StorageID & table_id)
     {
-        if ((inner_table_kind != ViewTarget::Tags) || !settings.hasBucketedTags() || !isInnerEngineMergingRows(inner_engine))
+        const bool bucketed_tags = inner_table_kind == ViewTarget::Tags && settings.hasBucketedTags();
+        const bool bucketed_samples
+            = (inner_table_kind == ViewTarget::Samples || inner_table_kind == ViewTarget::RecentSamples) && settings.hasBucketedSamples();
+        if ((!bucketed_tags && !bucketed_samples) || !isInnerEngineMergingRows(inner_engine))
             return;
 
         /// A table without the ORDER BY clause is sorted by its primary key.
