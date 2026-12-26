@@ -43,6 +43,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
@@ -332,6 +333,8 @@ static void parseMatchNode(UInt64 parent_id, UInt64 & id, const YAML::Node & nod
 
 void parseMatchList(UInt64 parent_id, UInt64 & id, const YAML::Node & node, ResultColumns & names_to_attributes, const String & key_name, const DictionaryStructure & structure)
 {
+    checkStackSize();
+
     if (!node.IsSequence())
     {
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Configuration must be a yaml list of match rules");

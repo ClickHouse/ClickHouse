@@ -10,9 +10,12 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/typeid_cast.h>
 #include <Common/parseRemoteDescription.h>
+#include <Common/quoteString.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
@@ -30,8 +33,36 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int SYNTAX_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
+
+std::optional<QualifiedTableName> tryParseRemoteDatabaseArgument(const String & argument, bool is_string_literal)
+{
+    /// Every string accepted before keeps its meaning, so stored definitions are read as they were written.
+    if (auto name = QualifiedTableName::tryParseFromString(argument); name || !is_string_literal)
+        return name;
+
+    /// A name with a dot has no other spelling. Such a string has two dots, so it was rejected before.
+    ReadBufferFromString buf(argument);
+    QualifiedTableName name;
+    if (!tryReadBackQuotedString(name.database, buf) || !checkChar('.', buf) || !tryReadBackQuotedString(name.table, buf)
+        || !buf.eof() || name.database.empty() || name.table.empty())
+        return {};
+    return name;
+}
+
+ASTs formatRemoteTableArguments(const String & database, const String & table)
+{
+    if (QualifiedTableName::tryParseFromString(database) == QualifiedTableName{.database = {}, .table = database})
+        return {make_intrusive<ASTLiteral>(database), make_intrusive<ASTLiteral>(table)};
+
+    String qualified_name = backQuote(database) + '.' + backQuote(table);
+    if (tryParseRemoteDatabaseArgument(qualified_name, /* is_string_literal= */ true) != QualifiedTableName{.database = database, .table = table})
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write the remote table {}.{} as an argument", backQuote(database), backQuote(table));
+    return {make_intrusive<ASTLiteral>(qualified_name)};
+}
 
 ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     ASTs & all_args,
@@ -95,7 +126,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const bool throw_unknown_collection = second_arg_function && second_arg_function->name == "equals";
     if (!is_cluster_function
         && (named_collection
-            = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id)))
+            = tryGetNamedCollectionWithOverrides(args, context, {"host", "port"}, throw_unknown_collection, &complex_args, dependent_table_id)))
     {
         /// Simple literal overrides are already merged into `named_collection` by
         /// tryGetNamedCollectionWithOverrides; only the complex (non-literal) overrides arrive in
@@ -239,12 +270,19 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             }
             else
             {
+                /// `''` is a string literal too, but it is replaced with the name of the current database.
+                const auto * written_literal = args[arg_num]->as<ASTLiteral>();
+                const bool is_string_literal = written_literal && written_literal->value.getType() == Field::Types::String
+                    && !written_literal->value.safeGet<String>().empty();
                 args[arg_num] = evaluateConstantExpressionForDatabaseName(args[arg_num], context);
                 database = checkAndGetLiteralArgument<String>(args[arg_num], "database");
 
                 ++arg_num;
 
-                auto qualified_name = QualifiedTableName::parseFromString(database);
+                auto parsed_name = tryParseRemoteDatabaseArgument(database, is_string_literal);
+                if (!parsed_name)
+                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid qualified name: {}", database);
+                auto qualified_name = std::move(*parsed_name);
                 if (qualified_name.database.empty())
                 {
                     if (arg_num >= args.size())
