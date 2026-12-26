@@ -1,12 +1,10 @@
 #include "config.h"
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_EMBEDDED_COMPILER
 
 #include <stack>
 
-#include <Common/CacheBase.h>
 #include <Common/logger_useful.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
@@ -33,18 +31,6 @@ namespace
     std::mutex expression_jit_mutex;
     /// See `aggregator_jit_instance` in `Aggregator.cpp` for the rationale of `shared_ptr` ownership.
     std::shared_ptr<CHJIT> expression_jit_instance;
-
-    /// How many times each expression was seen, so it is compiled only after `min_count_to_compile_expression` uses.
-    /// SLRU: expressions seen once (e.g. with distinct literals) are evicted before the ones seen more often.
-    using ExpressionCompileCounter = CacheBase<UInt128, std::atomic<UInt64>, UInt128Hash>;
-    constexpr size_t MAX_EXPRESSION_COMPILE_COUNTER_ENTRIES = 10000;
-
-    ExpressionCompileCounter & getExpressionCompileCounter()
-    {
-        static ExpressionCompileCounter counter(
-            CurrentMetrics::end(), CurrentMetrics::end(), MAX_EXPRESSION_COMPILE_COUNTER_ENTRIES, MAX_EXPRESSION_COMPILE_COUNTER_ENTRIES);
-        return counter;
-    }
 }
 
 static std::shared_ptr<CHJIT> getJITInstancePtr()
@@ -57,11 +43,8 @@ static std::shared_ptr<CHJIT> getJITInstancePtr()
 
 void resetExpressionJITInstance()
 {
-    {
-        std::lock_guard lock(expression_jit_mutex);
-        expression_jit_instance.reset();
-    }
-    getExpressionCompileCounter().clear();
+    std::lock_guard lock(expression_jit_mutex);
+    expression_jit_instance.reset();
 }
 
 static LoggerPtr getLogger()
@@ -322,10 +305,15 @@ static FunctionBasePtr compile(
     const CompileDAG & dag,
     size_t min_count_to_compile_expression)
 {
+    static std::unordered_map<UInt128, UInt64, UInt128Hash> counter;
+    static std::mutex mutex;
+
     auto hash_key = dag.hash();
-    auto count = getExpressionCompileCounter().getOrSet(hash_key, [] { return std::make_shared<std::atomic<UInt64>>(0); }).first;
-    if ((*count)++ < min_count_to_compile_expression)
-        return nullptr;
+    {
+        std::lock_guard lock(mutex);
+        if (counter[hash_key]++ < min_count_to_compile_expression)
+            return nullptr;
+    }
 
     auto llvm_function = std::make_shared<LLVMFunction>(dag);
 
@@ -525,35 +513,48 @@ const std::vector<FunctionBasePtr> * ActionsDAG::getCompiledFunctions(const IFun
     return llvm_function ? &llvm_function->getNestedFunctions() : nullptr;
 }
 
-bool ActionsDAG::isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false)
+ActionsDAG::NodeRawConstPtrs ActionsDAG::getCompiledConjuncts(const Node & node)
 {
     if (!node.function_base)
-        return false;
+        return {};
 
     const auto * llvm_function = typeid_cast<const LLVMFunction *>(node.function_base.get());
     if (!llvm_function)
-        return false;
+        return {};
 
     const auto & dag = llvm_function->getCompileDAG();
     if (dag.getNodesCount() == 0 || dag.getInputNodesCount() != node.children.size())
-        return false;
+        return {};
 
-    /// Arguments precede their function in the compiled DAG, and its i-th INPUT is the i-th child of the node, see `compileFunctions`.
-    /// `in` and its variants are never compiled (`FunctionIn` is not compilable and a `Set` argument has no native type), so their
-    /// sets are inspected through `is_always_false` on the children. If `in` becomes compilable, this walk must handle it too.
-    VectorWithMemoryTracking<bool> always_false(dag.getNodesCount());
-    auto argument_is_always_false = [&](size_t argument) { return always_false[argument]; };
+    /// The i-th INPUT of the compiled DAG is the i-th child of the node, see `compileFunctions`.
+    std::vector<const Node *> input_to_child(dag.getNodesCount(), nullptr);
     for (size_t i = 0, next_child = 0; i < dag.getNodesCount(); ++i)
+        if (dag[i].type == CompileDAG::CompileType::INPUT)
+            input_to_child[i] = node.children[next_child++];
+
+    auto is_and = [&](size_t i)
     {
-        const auto & compiled = dag[i];
-        if (compiled.type == CompileDAG::CompileType::INPUT)
-            always_false[i] = is_always_false(node.children[next_child++]);
-        else if (compiled.type == CompileDAG::CompileType::FUNCTION && compiled.function->getName() == "and")
-            always_false[i] = std::ranges::any_of(compiled.arguments, argument_is_always_false);
-        else if (compiled.type == CompileDAG::CompileType::FUNCTION && compiled.function->getName() == "or")
-            always_false[i] = std::ranges::all_of(compiled.arguments, argument_is_always_false);
+        return dag[i].type == CompileDAG::CompileType::FUNCTION && dag[i].function->getName() == "and";
+    };
+
+    NodeRawConstPtrs conjuncts;
+    if (!is_and(dag.getNodesCount() - 1))
+        return conjuncts;
+
+    std::vector<size_t> stack{dag.getNodesCount() - 1};
+    while (!stack.empty())
+    {
+        size_t i = stack.back();
+        stack.pop_back();
+        if (is_and(i))
+            stack.insert(stack.end(), dag[i].arguments.begin(), dag[i].arguments.end());
+        /// Only INPUTs are returned: `in` and its variants are never compiled (`FunctionIn` is not compilable and
+        /// a `Set` argument has no native type), so they stay children of `node` and `isAlwaysFalseByEmptySet` can
+        /// inspect their sets. If `in` becomes compilable, this walk must also handle its FUNCTION nodes in the DAG.
+        else if (input_to_child[i])
+            conjuncts.push_back(input_to_child[i]);
     }
-    return always_false.back();
+    return conjuncts;
 }
 
 void ActionsDAG::compileFunctions(

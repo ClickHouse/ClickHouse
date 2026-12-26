@@ -72,7 +72,7 @@ public:
 
 protected:
     virtual DataTypePtr getDataType() const = 0;
-    virtual ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const = 0;
+    virtual ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const = 0;
     virtual void
     setResult(ResultT & result, const Dwarf::LocationInfo & location, const VectorWithMemoryTracking<Dwarf::SymbolizedFrame> & frames) const = 0;
 

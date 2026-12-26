@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <filesystem>
 #include <thread>
 #include <memory>
@@ -102,7 +101,7 @@ DatabaseOrdinary::DatabaseOrdinary(
     : DatabaseOrdinary(
           name_,
           metadata_path_,
-          pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
+          DatabaseCatalog::getDataDirPath(name_) / "",
           "DatabaseOrdinary (" + name_ + ")",
           context_,
           database_metadata_disk_settings_)
@@ -291,12 +290,12 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query)
 {
-    return pathToGenericString(fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME);
+    return fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME;
 }
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const String & table_name)
 {
-    return pathToGenericString(fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME);
+    return fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME;
 }
 
 void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name)
@@ -373,7 +372,7 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     InterpreterCreateQuery::clearTransactionMetadata(getTableDataPath(create_query), getContext());
 
     /// Write changes to metadata
-    String table_metadata_path = pathToGenericString(full_path);
+    String table_metadata_path = full_path;
     String table_metadata_tmp_path = table_metadata_path + ".tmp";
     String statement = getObjectDefinitionFromCreateQuery(ast);
     writeMetadataFile(
@@ -625,7 +624,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 static bool isPushSourceEngine(const String & engine_name)
 {
     static const std::unordered_set<std::string_view> push_source_engines
-        = {"Kafka", "RabbitMQ", "NATS", "Pulsar", "FileLog", "S3Queue", "AzureQueue"};
+        = {"Kafka", "RabbitMQ", "NATS", "FileLog", "S3Queue", "AzureQueue"};
 
     return push_source_engines.contains(engine_name);
 }
@@ -1198,7 +1197,7 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
+        if (!args.create_query.attach && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
             throw Exception(
                 ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                 "Ordinary database engine is deprecated (see also allow_deprecated_database_ordinary setting)");

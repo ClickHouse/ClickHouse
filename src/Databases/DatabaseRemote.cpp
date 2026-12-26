@@ -21,6 +21,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Common/NetException.h>
@@ -1015,12 +1016,11 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
                 /// replayed. Emit the positional form instead, carrying the stored credentials
                 /// explicitly; the password is masked by the usual secret hiding of
                 /// `SHOW CREATE TABLE`, exactly as in a positional definition.
-                engine_arguments = {
-                    make_intrusive<ASTLiteral>(effective_addresses),
-                    make_intrusive<ASTLiteral>(remote_database),
-                    make_intrusive<ASTLiteral>(table_name),
-                    make_intrusive<ASTLiteral>(username),
-                    make_intrusive<ASTLiteral>(String(password))};
+                auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+                engine_arguments = {make_intrusive<ASTLiteral>(effective_addresses)};
+                engine_arguments.insert(engine_arguments.end(), remote_table_arguments.begin(), remote_table_arguments.end());
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(username));
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(String(password)));
                 if (has_implicit_sharding_key)
                     engine_arguments.push_back(makeASTFunction("rand"));
             }
@@ -1036,10 +1036,13 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
         }
         else
         {
-            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> insert the table name at index 2.
+            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> replace `remote_db` with the remote
+            /// table, which is `remote_db, table`, or one `` `remote_db`.`table` `` argument for a database name with a dot.
             if (!effective_addresses.empty())
                 engine_arguments[0] = make_intrusive<ASTLiteral>(effective_addresses);
-            engine_arguments.insert(engine_arguments.begin() + 2, make_intrusive<ASTLiteral>(table_name));
+            auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+            engine_arguments.erase(engine_arguments.begin() + 1);
+            engine_arguments.insert(engine_arguments.begin() + 1, remote_table_arguments.begin(), remote_table_arguments.end());
             if (has_implicit_sharding_key)
                 engine_arguments.push_back(makeASTFunction("rand"));
         }
@@ -1123,31 +1126,19 @@ struct DatabaseRemoteClusters
 /// self-connection; this matches the well-tested behavior of the `remote` table function and the
 /// `Remote` storage engine and, as for them, means the stored credentials are honored only for
 /// genuinely remote shards.
-/// `limit_total_addresses` is unset when the server loads a definition it stored itself: it has to load
-/// even if it was accepted by an older version, see `parseRemoteDescriptionWithFailover`.
-static DatabaseRemoteClusters buildClusters(
-    const String & cluster_description,
-    const String & username,
-    std::string_view password,
-    bool secure,
-    bool limit_total_addresses,
-    ContextPtr context)
+static DatabaseRemoteClusters buildClusters(const String & cluster_description, const String & username, std::string_view password, bool secure, ContextPtr context)
 {
     size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
-    const RemoteDescriptionCaller caller{
-        secure ? "Database engine 'RemoteSecure'" : "Database engine 'Remote'",
-        TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-        /*listing_alternative=*/ {}};
-    /// The limit applies to the total number of addresses, over both the shards and their replicas.
-    auto shards = parseRemoteDescriptionWithFailover(cluster_description, max_addresses, caller, limit_total_addresses);
+    Strings shards = parseRemoteDescription(cluster_description, 0, cluster_description.size(), ',', max_addresses);
 
     HostsByShard names;
     names.reserve(shards.size());
-    for (auto & shard : shards)
+    for (const auto & shard : shards)
     {
-        if (shard.replicas.empty())
+        auto replicas = parseRemoteDescription(shard, 0, shard.size(), '|', max_addresses);
+        if (replicas.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard contains zero number of replicas");
-        names.push_back(std::move(shard.replicas));
+        names.push_back(std::move(replicas));
     }
 
     if (names.empty())
@@ -1218,7 +1209,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,
@@ -1259,10 +1250,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
                 password = safeGetLiteralValue<String>(engine_args[3], engine_name);
         }
 
-        /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
-        const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
-        auto clusters = buildClusters(
-            addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
+        auto clusters = buildClusters(addresses_expr, username, password, secure, args.context);
 
         auto database = std::make_shared<DatabaseRemote>(
             args.context,
@@ -1283,7 +1271,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         /// is validated like `CREATE DATABASE`, so the invariant cannot be bypassed by attaching. The loader
         /// flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run user statements
         /// as internal ones.
-        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
+        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
             database->throwIfLocalChainRefersBack();
 
         return database;

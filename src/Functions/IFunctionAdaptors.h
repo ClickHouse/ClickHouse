@@ -24,14 +24,13 @@ protected:
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const final { return function->useDefaultImplementationForNulls(); }
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const final { return function->isNullPropagating(result_type); }
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const final
+    {
+        return function->isResultIndependentOfNullability(arguments, result_type);
+    }
     [[nodiscard]] bool useDefaultImplementationForNothing() const final { return function->useDefaultImplementationForNothing(); }
     [[nodiscard]] bool useDefaultImplementationForConstants() const final { return function->useDefaultImplementationForConstants(); }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const final { return function->useDefaultImplementationForLowCardinalityColumns(); }
-    [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const final
-    {
-        return function->executeForLowCardinalityResultImpl(arguments, result_type, input_rows_count);
-    }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const final { return function->useDefaultImplementationForSparseColumns(); }
     [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const final { return function->useDefaultImplementationForReplicatedColumns(); }
 
@@ -53,8 +52,14 @@ private:
 class FunctionToFunctionBaseAdaptor final : public IFunctionBase
 {
 public:
-    FunctionToFunctionBaseAdaptor(std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_)
-            : function(std::move(function_)), arguments(std::move(arguments_)), result_type(std::move(result_type_)) {}
+    FunctionToFunctionBaseAdaptor(
+        std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_, bool built_by_generic_resolver_ = false)
+        : function(std::move(function_))
+        , arguments(std::move(arguments_))
+        , result_type(std::move(result_type_))
+        , built_by_generic_resolver(built_by_generic_resolver_)
+    {
+    }
 
     String getName() const override { return function->getName(); }
 
@@ -161,16 +166,21 @@ public:
     {
         return function->getPreimage(type, point);
     }
+
+    FunctionOverloadResolverPtr recreateOverloadResolver() const override;
+
 private:
     std::shared_ptr<IFunction> function;
     DataTypes arguments;
     DataTypePtr result_type;
+    /// The factory created `function` for any argument types, unlike the resolvers that create a function for given argument types.
+    bool built_by_generic_resolver;
 };
 
 
 /// Following class implement IFunctionOverloadResolver via IFunction.
 
-class FunctionToOverloadResolverAdaptor final : public IFunctionOverloadResolver
+class FunctionToOverloadResolverAdaptor : public IFunctionOverloadResolver
 {
 public:
     explicit FunctionToOverloadResolverAdaptor(std::shared_ptr<IFunction> function_) : function(std::move(function_)) {}
@@ -183,7 +193,6 @@ public:
 
     String getName() const override { return function->getName(); }
     void checkAccessOnBuild() const override { function->checkAccessOnBuild(); }
-    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { function->checkArgumentsAccessOnBuild(arguments); }
     bool isStateful() const override { return function->isStateful(); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }
@@ -218,10 +227,6 @@ public:
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic(const DataTypes & arguments) const override { return function->getReturnTypeForDefaultImplementationForDynamic(arguments); }
     bool useDefaultImplementationForVariant() const override { return function->useDefaultImplementationForVariant(); }
     bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & type) const override { return function->useDefaultImplementationForVariantWithCustomName(type); }
-    bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
-    {
-        return function->useDefaultImplementationForDynamicOrVariantArgument(arguments, argument_index);
-    }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
@@ -229,7 +234,7 @@ public:
         for (size_t i = 0; i < arguments.size(); ++i)
             data_types[i] = arguments[i].type;
 
-        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, result_type);
+        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, result_type, /*built_by_generic_resolver=*/ true);
     }
 
     void getLambdaArgumentTypesImpl(DataTypes & arguments) const override { function->getLambdaArgumentTypes(arguments); }
@@ -239,6 +244,13 @@ public:
 private:
     std::shared_ptr<IFunction> function;
 };
+
+inline FunctionOverloadResolverPtr FunctionToFunctionBaseAdaptor::recreateOverloadResolver() const
+{
+    if (built_by_generic_resolver)
+        return std::make_shared<FunctionToOverloadResolverAdaptor>(function);
+    return function->recreateOverloadResolver();
+}
 
 
 }

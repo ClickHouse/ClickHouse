@@ -4,7 +4,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
-#include <Common/PaddedSpan.h>
 #include <Common/ProfileEvents.h>
 #include <base/types.h>
 
@@ -110,7 +109,7 @@ private:
         const Block & block, size_t key_column_index, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.
-    static HashedRows hashRows(const Block & block, size_t key_column_index, PaddedSpan<const UInt8> filter);
+    static HashedRows hashRows(const Block & block, size_t key_column_index, const PaddedPODArray<UInt8> & filter);
 
     /// Resets `filter` for the duplicate rows and returns the number of such duplicate rows.
     /// A row is considered a duplicate in one of the following cases:
@@ -130,7 +129,7 @@ private:
         const HashedRows & hashed_rows,
         const WrittenRows & written_rows,
         PendingRows & pending_rows,
-        PaddedSpan<const UInt8> filter);
+        const PaddedPODArray<UInt8> & filter);
 
     /// Whether `written_row` has expired: such an entry doesn't make a row a duplicate.
     bool isExpired(const WrittenRow & written_row, TimePoint now) const;

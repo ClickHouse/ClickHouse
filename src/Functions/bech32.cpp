@@ -229,7 +229,7 @@ public:
 
 private:
     ColumnPtr chooseCol1AndExecute(
-        ColumnString::CharsView col0_vec,
+        const ColumnString::Chars & col0_vec,
         const ColumnString::Offsets * col0_offsets,
         const ColumnPtr & col1,
         const ColumnPtr & col2,
@@ -260,9 +260,9 @@ private:
     }
 
     static ColumnPtr execute(
-        ColumnString::CharsView human_readable_part_vec,
+        const ColumnString::Chars & human_readable_part_vec,
         const ColumnString::Offsets * human_readable_part_offsets,
-        ColumnString::CharsView data_vec,
+        const ColumnString::Chars & data_vec,
         const ColumnString::Offsets * data_offsets,
         const ColumnPtr & witness_version_col,
         const size_t input_rows_count,
@@ -292,8 +292,7 @@ private:
             size_t data_new_offset = data_width == 0 ? (*data_offsets)[i] : data_prev_offset + data_width;
 
             /// NUL chars are used to pad fixed width strings, so we remove them here since they are not valid inputs anyway
-            while (human_readable_part_width > 0 && human_readable_part_new_offset > human_readable_part_prev_offset
-                   && human_readable_part_vec[human_readable_part_new_offset - 1] == 0)
+            while (human_readable_part_width > 0 && human_readable_part_vec[human_readable_part_new_offset - 1] == 0 && human_readable_part_new_offset > human_readable_part_prev_offset)
                 --human_readable_part_new_offset;
 
             /// max encodable data to stay within 90-char limit on Bech32 output
@@ -493,7 +492,7 @@ public:
 
 private:
     static ColumnPtr
-    execute(ColumnString::CharsView in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
+    execute(const ColumnString::Chars & in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
     {
         auto col0_res = ColumnString::create();
         auto col1_res = ColumnString::create();
@@ -523,7 +522,7 @@ private:
             size_t new_offset = col_width == 0 ? (*in_offsets)[i] : prev_offset + col_width;
 
             /// NUL chars are used to pad fixed width strings, so we remove them here since they are not valid inputs anyway
-            while (col_width > 0 && new_offset > prev_offset && in_vec[new_offset - 1] == 0)
+            while (col_width > 0 && in_vec[new_offset - 1] == 0 && new_offset > prev_offset)
                 --new_offset;
 
             /// enforce char limit

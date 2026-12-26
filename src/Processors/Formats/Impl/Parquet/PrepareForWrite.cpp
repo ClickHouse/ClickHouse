@@ -32,7 +32,6 @@
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
-#include <base/sanitizer_defs.h>
 
 /// This file deals with schema conversion and with repetition and definition levels.
 
@@ -88,8 +87,7 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
             "really need this for some reason).");
 }
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
-void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, NullMapView null_map)
+void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
 {
     /// Increment definition levels for non-nulls.
     /// Filter the column to contain only non-null values.
@@ -156,7 +154,7 @@ void updateDefLevelsForAlwaysPresentOptionalGroup(ColumnChunkWriteState & s)
         ++x;
 }
 
-void updateRepDefLevelsForArray(ColumnChunkWriteState & s, IColumn::OffsetsView offsets)
+void updateRepDefLevelsForArray(ColumnChunkWriteState & s, const IColumn::Offsets & offsets)
 {
     /// Increment all definition levels.
     /// For non-first elements of arrays, increment repetition levels.
@@ -336,8 +334,13 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             schema.__set_logicalType(*logical);
     };
 
-    auto decimal_annotation = [&](UInt32 precision, UInt32 scale)
+    auto decimal = [&](Int32 bytes, UInt32 precision, UInt32 scale)
     {
+        /// Currently we encode all decimals as byte arrays, even though Decimal32 and Decimal64
+        /// could be INT32 and INT64 instead. There doesn't seem to be much difference.
+        state.column_chunk.meta_data.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
+        schema.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
+        schema.__set_type_length(bytes);
         schema.__set_scale(static_cast<Int32>(scale));
         schema.__set_precision(static_cast<Int32>(precision));
         schema.__set_converted_type(parq::ConvertedType::DECIMAL);
@@ -347,14 +350,6 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         parq::LogicalType t;
         t.__set_DECIMAL(d);
         schema.__set_logicalType(t);
-    };
-
-    auto decimal = [&](Int32 bytes, UInt32 precision, UInt32 scale)
-    {
-        state.column_chunk.meta_data.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
-        schema.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
-        schema.__set_type_length(bytes);
-        decimal_annotation(precision, scale);
     };
 
     switch (type->getTypeId())
@@ -541,33 +536,13 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
-        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
-        /// so they are always written as raw bytes, like the narrower wide integers are by default.
-        case TypeIndex::UInt512: fixed_string(64); break;
-        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
-        case TypeIndex::Decimal32:
-        case TypeIndex::Decimal64:
-        case TypeIndex::Decimal128:
-        case TypeIndex::Decimal256:
-        case TypeIndex::Decimal512:
-        {
-            const UInt32 precision = getDecimalPrecision(*type);
-            const UInt32 scale = getDecimalScale(*type);
-            const TypeIndex type_id = type->getTypeId();
-            if (!options.output_decimal_minimal_physical_type)
-                decimal(static_cast<Int32>(type->getSizeOfValueInMemory()), precision, scale);
-            else if (type_id == TypeIndex::Decimal32 || type_id == TypeIndex::Decimal64)
-            {
-                types(type_id == TypeIndex::Decimal32 ? T::INT32 : T::INT64);
-                decimal_annotation(precision, scale);
-            }
-            else
-                decimal(static_cast<Int32>(getDecimalMinimalByteSize(precision)), precision, scale);
-            break;
-        }
+        case TypeIndex::Decimal32:  decimal(4, getDecimalPrecision(*type), getDecimalScale(*type)); break;
+        case TypeIndex::Decimal64:  decimal(8, getDecimalPrecision(*type), getDecimalScale(*type)); break;
+        case TypeIndex::Decimal128: decimal(16, getDecimalPrecision(*type), getDecimalScale(*type)); break;
+        case TypeIndex::Decimal256: decimal(32, getDecimalPrecision(*type), getDecimalScale(*type)); break;
 
         default:
             throw Exception(ErrorCodes::UNKNOWN_TYPE, "Internal type '{}' of column '{}' is not supported for conversion into Parquet data format.", type->getFamilyName(), name);
@@ -1168,28 +1143,25 @@ void prepareColumnForWrite(
 
     ColumnChunkWriteStates states;
     SchemaElements schemas;
-    bool is_wkb = false;
+    bool is_geometry = false;
     if (options.write_geometadata)
-        is_wkb = prepareGeoColumn(column, type);
+        is_geometry = prepareGeoColumn(column, type) && options.write_geometry_logical_type;
     prepareColumnRecursive(column, type, name, options, states, schemas, column_field_ids, name, iceberg_optionality);
 
-    if (is_wkb)
+    if (is_geometry)
     {
-        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). WKB is binary, so it must not
-        /// keep the `STRING` annotation that `output_format_parquet_string_as_string` puts on a `String` column.
+        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). Replace the
+        /// `STRING` annotation that `output_format_parquet_string_as_string` may have put on it by
+        /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude), which has no
+        /// `ConvertedType` counterpart.
         if (schemas.size() != 1 || schemas[0].type != parq::Type::BYTE_ARRAY)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Parquet schema for geo column '{}'", name);
-        schemas[0].__isset.logicalType = false;
+        parq::LogicalType logical_type;
+        logical_type.__set_GEOMETRY({});
+        schemas[0].__set_logicalType(logical_type);
         schemas[0].__isset.converted_type = false;
-        if (options.write_geometry_logical_type)
-        {
-            /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude) has no `ConvertedType` counterpart.
-            parq::LogicalType logical_type;
-            logical_type.__set_GEOMETRY({});
-            schemas[0].__set_logicalType(logical_type);
-            for (auto & s : states)
-                s.is_geometry = true;
-        }
+        for (auto & s : states)
+            s.is_geometry = true;
     }
 
     if (out_columns_to_write)

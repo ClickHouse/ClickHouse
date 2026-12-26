@@ -1,6 +1,0 @@
--- inner target tables opened by each query
-async	1	0
-empty	0	0
-sync	0	5
--- rows written through the lazily created pipelines
-2	2	2	2	2	2

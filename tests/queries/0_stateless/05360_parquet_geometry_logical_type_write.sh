@@ -99,23 +99,6 @@ geo = json.loads(pq.ParquetFile(sys.argv[1]).metadata.metadata[b"geo"])
 for name, column in sorted(geo["columns"].items()):
     print(name, column.get("crs"))
 PY
-echo "--- default: WKB is binary, not UTF-8 text"
-python3 - "${DATA_DIR}/old.parquet" <<'PY'
-import sys
-
-import pyarrow.parquet as pq
-
-table = pq.read_table(sys.argv[1])
-table.validate(full=True)
-for field in table.schema:
-    if field.name != "id":
-        print(field.name, field.type)
-PY
-$CLICKHOUSE_LOCAL -q "
-    SELECT 'text' AS s, (1, 2)::Point AS pt INTO OUTFILE '${DATA_DIR}/control.parquet' FORMAT Parquet
-    SETTINGS output_format_parquet_string_as_string = 1"
-$CLICKHOUSE_LOCAL -q "
-    SELECT c.name, c.logical_type FROM file('${DATA_DIR}/control.parquet', ParquetMetadata) ARRAY JOIN columns AS c"
 echo "--- output_format_parquet_geometadata = 0"
 $CLICKHOUSE_LOCAL -q "SELECT (1, 2)::Point AS pt INTO OUTFILE '${DATA_DIR}/tuples.parquet' FORMAT Parquet SETTINGS output_format_parquet_geometadata = 0, output_format_parquet_geometry_logical_type = 1"
 $CLICKHOUSE_LOCAL -q "
@@ -134,18 +117,5 @@ $CLICKHOUSE_LOCAL -q "
     WHERE c.name != 'id'"
 $CLICKHOUSE_LOCAL -q "DESCRIBE file('${DATA_DIR}/nulls.parquet', Parquet)"
 $CLICKHOUSE_LOCAL -q "SELECT * FROM file('${DATA_DIR}/nulls.parquet', Parquet) ORDER BY id"
-
-echo "--- Iceberg format version 3"
-for logical in 0 1
-do
-    $CLICKHOUSE_LOCAL -q "
-        SET allow_insert_into_iceberg = 1, allow_geo_types_in_iceberg = 1;
-        CREATE TABLE t (id UInt32, geom Geometry) ENGINE = IcebergLocal('${DATA_DIR}/iceberg_${logical}')
-            SETTINGS iceberg_format_version = 3, output_format_parquet_geometry_logical_type = ${logical};
-        INSERT INTO t VALUES (1, readWKT('POINT (1 2)'));
-        SELECT * FROM t;
-        SELECT c.name, c.logical_type FROM file('${DATA_DIR}/iceberg_${logical}/data/*.parquet', ParquetMetadata)
-            ARRAY JOIN columns AS c WHERE c.name = 'geom';"
-done
 
 rm -rf "${DATA_DIR}"

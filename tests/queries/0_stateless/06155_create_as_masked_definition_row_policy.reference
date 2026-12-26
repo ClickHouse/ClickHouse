@@ -1,0 +1,38 @@
+with row policies:
+-- copy_url:
+a row policy applies to it
+-- copy_function:
+a row policy applies to it
+-- copy_mv:
+a row policy applies to it
+-- copy_ts:
+a row policy applies to it
+-- copy_ts_target:
+a row policy applies to it
+-- copy_key:
+a row policy applies to it
+-- copy_alias:
+a row policy applies to it
+-- copy_local:
+MergeTree
+-- copy_no_password:
+URL
+-- copy_explicit:
+MergeTree
+-- copy_open:
+URL
+without row policies:
+-- copy_url_after_drop:
+URL
+-- copy_function_after_drop:
+Proxy
+-- copy_mv_after_drop:
+URL
+-- copy_ts_after_drop:
+TimeSeries
+-- copy_ts_target_after_drop:
+TimeSeries
+-- copy_key_after_drop:
+MergeTree
+-- copy_alias_after_drop:
+MergeTree

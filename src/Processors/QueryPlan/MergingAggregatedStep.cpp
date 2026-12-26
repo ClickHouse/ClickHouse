@@ -93,25 +93,19 @@ MergingAggregatedStep::MergingAggregatedStep(
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
 
-    /// The bucket-local Top-K conversions (`bucket_top_k` and `result_bucket_top_k`) are consumed by
+    /// The bucket-local Top-K conversion (`bucket_top_k`) is consumed by
     /// `Aggregator::convertOneBucketToChunk`, which the ordinary merging path reaches, but
     /// `MergingAggregatedMemoryEfficientTransform` converts through `Aggregator::mergeBlocks` and
-    /// never selects the best groups. Drop them there for the same reason.
+    /// never selects the best groups. Drop it there for the same reason.
     if (memory_efficient_aggregation)
-    {
         params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
 
     /// The ordinary merging path (`MergingAggregatedTransform` -> `Aggregator::convertToChunks`) does
     /// not count the merged groups of each bucket before pruning them, unlike
     /// `ConvertingAggregatedToChunksWithMergingSource`. With a `throw` group limit, pruning there could
     /// return rows instead of throwing on the true merged group count. Drop it in that case.
     if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::THROW)
-    {
         params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
 }
 
 void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
@@ -120,14 +114,11 @@ void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
     group_by_sort_description = std::move(input_sort_description);
 
     /// The memory-bound merging path (`FinishAggregatingInOrderTransform`, `MergingAggregatedBucketTransform`)
-    /// converts through `Aggregator::mergeBlocks` and never reaches `Aggregator::convertOneBucketToChunk`,
-    /// so the bucket-local Top-K conversions would be a silent no-op there. Drop them, like the constructor does
+    /// converts through `Aggregator::mergeBlocks` and never reaches `Aggregator::convertOneBucketToChunkTopK`,
+    /// so the bucket-local Top-K conversion would be a silent no-op there. Drop it, like the constructor does
     /// for the memory-efficient merging.
     if (memoryBoundMergingWillBeUsed())
-    {
         params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
 }
 
 void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)

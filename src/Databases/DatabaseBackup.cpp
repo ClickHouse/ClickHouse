@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -8,6 +7,7 @@
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <Common/HiddenSecret.h>
+#include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Common/ThreadPool.h>
@@ -28,6 +28,7 @@
 
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageFactory.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -84,6 +85,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
+    extern const int ENGINE_REQUIRED;
 }
 
 namespace
@@ -116,6 +118,12 @@ String buildStoragePolicyName(const String & local_database_name, const Database
     return fmt::format("__database_backup_config_{}", getSipHash128AsHexString(hash));
 }
 
+/// The deprecated syntax `MergeTree(date, key, granularity)` has no clauses after the engine and does not accept SETTINGS.
+bool hasDeprecatedMergeTreeSyntax(const ASTStorage & storage)
+{
+    return storage.engine->arguments && !storage.engine->arguments->children.empty() && !storage.isExtendedStorageDefinition();
+}
+
 void updateCreateQueryWithDatabaseBackupStoragePolicy(
     ASTCreateQuery * create_query, const String & local_database_name, const DatabaseBackup::Configuration & config)
 {
@@ -143,6 +151,11 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
         engine->name = storage->engine->name;
     }
 
+    /// Only one prefix is removed, so a name like `ReplicatedReplicatedMergeTree` still names a replicated engine.
+    const auto & storages = StorageFactory::instance().getAllStorages();
+    if (auto it = storages.find(engine->name); it != storages.end() && it->second.features.supports_replication)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table engine {} is not supported in Backup database", storage->engine->name);
+
     /// Add old engine's arguments
     auto args = make_intrusive<ASTExpressionList>();
 
@@ -160,10 +173,9 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     /// Set new engine for the old query
     create_query->storage->set(create_query->storage->engine, engine->clone());
 
-    ASTSetQuery * settings = storage->settings->as<ASTSetQuery>();
-    bool has_settings = settings != nullptr;
+    ASTSetQuery * settings = storage->settings;
 
-    if (has_settings)
+    if (settings)
     {
         while (settings->changes.removeSetting("disk"))
             ;
@@ -174,6 +186,7 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     else
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
+        settings_ast->is_standalone = false;
         storage->set(storage->settings, settings_ast);
         settings = storage->settings;
     }
@@ -188,7 +201,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
+        DatabaseCatalog::getDataDirPath(name_) / "",
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -246,7 +259,6 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
-    backup_open_params.download_packs = false;
 
     try
     {
@@ -254,7 +266,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
             throw;
 
         /// It's server startup: do not prevent the server from starting if the backup is
@@ -274,7 +286,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     {
         DiskBackup::PathPrefixReplacement path_prefix_replacement;
         path_prefix_replacement.from = data_path;
-        path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
+        path_prefix_replacement.to = DatabaseCatalog::getDataDirPath(config.database_name) / "";
 
         DiskBackupConfiguration disk_backup_config;
 
@@ -303,7 +315,10 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
     std::vector<std::string> metadata_files;
 
-    auto tables_files = backup->listFiles("/metadata/" + config.database_name, false /*recursive*/);
+    /// Names of databases and tables are escaped in the paths inside a backup.
+    const String metadata_path_in_backup = "/metadata/" + escapeForFileName(config.database_name);
+
+    auto tables_files = backup->listFiles(metadata_path_in_backup, false /*recursive*/);
 
     for (const auto & file_name : tables_files)
     {
@@ -347,22 +362,20 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
     /// NOTE No concurrent writes are possible during database loading
     const std::string current_database_name = TSA_SUPPRESS_WARNING_FOR_READ(database_name);
 
-    auto process_metadata_file = [&metadata, &current_database_name, local_context, this](const String & file_name)
+    auto process_metadata_file = [&metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
     {
-        /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
-        /// `std::filesystem::path` would join it with `\` on Windows.
-        const String metadata_file_path = "/metadata/" + config.database_name + "/" + file_name;
+        std::filesystem::path metadata_file_path = std::filesystem::path(metadata_path_in_backup) / file_name;
 
         try
         {
-            auto buffer = backup->readFile(metadata_file_path);
+            auto buffer = backup->readFile(metadata_file_path.string());
 
             String query;
             readStringUntilEOF(query, *buffer);
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
+            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path.string(), query);
             if (!ast)
                 return;
 
@@ -380,9 +393,20 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
                 return;
             }
 
+            if (!create_query->storage->engine)
+                throw Exception(ErrorCodes::ENGINE_REQUIRED,
+                    "Table {} has a storage definition without an engine", create_query->getTable());
+
             if (!create_query->storage->engine->name.ends_with("MergeTree"))
             {
                 LOG_INFO(log, "Skipping table {} with engine {}. Only MergeTree engine is supported.",
+                    create_query->getTable(), create_query->storage->engine->name);
+                return;
+            }
+
+            if (hasDeprecatedMergeTreeSyntax(*create_query->storage))
+            {
+                LOG_INFO(log, "Skipping table {} with deprecated syntax of engine {}. Only extended syntax is supported.",
                     create_query->getTable(), create_query->storage->engine->name);
                 return;
             }
@@ -402,7 +426,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             {
                 std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
+                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path.string(), ast};
                 metadata.total_dictionaries += create_query->is_dictionary;
             }
 
@@ -413,7 +437,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         catch (Exception & e)
         {
-            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path);
+            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path.string());
             throw;
         }
     };
@@ -835,7 +859,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         /// statements as internal ones, and a user's `ATTACH DATABASE ... ENGINE = Backup(...)` must neither
         /// skip the source authorization nor get its locator accepted in the form the secret masker cannot redact.
         const bool has_real_user = args.context->getAccess()->getUserID().has_value();
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
         const bool from_existing_metadata
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 

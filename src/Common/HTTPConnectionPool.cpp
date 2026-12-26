@@ -1,4 +1,3 @@
-#include <Common/timespanFromSeconds.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/HostResolvePool.h>
@@ -12,7 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/CurrentThread.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/SipHash.h>
 #include <Common/maskURIPassword.h>
 #include <Common/Scheduler/ResourceGuard.h>
@@ -29,13 +28,10 @@
 #include <Poco/Timespan.h>
 
 #include <climits>
-#if !defined(OS_WINDOWS)
-/// On Windows the socket API comes from `winsock2.h`, which `Poco/Net/SocketDefs.h` includes.
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#endif
 
 #include <queue>
 #include <unordered_set>
@@ -135,7 +131,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_URI_SCHEME;
     extern const int HTTP_CONNECTION_LIMIT_REACHED;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 
@@ -579,23 +574,18 @@ private:
 
         void reconnect(UInt64 * connect_time) override
         {
-            if (deadline && std::chrono::steady_clock::now() >= *deadline)
-                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "The deadline passed before reconnecting to {}", Session::getHost());
-
             Session::close();
             forgetSocketIdentity();
 
             if (auto lock = pool.lock())
             {
                 auto timeouts = getTimeouts(*this);
-                auto new_connection = lock->getPooledConnection(timeouts, connect_time, deadline);
+                auto new_connection = lock->getPooledConnection(timeouts, connect_time);
                 assignFrom(*new_connection);
                 Session::setKeepAliveRequest(Session::getKeepAliveRequest() + 1);
             }
             else
             {
-                if (deadline)
-                    setTimeouts(*this, getTimeouts(*this).getCappedAt(*deadline));
                 auto timer = CurrentThread::getProfileEvents().timer(metrics.elapsed_microseconds);
                 Session::reconnect(connect_time);
                 ProfileEvents::increment(metrics.created);
@@ -729,7 +719,7 @@ private:
         static Ptr create(Args &&... args)
         {
             /// Pool is global, we shouldn't attribute this memory to query/user.
-            ServerOwnedMemoryScope server_owned;
+            MemoryTrackerSwitcher switcher{&total_memory_tracker};
 
             struct make_shared_enabler : public PooledConnection
             {
@@ -751,10 +741,6 @@ private:
         {
             int fd = -1;
             UInt64 inode = 0;
-#if defined(OS_WINDOWS)
-            /// A Windows `SOCKET` is not a file descriptor and has no inode, so the socket gets no
-            /// identity here and `fd` stays negative.
-#else
             try
             {
                 fd = Session::socket().impl()->sockfd();
@@ -768,7 +754,6 @@ private:
             catch (...) // NOLINT(bugprone-empty-catch) Ok: socket may not be connected yet
             {
             }
-#endif
 
             /// Not every OS exposes an inode for a socket: on macOS `fstat` succeeds with `st_ino`
             /// set to zero. The inode is then reported as zero, but the socket still gets its
@@ -809,8 +794,8 @@ private:
         /// instead of `Poco::Net::Socket::address`, which throws for a socket that is not bound.
         UInt16 getLocalPort()
         {
-            const auto fd = Session::socket().impl()->sockfd();
-            if (fd == POCO_INVALID_SOCKET)
+            const int fd = Session::socket().impl()->sockfd();
+            if (fd < 0)
                 return 0;
 
             sockaddr_storage address{};
@@ -891,8 +876,6 @@ private:
         Poco::Timespan last_idle_time;
         /// When the socket was last stored in the pool.
         Poco::Timestamp idle_since;
-        /// The deadline of the request the connection is handed out for, a reconnect keeps to it as well.
-        std::optional<std::chrono::steady_clock::time_point> deadline;
     };
 
     using Connection = PooledConnection;
@@ -932,23 +915,19 @@ public:
         return host;
     }
 
-    using IHTTPConnectionPoolForEndpoint::getConnection;
-
-    IHTTPConnectionPoolForEndpoint::ConnectionPtr getConnection(
-        const ConnectionTimeouts & timeouts, UInt64 * connect_time, std::optional<std::chrono::steady_clock::time_point> deadline) override
+    IHTTPConnectionPoolForEndpoint::ConnectionPtr getConnection(const ConnectionTimeouts & timeouts, UInt64 * connect_time) override
     {
-        return getPooledConnection(timeouts, connect_time, deadline);
+        return getPooledConnection(timeouts, connect_time);
     }
 
     /// Same as `getConnection`, but keeps the concrete type: `PooledConnection::reconnect` needs it
     /// in order to inherit the socket's identity from the connection it takes over.
-    ConnectionPtr getPooledConnection(
-        const ConnectionTimeouts & timeouts, UInt64 * connect_time, std::optional<std::chrono::steady_clock::time_point> deadline)
+    ConnectionPtr getPooledConnection(const ConnectionTimeouts & timeouts, UInt64 * connect_time)
     {
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 
         SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
+            MemoryTrackerSwitcher switcher{&total_memory_tracker};
             expired_connections.clear();
         });
 
@@ -975,8 +954,6 @@ public:
             reused_connection->sampleIdleTime();
 
             setTimeouts(*reused_connection, timeouts);
-            /// For a reconnect while the connection is borrowed, see `PooledConnection::reconnect`.
-            reused_connection->deadline = deadline;
 
             /// Apply socket buffer sizes outside the lock because applySocketBufferSizes
             /// can throw, and PooledConnection destructor during stack unwinding would
@@ -986,11 +963,7 @@ public:
             return reused_connection;
         }
 
-        /// `prepareNewConnection` keeps to the deadline while connecting; the connection keeps it for a reconnect while
-        /// it is borrowed, see `PooledConnection::reconnect`.
-        auto new_connection = prepareNewConnection(timeouts, connect_time, deadline);
-        new_connection->deadline = deadline;
-        return new_connection;
+        return prepareNewConnection(timeouts, connect_time);
     }
 
     [[nodiscard]] const IHTTPConnectionPoolForEndpoint::Metrics & getMetrics() const override
@@ -1134,14 +1107,8 @@ private:
     /// target). A connect failure here belongs to the proxy, so it propagates without resolver
     /// bookkeeping or per-address retry.
     ConnectionPtr prepareConnectionViaProxy(
-        const ConnectionTimeouts & timeouts,
-        UInt64 * connect_time,
-        const Poco::Net::HTTPClientSession::ProxyConfig & poco_proxy_config,
-        std::optional<std::chrono::steady_clock::time_point> deadline)
+        const ConnectionTimeouts & timeouts, UInt64 * connect_time, const Poco::Net::HTTPClientSession::ProxyConfig & poco_proxy_config)
     {
-        if (deadline && std::chrono::steady_clock::now() >= *deadline)
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "The deadline passed before connecting to {} through a proxy", host);
-
         /// The proxy host name is resolved by Poco (`HTTPClientSession::reconnect` builds a
         /// `SocketAddress` out of `ProxyConfig::host`), so it does not go through the DNS cache.
         /// It cannot be replaced with a resolved address here: when TLS terminates at the proxy
@@ -1165,7 +1132,7 @@ private:
 
         try
         {
-            setTimeouts(*connection, deadline ? timeouts.getCappedAt(*deadline) : timeouts);
+            setTimeouts(*connection, timeouts);
 
             auto timer = CurrentThread::getProfileEvents().timer(getMetrics().elapsed_microseconds);
             connection->doConnect(connect_time);
@@ -1182,8 +1149,7 @@ private:
         return connection;
     }
 
-    ConnectionPtr prepareNewConnection(
-        const ConnectionTimeouts & timeouts, UInt64 * connect_time, std::optional<std::chrono::steady_clock::time_point> deadline)
+    ConnectionPtr prepareNewConnection(const ConnectionTimeouts & timeouts, UInt64 * connect_time)
     {
         /// `Poco::Net::HTTPClientSession::reconnect` uses the proxy only when
         /// `!_proxyConfig.host.empty() && !bypassProxy()`; route that case to
@@ -1202,7 +1168,7 @@ private:
         const bool retry_resolved_addresses = proxy_configuration.isEmpty() || proxy_bypassed_for_host;
 
         if (!retry_resolved_addresses)
-            return prepareConnectionViaProxy(timeouts, connect_time, poco_proxy_config, deadline);
+            return prepareConnectionViaProxy(timeouts, connect_time, poco_proxy_config);
 
         /// When DNS returns several addresses (e.g. an IPv4 and an IPv6 record), try the next one
         /// if the first fails with a network error. `max_connect_attempts` bounds real connect
@@ -1218,13 +1184,12 @@ private:
         size_t connect_attempts = 0;
 
         /// Pessimize the resolved address, swallowing any exception so we don't mask the original failure
-        /// or abort the retry across addresses. The DNS refresh that comes with it is synchronous, so it is
-        /// skipped after the deadline.
-        auto pessimize = [&deadline](HostResolver::Entry & failed_address) noexcept
+        /// or abort the retry across addresses.
+        auto pessimize = [](HostResolver::Entry & failed_address) noexcept
         {
             try
             {
-                failed_address.setFail(/*refresh=*/ !deadline || std::chrono::steady_clock::now() < *deadline);
+                failed_address.setFail();
             }
             catch (...)
             {
@@ -1258,28 +1223,9 @@ private:
         UInt64 total_connect_time = 0;
         SCOPE_EXIT({ if (connect_time) *connect_time = total_connect_time; });
 
-        /// No connect and no address refresh starts after the deadline; the error of the last connect, if any, is the reason.
-        auto expired = [&] { return deadline && std::chrono::steady_clock::now() >= *deadline; };
-        auto throw_expired = [&]
-        {
-            if (last_net_error)
-                std::rethrow_exception(last_net_error);
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "The deadline passed before connecting to {}", host);
-        };
-
         for (size_t i = 0; i < max_resolve_iterations && connect_attempts < max_connect_attempts; ++i)
         {
-            /// `resolve` can refresh the addresses synchronously.
-            if (expired())
-                throw_expired();
-
             auto address = resolver->resolve();
-            if (expired())
-            {
-                address.setUnused();
-                throw_expired();
-            }
-
             if (!tried_addresses.insert(*address).second)
             {
                 /// Already attempted this address in an earlier iteration. No real network
@@ -1289,8 +1235,6 @@ private:
                 address.setUnused();
                 continue;
             }
-
-            const ConnectionTimeouts attempt_timeouts = deadline ? timeouts.getCappedAt(*deadline) : timeouts;
 
             ++connect_attempts;
 
@@ -1319,7 +1263,7 @@ private:
 
             try
             {
-                setTimeouts(*connection, attempt_timeouts);
+                setTimeouts(*connection, timeouts);
 
                 auto timer = CurrentThread::getProfileEvents().timer(getMetrics().elapsed_microseconds);
                 /// `reconnect` records this attempt's duration on success and failure; accumulate it
@@ -1425,7 +1369,7 @@ private:
             connection_to_store->markIdle();
 
             {
-                ServerOwnedMemoryScope server_owned;
+                MemoryTrackerSwitcher switcher{&total_memory_tracker};
                 std::lock_guard lock(mutex);
                 stored_connections.push(connection_to_store);
             }
@@ -1544,7 +1488,7 @@ class HTTPConnectionPools::Impl
 {
 private:
     const size_t DEFAULT_WIPE_TIMEOUT_SECONDS = 10 * 60;
-    const Poco::Timespan wipe_timeout = timespanFromSeconds(DEFAULT_WIPE_TIMEOUT_SECONDS);
+    const Poco::Timespan wipe_timeout = Poco::Timespan(DEFAULT_WIPE_TIMEOUT_SECONDS, 0);
 
     ConnectionGroup::Ptr disk_group = std::make_shared<ConnectionGroup>(HTTPConnectionGroupType::DISK);
     ConnectionGroup::Ptr storage_group = std::make_shared<ConnectionGroup>(HTTPConnectionGroupType::STORAGE);
@@ -1569,7 +1513,7 @@ public:
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
         std::vector<IExtendedPool::Ptr> dropped_pools;
         SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
+            MemoryTrackerSwitcher switcher{&total_memory_tracker};
             dropped_pools.clear();
             expired_connections.clear();
         });
@@ -1643,7 +1587,7 @@ public:
         /// The pools and their stored connections are destroyed after `mutex` is released.
         decltype(endpoints_pool) dropped_pools;
         SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
+            MemoryTrackerSwitcher switcher{&total_memory_tracker};
             dropped_pools.clear();
         });
 
@@ -1662,76 +1606,7 @@ public:
         };
     }
 
-    std::unique_ptr<HTTPConnectionPools::ExternalConnection> registerExternalConnection(
-        HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
-    {
-        /// ConnectionGroup has its own mutex, no need for Impl::mutex here.
-        /// The groups are created once in the constructor and never replaced.
-        return std::make_unique<ExternalConnectionImpl>(getGroup(type), session);
-    }
-
 protected:
-    class ExternalConnectionImpl final : public HTTPConnectionPools::ExternalConnection
-    {
-    public:
-        ExternalConnectionImpl(ConnectionGroup::Ptr group_, Poco::Net::HTTPClientSession & session_)
-            : group(std::move(group_))
-            , session(&session_)
-        {
-            /// Can throw. Then this object is not constructed and its destructor does not run, so the
-            /// metric below is incremented only once the registration has succeeded.
-            group->atConnectionCreate(session, session->getHost(), session->getPort());
-            CurrentMetrics::add(group->getMetrics().active_count);
-        }
-
-        ~ExternalConnectionImpl() override
-        {
-            if (stored)
-                group->releaseStoredConnections(1);
-            group->atConnectionDestroy(session);
-            CurrentMetrics::sub(group->getMetrics().active_count);
-        }
-
-        void onConnected(Poco::Net::HTTPClientSession & connected_session) override
-        {
-            chassert(&connected_session == session);
-            const auto buf_sizes = group->getSocketBufferSizes();
-            if (buf_sizes.rcvbuf > 0)
-                connected_session.socket().setReceiveBufferSize(static_cast<int>(buf_sizes.rcvbuf));
-            if (buf_sizes.sndbuf > 0)
-                connected_session.socket().setSendBufferSize(static_cast<int>(buf_sizes.sndbuf));
-
-#if !defined(OS_WINDOWS)
-            /// A Windows `SOCKET` is not a file descriptor and has no inode, as in `notifySocketInode`.
-            const auto fd = connected_session.socket().impl()->sockfd();
-            struct stat st; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-            if (fd >= 0 && fstat(fd, &st) == 0)
-                group->updateSocketInode(session, st.st_ino);
-#endif
-        }
-
-        bool tryReserveStored() override
-        {
-            chassert(!stored);
-            stored = group->tryReserveStoredConnection();
-            return stored;
-        }
-
-        void releaseStored() noexcept override
-        {
-            chassert(stored);
-            if (!stored)
-                return;
-            group->releaseStoredConnections(1);
-            stored = false;
-        }
-
-    private:
-        const ConnectionGroup::Ptr group;
-        Poco::Net::HTTPClientSession * const session;
-        bool stored = false;
-    };
-
     ConnectionGroup::Ptr & getGroup(HTTPConnectionGroupType type)
     {
         switch (type)
@@ -1863,25 +1738,6 @@ IHTTPConnectionPoolForEndpoint::Ptr HTTPConnectionPools::getPool(
 HTTPConnectionPools::PoolSocketInodes HTTPConnectionPools::getSocketInodes()
 {
     return impl->getSocketInodes();
-}
-
-std::unique_ptr<HTTPConnectionPools::ExternalConnection>
-HTTPConnectionPools::registerExternalConnection(HTTPConnectionGroupType type, Poco::Net::HTTPClientSession & session)
-{
-    return impl->registerExternalConnection(type, session);
-}
-
-void setIOSchedulingSessionHooks(Poco::Net::HTTPClientSession & session, const Poco::Net::HTTPRequest & request)
-{
-    static LoggerPtr log = getLogger("HTTPSessionIOScheduling");
-    if (ResourceLink link = CurrentThread::getReadResourceLink())
-        session.setReceiveDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIORead(), log, request.getMethod(), request.getURI()));
-    else
-        session.setReceiveDataHooks();
-    if (ResourceLink link = CurrentThread::getWriteResourceLink())
-        session.setSendDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIOWrite(), log, request.getMethod(), request.getURI()));
-    else
-        session.setSendDataHooks();
 }
 
 }

@@ -66,7 +66,7 @@ public:
 
         FunctionArgumentDescriptors mandatory_args{
             {"variant", is_variant_or_array_of_variant, nullptr, "Variant or Array of Variant"},
-            {"name", &isString, &isConstArgumentColumn, "const String"}
+            {"name", &isString, &isColumnConst, "const String"}
         };
 
         FunctionArgumentDescriptors optional_args{

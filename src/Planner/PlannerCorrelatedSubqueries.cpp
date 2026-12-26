@@ -1091,6 +1091,9 @@ QueryPlan decorrelateQueryPlan(
                 if (aggregate.function->getName().ends_with("If") && !aggregate.argument_names.empty())
                 {
                     const auto & filter_type = aggregate.function->getArgumentTypes().back();
+                    /// A `Nullable(Nothing)` condition passes no row, the filler rows included.
+                    if (filter_type->onlyNull())
+                        continue;
                     const auto & filter_node = filter_dag.findInOutputs(aggregate.argument_names.back());
                     const auto * combined = &filter_dag.addFunction(
                         FunctionFactory::instance().get("and", query_context), {&filter_node, marker_node}, {});
@@ -1231,7 +1234,6 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
-            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             limit_step->getLimit(),
             limit_step->getOffset(),
             std::move(limit_by_columns),
@@ -1258,7 +1260,6 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
-            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             std::numeric_limits<UInt64>::max(),
             offset_step->getOffset(),
             std::move(limit_by_columns));

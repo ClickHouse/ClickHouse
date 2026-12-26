@@ -21,7 +21,7 @@ extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
 template <typename T>
-void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((typename ColumnVector<T>::ContainerView data, IColumnFilter & res)
+void), convertColumnToBoolImpl, MULTITARGET_FUNCTION_BODY((const typename ColumnVector<T>::Container & data, IColumnFilter & res)
 {
     for (size_t i = 0; i < res.size(); ++i)
         res[i] = static_cast<bool>(data[i]);

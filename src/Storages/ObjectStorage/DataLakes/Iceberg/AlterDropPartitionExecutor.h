@@ -70,7 +70,6 @@ private:
         Int32 schema_id = 0;
         std::vector<String> partition_columns;
         DataTypes partition_types;
-        std::vector<UInt64> truncate_widths;
     };
 
     struct TargetManifest

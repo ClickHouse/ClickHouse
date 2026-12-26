@@ -20,6 +20,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
+#include <Poco/SHA1Engine.h>
 #include <Access/Credentials.h>
 #include <algorithm>
 #include <array>

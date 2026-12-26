@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <Coordination/CoordinationSettings.h>
@@ -33,7 +34,6 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
@@ -50,8 +50,6 @@ namespace ProfileEvents
     extern const Event KeeperSnapshotCreationsFailed;
     extern const Event KeeperSnapshotApplys;
     extern const Event KeeperSnapshotApplysFailed;
-    extern const Event KeeperSnapshotApplyMicroseconds;
-    extern const Event KeeperSnapshotWriteMicroseconds;
     extern const Event KeeperReadSnapshot;
     extern const Event KeeperReadSnapshotObject;
     extern const Event KeeperReadSnapshotFailed;
@@ -171,6 +169,12 @@ void KeeperStateMachine::init()
             std::lock_guard lock(snapshots_lock);
 
             auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(latest_log_index);
+            if (latest_log_index == std::numeric_limits<uint64_t>::max()
+                || snapshot_manager.deserializeSnapshotMetadataFromBuffer(snapshot_buf)->get_last_log_idx()
+                    == std::numeric_limits<uint64_t>::max())
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+
             auto new_storage = KeeperStorage::create(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
                 superdigest, keeper_context, /* initialize_system_nodes */ false);
@@ -348,9 +352,9 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
         case OpNum::Close:
             return false;
-        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
-        /// only the first data watch, or an empty string if there are no data watches).
-        /// `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
+        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` must not
+        /// be called on them: it dereferences `data_watches[0]` without checking that the list is
+        /// non-empty). `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
         /// against the tree -- whether the node exists, its `mzxid` for a data watch and its `pzxid` for a
         /// child watch decide between an immediate `DELETED`/`CHANGED`/`CREATED` watch event and
         /// re-registering the watch -- so a watch on a pruned path would replay differently after orphan
@@ -516,6 +520,49 @@ bool conflictsWithRemovedSubtree(std::string_view path, RequestPathKind kind, st
     return kind == RequestPathKind::Subtree || path == Coordination::parentNodePath(subtree_root);
 }
 
+}
+
+bool KeeperStateMachine::discardLogNotContinuingSnapshot()
+{
+    auto snapshot = last_snapshot();
+    if (!log_store || !snapshot)
+        return false;
+
+    const uint64_t snapshot_idx = snapshot->get_last_log_idx();
+    const uint64_t snapshot_term = snapshot->get_last_log_term();
+    const uint64_t start_idx = log_store->start_index();
+    const uint64_t next_slot = log_store->next_slot();
+
+    uint64_t checked_idx = 0;
+    if (snapshot_idx >= start_idx && snapshot_idx < next_slot)
+    {
+        if (log_store->term_at(snapshot_idx) == snapshot_term)
+            return false;
+        checked_idx = snapshot_idx;
+    }
+    else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
+    {
+        /// A compaction or a `discard_all` up to the snapshot's index left this log. Only an older version, whose install
+        /// compacted before checking the term, leaves one that does not continue the snapshot. Terms never decrease along a log,
+        /// so a log continuing the snapshot starts with a term >= the snapshot's; a higher term proves nothing, so the log is kept.
+        if (log_store->term_at(start_idx) >= snapshot_term)
+            return false;
+        checked_idx = start_idx;
+    }
+    else
+        return false;
+
+    LOG_WARNING(
+        log,
+        "Log entry {} has term {}, so the log does not continue the snapshot at index {} with term {}, discarding logs {} - {}",
+        checked_idx,
+        log_store->term_at(checked_idx),
+        snapshot_idx,
+        snapshot_term,
+        start_idx,
+        next_slot - 1);
+    log_store->discard_all(snapshot_idx);
+    return true;
 }
 
 std::optional<KeeperStateMachine::OrphanLogTailConflict>
@@ -1414,9 +1461,6 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
             return bad_request();
     }
 
-    if (!isValidClusterUpdate(config, updates, dispatcher.getLeaderID()))
-        return bad_request();
-
     auto response = std::make_shared<Coordination::ZooKeeperReconfigResponse>();
     response->xid = request.xid;
     response->zxid = zxid;
@@ -1549,9 +1593,6 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commit(const uint64_t log_idx, n
 
 bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 {
-    Stopwatch watch;
-    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotApplyMicroseconds, watch.elapsedMicroseconds()); });
-
     try
     {
         LOG_DEBUG(log, "Applying snapshot {}", s.get_last_log_idx());
@@ -1739,6 +1780,11 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
                             snapshot_deserialization_result.snapshot_meta->get_last_log_term());
 
                     snapshot_buf = nullptr;
+                    {
+                        /// Batches of entries replaced by the snapshot are never committed or rolled back.
+                        std::lock_guard cache_lock(request_cache_mutex);
+                        parsed_batch_cache.clear();
+                    }
                     preprocess_uncommitted_entries(last_uncommitted_log_idx);
                     /// An apply may legitimately target an index at or below the mark — never regress.
                     advanceLatestSnapshotMeta(snapshot_deserialization_result.snapshot_meta);
@@ -1822,9 +1868,6 @@ void KeeperStateMachine::persistRepairedSnapshot()
 
 SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageSnapshot & snapshot)
 {
-    Stopwatch watch;
-    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
-
     /// Streaming serialization for local disks; buffer-then-write for remote disks.
     if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
         return snapshot_manager.writeSnapshotFile(snapshot);

@@ -117,7 +117,8 @@ namespace
                     const auto & element = sorted[i];
                     if (element.access_flags)
                     {
-                        const bool all_granted = sorted.size() == 1 && element.access_flags.contains(AccessFlags::allFlags());
+                        /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
+                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
                         if (all_granted)
                         {
                             /// Easy case: one Element is converted to one AccessRightsElement.
@@ -1229,12 +1230,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeUnionRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)
@@ -1255,12 +1253,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeIntersectionRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)
@@ -1282,12 +1277,9 @@ private:
     {
         if (rhs.children)
         {
+            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-            {
-                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
-                lhs_child.makeDifferenceRec(result_child, rhs_child);
-            }
+                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
         }
 
         if (children)

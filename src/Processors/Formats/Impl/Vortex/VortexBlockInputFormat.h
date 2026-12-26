@@ -15,45 +15,48 @@
 
 #include <array>
 #include <condition_variable>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <mutex>
 #include <optional>
+
+namespace arrow
+{
+class Array;
+class Schema;
+}
+namespace arrow::io
+{
+class RandomAccessFile;
+}
 
 struct FFI_VortexRuntime;
 struct FFI_VortexReader;
 struct FFI_VortexScan;
 enum class FFI_VortexTaskQueue : int32_t;
 
-struct FFI_VortexSplit;
-struct FFI_VortexColumnView;
+struct ArrowArray;
 
 namespace DB::Vortex
 {
 struct VortexReadContext;
-class VortexFile;
-}
-
-namespace DB::ArrowIPC
-{
-struct ArrowSchema;
 }
 
 namespace DB
 {
 
+class ArrowColumnToCHColumn;
 class ShutdownHelper;
 
 /// Reads Vortex files (https://docs.vortex.dev/) through the Rust bindings in
 /// `contrib/vortex-cmake`. The bindings own no threads: a scan is split into tasks that wait in
 /// two queues, one for decoding and one for reads, and ClickHouse decides when and on which thread
 /// each of them runs. The library calls `onNotify` when it queues a task, driver tasks on the
-/// parsing and download pools run them in batches, and a decoded split arrives at `onChunk` on the
-/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `onChunk`
-/// converts the split into blocks of at most `input_format_vortex_max_block_size` rows. `read` takes the converted splits from `delivered`; returning the last piece of a split lets
-/// the scan start another, which is what keeps it from running far ahead of the query.
+/// parsing and download pools run them in batches, and a decoded chunk arrives at `onChunk` on the
+/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `read` takes
+/// finished chunks from `delivered`; returning one lets the scan start another split, which is what
+/// keeps it from running far ahead of the query.
 class VortexBlockInputFormat final : public IInputFormat
 {
 public:
@@ -82,11 +85,11 @@ public:
     /// this reader.
     void onNotify(FFI_VortexTaskQueue queue) noexcept;
 
-    /// Converts all blocks of a decoded split, which is borrowed for the call, and queues them
-    /// for `read`.
-    /// A null `split` records an empty split for ordered delivery.
+    /// Converts the Arrow array a split task decoded into a `Chunk` and puts it in the delivery
+    /// queue under `split_index`, where `read` picks it up. Runs on the thread that decoded the
+    /// split. A null `array` means the split matched no rows, so there is nothing to convert.
     /// Returns 0, or non-zero to make the library stop the scan.
-    int32_t onChunk(FFI_VortexSplit * split, UInt64 split_index) noexcept;
+    int32_t onChunk(::ArrowArray * array, UInt64 split_index) noexcept;
 
     /// Records the outcome of the scan and wakes `read` so that it stops waiting for more chunks.
     /// `error` is null when the scan read the file to the end.
@@ -102,18 +105,17 @@ private:
         /// The row numbers of the piece, only turned into a `ChunkInfoRowNumbers` when `read`
         /// returns it, so that the filters of all the pieces of a chunk never exist at once. Null
         /// when nobody needs the row numbers.
-        ColumnPtr row_numbers;
+        std::shared_ptr<arrow::Array> row_numbers;
     };
 
-    /// The converted pieces of a split. A split that matched no rows has none.
-    struct DeliveredSplit
+    struct DeliveredChunk
     {
         VectorWithMemoryTracking<DeliveredPiece> pieces;
-        size_t next_piece = 0;
+        /// There is nothing to return, but the index still has to be consumed to keep file order.
+        bool empty = false;
+        /// The scan counts this chunk against its in-flight limit until `read` releases it.
+        bool holds_permit = false;
     };
-
-    /// Converts one block of a split into pieces and appends them to `split`.
-    void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
 
     static constexpr size_t NUM_QUEUES = 2;
 
@@ -134,7 +136,7 @@ private:
     /// row that read produces.
     std::shared_ptr<ChunkInfoRowNumbers> rowNumbersWithoutColumns(UInt64 first_delivered, size_t num_rows) const;
 
-    /// Returns the next piece of `pending_split`.
+    /// Returns the first of `pending_pieces`.
     Chunk takePendingPiece();
 
     /// Runs the queued tasks of `queue`, and of the other queue too when both share a thread pool,
@@ -168,35 +170,42 @@ private:
     /// allowed to call back into the library.
     void setBackgroundException(std::exception_ptr exception, bool cancel_scan = true) noexcept;
 
-    std::unique_ptr<Vortex::VortexFile> file;
+    std::unique_ptr<ArrowColumnToCHColumn> createConverter() const;
+
+    /// Takes a converter out of the pool, creating one if the pool is empty, and returns it there
+    /// afterwards. They are pooled because each caches dictionaries and cannot be used by two
+    /// threads at once.
+    std::unique_ptr<ArrowColumnToCHColumn> takeConverter();
+    void returnConverter(std::unique_ptr<ArrowColumnToCHColumn> converter);
+
+    std::shared_ptr<arrow::io::RandomAccessFile> arrow_file;
     std::unique_ptr<Vortex::VortexReadContext> read_context;
     FFI_VortexRuntime * runtime = nullptr;
     FFI_VortexReader * reader = nullptr;
-    std::shared_ptr<const ArrowIPC::ArrowSchema> file_schema;
-    /// The GeoParquet geometry columns of the file's schema metadata, when `input_format_parquet_allow_geoparquet_parser` is on.
-    UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
-    /// The requested types of the header columns, keyed by `RecordBatchDecoder::bindRequestedTypes`: the hints the decoder reads the batches with.
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> requested_types;
+    std::shared_ptr<arrow::Schema> file_schema;
 
     /// Cancellation can arrive on any thread, so the lifetime of the scan handle is serialized.
     std::mutex scan_mutex;
     FFI_VortexScan * scan TSA_GUARDED_BY(scan_mutex) = nullptr;
     /// Set before the first task exists and cleared after the last one has stopped, so the tasks
     /// can read it without holding a lock.
-    std::shared_ptr<const ArrowIPC::ArrowSchema> scan_schema;
+    std::shared_ptr<arrow::Schema> scan_schema;
 
     std::mutex delivery_mutex;
     std::condition_variable delivery_cv;
-    /// Converted splits waiting for `read`, keyed by their position in the file.
-    MapWithMemoryTracking<UInt64, DeliveredSplit> delivered TSA_GUARDED_BY(delivery_mutex);
+    /// Finished chunks waiting for `read`, keyed by the position of their split in the file.
+    MapWithMemoryTracking<UInt64, DeliveredChunk> delivered TSA_GUARDED_BY(delivery_mutex);
     /// Which split `read` hands out next while "preserve_order" is true.
     UInt64 next_split_index TSA_GUARDED_BY(delivery_mutex) = 0;
     /// The scan reported that it reached the end. Stays false when it was cancelled instead.
     bool scan_finished TSA_GUARDED_BY(delivery_mutex) = false;
     /// Only the first failure is kept; `read` rethrows it.
     std::exception_ptr background_exception TSA_GUARDED_BY(delivery_mutex);
-    /// Only `read` uses this split. It counts against the in-flight limit until its last piece.
-    std::optional<DeliveredSplit> pending_split;
+    /// The pieces of the chunk `read` took last that it has not returned yet. Only `read` uses it.
+    DequeWithMemoryTracking<DeliveredPiece> pending_pieces;
+
+    std::mutex converters_mutex;
+    VectorWithMemoryTracking<std::unique_ptr<ArrowColumnToCHColumn>> converters TSA_GUARDED_BY(converters_mutex);
 
     /// Atomic rather than guarded by `delivery_mutex`: the library reports new tasks from inside a
     /// running task, and that thread may already be holding the mutex.
@@ -231,8 +240,6 @@ private:
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;
     bool row_index_column = false;
-    /// See `prepareReader`.
-    bool one_block_per_split = false;
 };
 
 class VortexSchemaReader final : public ISchemaReader
@@ -250,14 +257,14 @@ private:
 
     const FormatSettings format_settings;
 
-    std::unique_ptr<Vortex::VortexFile> file;
+    std::shared_ptr<arrow::io::RandomAccessFile> arrow_file;
     std::unique_ptr<Vortex::VortexReadContext> read_context;
     /// Reading a footer takes a few small reads, so the calling thread runs this runtime itself.
     FFI_VortexRuntime * runtime = nullptr;
     FFI_VortexReader * reader = nullptr;
-    std::shared_ptr<const ArrowIPC::ArrowSchema> file_schema;
+    std::shared_ptr<arrow::Schema> file_schema;
 
-    /// Never set: it only exists because reading a file into memory takes a cancellation flag.
+    /// Never set: it only exists because the Arrow file wrapper takes a cancellation flag.
     std::atomic<int> is_stopped{0};
 };
 

@@ -143,7 +143,7 @@ Field DataTypeLowCardinality::getDefault() const
 
 bool DataTypeLowCardinality::equals(const IDataType & rhs) const
 {
-    if (!typeidEquals(typeid(rhs), typeid(*this)))
+    if (typeid(rhs) != typeid(*this))
         return false;
 
     const auto & low_cardinality_rhs= static_cast<const DataTypeLowCardinality &>(rhs);

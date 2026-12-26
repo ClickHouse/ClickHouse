@@ -4,7 +4,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Processors/Chunk.h>
 #include <Common/Logger.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
@@ -15,7 +15,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 
-#include <functional>
 #include <future>
 #include <optional>
 #include <variant>
@@ -83,13 +82,7 @@ public:
     void flush(const std::vector<StorageID> & tables);
 
     PushResult pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context);
-    /// `on_success` is called by the flush once the block is stored.
-    PushResult pushQueryWithBlock(
-        ASTPtr query,
-        Block && block,
-        ContextPtr query_context,
-        std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr,
-        std::function<void()> on_success = {});
+    PushResult pushQueryWithBlock(ASTPtr query, Block && block, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr);
     size_t getPoolSize() const { return pool_size; }
 
     /// This method should be called manually because it's not flushed automatically in dtor
@@ -140,6 +133,10 @@ public:
         /// on submission and charged on flush in the same bucket. Unset unless a quota of the inserting user is keyed by it.
         /// Part of the batching key.
         std::optional<UInt64> quota_normalized_query_hash;
+        /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
+        /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
+        /// Part of the batching key.
+        String auth_initial_address;
         std::unique_ptr<Settings> settings;
 
         AsynchronousInsertQueueDataKind data_kind;
@@ -160,7 +157,8 @@ public:
             AsynchronousInsertQueueDataKind data_kind_,
             const String & quota_client_address_ = {},
             const String & quota_forwarded_address_ = {},
-            std::optional<UInt64> quota_normalized_query_hash_ = {});
+            std::optional<UInt64> quota_normalized_query_hash_ = {},
+            const String & auth_initial_address_ = {});
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -170,7 +168,7 @@ public:
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare
         /// identity, which is inconsistent with the content-based hash), so it is not part of this tuple.
-        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, quota_normalized_query_hash, setting_changes); }
+        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, quota_normalized_query_hash, auth_initial_address, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };
@@ -226,8 +224,6 @@ private:
             const std::unique_ptr<MemoryTracker> queued_data_tracker;
             const std::chrono::time_point<std::chrono::system_clock> create_time;
             NameToNameMap query_parameters;
-            /// Called once by the flush after the entry's data is stored, before the flush is logged.
-            std::function<void()> on_success;
 
             Entry(
                 DataChunk && chunk_,
@@ -237,7 +233,6 @@ private:
                 std::unique_ptr<MemoryTracker> queued_data_tracker_);
 
             void resetChunk();
-            void runOnSuccess();
             void finish(ResultProgress result = {});
             void finish(std::exception_ptr exception_);
 
@@ -272,7 +267,7 @@ private:
                 entry->resetChunk();
 
             {
-                ServerOwnedMemoryScope queued_data_not_charged_to_the_flush;
+                MemoryTrackerBlockerInThread queued_data_not_charged_to_the_flush;
                 entries.clear();
             }
 
@@ -377,12 +372,7 @@ private:
 
     LoggerPtr log = getLogger("AsynchronousInsertQueue");
 
-    PushResult pushDataChunk(
-        ASTPtr query,
-        DataChunk && chunk,
-        ContextPtr query_context,
-        std::unique_ptr<MemoryTracker> queued_data_tracker,
-        std::function<void()> on_success = {});
+    PushResult pushDataChunk(ASTPtr query, DataChunk && chunk, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker);
 
     Milliseconds getBusyWaitTimeoutMs(
         const Settings & settings,

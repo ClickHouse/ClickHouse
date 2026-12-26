@@ -21,7 +21,6 @@
 namespace ProfileEvents
 {
     extern const Event AzureUpload;
-    extern const Event WriteBufferFromAzureBytes;
 }
 
 namespace DB
@@ -55,17 +54,20 @@ String prefixedBlobPath(const AzureBlobStorage::Endpoint & endpoint, const Strin
 
 }
 
+String getAdlsGen2WriteHost(const String & host)
+{
+    /// OneLake serves reads from the Blob host but writes only from the DFS host.
+    const String blob_suffix = ".blob.fabric.microsoft.com";
+    const String dfs_suffix = ".dfs.fabric.microsoft.com";
+    if (host.ends_with(blob_suffix))
+        return host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix;
+    return host;
+}
+
 String buildAdlsGen2FileUrl(const AzureBlobStorage::Endpoint & endpoint, const String & blob_path_)
 {
     Poco::URI uri(endpoint.getContainerEndpoint());
-
-    /// OneLake serves reads from the Blob host but writes only from the DFS host,
-    /// so retarget the Fabric Blob host to DFS for the write client.
-    const String blob_suffix = ".blob.fabric.microsoft.com";
-    const String dfs_suffix = ".dfs.fabric.microsoft.com";
-    String host = uri.getHost();
-    if (host.ends_with(blob_suffix))
-        uri.setHost(host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix);
+    uri.setHost(getAdlsGen2WriteHost(uri.getHost()));
 
     String path = uri.getPath();
     if (!path.empty() && path.back() != '/')
@@ -257,7 +259,6 @@ void WriteBufferFromAzureDataLakeStorage::appendBufferedData()
     const int64_t offset_for_append = bytes_appended;
 
     ProfileEvents::increment(ProfileEvents::AzureUpload);
-    ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, to_append);
 
     LOG_TRACE(log, "Entering Append for `{}`: offset={}, len={}", blob_path, offset_for_append, to_append);
     runWithRetries(

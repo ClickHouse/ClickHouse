@@ -1,5 +1,3 @@
-#include <base/safeExit.h>
-#include <base/pathToString.h>
 #include <Client.h>
 #include <base/defines.h>
 #include <Client/ConnectionString.h>
@@ -21,7 +19,6 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getClientConfigPath.h>
-#include <Common/getUserHomePath.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -48,7 +45,6 @@
 #include <Core/Defines.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
-#include <WindowFunctions/registerWindowFunctions.h>
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Formats/FormatFactory.h>
@@ -259,9 +255,9 @@ void Client::initialize(Poco::Util::Application & self)
 {
     Poco::Util::Application::initialize(self);
 
-    /// Not plain `$HOME`: a native Windows shell spells the home directory `%USERPROFILE%`
-    /// (see getUserHomePath), and without it the default config lookup below never fires there.
-    home_path = pathFromString(getUserHomePath());
+    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+    if (home_path_cstr)
+        home_path = home_path_cstr;
 
     const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
 
@@ -269,7 +265,7 @@ void Client::initialize(Poco::Util::Application & self)
     if (config().has("config-file"))
         config_path.emplace(config().getString("config-file"));
     else
-        config_path = getClientConfigPath(pathToGenericString(home_path));
+        config_path = getClientConfigPath(home_path);
     if (config_path.has_value())
     {
         ConfigProcessor config_processor(*config_path);
@@ -315,7 +311,7 @@ void Client::initialize(Poco::Util::Application & self)
         {
             auto history_file = overrides.history_file.value();
             if (history_file.starts_with("~/") && !home_path.empty())
-                history_file = pathToGenericString(home_path / pathFromString(history_file.substr(2)));
+                history_file = home_path / history_file.substr(2);
             configuration.setString("history_file", history_file);
         }
         if (overrides.history_max_entries.has_value())
@@ -387,11 +383,11 @@ void Client::initialize(Poco::Util::Application & self)
 
     /// Set path for format schema files
     if (config().has("format_schema_path"))
-        client_context->setFormatSchemaPath(pathToGenericString(fs::weakly_canonical(pathFromString(config().getString("format_schema_path")))));
+        client_context->setFormatSchemaPath(fs::weakly_canonical(config().getString("format_schema_path")));
 
     /// Set the path for google proto files
     if (config().has("google_protos_path"))
-        client_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(config().getString("google_protos_path")))));
+        client_context->setGoogleProtosPath(fs::weakly_canonical(config().getString("google_protos_path")));
 
     /// Use <server_client_version_message/> unless --server-client-version-message is specified
     if (!config().has("no-server-client-version-message") && !config().getBool("server_client_version_message", true))
@@ -424,7 +420,6 @@ try
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
-    registerWindowFunctions();
     /// Hiding the secrets of engine arguments needs the engines, which declare them.
     registerTableFunctions();
     registerDatabases();
@@ -1022,9 +1017,6 @@ void Client::connect()
     if (server_display_name.empty())
         server_display_name = config().getString("host", "localhost");
 
-    /// This is a new session, possibly on another server, so nothing learned about the previous one applies.
-    resetServerSessionCaches();
-
     if (is_interactive)
     {
         output_stream << "Connected to " << server_name << " server version " << server_version << "." << std::endl << std::endl;
@@ -1084,7 +1076,7 @@ void Client::connect()
     else if (config().has("prompt_by_server_display_name"))
     {
         if (config().has("prompt_by_server_display_name.default"))
-            prompt = config().getString("prompt_by_server_display_name.default");
+            prompt = config().getRawString("prompt_by_server_display_name.default");
 
         Strings keys;
         config().keys("prompt_by_server_display_name", keys);
@@ -1092,7 +1084,7 @@ void Client::connect()
         {
             if (key != "default" && server_display_name.contains(key))
             {
-                prompt = config().getString("prompt_by_server_display_name." + key);
+                prompt = config().getRawString("prompt_by_server_display_name." + key);
                 break;
             }
         }
@@ -1326,8 +1318,7 @@ void Client::processOptions(
             auto exit_code = e.code() % 256;
             if (exit_code == 0)
                 exit_code = 255;
-            /// Not `_exit`: `safeExit` also gives back the state of the Windows console.
-            safeExit(exit_code, LeakCheck::SkipQuietly);
+            _exit(exit_code);
         }
     }
 
@@ -1535,7 +1526,11 @@ void Client::processConfig()
     if (is_interactive || delayed_interactive)
     {
         if (home_path.empty())
-            home_path = pathFromString(getUserHomePath());
+        {
+            const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+            if (home_path_cstr)
+                home_path = home_path_cstr;
+        }
 
         /// Load command history if present.
         if (config().has("history_file"))
@@ -1545,7 +1540,6 @@ void Client::processConfig()
     }
 
     pager = config().getString("pager", "");
-    checkPagerIsSupported(pager);
     enable_highlight = ConfigHelper::getBool(config(), "highlight", true);
     multiline = config().has("multiline");
     rainbow_parentheses = config().getBool("rainbow_parentheses", true);

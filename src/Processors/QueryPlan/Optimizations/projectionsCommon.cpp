@@ -4,25 +4,29 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
+#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 namespace DB
@@ -66,6 +70,12 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     /// mismatch. Keep the read whole; the projection optimization is a no-op for distributed reads.
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
+
+    /// A streaming read resolves which rows it returns at runtime, from the subscription bounds and
+    /// the cursor; plan-time part selection is skipped for it. A projection describes the whole
+    /// table, so an answer derived from one ignores those bounds.
+    if (reading->getQueryInfo().isStream())
+        return std::unexpected("the query uses STREAM");
 
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
@@ -139,6 +149,33 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading)
     return {};
 }
 
+bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
+{
+    if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
+        return false;
+    const auto * const_col = typeid_cast<const ColumnConst *>(node.column.get());
+    if (!const_col)
+        return false;
+
+    /// The same value of another type is another argument: `a + 1.0` is not `a + 1`.
+    /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
+    const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal);
+    if (literal_type->getName() != node.result_type->getName())
+        return false;
+    /// Nor does the name tell a `UInt64` literal that fits `Int64` from a `UInt64` cast:
+    /// `if(c, a, 5607475129431807682)` is `Int64` only for the literal.
+    if (isUInt64ThatCanBeInt64(literal_type) != isUInt64ThatCanBeInt64(node.result_type))
+        return false;
+
+    const Field value = const_col->getField();
+    /// `-0.` equals `0.`, but `divide` tells them apart.
+    if (value.getType() == Field::Types::Float64 && literal.getType() == Field::Types::Float64
+        && std::signbit(value.safeGet<Float64>()) != std::signbit(literal.safeGet<Float64>()))
+        return false;
+
+    return accurateEquals(value, literal);
+}
+
 void QueryDAG::appendExpression(const ActionsDAG & expression)
 {
     auto cloned = expression.clone();
@@ -147,14 +184,6 @@ void QueryDAG::appendExpression(const ActionsDAG & expression)
         dag->mergeInplace(std::move(cloned));
     else
         dag = std::move(cloned);
-}
-
-void QueryDAG::appendDescription(const IQueryPlanStep & step)
-{
-    const auto step_description = step.getStepDescription();
-    if (step_description.empty())
-        return;
-    description = description.empty() ? String(step_description) : fmt::format("({} + {})", step_description, description);
 }
 
 static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::string & name, bool remove)
@@ -229,7 +258,6 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
-        appendDescription(*expression);
         return true;
     }
 
@@ -240,12 +268,6 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
-        appendDescription(*filter);
-
-        /// The projection read applies the filter in PREWHERE, so a stateful function below it would see fewer rows.
-        if (hasRowDependentFunctions(*dag))
-            return false;
-
         const auto * filter_expression = findInOutputs(*dag, filter->getFilterColumnName(), filter->removesFilterColumn());
         if (!filter_expression)
             return false;

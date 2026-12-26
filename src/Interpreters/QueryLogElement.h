@@ -119,7 +119,7 @@ struct QueryLogElement
     UInt64 peak_threads_usage = 0;
     /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters as
     /// the name->value forms they are dumped to. Kept as values (not a shared Settings/counter) so the
-    /// element owns all its memory - see SystemLog::add.
+    /// element owns all its memory - see SystemLogBase::add.
     std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
     std::map<String, UInt64> async_read_counters;
     /// Unset when the settings were not dumped, which is not the same as a query that changed none.

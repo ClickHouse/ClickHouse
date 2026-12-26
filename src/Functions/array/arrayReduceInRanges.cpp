@@ -1,5 +1,3 @@
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -10,7 +8,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
@@ -138,7 +135,6 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
     const IColumn & indices_col = static_cast<const ColumnTuple *>(ranges_col_tuple)->getColumn(0);
     const IColumn & lengths_col = static_cast<const ColumnTuple *>(ranges_col_tuple)->getColumn(1);
-    const bool is_index_uint64 = typeid_cast<const ColumnUInt64 *>(&indices_col) != nullptr;
 
     /// Handling arguments
     /// The code is mostly copied from `arrayReduce`. Maybe create a utility header?
@@ -280,10 +276,6 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 Int64 index = indices_col.getInt(j);
                 UInt64 length = lengths_col.getUInt(j);
 
-                /// `getInt` reads a UInt64 index of 2^63 or more as negative, but it is after the end of the array.
-                if (is_index_uint64 && index < 0)
-                    index = std::numeric_limits<Int64>::max();
-
                 /// Keep the same as in arraySlice: the range is clipped to the array.
                 /// The bounds are compared with the remaining size instead of being added to the user-controlled
                 /// `index` and `length`, which could wrap around.
@@ -349,7 +341,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
                         size_t place_offset = 0;
                         if (level)
-                            place_offset = place_offsets[static_cast<ssize_t>(level) - 1];
+                            place_offset = place_offsets[level - 1];
 
                         true_func->merge(place, places[place_offset + (place_curr >> level)], arena.get());
                         place_curr += 1 << level;
@@ -478,11 +470,7 @@ private:
 
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
-        return aggregate_function;
+        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
     }
 };
 
@@ -495,8 +483,7 @@ REGISTER_FUNCTION(ArrayReduceInRanges)
 Applies an aggregate function to array elements in the given ranges and returns an array containing the result corresponding to each range.
 The function will return the same result as multiple `arrayReduce(agg_func, arraySlice(arr1, index, length), ...)`.
 The only difference is that the length is unsigned: a length greater than the maximum `Int64` value selects the rest of the array,
-while `arraySlice` interprets such a value as a negative length. Likewise, a `UInt64` index greater than the maximum `Int64` value
-is after the end of the array.
+while `arraySlice` interprets such a value as a negative length.
 )";
     FunctionDocumentation::Syntax syntax = "arrayReduceInRanges(agg_f, ranges, arr1[, arr2, ... ,arrN])";
     FunctionDocumentation::Arguments arguments = {

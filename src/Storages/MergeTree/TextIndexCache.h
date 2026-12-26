@@ -158,12 +158,11 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
-    FlatList = 3, /// a whole posting list without a block index, a sorted array of row ids
 };
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - PaddedPODArrayPtr:     a sorted array of row ids of a phrase-search result or of a posting list without a block index;
+///   - PaddedPODArrayPtr:     a sorted array of row ids of a phrase-search result;
 ///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor).
 /// Every payload is held by shared_ptr, so a consumer keeps its data alive by copying the inner pointer
 /// out of the cell — the data then outlives eviction of the (bounded) cache independently of the cell.
@@ -219,7 +218,7 @@ public:
     {}
 
     template <typename... Args>
-    static UInt128 hash(const Args &... args)
+    static UInt128 hash(Args... args)
     {
         SipHash hasher;
         (hasher.update(args),...);

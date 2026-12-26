@@ -120,6 +120,8 @@ private:
     /// See `SelectQueryOptions::positional_arguments_already_resolved`, applies to `query.select`.
     const bool positional_arguments_already_resolved;
     bool select_query_sorted = false;
+    bool select_ignores_quota = false;
+    bool returning_ignores_quota = false;
     bool skip_target_insert_access_check = false;
 
     size_t max_threads = 0;
@@ -147,8 +149,8 @@ private:
     buildLocalInsertSelectPipelineForParallelReplicas(ASTInsertQuery & query, const StoragePtr & table, ContextPtr select_context);
 
     // if applicable, build pipeline for replicated MergeTree from cluster storage
-    std::optional<QueryPipeline> distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
-        const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context);
+    std::optional<QueryPipeline>
+    distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(const ASTInsertQuery & query, ContextPtr local_context);
 };
 
 }

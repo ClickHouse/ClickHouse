@@ -20,11 +20,10 @@ namespace
 {
 
 /// Bump on any layout change so data of another layout is refused, not misread.
-constexpr Int64 FORMAT_VERSION = 5;
+constexpr Int64 FORMAT_VERSION = 3;
 
 constexpr size_t MAX_WAREHOUSE_NAME_LENGTH = 64;
 constexpr auto HIDDEN = "[HIDDEN]";
-constexpr std::string_view S3_SCHEME = "s3://";
 
 String getRequiredString(const Poco::JSON::Object & json, const String & key)
 {
@@ -39,27 +38,6 @@ String getOptionalString(const Poco::JSON::Object & json, const String & key)
     return getRequiredString(json, key);
 }
 
-}
-
-/// Splits `s3://<bucket>/<key>` as written.
-/// Cannot use `S3::URI` because it percent-decodes key, but Iceberg clients do not.
-/// For `s3://bucket/a%2Fb`, clients use key `a%2Fb`, but `S3::URI` gives `a/b`.
-IcebergRESTCatalogS3Location IcebergRESTCatalogS3Location::parse(const String & location)
-{
-    /// TODO: support s3a:// and s3n://
-    if (!location.starts_with(S3_SCHEME))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Location {} is not an s3:// URI", location);
-
-    const auto bucket_and_key = std::string_view(location).substr(S3_SCHEME.size());
-    const auto slash = bucket_and_key.find('/');
-    if (slash == std::string_view::npos)
-        return {.bucket = String(bucket_and_key), .key = ""};
-    return {.bucket = String(bucket_and_key.substr(0, slash)), .key = String(bucket_and_key.substr(slash + 1))};
-}
-
-String IcebergRESTCatalogWarehouseCredential::getSessionName() const
-{
-    return role_session_name.empty() ? "ClickHouseSession" : role_session_name;
 }
 
 IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fromJSON(const Poco::JSON::Object & json)

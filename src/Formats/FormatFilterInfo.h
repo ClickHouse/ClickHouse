@@ -2,16 +2,12 @@
 
 #include <Formats/ColumnNameMaps.h>
 #include <exception>
-#include <functional>
 #include <mutex>
+#include <unordered_set>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Common/PODArray_fwd.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -57,7 +53,6 @@ struct FormatTopKFilterInfo
     bool track_row_group_best_values = false;
     /// If false, the threshold only orders and skips whole row groups by their statistics: no row is compared with it.
     bool filter_rows = true;
-    Names columns_deciding_threshold;
 };
 
 /// Throws INCORRECT_DATA if `type` at `path`, or any field nested in it, has no id in `field_ids` (a `ColumnMapper` storage encoding).
@@ -76,26 +71,10 @@ public:
     [[nodiscard]] const ColumnNameToFieldId & getStorageColumnEncoding() const { return storage_encoding; }
     [[nodiscard]] const FieldIdToColumnName & getFieldIdToClickHouseName() const { return field_id_to_clickhouse_name; }
 
-    /// Iceberg `initial-default` of a field: the value of the field absent from a data file, of its type in the data lake schema.
-    struct IcebergInitialDefault
-    {
-        Field value;
-        DataTypePtr type;
-    };
-
-    using Paths = UnorderedSetWithMemoryTracking<String>;
-    using FieldIds = UnorderedSetWithMemoryTracking<Int64>;
-    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, IcebergInitialDefault>;
-    using StructPaths = UnorderedMapWithMemoryTracking<String, String>;
-
-    /// Reserved Iceberg field ids (https://iceberg.apache.org/spec/#reserved-field-ids) are in no schema: a data file field
-    /// with one is read under its own name.
-    static bool isReservedIcebergFieldId(Int64 field_id);
-
     /// Paths whose Iceberg logical type is `string` (not `binary`); both read as DataTypeString,
     /// so a writer preserving that distinction (ORC/Avro string vs binary) consults this.
     /// hasIcebergStringInfo() lets a field-id-only mapper fall back to the default, not force binary.
-    void setIcebergStringPaths(Paths && iceberg_string_paths_)
+    void setIcebergStringPaths(std::unordered_set<String> && iceberg_string_paths_)
     {
         iceberg_string_paths = std::move(iceberg_string_paths_);
         has_iceberg_string_info = true;
@@ -107,7 +86,7 @@ public:
     /// (list/map/struct) is never wrapped in Nullable in the ClickHouse type, so its optionality
     /// is not recoverable from the type; a writer emitting Iceberg `required` (ORC iceberg.required)
     /// consults this. hasIcebergRequiredInfo() lets a field-id-only mapper fall back to the default.
-    void setIcebergOptionalPaths(Paths && iceberg_optional_paths_)
+    void setIcebergOptionalPaths(std::unordered_set<String> && iceberg_optional_paths_)
     {
         iceberg_optional_paths = std::move(iceberg_optional_paths_);
         has_iceberg_required_info = true;
@@ -117,22 +96,29 @@ public:
 
     /// Paths whose lake type is a local (wall clock) timestamp, not an instant: Delta `timestamp_ntz`,
     /// Iceberg `timestamp`. ClickHouse has no wall-clock type, so both arrive as DateTime64.
-    void setLocalTimestampPaths(Paths && local_timestamp_paths_)
+    void setLocalTimestampPaths(std::unordered_set<String> && local_timestamp_paths_)
     {
         local_timestamp_paths = std::move(local_timestamp_paths_);
     }
     [[nodiscard]] bool isLocalTimestampPath(const String & path) const { return local_timestamp_paths.contains(path); }
 
     /// Field ids whose Iceberg type is `time` (microseconds since midnight, exposed as `Int64`).
-    void setIcebergTimeFieldIds(FieldIds && iceberg_time_field_ids_)
+    void setIcebergTimeFieldIds(std::unordered_set<Int64> && iceberg_time_field_ids_)
     {
         iceberg_time_field_ids = std::move(iceberg_time_field_ids_);
     }
     [[nodiscard]] bool isIcebergTimeFieldId(Int64 field_id) const { return iceberg_time_field_ids.contains(field_id); }
     [[nodiscard]] bool hasIcebergTimeFieldIds() const { return !iceberg_time_field_ids.empty(); }
 
+    /// Iceberg `initial-default` of a field: the value of the field absent from a data file, of its type in the data lake schema.
+    struct IcebergInitialDefault
+    {
+        Field value;
+        DataTypePtr type;
+    };
+
     /// Iceberg `initial-default` of fields, keyed like the storage encoding.
-    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_)
+    void setIcebergInitialDefaults(std::unordered_map<String, IcebergInitialDefault> && iceberg_initial_defaults_)
     {
         iceberg_initial_defaults = std::move(iceberg_initial_defaults_);
     }
@@ -152,7 +138,7 @@ public:
 
     /// The path of the struct that has the field `path` of the storage encoding, empty for a top-level field, or nullptr for a list
     /// element or a map key or value. A field name can have dots, so `t.s.j` can be the field `s.j` of `t` or the field `j` of `t.s`.
-    void setIcebergStructPaths(StructPaths && iceberg_struct_paths_)
+    void setIcebergStructPaths(std::unordered_map<String, String> && iceberg_struct_paths_)
     {
         iceberg_struct_paths = std::move(iceberg_struct_paths_);
     }
@@ -164,12 +150,8 @@ public:
     /// The path of the struct, list or map that has the field `path`, empty for a top-level field.
     [[nodiscard]] String getIcebergParentPath(const String & path) const;
     /// The field of the storage encoding that is the subcolumn path `path` or has it as a subcolumn (the longest such prefix,
-    /// reached from `root`, the top level or a struct under a list or map, through structs only), empty if none.
-    [[nodiscard]] String getIcebergFieldPath(const String & path, const String & root = {}) const;
-
-    /// Built from an Iceberg schema: a writer stores values in the physical types the Iceberg spec gives them.
-    void setIcebergSchema() { is_iceberg_schema = true; }
-    [[nodiscard]] bool isIcebergSchema() const { return is_iceberg_schema; }
+    /// reached from the top level through structs only), empty if none.
+    [[nodiscard]] String getIcebergFieldPath(const String & path) const;
 
     /// clickhouse_column_name -> format_column_name (just join the maps above by field_id).
     [[nodiscard]] std::pair<ColumnNameMap, ColumnNameMap> makeMapping(const FieldIdToColumnName & format_encoding) const;
@@ -177,15 +159,14 @@ public:
 private:
     ColumnNameToFieldId storage_encoding;
     FieldIdToColumnName field_id_to_clickhouse_name;
-    Paths iceberg_string_paths;
+    std::unordered_set<String> iceberg_string_paths;
     bool has_iceberg_string_info = false;
-    Paths iceberg_optional_paths;
+    std::unordered_set<String> iceberg_optional_paths;
     bool has_iceberg_required_info = false;
-    Paths local_timestamp_paths;
-    FieldIds iceberg_time_field_ids;
-    bool is_iceberg_schema = false;
-    IcebergInitialDefaults iceberg_initial_defaults;
-    StructPaths iceberg_struct_paths;
+    std::unordered_set<String> local_timestamp_paths;
+    std::unordered_set<Int64> iceberg_time_field_ids;
+    std::unordered_map<String, IcebergInitialDefault> iceberg_initial_defaults;
+    std::unordered_map<String, String> iceberg_struct_paths;
 };
 
 using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;
@@ -253,8 +234,6 @@ struct FormatFilterInfo
     /// Once all its filters are built, the format may skip the row groups whose statistics cannot contain
     /// a key of them. Only the Parquet format uses it.
     std::shared_ptr<const RuntimeFilterPruningPredicate> join_runtime_filter_predicate;
-    /// Whether checking it on pages may read a column index that the Parquet metadata cache cannot keep.
-    bool join_runtime_filter_reads_uncached_column_index = false;
 
     /// Output columns are consumed only by `min` / `max`: the format may return any rows with the same per-column min and max.
     bool min_max_from_statistics = false;
@@ -270,28 +249,6 @@ private:
     bool join_runtime_filter_key_condition_built TSA_GUARDED_BY(join_runtime_filter_mutex) = false;
     std::shared_ptr<const KeyCondition> join_runtime_filter_key_condition TSA_GUARDED_BY(join_runtime_filter_mutex);
 
-    std::mutex prewhere_pass_condition_mutex;
-    bool prewhere_pass_condition_built TSA_GUARDED_BY(prewhere_pass_condition_mutex) = false;
-    std::shared_ptr<const KeyCondition> prewhere_pass_condition TSA_GUARDED_BY(prewhere_pass_condition_mutex);
-
-public:
-    using SetHashes = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
-
-    /// Hashes of an `IN` set column, computed by `compute` once per query. `hash_kind` must identify all their other inputs.
-    SetHashes getOrComputeSetHashes(const ColumnPtr & set_column, const String & hash_kind, const std::function<SetHashes()> & compute);
-
-private:
-    struct SetHashesEntry
-    {
-        /// Keeps the column alive, so that its address is not reused by another column.
-        ColumnPtr set_column;
-        std::once_flag computed;
-        SetHashes hashes;
-    };
-
-    std::mutex set_hashes_mutex;
-    MapWithMemoryTracking<std::pair<const IColumn *, String>, std::shared_ptr<SetHashesEntry>> set_hashes;
-
 public:
     /// True if the format may skip rows of the file.
     [[nodiscard]] bool hasFilter() const;
@@ -304,13 +261,6 @@ public:
     /// `additional_columns` (the columns of `key_condition`). nullopt while a filter is not built,
     /// nullptr if none gives an `IN` set or a range. Call after `initKeyConditionOnce`.
     std::optional<std::shared_ptr<const KeyCondition>> tryGetJoinRuntimeFilterKeyCondition(const Block & keys);
-
-    /// The condition of PREWHERE, on `keys` followed by `additional_columns` (the columns of `key_condition`).
-    /// It is built one time for all the formats that share this struct. A format does not have to run PREWHERE
-    /// on the rows where the statistics show that this condition cannot be false. nullptr if PREWHERE does not
-    /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).
-    /// Call after `initKeyConditionOnce`.
-    std::shared_ptr<const KeyCondition> getPrewherePassCondition(const Block & keys);
 
     /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
     /// the condition is deterministic and covers `prewhere_info`.

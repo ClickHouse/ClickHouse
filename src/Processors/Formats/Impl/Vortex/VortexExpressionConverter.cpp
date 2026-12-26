@@ -14,6 +14,7 @@
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 
+#include <arrow/type.h>
 
 #include <cmath>
 
@@ -32,93 +33,28 @@ constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 64;
 /// The scale a `DateTime64` header must have for its ticks to be the file's ticks. A coarser or
 /// finer scale would make the decoder rescale the values, and a comparison on the raw ticks would
 /// then mean something else.
-std::optional<UInt32> timestampUnitScale(int unit)
+std::optional<UInt32> timestampUnitScale(arrow::TimeUnit::type unit)
 {
     switch (unit)
     {
-        case ArrowIPC::flatbuf::TimeUnit_SECOND: return 0;
-        case ArrowIPC::flatbuf::TimeUnit_MILLISECOND: return 3;
-        case ArrowIPC::flatbuf::TimeUnit_MICROSECOND: return 6;
-        case ArrowIPC::flatbuf::TimeUnit_NANOSECOND: return 9;
-        default: return std::nullopt;
+        case arrow::TimeUnit::SECOND: return 0;
+        case arrow::TimeUnit::MILLI: return 3;
+        case arrow::TimeUnit::MICRO: return 6;
+        case arrow::TimeUnit::NANO: return 9;
     }
+    return std::nullopt;
 }
 
-std::optional<FFI_VortexTimeUnit> timestampFFIUnit(int unit)
+std::optional<FFI_VortexTimeUnit> timestampFFIUnit(arrow::TimeUnit::type unit)
 {
     switch (unit)
     {
-        case ArrowIPC::flatbuf::TimeUnit_SECOND: return FFI_VortexTimeUnit::Seconds;
-        case ArrowIPC::flatbuf::TimeUnit_MILLISECOND: return FFI_VortexTimeUnit::Milliseconds;
-        case ArrowIPC::flatbuf::TimeUnit_MICROSECOND: return FFI_VortexTimeUnit::Microseconds;
-        case ArrowIPC::flatbuf::TimeUnit_NANOSECOND: return FFI_VortexTimeUnit::Nanoseconds;
-        default: return std::nullopt;
+        case arrow::TimeUnit::SECOND: return FFI_VortexTimeUnit::Seconds;
+        case arrow::TimeUnit::MILLI: return FFI_VortexTimeUnit::Milliseconds;
+        case arrow::TimeUnit::MICRO: return FFI_VortexTimeUnit::Microseconds;
+        case arrow::TimeUnit::NANO: return FFI_VortexTimeUnit::Nanoseconds;
     }
-}
-
-/// The Arrow types of file columns that filters can be pushed down on.
-enum class FileType : UInt8
-{
-    Other,
-    Int8,
-    Int16,
-    Int32,
-    Int64,
-    UInt8,
-    UInt16,
-    UInt32,
-    UInt64,
-    Float,
-    Double,
-    Bool,
-    Date32,
-    Timestamp,
-    String,
-    Binary,
-};
-
-FileType fileType(const ArrowIPC::ArrowType & type)
-{
-    using ArrowIPC::TypeKind;
-    switch (type.kind)
-    {
-        case TypeKind::Int:
-            switch (type.bit_width)
-            {
-                case 8: return type.is_signed ? FileType::Int8 : FileType::UInt8;
-                case 16: return type.is_signed ? FileType::Int16 : FileType::UInt16;
-                case 32: return type.is_signed ? FileType::Int32 : FileType::UInt32;
-                case 64: return type.is_signed ? FileType::Int64 : FileType::UInt64;
-                default: return FileType::Other;
-            }
-        case TypeKind::FloatingPoint:
-            if (type.float_precision == ArrowIPC::flatbuf::Precision_SINGLE)
-                return FileType::Float;
-            if (type.float_precision == ArrowIPC::flatbuf::Precision_DOUBLE)
-                return FileType::Double;
-            return FileType::Other;
-        case TypeKind::Bool: return FileType::Bool;
-        case TypeKind::Date: return type.unit == ArrowIPC::flatbuf::DateUnit_DAY ? FileType::Date32 : FileType::Other;
-        case TypeKind::Timestamp: return FileType::Timestamp;
-        case TypeKind::Utf8:
-        case TypeKind::LargeUtf8:
-        case TypeKind::Utf8View: return FileType::String;
-        case TypeKind::Binary:
-        case TypeKind::LargeBinary:
-        case TypeKind::BinaryView: return FileType::Binary;
-        default: return FileType::Other;
-    }
-}
-
-/// The field of a top-level column, or null. The names are unique, `ArrowIPC::parseSchema` makes them so.
-const ArrowIPC::ArrowField * findField(const ArrowIPC::ArrowSchema & schema, const String & name)
-{
-    for (const auto & field : schema.fields)
-    {
-        if (field.name == name)
-            return &field;
-    }
-    return nullptr;
+    return std::nullopt;
 }
 
 std::optional<FFI_VortexComparisonOperator> comparisonOperatorFromFunctionName(std::string_view name)
@@ -156,7 +92,7 @@ FFI_VortexComparisonOperator mirrorComparisonOperator(FFI_VortexComparisonOperat
 
 VortexExpressionConverter::VortexExpressionConverter(
     const Block & header_,
-    const ArrowIPC::ArrowSchema & file_schema_,
+    const arrow::Schema & file_schema_,
     const FormatSettings & format_settings_,
     const FormatSettings & comparison_format_settings_,
     const ColumnNameMap * file_column_names_)
@@ -216,7 +152,7 @@ VortexExpressionPtr VortexExpressionConverter::tryConvert(const RPNBuilderTreeNo
         else if (value.getType() == Field::Types::Bool)
             is_false = !value.safeGet<bool>();
         if (is_false)
-            return buildVortexExpression(vortex_ffi_expr_literal_bool, false);
+            return VortexExpressionPtr(vortex_ffi_expr_literal_bool(false));
         return nullptr;
     }
 
@@ -249,74 +185,77 @@ VortexExpressionConverter::resolveColumn(const RPNBuilderTreeNode & node, TypeMa
             return std::nullopt;
         column_name = it->second;
     }
-    const auto * arrow_field = findField(file_schema, column_name);
+    auto arrow_field = file_schema.GetFieldByName(column_name);
     const auto * header_column = header.findByName(column_name);
-    /// The values of a dictionary-encoded column are in another type than its indices, which is what the scan compares.
-    if (!arrow_field || !header_column || arrow_field->dictionary)
+    if (!arrow_field || !header_column)
         return std::nullopt;
 
     DataTypePtr cmp_type = removeNullable(recursiveRemoveLowCardinality(header_column->type));
-    if (type_match == TypeMatch::Required && !typesMatchForFilterPushdown(cmp_type, arrow_field->type))
+    if (type_match == TypeMatch::Required && !typesMatchForFilterPushdown(cmp_type, *arrow_field->type()))
         return std::nullopt;
-    if (type_match == TypeMatch::NullPreserving && !conversionPreservesNulls(cmp_type, arrow_field->type))
+    if (type_match == TypeMatch::NullPreserving && !conversionPreservesNulls(cmp_type, *arrow_field->type()))
         return std::nullopt;
 
     /// When a nullable file column is read as non-nullable, its nulls become default values. The
     /// scan does not know about that substitution: it evaluates the atom on null and drops the row.
     const bool header_nullable = header_column->type->isNullable() || header_column->type->isLowCardinalityNullable();
-    if (arrow_field->nullable && !header_nullable)
+    if (arrow_field->nullable() && !header_nullable)
         return std::nullopt;
 
-    VortexExpressionPtr column = buildVortexExpression(vortex_ffi_expr_column, column_name.c_str());
+    VortexExpressionPtr column(vortex_ffi_expr_column(column_name.c_str()));
     if (!column)
         return std::nullopt;
 
-    return ResolvedColumn{std::move(column), arrow_field, std::move(cmp_type)};
+    return ResolvedColumn{std::move(column), std::move(arrow_field), std::move(cmp_type)};
 }
 
-bool VortexExpressionConverter::typesMatchForFilterPushdown(const DataTypePtr & cmp_type, const ArrowIPC::ArrowType & arrow_type) const
+bool VortexExpressionConverter::typesMatchForFilterPushdown(const DataTypePtr & cmp_type, const arrow::DataType & arrow_type) const
 {
     WhichDataType which(cmp_type);
-    switch (fileType(arrow_type))
+    switch (arrow_type.id())
     {
-        case FileType::Int8: return which.isInt8();
-        case FileType::Int16: return which.isInt16();
-        case FileType::Int32: return which.isInt32();
-        case FileType::Int64: return which.isInt64();
+        case arrow::Type::INT8: return which.isInt8();
+        case arrow::Type::INT16: return which.isInt16();
+        case arrow::Type::INT32: return which.isInt32();
+        case arrow::Type::INT64: return which.isInt64();
         /// A `Bool` header over a `U8` file column clamps every non-zero value to 1 when read, so a
         /// comparison on the raw bytes would mean something else.
-        case FileType::UInt8: return which.isUInt8() && !isBool(cmp_type);
+        case arrow::Type::UINT8: return which.isUInt8() && !isBool(cmp_type);
         /// `Date` is a day number in the same `UInt16` domain, copied 1:1 from a `U16` file column.
-        case FileType::UInt16: return which.isUInt16() || which.isDate();
-        case FileType::UInt32: return which.isUInt32();
-        case FileType::UInt64: return which.isUInt64();
-        case FileType::Float: return which.isFloat32();
-        case FileType::Double: return which.isFloat64();
+        case arrow::Type::UINT16: return which.isUInt16() || which.isDate();
+        case arrow::Type::UINT32: return which.isUInt32();
+        case arrow::Type::UINT64: return which.isUInt64();
+        case arrow::Type::FLOAT: return which.isFloat32();
+        case arrow::Type::DOUBLE: return which.isFloat64();
         /// A boolean file column always reads as {0, 1}, whatever UInt8 flavor the header uses.
-        case FileType::Bool: return which.isUInt8();
+        case arrow::Type::BOOL: return which.isUInt8();
         /// The day numbers are copied 1:1 into either header type - a `Date` header is the same
         /// day numbering, only narrower - except under `Saturate`, where out-of-range days are
         /// clamped onto the bounds and an equality on a bound would match rows it should not. In
         /// the other modes an out-of-range day throws, which `keepUndecodableRows` preserves.
-        case FileType::Date32:
+        case arrow::Type::DATE32:
             return (which.isDate32() || which.isDate())
                 && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Saturate;
         /// The ticks are copied 1:1 when the scales agree; the header's time zone only affects
         /// rendering, not the stored ticks. Any other scale makes the decoder rescale the values.
-        case FileType::Timestamp: {
+        case arrow::Type::TIMESTAMP: {
             if (!which.isDateTime64())
                 return false;
-            auto scale = timestampUnitScale(arrow_type.unit);
+            auto scale = timestampUnitScale(static_cast<const arrow::TimestampType &>(arrow_type).unit());
             return scale && assert_cast<const DataTypeDateTime64 &>(*cmp_type).getScale() == *scale;
         }
         /// FixedString is excluded: its zero padding makes it order differently from Binary.
-        case FileType::String:
-        case FileType::Binary: return which.isString();
+        case arrow::Type::STRING:
+        case arrow::Type::LARGE_STRING:
+        case arrow::Type::STRING_VIEW:
+        case arrow::Type::BINARY:
+        case arrow::Type::LARGE_BINARY:
+        case arrow::Type::BINARY_VIEW: return which.isString();
         default: return false;
     }
 }
 
-bool VortexExpressionConverter::conversionPreservesNulls(const DataTypePtr & cmp_type, const ArrowIPC::ArrowType & arrow_type) const
+bool VortexExpressionConverter::conversionPreservesNulls(const DataTypePtr & cmp_type, const arrow::DataType & arrow_type) const
 {
     if (typesMatchForFilterPushdown(cmp_type, arrow_type))
         return true;
@@ -326,17 +265,17 @@ bool VortexExpressionConverter::conversionPreservesNulls(const DataTypePtr & cmp
         return true;
 
     /// An integer cast to another integer wraps around, it does not become NULL.
-    switch (fileType(arrow_type))
+    switch (arrow_type.id())
     {
-        case FileType::Bool:
-        case FileType::Int8:
-        case FileType::Int16:
-        case FileType::Int32:
-        case FileType::Int64:
-        case FileType::UInt8:
-        case FileType::UInt16:
-        case FileType::UInt32:
-        case FileType::UInt64:
+        case arrow::Type::BOOL:
+        case arrow::Type::INT8:
+        case arrow::Type::INT16:
+        case arrow::Type::INT32:
+        case arrow::Type::INT64:
+        case arrow::Type::UINT8:
+        case arrow::Type::UINT16:
+        case arrow::Type::UINT32:
+        case arrow::Type::UINT64:
             return isNativeInteger(cmp_type) && !isBool(cmp_type);
         default:
             return false;
@@ -344,7 +283,7 @@ bool VortexExpressionConverter::conversionPreservesNulls(const DataTypePtr & cmp
 }
 
 VortexExpressionPtr VortexExpressionConverter::makeLiteral(
-    const ArrowIPC::ArrowType & file_type,
+    const arrow::DataType & file_type,
     const DataTypePtr & cmp_type,
     const Field & value,
     const DataTypePtr & value_type,
@@ -377,13 +316,13 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
     auto make_int = [&](FFI_VortexPrimitiveType ptype) -> VortexExpressionPtr
     {
         if (converted.getType() == Field::Types::Int64)
-            return buildVortexExpression(vortex_ffi_expr_literal_int, ptype, converted.safeGet<Int64>());
+            return VortexExpressionPtr(vortex_ffi_expr_literal_int(ptype, converted.safeGet<Int64>()));
         if (converted.getType() == Field::Types::UInt64)
         {
             UInt64 uint_value = converted.safeGet<UInt64>();
             if (uint_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
                 return nullptr;
-            return buildVortexExpression(vortex_ffi_expr_literal_int, ptype, static_cast<Int64>(uint_value));
+            return VortexExpressionPtr(vortex_ffi_expr_literal_int(ptype, static_cast<Int64>(uint_value)));
         }
         return nullptr;
     };
@@ -391,13 +330,13 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
     auto make_uint = [&](FFI_VortexPrimitiveType ptype) -> VortexExpressionPtr
     {
         if (converted.getType() == Field::Types::UInt64)
-            return buildVortexExpression(vortex_ffi_expr_literal_uint, ptype, converted.safeGet<UInt64>());
+            return VortexExpressionPtr(vortex_ffi_expr_literal_uint(ptype, converted.safeGet<UInt64>()));
         if (converted.getType() == Field::Types::Int64)
         {
             Int64 int_value = converted.safeGet<Int64>();
             if (int_value < 0)
                 return nullptr;
-            return buildVortexExpression(vortex_ffi_expr_literal_uint, ptype, static_cast<UInt64>(int_value));
+            return VortexExpressionPtr(vortex_ffi_expr_literal_uint(ptype, static_cast<UInt64>(int_value)));
         }
         return nullptr;
     };
@@ -415,7 +354,7 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
             if (is_float_zero)
                 *is_float_zero = true;
         }
-        return buildVortexExpression(vortex_ffi_expr_literal_float, ptype, float_value);
+        return VortexExpressionPtr(vortex_ffi_expr_literal_float(ptype, float_value));
     };
 
     auto make_string = [&](bool is_utf8) -> VortexExpressionPtr
@@ -423,8 +362,8 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         if (converted.getType() != Field::Types::String)
             return nullptr;
         const auto & string_value = converted.safeGet<String>();
-        return buildVortexExpression(
-            vortex_ffi_expr_literal_string, reinterpret_cast<const uint8_t *>(string_value.data()), string_value.size(), is_utf8);
+        return VortexExpressionPtr(
+            vortex_ffi_expr_literal_string(reinterpret_cast<const uint8_t *>(string_value.data()), string_value.size(), is_utf8));
     };
 
     auto make_bool = [&]() -> VortexExpressionPtr
@@ -440,7 +379,7 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         /// as a range bound it degenerates to always/never - not worth a special case.
         if (bool_value > 1)
             return nullptr;
-        return buildVortexExpression(vortex_ffi_expr_literal_bool, bool_value == 1);
+        return VortexExpressionPtr(vortex_ffi_expr_literal_bool(bool_value == 1));
     };
 
     auto make_date = [&]() -> VortexExpressionPtr
@@ -448,46 +387,51 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         /// `Date32` values are day numbers in an `Int64` field, `Date` values day numbers in a
         /// `UInt64` one; the file column counts days from the same epoch either way.
         if (converted.getType() == Field::Types::Int64)
-            return buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, converted.safeGet<Int64>());
+            return VortexExpressionPtr(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, converted.safeGet<Int64>()));
         if (converted.getType() == Field::Types::UInt64)
         {
             UInt64 day_number = converted.safeGet<UInt64>();
             if (day_number > static_cast<UInt64>(std::numeric_limits<Int32>::max()))
                 return nullptr;
-            return buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, static_cast<Int64>(day_number));
+            return VortexExpressionPtr(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, static_cast<Int64>(day_number)));
         }
         return nullptr;
     };
 
     auto make_timestamp = [&]() -> VortexExpressionPtr
     {
-        auto unit = timestampFFIUnit(file_type.unit);
+        const auto & timestamp_type = static_cast<const arrow::TimestampType &>(file_type);
+        auto unit = timestampFFIUnit(timestamp_type.unit());
         if (!unit || converted.getType() != Field::Types::Decimal64)
             return nullptr;
         /// The ticks are absolute; the literal only has to carry the file column's zone, because
         /// Vortex refuses to compare timestamps whose metadata differs.
         const Int64 ticks = converted.safeGet<DecimalField<DateTime64>>().getValue().value;
-        const std::string & timezone = file_type.timezone;
-        return buildVortexExpression(vortex_ffi_expr_literal_timestamp, *unit, timezone.empty() ? nullptr : timezone.c_str(), ticks);
+        const std::string & timezone = timestamp_type.timezone();
+        return VortexExpressionPtr(vortex_ffi_expr_literal_timestamp(*unit, timezone.empty() ? nullptr : timezone.c_str(), ticks));
     };
 
-    switch (fileType(file_type))
+    switch (file_type.id())
     {
-        case FileType::Int8: return make_int(FFI_VortexPrimitiveType::I8);
-        case FileType::Int16: return make_int(FFI_VortexPrimitiveType::I16);
-        case FileType::Int32: return make_int(FFI_VortexPrimitiveType::I32);
-        case FileType::Int64: return make_int(FFI_VortexPrimitiveType::I64);
-        case FileType::UInt8: return make_uint(FFI_VortexPrimitiveType::U8);
-        case FileType::UInt16: return make_uint(FFI_VortexPrimitiveType::U16);
-        case FileType::UInt32: return make_uint(FFI_VortexPrimitiveType::U32);
-        case FileType::UInt64: return make_uint(FFI_VortexPrimitiveType::U64);
-        case FileType::Float: return make_float(FFI_VortexPrimitiveType::F32);
-        case FileType::Double: return make_float(FFI_VortexPrimitiveType::F64);
-        case FileType::Bool: return make_bool();
-        case FileType::Date32: return make_date();
-        case FileType::Timestamp: return make_timestamp();
-        case FileType::String: return make_string(/* is_utf8 */ true);
-        case FileType::Binary: return make_string(/* is_utf8 */ false);
+        case arrow::Type::INT8: return make_int(FFI_VortexPrimitiveType::I8);
+        case arrow::Type::INT16: return make_int(FFI_VortexPrimitiveType::I16);
+        case arrow::Type::INT32: return make_int(FFI_VortexPrimitiveType::I32);
+        case arrow::Type::INT64: return make_int(FFI_VortexPrimitiveType::I64);
+        case arrow::Type::UINT8: return make_uint(FFI_VortexPrimitiveType::U8);
+        case arrow::Type::UINT16: return make_uint(FFI_VortexPrimitiveType::U16);
+        case arrow::Type::UINT32: return make_uint(FFI_VortexPrimitiveType::U32);
+        case arrow::Type::UINT64: return make_uint(FFI_VortexPrimitiveType::U64);
+        case arrow::Type::FLOAT: return make_float(FFI_VortexPrimitiveType::F32);
+        case arrow::Type::DOUBLE: return make_float(FFI_VortexPrimitiveType::F64);
+        case arrow::Type::BOOL: return make_bool();
+        case arrow::Type::DATE32: return make_date();
+        case arrow::Type::TIMESTAMP: return make_timestamp();
+        case arrow::Type::STRING:
+        case arrow::Type::LARGE_STRING:
+        case arrow::Type::STRING_VIEW: return make_string(/* is_utf8 */ true);
+        case arrow::Type::BINARY:
+        case arrow::Type::LARGE_BINARY:
+        case arrow::Type::BINARY_VIEW: return make_string(/* is_utf8 */ false);
         default: return nullptr;
     }
 }
@@ -504,10 +448,10 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
         return nullptr;
 
     if (!literal_is_zero)
-        return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), literal.get());
+        return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), literal.get()));
 
-    const auto ptype = fileType(column.field->type) == FileType::Float ? FFI_VortexPrimitiveType::F32 : FFI_VortexPrimitiveType::F64;
-    VortexExpressionPtr negative_zero = buildVortexExpression(vortex_ffi_expr_literal_float, ptype, -0.0);
+    const auto ptype = column.field->type()->id() == arrow::Type::FLOAT ? FFI_VortexPrimitiveType::F32 : FFI_VortexPrimitiveType::F64;
+    VortexExpressionPtr negative_zero(vortex_ffi_expr_literal_float(ptype, -0.0));
     if (!negative_zero)
         return nullptr;
 
@@ -516,23 +460,22 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
         /// `literal` is `+0.0`: in the total order `x < +0.0` and `x <= +0.0` hold for both zeros.
         case FFI_VortexComparisonOperator::Lt:
         case FFI_VortexComparisonOperator::Lte:
-            return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), literal.get());
+            return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), literal.get()));
         /// And `x > -0.0` and `x >= -0.0` hold for both zeros.
         case FFI_VortexComparisonOperator::Gt:
         case FFI_VortexComparisonOperator::Gte:
-            return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), negative_zero.get());
+            return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), negative_zero.get()));
         case FFI_VortexComparisonOperator::Eq:
         case FFI_VortexComparisonOperator::NotEq: {
-            VortexExpressionPtr equals_positive
-                = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column.expr.get(), literal.get());
-            VortexExpressionPtr equals_negative
-                = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column.expr.get(), negative_zero.get());
+            VortexExpressionPtr equals_positive(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column.expr.get(), literal.get()));
+            VortexExpressionPtr equals_negative(
+                vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column.expr.get(), negative_zero.get()));
             if (!equals_positive || !equals_negative)
                 return nullptr;
-            VortexExpressionPtr equals_zero = buildVortexExpression(vortex_ffi_expr_or, equals_positive.get(), equals_negative.get());
+            VortexExpressionPtr equals_zero(vortex_ffi_expr_or(equals_positive.get(), equals_negative.get()));
             if (!equals_zero || op == FFI_VortexComparisonOperator::Eq)
                 return equals_zero;
-            return buildVortexExpression(vortex_ffi_expr_not, equals_zero.get());
+            return VortexExpressionPtr(vortex_ffi_expr_not(equals_zero.get()));
         }
     }
     return nullptr;
@@ -541,7 +484,7 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
 VortexExpressionPtr
 VortexExpressionConverter::keepUndecodableRows(const ResolvedColumn & column, VortexExpressionPtr atom, bool allow_widening) const
 {
-    if (!atom || fileType(column.field->type) != FileType::Date32
+    if (!atom || column.field->type()->id() != arrow::Type::DATE32
         || format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
         return atom;
 
@@ -567,20 +510,18 @@ VortexExpressionConverter::keepUndecodableRows(const ResolvedColumn & column, Vo
     if (!allow_widening)
         return nullptr;
 
-    VortexExpressionPtr min_literal = buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, min_day);
-    VortexExpressionPtr max_literal = buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, max_day);
+    VortexExpressionPtr min_literal(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, min_day));
+    VortexExpressionPtr max_literal(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, max_day));
     if (!min_literal || !max_literal)
         return nullptr;
-    VortexExpressionPtr below
-        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Lt, column.expr.get(), min_literal.get());
-    VortexExpressionPtr above
-        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Gt, column.expr.get(), max_literal.get());
+    VortexExpressionPtr below(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Lt, column.expr.get(), min_literal.get()));
+    VortexExpressionPtr above(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Gt, column.expr.get(), max_literal.get()));
     if (!below || !above)
         return nullptr;
-    VortexExpressionPtr undecodable = buildVortexExpression(vortex_ffi_expr_or, below.get(), above.get());
+    VortexExpressionPtr undecodable(vortex_ffi_expr_or(below.get(), above.get()));
     if (!undecodable)
         return nullptr;
-    return buildVortexExpression(vortex_ffi_expr_or, atom.get(), undecodable.get());
+    return VortexExpressionPtr(vortex_ffi_expr_or(atom.get(), undecodable.get()));
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertAnd(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -598,7 +539,7 @@ VortexExpressionPtr VortexExpressionConverter::convertAnd(const RPNBuilderFuncti
             return nullptr;
         }
         if (result)
-            result = buildVortexExpression(vortex_ffi_expr_and, result.get(), child.get());
+            result = VortexExpressionPtr(vortex_ffi_expr_and(result.get(), child.get()));
         else
             result = std::move(child);
     }
@@ -616,7 +557,7 @@ VortexExpressionPtr VortexExpressionConverter::convertOr(const RPNBuilderFunctio
         if (!child)
             return nullptr;
         if (result)
-            result = buildVortexExpression(vortex_ffi_expr_or, result.get(), child.get());
+            result = VortexExpressionPtr(vortex_ffi_expr_or(result.get(), child.get()));
         else
             result = std::move(child);
     }
@@ -634,7 +575,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNot(const RPNBuilderFuncti
     auto child = tryConvert(node.getArgumentAt(0), /* allow_widening */ false);
     if (!child)
         return nullptr;
-    return buildVortexExpression(vortex_ffi_expr_not, child.get());
+    return VortexExpressionPtr(vortex_ffi_expr_not(child.get()));
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -685,15 +626,14 @@ VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilde
     }
 
     bool literal_is_float_zero = false;
-    auto literal = makeLiteral(column->field->type, column->cmp_type, value, value_type, &literal_is_float_zero);
+    auto literal = makeLiteral(*column->field->type(), column->cmp_type, value, value_type, &literal_is_float_zero);
     if (!literal)
         return nullptr;
 
     if (isFloat(column->cmp_type))
         return makeFloatComparison(*column, *op, std::move(literal), literal_is_float_zero, allow_widening);
 
-    return keepUndecodableRows(
-        *column, buildVortexExpression(vortex_ffi_expr_compare, *op, column->expr.get(), literal.get()), allow_widening);
+    return keepUndecodableRows(*column, VortexExpressionPtr(vortex_ffi_expr_compare(*op, column->expr.get(), literal.get())), allow_widening);
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertEmpty(const RPNBuilderFunctionTreeNode & node, bool /* allow_widening */) const
@@ -707,12 +647,12 @@ VortexExpressionPtr VortexExpressionConverter::convertEmpty(const RPNBuilderFunc
     if (!column || !isString(column->cmp_type))
         return nullptr;
 
-    auto literal = makeLiteral(column->field->type, column->cmp_type, Field(String()), std::make_shared<DataTypeString>());
+    auto literal = makeLiteral(*column->field->type(), column->cmp_type, Field(String()), std::make_shared<DataTypeString>());
     if (!literal)
         return nullptr;
 
     const auto op = node.getFunctionName() == "empty" ? FFI_VortexComparisonOperator::Eq : FFI_VortexComparisonOperator::NotEq;
-    return buildVortexExpression(vortex_ffi_expr_compare, op, column->expr.get(), literal.get());
+    return VortexExpressionPtr(vortex_ffi_expr_compare(op, column->expr.get(), literal.get()));
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIsNull(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -723,7 +663,7 @@ VortexExpressionPtr VortexExpressionConverter::convertIsNull(const RPNBuilderFun
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::NullPreserving);
     if (!column)
         return nullptr;
-    return keepUndecodableRows(*column, buildVortexExpression(vortex_ffi_expr_is_null, column->expr.get()), allow_widening);
+    return keepUndecodableRows(*column, VortexExpressionPtr(vortex_ffi_expr_is_null(column->expr.get())), allow_widening);
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIsNotNull(const RPNBuilderFunctionTreeNode & node, bool /* allow_widening */) const
@@ -733,8 +673,8 @@ VortexExpressionPtr VortexExpressionConverter::convertIsNotNull(const RPNBuilder
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::NullPreserving);
     if (!column)
         return nullptr;
-    VortexExpressionPtr null_check = buildVortexExpression(vortex_ffi_expr_is_null, column->expr.get());
-    return buildVortexExpression(vortex_ffi_expr_not, null_check.get());
+    VortexExpressionPtr null_check(vortex_ffi_expr_is_null(column->expr.get()));
+    return VortexExpressionPtr(vortex_ffi_expr_not(null_check.get()));
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -802,7 +742,7 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         if (element.isNull())
             continue;
         bool literal_is_float_zero = false;
-        auto literal = makeLiteral(column->field->type, column->cmp_type, element, set_types.front(), &literal_is_float_zero);
+        auto literal = makeLiteral(*column->field->type(), column->cmp_type, element, set_types.front(), &literal_is_float_zero);
         if (!literal)
             return nullptr;
         /// Whether `-0.0` finds the key `0` depends on how the set hashes and compares its keys.
@@ -811,29 +751,28 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
             return nullptr;
         VortexExpressionPtr equals = literal_is_float_zero
             ? makeFloatComparison(*column, FFI_VortexComparisonOperator::Eq, std::move(literal), true, allow_widening)
-            : buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
+            : VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get()));
         if (!equals)
             return nullptr;
         if (result)
-            result = buildVortexExpression(vortex_ffi_expr_or, result.get(), equals.get());
+            result = VortexExpressionPtr(vortex_ffi_expr_or(result.get(), equals.get()));
         else
             result = std::move(equals);
     }
     if (!result)
         return nullptr;
     if (negated)
-        result = buildVortexExpression(vortex_ffi_expr_not, result.get());
+        result = VortexExpressionPtr(vortex_ffi_expr_not(result.get()));
     return keepUndecodableRows(*column, std::move(result), allow_widening);
 }
 
 VortexExpressionPtr
 VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const String & prefix, bool allow_widening) const
 {
-    auto left_literal = makeLiteral(column.field->type, column.cmp_type, Field(prefix), std::make_shared<DataTypeString>());
+    auto left_literal = makeLiteral(*column.field->type(), column.cmp_type, Field(prefix), std::make_shared<DataTypeString>());
     if (!left_literal)
         return nullptr;
-    VortexExpressionPtr left_bound
-        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Gte, column.expr.get(), left_literal.get());
+    VortexExpressionPtr left_bound(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Gte, column.expr.get(), left_literal.get()));
     if (!left_bound)
         return nullptr;
 
@@ -842,14 +781,13 @@ VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const 
     if (right.empty())
         return left_bound;
 
-    auto right_literal = makeLiteral(column.field->type, column.cmp_type, Field(right), std::make_shared<DataTypeString>());
+    auto right_literal = makeLiteral(*column.field->type(), column.cmp_type, Field(right), std::make_shared<DataTypeString>());
     if (right_literal)
     {
-        VortexExpressionPtr right_bound
-            = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Lt, column.expr.get(), right_literal.get());
+        VortexExpressionPtr right_bound(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Lt, column.expr.get(), right_literal.get()));
         if (!right_bound)
             return nullptr;
-        return buildVortexExpression(vortex_ffi_expr_and, left_bound.get(), right_bound.get());
+        return VortexExpressionPtr(vortex_ffi_expr_and(left_bound.get(), right_bound.get()));
     }
 
     /// The bumped last byte of the right bound may not be valid UTF-8 for a `Utf8` file column.
@@ -878,10 +816,10 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     /// A pattern without wildcards is an equality.
     if (prefix.is_exact)
     {
-        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
+        auto literal = makeLiteral(*column->field->type(), column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
         if (!literal)
             return nullptr;
-        return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
+        return VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get()));
     }
 
     if (prefix.prefix.empty())
@@ -915,10 +853,10 @@ VortexExpressionPtr VortexExpressionConverter::convertNotLike(const RPNBuilderFu
 
     if (prefix.is_exact)
     {
-        auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
+        auto literal = makeLiteral(*column->field->type(), column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
         if (!literal)
             return nullptr;
-        return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::NotEq, column->expr.get(), literal.get());
+        return VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::NotEq, column->expr.get(), literal.get()));
     }
 
     if (prefix.prefix.empty())
@@ -928,7 +866,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNotLike(const RPNBuilderFu
     auto range = makePrefixRange(*column, prefix.prefix, /* allow_widening */ false);
     if (!range)
         return nullptr;
-    return buildVortexExpression(vortex_ffi_expr_not, range.get());
+    return VortexExpressionPtr(vortex_ffi_expr_not(range.get()));
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertStartsWith(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -956,7 +894,7 @@ VortexExpressionPtr VortexExpressionConverter::convertBareBooleanColumn(const RP
     auto column = resolveColumn(node, TypeMatch::Required);
     /// Only a boolean column may be a filter by itself; for any other type the engine tests
     /// truthiness, which a Vortex filter expression does not.
-    if (!column || fileType(column->field->type) != FileType::Bool)
+    if (!column || column->field->type()->id() != arrow::Type::BOOL)
         return nullptr;
     return std::move(column->expr);
 }

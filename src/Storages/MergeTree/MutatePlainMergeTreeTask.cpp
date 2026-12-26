@@ -134,9 +134,6 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_rename_part);
 
-                /// Taken before the commit: it allocates, and an exception after the commit would report a committed part as failed.
-                const auto affected_rows = mutate_task->getAffectedRows();
-
                 MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
 
                 /// `waitForMutation` considers the mutation done as soon as the mutated part is visible,
@@ -160,9 +157,6 @@ bool MutatePlainMergeTreeTask::executeStep()
                 }
 
                 mutate_task->updateProfileEvents();
-
-                /// Add the rows affected by each mutation command in this part to the mutation entries.
-                storage.addAffectedRowsToMutationEntries(affected_rows);
 
                 /// Write the part log entry before reporting the mutation as done, otherwise a
                 /// synchronous mutation (mutations_sync) may return to the client before the

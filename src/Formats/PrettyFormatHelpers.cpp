@@ -2,7 +2,6 @@
 #include <Formats/FormatSettings.h>
 #include <Formats/PrettyFormatHelpers.h>
 #include <IO/WriteBuffer.h>
-#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Chunk.h>
 #include <Common/formatReadable.h>
@@ -152,47 +151,8 @@ size_t trailingWhitespaceStart(const String & source)
 }
 
 
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal)
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds)
 {
-    if (sanitize_for_terminal)
-    {
-        const auto sanitized = [replace_line_feeds](std::string_view part)
-        {
-            String result = sanitizeTerminalOutput(part);
-            if (replace_line_feeds && result.contains('\n'))
-            {
-                const auto picture = controlCharacterPicture('\n');
-                String without_line_feeds;
-                without_line_feeds.reserve(result.size() + 2);
-                for (char c : result)
-                {
-                    if (c == '\n')
-                        without_line_feeds.append(picture.data(), picture.size());
-                    else
-                        without_line_feeds += c;
-                }
-                result = std::move(without_line_feeds);
-            }
-            return result;
-        };
-
-        /// The trailing whitespace is detected on the original bytes, as it is below. It is ASCII,
-        /// so no UTF-8 sequence is cut where it starts, and the two parts are sanitized apart.
-        const size_t highlight_start_pos = highlight_trailing_whitespace ? trailingWhitespaceStart(source) : source.size();
-        const std::string_view text{source};
-
-        String result = sanitized(text.substr(0, highlight_start_pos));
-        if (highlight_start_pos < source.size())
-        {
-            result += RED_COLOR;
-            result += UNDERSCORE;
-            result += sanitized(text.substr(highlight_start_pos));
-            result += RESET_COLOR;
-        }
-        return result;
-    }
-
     const auto is_replaced = [replace_line_feeds](unsigned char byte)
     {
         return isControlCharacter(byte) || (replace_line_feeds && byte == '\n');
@@ -304,8 +264,7 @@ std::pair<String, size_t> truncateName(String name, size_t cut_to, size_t hyster
 {
     size_t length = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size());
 
-    /// `cut_to + hysteresis` could overflow for a huge `cut_to`, turning short names into names "cut" to that width.
-    if (!cut_to || length <= cut_to || length - cut_to <= hysteresis || isValidIdentifier(name))
+    if (!cut_to || length <= cut_to + hysteresis || isValidIdentifier(name))
         return {name, length};
 
     /// We cut characters in the middle and insert filler there.
