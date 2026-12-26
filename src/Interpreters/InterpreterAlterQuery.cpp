@@ -14,6 +14,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <Databases/DatabaseFactory.h>
@@ -44,6 +45,8 @@
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
@@ -1333,9 +1336,80 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
             }
             return expressions;
         }
+        case ASTAlterCommand::ADD_INDEX:
+        {
+            return {command.index_decl->as<const ASTIndexDeclaration &>().getExpression()};
+        }
+        case ASTAlterCommand::ADD_PROJECTION:
+        {
+            const auto & declaration = command.projection_decl->as<const ASTProjectionDeclaration &>();
+            return {(declaration.query ? declaration.query : declaration.index)->ptr()};
+        }
+        case ASTAlterCommand::ADD_CONSTRAINT:
+        case ASTAlterCommand::MODIFY_CONSTRAINT:
+        {
+            /// `ASSUME` too: a query may read another column than it names if a constraint says that they are equal.
+            return {command.constraint_decl->as<const ASTConstraintDeclaration &>().expr->ptr()};
+        }
         default:
             return {};
     }
+}
+
+namespace
+{
+
+/// Returns whether a name is a column that the statement `commands` keeps or adds, or a subcolumn of one that is stored. Not if it is
+/// also the name of a `Nested`, or of a column that the statement drops or renames: then it means something else after the statement.
+/// Without `metadata`, a dotted name can be qualified with a table instead, so it does not count.
+std::function<bool(const String &)> getColumnCheckForStoredExpressions(const IAST & commands, const StorageMetadataHandle & metadata)
+{
+    if (!metadata)
+        return [](const String & name) { return !name.contains('.'); };
+
+    ColumnsDescription columns = metadata->getColumns();
+    NameSet nested_names;
+    const auto add_nested_names = [&](const String & name)
+    {
+        for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+            nested_names.insert(name.substr(0, pos));
+    };
+    for (const auto & column : columns)
+        add_nested_names(column.name);
+
+    Names removed_names;
+    for (const auto & child : commands.children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::ADD_COLUMN)
+        {
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            const auto type = declaration.getType() ? DataTypeFactory::instance().tryGet(declaration.getType()) : nullptr;
+            const bool may_be_nested = !type || isNested(type);
+            add_nested_names(may_be_nested ? declaration.name + "." : declaration.name);
+            if (!may_be_nested && !command.if_not_exists && !columns.has(declaration.name))
+            {
+                ColumnDescription column(declaration.name, type);
+                column.default_desc.kind = toColumnDefaultKind(declaration.default_specifier);
+                columns.add(std::move(column));
+            }
+        }
+        else if (command.type == ASTAlterCommand::DROP_COLUMN)
+            removed_names.push_back(getIdentifierName(command.column));
+        else if (command.type == ASTAlterCommand::RENAME_COLUMN)
+        {
+            removed_names.push_back(getIdentifierName(command.column));
+            add_nested_names(getIdentifierName(command.rename_to));
+        }
+    }
+
+    return [columns, nested_names, removed_names](const String & name)
+    {
+        return (columns.has(name) || columns.hasSubcolumn(GetColumnsOptions::AllPhysical, name)) && !nested_names.contains(name)
+            && std::ranges::none_of(removed_names, [&](const String & removed) { return name == removed || name.starts_with(removed + "."); });
+    };
+}
+
 }
 
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
@@ -1364,6 +1438,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
+    std::function<bool(const String &)> is_column_for_stored_expressions;
+
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -1391,14 +1467,38 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
         {
-            const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+            const StorageID table_id(alter.getDatabase(), alter.getTable());
+            const Names columns_read
+                = getColumnsReadByExpressionsOverTable(expressions, table_id, metadata, getContext(), columns_added_by_statement);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+
+            const bool stores_expression = command.type != ASTAlterCommand::UPDATE && command.type != ASTAlterCommand::DELETE;
+            if (stores_expression && !is_column_for_stored_expressions)
+                is_column_for_stored_expressions = getColumnCheckForStoredExpressions(*alter.command_list, metadata);
+
+            /// The subqueries of a projection or a constraint run without the user.
+            const bool has_unchecked_subqueries = (command.projection_decl || command.constraint_decl) && readThroughSubquery(expressions);
+            if (has_unchecked_subqueries
+                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, is_column_for_stored_expressions))
+                || mayReadAnyColumn(expressions, getContext()))
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 
-        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
-            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after
+        /// `DROP COLUMN`. A `RENAME COLUMN` to an added name is not covered.
+        /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
+        {
+            const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;
+            const String first_part = name.substr(0, name.find('.'));
+            const bool is_new = !metadata->isVirtualColumn(first_part) && std::ranges::none_of(metadata->getColumns(), [&](const auto & column)
+            {
+                return column.name == first_part || column.name.starts_with(first_part + ".");
+            });
+            if (is_new)
+                columns_added_by_statement.insert(name);
+        }
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))

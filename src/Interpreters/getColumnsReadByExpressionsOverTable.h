@@ -6,6 +6,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -27,5 +29,17 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
     const NameSet & columns_to_skip = {});
+
+/// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
+/// The text does not show which columns these read, so `SELECT` on the whole table is needed.
+bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
+
+/// Whether stored `expressions` may also read columns that are added later. Any name in them that `is_column` does not know (a virtual
+/// column, a flattened `Nested`, `dummy.x`) means a column of that name once there is one, and with `prefer_column_name_to_alias` so
+/// does an alias. `*`, `COLUMNS(...)` and a name after `IN` can read it too.
+bool mayReadColumnsAddedLater(const ASTs & expressions, const StorageID & table_id, const std::function<bool(const String &)> & is_column);
+
+/// Whether `expressions` have a subquery or a table after `IN`. These can read any column, also through a view or `merge()`.
+bool readThroughSubquery(const ASTs & expressions);
 
 }
