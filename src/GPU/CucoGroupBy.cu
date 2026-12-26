@@ -462,15 +462,22 @@ __global__ void rehashFromHostKernel(
 /// there, and the pool cannot give it back. The batches of the readers are freed so, each once its lane is done with it:
 /// 4-5 GB of them, not freed yet, at times left a growth of TPC-H A17 over SF1000 no room for both tables, so that it grew
 /// through the host, or for the new one, so that the query failed. The wait is of a growth, a few in a query.
-size_t availableDeviceMemory(size_t & total)
+///
+/// Only when the driver has less than `wanted` bytes free: the pool maps again what it gives back, at a millisecond per
+/// allocation of the queries, and 0.46 s for the 16 GiB a pool reserved at the start kept.
+size_t availableDeviceMemory(size_t wanted, size_t & total)
 {
+    size_t free = 0;
+    checkCuda(cudaMemGetInfo(&free, &total), "Cannot get the memory of the device");
+    if (free >= wanted)
+        return free;
+
     checkCuda(cudaDeviceSynchronize(), "Cannot wait for the device");
     int device = 0;
     checkCuda(cudaGetDevice(&device), "Cannot get the current device");
     cudaMemPool_t pool = nullptr;
     checkCuda(cudaDeviceGetDefaultMemPool(&pool, device), "Cannot get the memory pool of the device");
     checkCuda(cudaMemPoolTrimTo(pool, 0), "Cannot give back the memory the pool keeps unused");
-    size_t free = 0;
     checkCuda(cudaMemGetInfo(&free, &total), "Cannot get the memory of the device");
     return free;
 }
@@ -942,8 +949,12 @@ private:
         const size_t slot_bytes = sizeof(Key) + statesPerSlot() * sizeof(unsigned long long);
 
         size_t total = 0;
-        const size_t available = availableDeviceMemory(total);
+        size_t unused_free = 0;
+        checkCuda(cudaMemGetInfo(&unused_free, &total), "Cannot get the memory of the device");
         const size_t left = total / device_memory_left_by_growth;
+        /// Room for a growth by `min_growth` beside the old table at `max_load` is all that the decisions below can use.
+        const size_t ideal_slots = std::max(needed, min_growth * table->capacity);
+        const size_t available = availableDeviceMemory(left + ideal_slots * slot_bytes, total);
         /// Of the slots of a table that the device has room for once the old one is gone.
         const size_t room_without_old = available + table->bytes() > left ? (available + table->bytes() - left) / slot_bytes : 0;
         if (needed > room_without_old)

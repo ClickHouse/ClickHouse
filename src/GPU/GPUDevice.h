@@ -42,6 +42,11 @@ struct GPUDeviceSettings
     /// Freed pinned host memory that `PinnedMemoryPool` keeps instead of returning it to the system.
     size_t pinned_memory_pool_release_threshold = 0;
 
+    /// Device and pinned host memory that the pools take at the start, so that the first queries do not wait for them
+    /// to grow. A pool keeps of it no more than its release threshold.
+    uint64_t memory_pool_reserve = 0;
+    size_t pinned_memory_pool_reserve = 0;
+
     /// The limits of `GPUKernelCache`, in bytes of the PTX and in kernels.
     size_t kernel_cache_max_size_in_bytes = 0;
     size_t kernel_cache_max_count = 0;
