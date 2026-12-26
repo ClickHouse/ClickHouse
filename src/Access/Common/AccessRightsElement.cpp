@@ -8,6 +8,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Common/re2.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <unordered_map>
 
 
@@ -153,8 +154,7 @@ void AccessRightsElement::formatFilter(WriteBuffer & buffer) const
 void AccessRightsElement::formatONClause(WriteBuffer & buffer, bool precise) const
 {
     auto is_enabled_user_name_access_type = true;
-    auto is_enabled_read_write_grants = true;
-    /// In precise mode the backward-compatibility rewrites below must not fire, so keep both toggles enabled
+    /// In precise mode the backward-compatibility rewrites below must not fire, so keep the toggle enabled
     /// regardless of the server configuration (see the declaration for the rationale).
     if (!precise)
     {
@@ -162,7 +162,6 @@ void AccessRightsElement::formatONClause(WriteBuffer & buffer, bool precise) con
         {
             const auto & access_control = context->getAccessControl();
             is_enabled_user_name_access_type = access_control.isEnabledUserNameAccessType();
-            is_enabled_read_write_grants = access_control.isEnabledReadWriteGrants();
         }
     }
 
@@ -194,7 +193,7 @@ void AccessRightsElement::formatONClause(WriteBuffer & buffer, bool precise) con
                     buffer << "*";
                 else
                 {
-                    if (hasFilter() && is_enabled_read_write_grants)
+                    if (hasFilter())
                         formatFilter(buffer);
                 }
             }
@@ -377,7 +376,10 @@ void AccessRightsElement::makeBackwardCompatible()
 
     if (!is_enabled_read_write_grants)
     {
-        if (access_flags == AccessType::READ || access_flags == AccessType::WRITE || access_flags == (AccessType::READ | AccessType::WRITE))
+        /// Only collapse bidirectional READ|WRITE to the deprecated form.
+        /// Collapsing a unidirectional READ or WRITE would cause replaceDeprecated() to
+        /// widen it back to READ|WRITE on the next deserialization, losing the granularity.
+        if (access_flags == (AccessType::READ | AccessType::WRITE))
         {
             if (anyParameter())
             {
@@ -464,17 +466,90 @@ void AccessRightsElements::replaceEmptyDatabase(const String & current_database)
 String AccessRightsElements::toString() const { return toStringImpl(*this, true); }
 String AccessRightsElements::toStringWithoutOptions() const { return toStringImpl(*this, false); }
 
+namespace
+{
+    /// The parser splits `GRANT READ, WRITE ON FILE` into two elements (one `READ`, one `WRITE`) on the same source,
+    /// and the elements of a statement such as `GRANT READ ON FILE, SELECT ON db.t, WRITE ON FILE` are not even adjacent.
+    /// `makeBackwardCompatible` only collapses the combined `READ|WRITE` form, so unless these elements are merged first
+    /// they are emitted in the modern syntax (`READ, WRITE ON FILE`) instead of the backward-compatible deprecated form
+    /// (`FILE ON *.*`) that older replicas understand.
+    ///
+    /// For each unidirectional `READ` or `WRITE` element, find the complementary element with the same target later in
+    /// the list and merge it into the first one. The search stops at the first other element on the same source, so
+    /// that a grant is never moved across another grant or partial revoke of the same source.
+    AccessRightsElements mergeReadWriteSiblings(const AccessRightsElements & elements)
+    {
+        static const AccessFlags read_flags = AccessFlags(AccessType::READ);
+        static const AccessFlags write_flags = AccessFlags(AccessType::WRITE);
+
+        auto same_target = [](const AccessRightsElement & lhs, const AccessRightsElement & rhs)
+        {
+            return (lhs.parameter == rhs.parameter) && (lhs.database == rhs.database)
+                && (lhs.table == rhs.table) && (lhs.columns == rhs.columns)
+                && (lhs.filter == rhs.filter) && (lhs.wildcard == rhs.wildcard)
+                && (lhs.default_database == rhs.default_database)
+                && (lhs.grant_option == rhs.grant_option)
+                && (lhs.is_partial_revoke == rhs.is_partial_revoke);
+        };
+
+        AccessRightsElements result;
+        result.reserve(elements.size());
+        VectorWithMemoryTracking<UInt8> consumed(elements.size(), 0);
+
+        for (size_t i = 0; i != elements.size(); ++i)
+        {
+            if (consumed[i])
+                continue;
+
+            AccessRightsElement element = elements[i];
+            const bool is_read = element.access_flags == read_flags;
+            const bool is_write = element.access_flags == write_flags;
+
+            if ((is_read || is_write) && element.isGlobalWithParameter())
+            {
+                const AccessFlags & complementary_flags = is_read ? write_flags : read_flags;
+                for (size_t j = i + 1; j != elements.size(); ++j)
+                {
+                    if (consumed[j])
+                        continue;
+
+                    const auto & other = elements[j];
+                    if (!other.isGlobalWithParameter() || other.parameter != element.parameter)
+                        continue;
+
+                    if (other.access_flags == complementary_flags && same_target(element, other))
+                    {
+                        element.access_flags = read_flags | write_flags;
+                        consumed[j] = 1;
+                    }
+                    break;
+                }
+            }
+
+            result.push_back(std::move(element));
+        }
+
+        return result;
+    }
+}
+
 void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer, bool precise) const
 {
+    /// Merging only serves the backward-compatible form; the precise form renders the elements as they are.
+    AccessRightsElements merged_storage;
+    if (!precise)
+        merged_storage = mergeReadWriteSiblings(*this);
+    const AccessRightsElements & merged = precise ? *this : merged_storage;
+
     bool no_output = true;
     /// Track which access flags have already been output within the current group
     /// to avoid duplicate keywords after backward-compatible conversion
     /// (e.g., READ ON FILE and WRITE ON FILE both become FILE after makeBackwardCompatible).
     AccessFlags group_flags;
 
-    for (size_t i = 0; i != size(); ++i)
+    for (size_t i = 0; i != merged.size(); ++i)
     {
-        auto element = (*this)[i];
+        auto element = merged[i];
         /// The backward-compatibility conversion widens grants (see `formatONClause`); skip it in precise mode.
         if (!precise)
             element.makeBackwardCompatible();
@@ -504,11 +579,11 @@ void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer, bo
         }
 
         bool next_element_on_same_db_and_table = false;
-        if (i != size() - 1)
+        if (i != merged.size() - 1)
         {
             /// Compare backward-compatible versions of both elements so that
             /// the parameter field (cleared by makeBackwardCompatible) matches on both sides.
-            auto next_element = (*this)[i + 1];
+            auto next_element = merged[i + 1];
             if (!precise)
                 next_element.makeBackwardCompatible();
             if (element.sameDatabaseAndTableAndParameter(next_element))
