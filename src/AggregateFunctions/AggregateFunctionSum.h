@@ -427,7 +427,7 @@ struct AggregateFunctionSumKahanData
     T sum{};
     T compensation{};
 
-    /// The exact sum is `out_sum + out_compensation`, as in `mergeImpl`.
+    /// The compensation is added to correct the sum, as in `mergeImpl`.
     template <typename Value>
     void ALWAYS_INLINE addImpl(Value value, T & out_sum, T & out_compensation)
     {
