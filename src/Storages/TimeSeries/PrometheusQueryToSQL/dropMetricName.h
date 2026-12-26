@@ -13,4 +13,8 @@ namespace DB::PrometheusQueryToSQL
 /// produce duplicate series and the duplicate series check is skipped.
 SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & context);
 
+/// Same as dropMetricName(), except that series with one metric name keep it if the parent of `query_piece.node` is an
+/// aggregation operator which removes it from every group anyway.
+SQLQueryPiece dropMetricNameUnlessParentRemovesIt(SQLQueryPiece && query_piece, ConverterContext & context);
+
 }

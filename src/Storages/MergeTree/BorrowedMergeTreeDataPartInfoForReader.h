@@ -108,6 +108,10 @@ public:
 
     const MergeTreeDataPartChecksums & getChecksums() const override { return checksums; }
 
+    /// The key is recorded to remove the marks from the cache together with the part. This server does not remove
+    /// a borrowed part, so its marks stay in the cache until they are evicted, and there is nothing to record.
+    void registerMarkCacheKey(UInt128 /*key*/) const override {}
+
     /// Nothing is recorded for a borrowed part: skip indexes are never read through it.
     const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const override { return secondary_index_column_types; }
 
