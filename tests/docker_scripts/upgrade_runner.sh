@@ -645,8 +645,10 @@ then
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
         # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
+        # A table created with `s3_allow_server_credentials_in_user_queries`, as under an old `compatibility`, refuses a
+        # session without it (497) before the filter is analyzed, so the checks enable it.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
-                WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
+                WITH format('SET s3_allow_server_credentials_in_user_queries = 1; USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
                     replaceAll(replaceAll(t.name, char(92), char(92, 92)), char(96), char(92, 96))) AS table_check
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')
