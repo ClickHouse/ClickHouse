@@ -78,6 +78,7 @@ private:
 protected:
     bool with_names;
     bool with_types;
+    bool is_header_detected = false;
 
     std::unique_ptr<FormatReaderImpl> format_reader;
     CaseAwareBlockNameMap column_indexes_by_names;
@@ -86,7 +87,6 @@ private:
     bool is_binary;
     bool try_detect_header;
     bool allow_variable_number_of_columns;
-    bool is_header_detected = false;
 
     /// For `countRows`: the number of rows to skip with `skipRow` before `skipRows` of the reader is called again.
     /// It is one row (the row it has stopped at) after a call that has skipped many rows. After the calls

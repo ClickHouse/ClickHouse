@@ -49,6 +49,14 @@ SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparated, 'a UInt32, b 
 INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'it\'s', number FROM numbers(2) SETTINGS format_custom_row_after_delimiter = '\'';
 SELECT a FROM file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL SETTINGS format_custom_row_after_delimiter = '\'';
 
+-- The row delimiter is a part of a value that is not the last one, also when this value is skipped.
+SET format_custom_row_after_delimiter = '>';
+INSERT INTO FUNCTION file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'p>q', number FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
+SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
+SET format_custom_row_after_delimiter = '>\n';
+
 SELECT * FROM format(CustomSeparated, '1\t0>\n2\t3>\n');
 SELECT * FROM format(CustomSeparatedIgnoreSpaces, 'a UInt32, b UInt16', '1 ; 0 >\n') SETTINGS format_custom_field_delimiter = ';';
 SET format_custom_row_after_delimiter = '\n';
@@ -84,6 +92,18 @@ SELECT * FROM format(CustomSeparatedIgnoreSpaces, 't Tuple(String, String), a UI
 INSERT INTO FUNCTION file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)') SELECT (1, 'x\ny') FROM numbers(3);
 SELECT count() FROM file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)');
 SELECT count() FROM file(currentDatabase() || '_10.txt', CustomSeparated, 't Tuple(UInt8, String)') SETTINGS input_format_custom_detect_header = 0;
+
+-- The elements of a tuple are separated by the field delimiter, and the header has one name for the tuple.
+SET format_custom_field_delimiter = ',';
+INSERT INTO FUNCTION file(currentDatabase() || '_14.txt', CustomSeparatedWithNames, 't Tuple(String, String), a UInt32') SELECT ('x', 'y'), number FROM numbers(2) SETTINGS output_format_csv_header_serialize_tuple_into_separate_columns = 0;
+SELECT * FROM file(currentDatabase() || '_14.txt', CustomSeparated, 't Tuple(String, String), a UInt32') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_14.txt', CustomSeparated, 't Tuple(String, String), a UInt32');
+INSERT INTO FUNCTION file(currentDatabase() || '_15.txt', CustomSeparatedWithNames, 't Tuple(String, String)') SELECT ('x', 'y') FROM numbers(2) SETTINGS output_format_csv_header_serialize_tuple_into_separate_columns = 0;
+SELECT count() FROM file(currentDatabase() || '_15.txt', CustomSeparatedWithNames, 't Tuple(String, String)');
+-- The same without a header.
+INSERT INTO FUNCTION file(currentDatabase() || '_16.txt', CustomSeparated, 't Tuple(UInt8, String)') SELECT (1, 'x\ny') FROM numbers(3);
+SELECT count() FROM file(currentDatabase() || '_16.txt', CustomSeparated, 't Tuple(UInt8, String)');
+SET format_custom_field_delimiter = '\t';
 
 SELECT 'CSV, not a Tuple';
 

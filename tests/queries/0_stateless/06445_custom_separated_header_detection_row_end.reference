@@ -31,6 +31,11 @@ x>\n\\y	1	7	Nullable(String)	Nullable(Int64)
 1	7
 0
 1
+p>q	0
+p>q	1
+0
+1
+2
 1	0
 2	3
 1	0
@@ -50,6 +55,11 @@ CSV, a Tuple is written as several values
 ('x','y')
 ('x','y')	1
 3
+3
+('x','y')	0
+('x','y')	1
+2
+2
 3
 CSV, not a Tuple
 1	2

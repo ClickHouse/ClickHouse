@@ -115,9 +115,13 @@ bool CustomSeparatedRowInputFormat::supportsCountRows() const
         return false;
 
     const auto & csv = format_settings.csv;
-    if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && csv.deserialize_separate_columns_into_tuple
-        && format_settings.custom.field_delimiter != std::string_view(&csv.tuple_delimiter, 1))
-        return std::ranges::none_of(data_types, [](const auto & type) { return isTuple(type); });
+    if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && csv.deserialize_separate_columns_into_tuple)
+    {
+        /// A header can have a single name for a `Tuple`, and then its elements are not counted as fields.
+        const bool elements_are_fields = format_settings.custom.field_delimiter == std::string_view(&csv.tuple_delimiter, 1)
+            && !with_names && !with_types && !is_header_detected;
+        return elements_are_fields || std::ranges::none_of(data_types, [](const auto & type) { return isTuple(type); });
+    }
 
     return true;
 }
@@ -188,7 +192,12 @@ void CustomSeparatedFormatReader::skipRowBetweenDelimiter()
     assertString(format_settings.custom.row_between_delimiter, *buf);
 }
 
-void CustomSeparatedFormatReader::skipField()
+void CustomSeparatedFormatReader::skipField(size_t file_column)
+{
+    skipFieldImpl(columns == 0 || format_settings.custom.allow_variable_number_of_columns || file_column + 1 == columns);
+}
+
+void CustomSeparatedFormatReader::skipFieldImpl(bool can_be_last)
 {
     skipSpaces();
     /// Skipping is the main cost of reading a few columns from a wide file, so the `Escaped` and `Raw`
@@ -198,8 +207,8 @@ void CustomSeparatedFormatReader::skipField()
     switch (format_settings.custom.escaping_rule)
     {
         case FormatSettings::EscapingRule::Escaped:
-            if (needs_row_end_lookup)
-                readEscapedBeforeEndOfRow();
+            if (needs_row_end_lookup && can_be_last)
+                readEscapedBeforeEndOfRow(out);
             else
                 readEscapedStringInto<NullOutput, false>(out, *buf);
             break;
@@ -236,10 +245,10 @@ bool CustomSeparatedFormatReader::checkForEndOfRow()
     return checkForSuffixImpl(true);
 }
 
-String CustomSeparatedFormatReader::readEscapedBeforeEndOfRow()
+template <typename Output>
+void CustomSeparatedFormatReader::readEscapedBeforeEndOfRow(Output & out)
 {
     const char row_end_start = format_settings.custom.row_after_delimiter.front();
-    String value;
     while (!buf->eof() && *buf->position() != '\t' && *buf->position() != '\n')
     {
         if (*buf->position() == row_end_start && checkForEndOfRow())
@@ -249,11 +258,10 @@ String CustomSeparatedFormatReader::readEscapedBeforeEndOfRow()
         const size_t size = *buf->position() == '\\' ? 2 : 1;
         for (size_t i = 0; i != size && !buf->eof(); ++i)
         {
-            value.push_back(*buf->position());
+            out.push_back(*buf->position());
             ++buf->position();
         }
     }
-    return value;
 }
 
 bool CustomSeparatedFormatReader::isAtCSVQuote() const
@@ -263,7 +271,7 @@ bool CustomSeparatedFormatReader::isAtCSVQuote() const
 }
 
 /// The `CSV` rule writes a `Tuple` as several values separated by `csv.tuple_delimiter`. Reads the values after the first one.
-void CustomSeparatedFormatReader::readRestOfCSVTuple(String & value)
+void CustomSeparatedFormatReader::readRestOfCSVTuple(String & value, bool is_last)
 {
     const auto & csv = format_settings.csv;
     if (!csv.deserialize_separate_columns_into_tuple)
@@ -277,9 +285,11 @@ void CustomSeparatedFormatReader::readRestOfCSVTuple(String & value)
     };
 
     /// `csv.tuple_delimiter` can be the first character of these delimiters, so compare the whole strings.
+    /// The field delimiter cannot follow the last value, but it can be the same as `csv.tuple_delimiter`.
     auto is_at_end = [&]
     {
-        return buf->eof() || is_at(format_settings.custom.field_delimiter) || is_at(format_settings.custom.row_after_delimiter);
+        return buf->eof() || (!is_last && is_at(format_settings.custom.field_delimiter))
+            || is_at(format_settings.custom.row_after_delimiter);
     };
 
     /// `SerializationTuple` allows whitespace around the delimiter.
@@ -323,7 +333,8 @@ String CustomSeparatedFormatReader::readFieldIntoString(bool is_first, bool is_l
 
     if (needs_row_end_lookup && (is_unknown || is_last))
     {
-        String value = readEscapedBeforeEndOfRow();
+        String value;
+        readEscapedBeforeEndOfRow(value);
         if constexpr (mode == ReadFieldMode::AS_FIELD)
             return value;
 
@@ -336,7 +347,7 @@ String CustomSeparatedFormatReader::readFieldIntoString(bool is_first, bool is_l
         if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV && isAtCSVQuote())
         {
             String value = readStringByEscapingRule(*buf, format_settings.custom.escaping_rule, format_settings);
-            readRestOfCSVTuple(value);
+            readRestOfCSVTuple(value, is_last);
             return value;
         }
     }
@@ -415,7 +426,7 @@ void CustomSeparatedFormatReader::skipRow()
                 skipFieldDelimiter();
             first = false;
 
-            skipField();
+            skipFieldImpl(true);
         }
         while (!checkForEndOfRow());
     }
@@ -425,7 +436,7 @@ void CustomSeparatedFormatReader::skipRow()
         {
             if (i != 0)
                 skipFieldDelimiter();
-            skipField();
+            skipFieldImpl(i + 1 == columns);
         }
     }
 

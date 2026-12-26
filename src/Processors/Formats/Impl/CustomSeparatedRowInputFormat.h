@@ -52,8 +52,7 @@ public:
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
-    void skipField(size_t /*file_column*/) override { skipField(); }
-    void skipField();
+    void skipField(size_t file_column) override;
     void skipNames() override { skipRow(); }
     void skipTypes() override { skipRow(); }
     void skipRow() override;
@@ -103,13 +102,16 @@ private:
     template <ReadFieldMode mode>
     String readFieldIntoString(bool is_first, bool is_last, bool is_unknown);
 
+    void skipFieldImpl(bool can_be_last);
+
     void updateFormatSettings(bool is_last_column);
 
     /// Reads an `Escaped` value that can be the last one in the row, without unescaping it.
-    String readEscapedBeforeEndOfRow();
+    template <typename Output>
+    void readEscapedBeforeEndOfRow(Output & out);
 
     [[nodiscard]] bool isAtCSVQuote() const;
-    void readRestOfCSVTuple(String & value);
+    void readRestOfCSVTuple(String & value, bool is_last);
 
     PeekableReadBuffer * buf;
     bool ignore_spaces;
