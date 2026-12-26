@@ -8,6 +8,7 @@ SET force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS t_arrays;
 DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_mutation;
+DROP TABLE IF EXISTS t_map;
 DROP TABLE IF EXISTS t_dropped;
 DROP TABLE IF EXISTS t_no_stored_array;
 DROP TABLE IF EXISTS t_independent;
@@ -33,6 +34,9 @@ ALTER TABLE t_arrays DROP COLUMN `n.l`, ADD COLUMN `n.l` Array(UInt32), MODIFY O
 ALTER TABLE t_arrays DROP COLUMN `n.a`, ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_arrays MODIFY COLUMN `n.a` String, ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 
+-- A `Map` shares its sizes with the arrays of the structure.
+ALTER TABLE t_arrays MODIFY COLUMN `n.a` String, ADD COLUMN `n.b` Map(UInt32, UInt32), MODIFY ORDER BY (a, n.b.size0); -- { serverError BAD_ARGUMENTS }
+
 -- Without the key it can be added, and a column that is not an array can be in the key.
 ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), ADD COLUMN `n.s` String, MODIFY ORDER BY (a, n.s);
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_arrays';
@@ -56,6 +60,13 @@ INSERT INTO t_mutation VALUES (1, [1, 2, 3]), (1, [1]), (1, []);
 SYSTEM STOP MERGES t_mutation;
 ALTER TABLE t_mutation MODIFY COLUMN `n.a` String SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t_mutation ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_map (a UInt32, `n.a` Map(UInt32, UInt32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_map VALUES (1, {1:1, 2:2, 3:3}), (1, {1:1}), (1, {});
+ALTER TABLE t_map MODIFY COLUMN `n.a` String, ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+SYSTEM STOP MERGES t_map;
+ALTER TABLE t_map MODIFY COLUMN `n.a` String SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_map ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'a column that was dropped before';
 CREATE TABLE t_dropped (a UInt32, c Array(UInt32), `n.b` Array(UInt32)) ENGINE = MergeTree ORDER BY a;
@@ -90,6 +101,7 @@ SELECT a, n.b FROM t_independent ORDER BY a, n.b;
 DROP TABLE t_arrays;
 DROP TABLE t_alias;
 DROP TABLE t_mutation;
+DROP TABLE t_map;
 DROP TABLE t_dropped;
 DROP TABLE t_no_stored_array;
 DROP TABLE t_independent;
