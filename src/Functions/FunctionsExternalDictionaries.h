@@ -241,6 +241,10 @@ public:
 
     bool isDeterministic() const override { return false; }
 
+    /// A dictionary reload during the query can change the result for the same arguments.
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
+
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     bool useDefaultImplementationForConstants() const final { return true; }
@@ -421,6 +425,9 @@ public:
     }
 
     bool isDeterministic() const override { return false; }
+
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override
     {
@@ -1046,6 +1053,9 @@ private:
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
 
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfExecution() const override { return true; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0, 1}; }
@@ -1194,6 +1204,9 @@ private:
     bool useDefaultImplementationForNulls() const override { return false; }
 
     bool isDeterministic() const override { return false; }
+
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 1}; }
 
@@ -1391,6 +1404,8 @@ private:
     bool useDefaultImplementationForConstants() const final { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0}; }
     bool isDeterministic() const override { return false; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     /// Documentation-only — returns an array of ancestor keys from a
     /// hierarchical dictionary. The key column type matches the dictionary's
@@ -1464,6 +1479,8 @@ private:
     bool useDefaultImplementationForConstants() const final { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0}; }
     bool isDeterministic() const override { return false; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -1551,6 +1568,9 @@ private:
     void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     bool isDeterministic() const override { return false; }
+
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -1641,6 +1661,10 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    /// `isDeterministic` stays true: a table with this function in a sorting or partition key must still load.
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
+
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override
     {
         return std::make_shared<FunctionDictGetDescendantsExecutable>(name, level, hierarchical_parent_to_child_index, helper);
@@ -1685,6 +1709,9 @@ public:
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
 
     bool isDeterministic() const override { return false; }
+
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     /// Documentation-only — covers `dictGetDescendants` (variadic, with
     /// optional const-UInt level) and `dictGetChildren` (fixed level=1).

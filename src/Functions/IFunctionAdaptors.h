@@ -47,7 +47,8 @@ protected:
     /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
     /// should become the conservative `true` instead of that approximation.
     [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const override { return function->canThrow(arguments); }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
+    /// An executable function is asked only about one execution.
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfExecution(); }
 
 private:
     std::shared_ptr<IFunction> function;
@@ -144,6 +145,8 @@ public:
 
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
 
+    bool isDeterministicInScopeOfExecution() const override { return function->isDeterministicInScopeOfExecution(); }
+
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
     bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
@@ -203,6 +206,7 @@ public:
 
     bool isDeterministic() const override { return function->isDeterministic(); }
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
+    bool isDeterministicInScopeOfExecution() const override { return function->isDeterministicInScopeOfExecution(); }
     bool isInjective(const ColumnsWithTypeAndName & columns) const override { return function->isInjective(columns); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
     bool isBooleanValued() const override { return function->isBooleanValued(); }

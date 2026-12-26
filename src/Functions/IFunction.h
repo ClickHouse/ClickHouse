@@ -193,7 +193,7 @@ private:
     [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    /// The function and every lambda passed to it are deterministic in the scope of the query.
+    /// The function and every lambda passed to it are deterministic in the scope of one execution.
     [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
 
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
@@ -362,7 +362,7 @@ public:
       * Most of functions are deterministic. Notable counterexample is rand().
       * Sometimes, functions are "deterministic" in scope of single query
       *  (even for distributed query), but not deterministic it general.
-      * Example: now(). Another example: functions that work with periodically updated dictionaries.
+      * Example: now(). Functions that read a dictionary or a `Join` table are not: it can change during the query.
       *
       * Also means that the function cannot return different values depending on
       * the constness of arguments (same value, different constness => same result).
@@ -372,6 +372,10 @@ public:
     virtual bool isDeterministic() const { return true; }
 
     virtual bool isDeterministicInScopeOfQuery() const { return true; }
+
+    /// Returns the same result for the same values of arguments within one execution, so it can be executed
+    /// on other rows, or once for several uses, with no difference. True for `dictGet`, false for `rand`.
+    virtual bool isDeterministicInScopeOfExecution() const { return isDeterministicInScopeOfQuery(); }
 
     /** This is a special flags for functions which return constant value for the server,
       * but the result could be different for different servers in distributed query.
@@ -557,6 +561,7 @@ public:
     virtual bool isDeterministic() const { return true; }
 
     virtual bool isDeterministicInScopeOfQuery() const { return true; }
+    virtual bool isDeterministicInScopeOfExecution() const { return isDeterministicInScopeOfQuery(); }
     virtual bool isInjective(const ColumnsWithTypeAndName &) const { return false; }
     virtual bool isServerConstant() const { return false; }
     virtual bool isVolumeReducing() const { return false; }
@@ -861,6 +866,7 @@ public:
     }
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
+    [[nodiscard]] virtual bool isDeterministicInScopeOfExecution() const { return isDeterministicInScopeOfQuery(); }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
     /// See `IFunctionBase::dependsOnArgumentNames`.
     [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }

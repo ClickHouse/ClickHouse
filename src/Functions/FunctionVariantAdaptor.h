@@ -28,7 +28,7 @@ protected:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfQuery(); }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfExecution(); }
 
 private:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
@@ -73,6 +73,8 @@ public:
     bool isDeterministic() const override { return function_overload_resolver->isDeterministic(); }
 
     bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfQuery(); }
+
+    bool isDeterministicInScopeOfExecution() const override { return function_overload_resolver->isDeterministicInScopeOfExecution(); }
 
     bool isServerConstant() const override { return function_overload_resolver->isServerConstant(); }
 

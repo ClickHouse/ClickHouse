@@ -59,8 +59,8 @@ SELECT count() FROM (SELECT number, flag FROM (SELECT number, toNullable(1) AS f
 RIGHT JOIN numbers(3) AS b ON a.number = b.number
 WHERE isConstant(a.flag) = 1;
 
--- Controls: the rewrite still happens for a `joinGet` filter, also inside an OR of conjunctions, and for an OR of
--- conjunctions with conditions on the other side.
+-- The rewrite does not happen for a `joinGet` filter, also inside an OR of conjunctions: the `Join` table can change
+-- during the query. Control: it still happens for an OR of conjunctions with conditions on the other side.
 DROP TABLE IF EXISTS t_join_get;
 CREATE TABLE t_join_get (id UInt64, attr String) ENGINE = Join(ANY, LEFT, id);
 INSERT INTO t_join_get VALUES (1, 'x'), (2, 'y');
