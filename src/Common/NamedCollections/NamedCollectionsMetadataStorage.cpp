@@ -455,7 +455,7 @@ class NamedCollectionsMetadataStorageEncrypted : public BaseMetadataStorage
 public:
     NamedCollectionsMetadataStorageEncrypted(ContextPtr context_, const std::string & path_)
         : BaseMetadataStorage(context_, path_)
-        , keys(FileEncryption::parseKeysFromConfig(BaseMetadataStorage::getContext()->getConfigRef(), named_collections_storage_config_path))
+        , keys(FileEncryption::parseKeysFromConfig(BaseMetadataStorage::getContext()->getConfigRefSlow(), named_collections_storage_config_path))
     {
     }
 
@@ -826,7 +826,7 @@ bool NamedCollectionsMetadataStorage::waitUpdate()
     if (!storage->isReplicated())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported");
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
     const size_t timeout = config.getUInt(named_collections_storage_config_path + ".update_timeout_ms", 5000);
 
     return storage->waitUpdate(timeout);
@@ -834,7 +834,7 @@ bool NamedCollectionsMetadataStorage::waitUpdate()
 
 std::unique_ptr<NamedCollectionsMetadataStorage> NamedCollectionsMetadataStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRef();
+    const auto & config = context_->getConfigRefSlow();
     const auto storage_type = config.getString(named_collections_storage_config_path + ".type", "local");
 
     if (storage_type == "local" || storage_type == "local_encrypted")

@@ -37,7 +37,7 @@ static const uint8_t kMinimalWasm[] = {
 };
 #endif
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 /// The minimal module compiled once at startup, together with the engine that owns it.
 std::unique_ptr<IWasmEngine> engine;

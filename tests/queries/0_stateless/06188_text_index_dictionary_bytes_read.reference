@@ -1,0 +1,11 @@
+first block	[1]
+middle block	[5]
+last block	[9]
+below the dictionary	[]
+scan	[5]
+06188_below	0	0
+06188_first	1	1
+06188_last	1	1
+06188_middle	1	1
+06188_scan	3	1
+scan reads the sum of the blocks	1

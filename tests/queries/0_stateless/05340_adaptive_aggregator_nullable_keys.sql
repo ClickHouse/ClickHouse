@@ -54,7 +54,7 @@ SELECT 'packed_wide',
         FROM numbers_mt(300000) GROUP BY a, d, b) SETTINGS enable_adaptive_aggregator = 1)
 SETTINGS log_comment = '05340_arm_packed_wide';
 
--- nullable_prealloc_serialized
+-- keys32_packed_string, with a byte of null flags
 SELECT 'string_number',
     (SELECT count(), sum(c), sum(cityHash64(isNull(a), ifNull(a, ''), isNull(b), ifNull(b, 0), c, s)) FROM (
         SELECT if(number % 13 = 0, NULL, if(number % 17 = 0, '', toString(number % 3000))) AS a, if(number % 5 = 0, NULL, number % 7) AS b,
@@ -66,6 +66,19 @@ SELECT 'string_number',
             count() AS c, sum(number) AS s
         FROM numbers_mt(300000) GROUP BY a, b) SETTINGS enable_adaptive_aggregator = 1)
 SETTINGS log_comment = '05340_arm_string_number';
+
+-- nullable_prealloc_serialized
+SELECT 'string_number_serialized',
+    (SELECT count(), sum(c), sum(cityHash64(isNull(a), ifNull(a, ''), isNull(b), ifNull(b, 0), c, s)) FROM (
+        SELECT if(number % 13 = 0, NULL, if(number % 17 = 0, '', toString(number % 3000))) AS a, if(number % 5 = 0, NULL, number % 7) AS b,
+            count() AS c, sum(number) AS s
+        FROM numbers_mt(300000) GROUP BY a, b) SETTINGS enable_adaptive_aggregator = 0, enable_fixed_and_packed_string_keys_in_aggregation = 0)
+    =
+    (SELECT count(), sum(c), sum(cityHash64(isNull(a), ifNull(a, ''), isNull(b), ifNull(b, 0), c, s)) FROM (
+        SELECT if(number % 13 = 0, NULL, if(number % 17 = 0, '', toString(number % 3000))) AS a, if(number % 5 = 0, NULL, number % 7) AS b,
+            count() AS c, sum(number) AS s
+        FROM numbers_mt(300000) GROUP BY a, b) SETTINGS enable_adaptive_aggregator = 1, enable_fixed_and_packed_string_keys_in_aggregation = 0)
+SETTINGS log_comment = '05340_arm_string_number_serialized';
 
 -- nullable_serialized
 SELECT 'array_number',
@@ -154,7 +167,7 @@ SELECT 'single_fixed_string',
         FROM numbers_mt(300000) GROUP BY a) SETTINGS enable_adaptive_aggregator = 1)
 SETTINGS log_comment = '05340_arm_single_fixed_string';
 
--- A LowCardinality key is rejected by type, although this shape's method is nullable_prealloc_serialized
+-- A LowCardinality key is rejected by type, although this shape's method is keys64_packed_string
 SELECT 'low_cardinality',
     (SELECT count(), sum(c), sum(cityHash64(isNull(a), ifNull(a, ''), isNull(b), ifNull(b, 0), c, s)) FROM (
         SELECT toLowCardinality(if(number % 7 = 0, NULL, if(number % 13 = 0, '', toString(number % 3000)))) AS a,

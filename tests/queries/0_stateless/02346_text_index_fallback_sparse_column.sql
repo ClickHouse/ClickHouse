@@ -19,7 +19,7 @@ INSERT INTO tab SELECT number, if(number % 1000 = 0, 'hello world foobar', '') F
 OPTIMIZE TABLE tab FINAL;
 
 -- text_index_like_max_postings_to_read = 0 forces the LIKE search to bypass postings and
--- fall back to direct predicate evaluation, exercising fillColumnFallback over the sparse input.
+-- fall back to direct predicate evaluation, exercising evaluateFallback over the sparse input.
 
 SELECT count() FROM tab WHERE text LIKE '%foobar%'
 SETTINGS use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1,

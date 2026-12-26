@@ -1,6 +1,7 @@
 -- Tags: no-parallel, no-fasttest
 
 SET prefer_localhost_replica=1;
+SET allow_nondeterministic_engine_arguments = 1;
 
 DROP TABLE IF EXISTS file;
 DROP TABLE IF EXISTS url;

@@ -1,0 +1,8 @@
+heartbeat interval 1.9, session timeout 3:
+must be at least 3x
+heartbeat interval 1.1, session timeout 3:
+must be at least 3x
+heartbeat interval 2, session timeout 5.999:
+must be at least 3x
+heartbeat interval 1, session timeout 3:
+heartbeat interval 1.5, session timeout 4.5:

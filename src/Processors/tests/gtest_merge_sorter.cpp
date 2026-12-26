@@ -9,11 +9,21 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
+#include <Core/SortCursor.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/SortingTransform.h>
 
@@ -58,6 +68,32 @@ SortDescription ascending()
     SortDescription description;
     description.emplace_back("key", 1, 1);
     return description;
+}
+
+template <typename Queue>
+struct QueueCursor;
+
+template <typename Cursor, SortingQueueStrategy strategy, SortingQueueContainer container>
+struct QueueCursor<SortingQueueImpl<Cursor, strategy, container>>
+{
+    using Type = Cursor;
+};
+
+template <typename Cursor>
+constexpr bool is_cached_key_cursor = false;
+
+template <typename ColumnType>
+constexpr bool is_cached_key_cursor<SpecializedSingleColumnCachedKeySortCursor<ColumnType>> = true;
+
+/// Both the default and the batch queue for one `key` column of this type compare cached keys.
+bool queuesCompareCachedKeys(const DataTypePtr & type)
+{
+    SortQueueVariants variants(DataTypes{type}, ascending());
+    auto is_cached = [](auto & queue) { return is_cached_key_cursor<typename QueueCursor<std::decay_t<decltype(queue)>>::Type>; };
+    bool default_queue = variants.callOnVariant(is_cached);
+    bool batch_queue = variants.callOnBatchVariant(is_cached);
+    EXPECT_EQ(default_queue, batch_queue) << type->getName();
+    return default_queue && batch_queue;
 }
 
 }
@@ -371,4 +407,26 @@ TEST(MergeSorter, FixedSizeColumnsGrowTogether)
         }
         EXPECT_EQ(index, expected.size());
     }
+}
+
+TEST(MergeSorter, OneIntegerDateTimeOrDecimalKeyComparesCachedKeys)
+{
+    const DataTypes cached = {
+        DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt16>(), DB::make_intrusive<DataTypeUInt32>(),
+        DB::make_intrusive<DataTypeUInt64>(), DB::make_intrusive<DataTypeInt8>(), DB::make_intrusive<DataTypeInt16>(),
+        DB::make_intrusive<DataTypeInt32>(), DB::make_intrusive<DataTypeInt64>(), DB::make_intrusive<DataTypeDate>(),
+        DB::make_intrusive<DataTypeDate32>(), DB::make_intrusive<DataTypeDateTime>(), DB::make_intrusive<DataTypeDateTime64>(3),
+        DB::make_intrusive<DataTypeTime64>(3), DB::make_intrusive<DataTypeDecimal32>(9, 2),
+        DB::make_intrusive<DataTypeDecimal64>(18, 4),
+        DB::make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{{"neg", -2}, {"pos", 3}}), DB::make_intrusive<DataTypeIPv4>()};
+    for (const auto & type : cached)
+        EXPECT_TRUE(queuesCompareCachedKeys(type)) << type->getName();
+
+    const DataTypes not_cached = {
+        DB::make_intrusive<DataTypeFloat64>(), DB::make_intrusive<DataTypeInt128>(), DB::make_intrusive<DataTypeUUID>(),
+        DB::make_intrusive<DataTypeString>(), DB::make_intrusive<DataTypeDecimal128>(38, 4),
+        makeNullable(DB::make_intrusive<DataTypeInt64>()),
+        DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUInt64>())};
+    for (const auto & type : not_cached)
+        EXPECT_FALSE(queuesCompareCachedKeys(type)) << type->getName();
 }

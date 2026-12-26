@@ -1,0 +1,41 @@
+1 path in SETTINGS without a collection
+BAD_ARGUMENTS
+2 client certificate in SETTINGS without a collection
+BAD_ARGUMENTS
+3 path in a collection created by SQL
+BAD_ARGUMENTS
+4 paths from a collection of the server configuration
+CANNOT_CONNECT_RABBITMQ
+5 path as an override of the collection
+BAD_ARGUMENTS
+6 path in SETTINGS over the collection
+BAD_ARGUMENTS
+7 empty path as an override of the collection
+BAD_ARGUMENTS
+8 host overridden
+BAD_ARGUMENTS
+9 address in SETTINGS over the collection
+BAD_ARGUMENTS
+10 host overridden in a full ATTACH
+BAD_ARGUMENTS
+11 collection created by SQL changed under an existing table
+OK
+OK
+BAD_ARGUMENTS
+OK
+OK
+12 certificates without TLS
+BAD_ARGUMENTS
+13 client certificate without its key
+BAD_ARGUMENTS
+14 override that is not a destination
+CANNOT_CONNECT_RABBITMQ
+15 unreadable CA
+BAD_ARGUMENTS
+16 unreadable CA without connecting at CREATE
+BAD_ARGUMENTS
+17 unreadable CA in a full ATTACH
+BAD_ARGUMENTS
+18 readable files without connecting at CREATE
+OK
+OK

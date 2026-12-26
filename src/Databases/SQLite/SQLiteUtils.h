@@ -37,6 +37,20 @@ enum class SQLiteOpenMode : uint8_t
 /// `sqlite3MutexInit` writes global state without a lock, so two concurrent first opens are a data race.
 int openSQLiteHandle(const String & path, int flags, sqlite3 ** db);
 
+/// Restricts what an open SQLite connection can do. The database file is not trusted (it is a user file, or the input
+/// of the `SQLite` format), so its schema (views, triggers, generated columns, `CHECK` constraints) and the SQL that
+/// runs on the connection must not be able to touch anything but the database itself: no `ATTACH`, `VACUUM INTO` or
+/// extension loading, no `PRAGMA` statements, no temporary tables, and no schema functions with side effects. Views
+/// and generated columns that use ordinary SQLite functions keep working.
+///
+/// `open_flags` are the flags the connection was opened with. A connection opened with `SQLITE_OPEN_READONLY` may only
+/// read. Any other connection may additionally insert rows, create tables and run transactions, which is everything
+/// ClickHouse itself does on a write connection; `UPDATE` and `DELETE` (for example from a trigger of the file) are
+/// refused.
+///
+/// Must be called after `sqlite3_deserialize`, which attaches the deserialized database internally.
+void hardenSQLiteConnection(sqlite3 * db, int open_flags);
+
 SQLitePtr openSQLiteDB(const String & database_path, ContextPtr context, bool throw_on_error, SQLiteOpenMode mode);
 
 }

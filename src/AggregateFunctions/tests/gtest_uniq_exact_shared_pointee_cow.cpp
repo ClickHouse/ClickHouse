@@ -10,10 +10,7 @@ using namespace DB;
 namespace
 {
 using Key = UInt64;
-constexpr size_t initial_size_degree = 4;
-using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-using TestSet = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+using TestSet = UniqExactSet<Key, HashCRC32<Key>>;
 
 void fillSet(TestSet & set, size_t start, size_t count)
 {
@@ -98,4 +95,19 @@ TEST(UniqExactSharedPointeeCoW, ForksEscapedPointeeAfterUseCountDrop)
 
     /// The (forked) set still holds P's keys plus the newly merged disjoint keys.
     EXPECT_EQ(writer->size(), 2 * P_N);
+}
+
+TEST(UniqExactSharedPointeeCoW, EmptyIntersectionDoesNotFork)
+{
+    TestSet left;
+    TestSet right;
+    fillSet(left, 0, 10);
+    fillSet(right, 10, 10);
+    left.intersect(right);
+    ASSERT_EQ(left.size(), 0u);
+
+    auto writer = makeTwoLevel(0, 10);
+    const auto shared = writer->getTwoLevelSet();
+    writer->merge(left);
+    EXPECT_EQ(pointeeAddress(*writer), shared.get());
 }

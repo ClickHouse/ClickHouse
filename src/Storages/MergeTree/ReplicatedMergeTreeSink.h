@@ -77,6 +77,7 @@ public:
     void consume(Chunk & chunk) override;
     void onFinish() override;
     void setHasDependentMaterializedViews(bool has_dependent_views) override;
+    void setCheckPreconditionsOnStart(bool value) override;
 
     String getName() const override { return "ReplicatedMergeTreeSink"; }
 
@@ -116,6 +117,10 @@ protected:
         const std::vector<String> & deduplication_block_ids,
         UInt64 deduplication_cache_min_version = 0);
 
+    /// Adds checks to the request that commits the part. If one of them fails, `throwCommitCheckFailed` is called.
+    virtual void addCommitChecks(const IMergeTreeDataPart & /*part*/, Coordination::Requests & /*ops*/) const {}
+    [[noreturn]] virtual void throwCommitCheckFailed(const IMergeTreeDataPart & part) const;
+
     StorageReplicatedMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
 
@@ -150,6 +155,8 @@ protected:
     /// The total number of replicas the table has, discovered at insert time in `checkQuorumPrecondition`.
     /// Only the majority-quorum calculation in `getQuorumSize` needs it; it is 0 until then.
     size_t total_replicas_count = 0;
+    bool quorum_precondition_checked = false;
+    bool check_preconditions_on_start = false;
     size_t quorum_timeout_ms;
     size_t max_parts_per_block;
 

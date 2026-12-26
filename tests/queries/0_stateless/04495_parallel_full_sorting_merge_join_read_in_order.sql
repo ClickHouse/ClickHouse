@@ -32,8 +32,9 @@ FROM (EXPLAIN PIPELINE SELECT l.a FROM pfsmj_rio_left AS l INNER JOIN pfsmj_rio_
 
 -- ...and the fallback single merge join must not redo the sort from scratch: the read-in-order sides only
 -- merge (`MergingSortedTransform`) and finish the sort, so there is no `MergeSortingTransform`.
+-- With parallel replicas the table read by the replicas is not read in order for a merge join or inequality join input.
 SELECT 'read_in_order_not_resorted', countIf(explain LIKE '%MergeSortingTransform%') = 0
-FROM (EXPLAIN PIPELINE SELECT l.a FROM pfsmj_rio_left AS l INNER JOIN pfsmj_rio_right AS r ON l.id = r.id SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, optimize_read_in_order = 1, query_plan_join_shard_by_pk_ranges = 0);
+FROM (EXPLAIN PIPELINE SELECT l.a FROM pfsmj_rio_left AS l INNER JOIN pfsmj_rio_right AS r ON l.id = r.id SETTINGS join_algorithm = 'parallel_full_sorting_merge', max_threads = 4, optimize_read_in_order = 1, query_plan_join_shard_by_pk_ranges = 0, enable_parallel_replicas = 0);
 
 -- Contrast: with the in-order read disabled the pre-join sorts are plain full sorts, which ARE scattered
 -- (one `ScatterByPartitionTransform` per side) - proving the previous check verifies the pre-sorted-side

@@ -16,6 +16,9 @@
 #include <Common/IntervalKind.h>
 #include <Common/logger_useful.h>
 
+#include <span>
+#include <string_view>
+
 namespace DB
 {
 
@@ -51,6 +54,8 @@ private:
 
     void deletePointInTime();
 
+    std::span<const std::string_view> chooseSortKeys() const;
+
     [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
         const String & method,
         const Poco::URI & uri,
@@ -63,7 +68,8 @@ private:
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
-    Poco::JSON::Array::Ptr last_document_order_no;
+    Poco::JSON::Array::Ptr last_sort_values;
+    std::span<const std::string_view> sort_keys;
     ElasticsearchConfiguration config;
     Poco::Net::HTTPBasicCredentials credentials;
     HTTPHeaderEntries auth_headers;

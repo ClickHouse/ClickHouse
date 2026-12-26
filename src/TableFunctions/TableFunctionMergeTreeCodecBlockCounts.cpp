@@ -137,7 +137,7 @@ Parts that do not record their substreams in `columns_substreams.txt` are not li
 
 Every reported value is derived from the table's data, so reading any column of the result requires the `SELECT` privilege on all columns of the table. A grant that covers only some of the columns is not enough. The privilege is also required to resolve the structure of the function, e.g. by `DESCRIBE`. A user who is not allowed to see the table at all, that is, one without the `SHOW TABLES` privilege on it, gets `ACCESS_DENIED` whether or not it exists, so the function does not tell such a user which tables exist.
 
-If a row policy applies to the table for the current user, reading `codec_block_counts` throws `ACCESS_DENIED`, because the counts would cover rows the policy hides. The other columns stay readable, `system.parts_columns` reports them regardless of row policies.
+If a row policy applies to the table for the current user, reading the function throws `ACCESS_DENIED`. Every column describes whole parts, including the rows the policy hides. For example, the part name contains the partition ID.
 
 ## Syntax {#syntax}
 
@@ -161,7 +161,7 @@ A table object with one row per (active part, column, substream) of the source t
 - `substream` ([String](/reference/data-types/string)) — The physical stream of the column the counts are for. Matches `system.parts_columns.substreams`.
 - `data_compressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of compressed data in the substream, in bytes. `NULL` for `Compact` parts.
 - `data_uncompressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of uncompressed data in the substream, in bytes. `NULL` for `Compact` parts.
-- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
+- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. A key lists the codec families of the block's chain, e.g. `Delta, ZSTD`, without arguments such as levels and widths, and `LZ4HC` appears as `LZ4`. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
 
 ## Usage example {#usage-example}
 

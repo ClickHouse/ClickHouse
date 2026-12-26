@@ -74,7 +74,7 @@ void createTimeSeriesInnerTable(
 
     auto manual_create_query = getInnerTableCreateQuery(
         inner_table_kind, inner_table_uuid, inner_columns,
-        inner_storage_def, time_series_storage_id, version);
+        std::move(inner_storage_def), time_series_storage_id, version);
 
     /// The DDL guard of the inner table is held across its `CREATE`, so no other query can create or drop a table with its name
     /// meanwhile: a table with this name that exists after the `CREATE` and did not exist before it was published by this `CREATE`,

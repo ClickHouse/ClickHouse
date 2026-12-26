@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/FileRenamer.h>
 #include <Common/Logger.h>
@@ -81,16 +82,16 @@ public:
     };
 
     /// From file descriptor
-    StorageFile(int table_fd_, CommonArguments args);
+    StorageFile(int table_fd_, const CommonArguments & args);
 
     /// From user's file
-    StorageFile(FileSource file_source_, CommonArguments args);
+    StorageFile(FileSource file_source_, const CommonArguments & args);
     StorageFile(FileSource file_source_, bool distributed_processing_, CommonArguments args);
 
     /// From table in database
-    StorageFile(const std::string & relative_table_dir_path, CommonArguments args);
+    StorageFile(const std::string & relative_table_dir_path, const CommonArguments & args);
 
-    explicit StorageFile(CommonArguments args);
+    explicit StorageFile(const CommonArguments & args);
 
     std::string getName() const override { return "File"; }
 
@@ -113,12 +114,18 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr context,
         bool async_insert) override;
+    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void truncate(
         const ASTPtr & /*query*/,
         const StorageMetadataPtr & /* metadata_snapshot */,
         ContextPtr /* context */,
         TableExclusiveLockHolder &) override;
+
+    /// Puts the table in readonly mode: `INSERT` and `TRUNCATE` are refused, as for a path with globs.
+    void setReadOnly() { read_only = true; }
+
+    void checkInsertIsAllowed(ContextPtr context) const override;
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -171,8 +178,9 @@ public:
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
-    /// Renaming the files read (`rename_files_after_processing`) is a write to the source.
-    static void checkAccessForRenamingFiles(const ContextPtr & context);
+    /// A write to the source other than an insert into it (renaming the files read, recording the rows an
+    /// input format skipped): needs `WRITE ON FILE` and is refused in readonly mode.
+    static void checkAccessForWritingFiles(const ContextPtr & context);
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
@@ -205,9 +213,11 @@ private:
         const ContextPtr & context,
         const std::optional<ArchiveInfo> & archive_info = std::nullopt);
 
-    void setStorageMetadata(CommonArguments args);
+    void setStorageMetadata(const CommonArguments & args);
 
     Strings getPathsSnapshot() const;
+
+    void throwIfReadOnly() const;
 
     std::string format_name;
     // We use format settings from global context + CREATE query for File table
@@ -259,6 +269,7 @@ private:
     // Counts the number of readers
     std::atomic<int32_t> readers_counter = 0;
     FileRenamer file_renamer;
+    std::atomic<bool> read_only = false;
     bool was_renamed = false;
     bool distributed_processing = false;
     NamesAndTypesList file_columns;
@@ -370,6 +381,9 @@ private:
         VectorWithMemoryTracking<FileBucketInfoPtr> buckets;
         std::atomic<size_t> next_bucket = 0;
 
+        /// The rows of all buckets, if known.
+        std::optional<size_t> getNumRows() const;
+
         /// Every source reads only the row groups of the buckets it takes, so the query condition cache entry
         /// for the file can be written only after all buckets are read.
         std::mutex mutex;
@@ -394,7 +408,8 @@ private:
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
         TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         const UUID & query_condition_cache_table_id_ = UUIDHelpers::Nil,
-        SplitFilePtr split_file_ = nullptr);
+        SplitFilePtr split_file_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     /**
       * If specified option --rename_files_after_processing and files created by TableFunctionFile
@@ -488,6 +503,9 @@ private:
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
 
+    /// Counts each file, or bucket of a split file, for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
+
     std::shared_ptr<IArchiveReader> archive_reader;
     std::unique_ptr<IArchiveReader::FileEnumerator> file_enumerator;
     ArchiveEntryPositions entry_positions;
@@ -498,6 +516,8 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
@@ -529,6 +549,11 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
+
+    /// Removes only the PREWHERE inputs that the steps above do not use.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file.
