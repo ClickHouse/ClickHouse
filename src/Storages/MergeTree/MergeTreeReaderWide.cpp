@@ -1571,7 +1571,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                     num_marks_in_part, all_mark_ranges, stream_settings,
                     uncompressed_cache, data_file_size,
                     std::move(marks_loader), profile_callback, clock_type,
-                    std::move(file_view));
+                    data_part_info_for_read->getCacheKeySuffix(), std::move(file_view));
                 stream->updateReadRequestMap(read_request_map);
                 return stream;
             }
@@ -1581,7 +1581,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                 view_marks_count, all_mark_ranges, stream_settings,
                 uncompressed_cache, data_file_size,
                 marks_loader, profile_callback, clock_type,
-                std::move(file_view));
+                data_part_info_for_read->getCacheKeySuffix(), std::move(file_view));
             stream->updateReadRequestMap(read_request_map);
             /// As below: a metadata stream is read whole from its start.
             if (data_file_size != 0 && !stream_settings.is_metadata_file)
@@ -1607,7 +1607,8 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                 data_part_info_for_read->getDataPartStorage(), stream_name, DATA_FILE_EXTENSION,
                 num_marks_in_part, all_mark_ranges, stream_settings,
                 uncompressed_cache, data_file_size,
-                std::move(marks_loader), profile_callback, clock_type);
+                std::move(marks_loader), profile_callback, clock_type,
+                data_part_info_for_read->getCacheKeySuffix());
             /// Streams of `Dynamic` subcolumns are created while a task reads, after the map was announced.
             stream->updateReadRequestMap(read_request_map);
             return stream;

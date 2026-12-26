@@ -20,6 +20,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
 #include <Disks/supportWritingWithAppend.h>
@@ -146,6 +147,11 @@ namespace FailPoints
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
     extern const char kill_mutation_pause_after_transaction_resolve[];
+    extern const char merge_tree_leader_election_stale_epoch_before_commit[];
+    /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of dropping
+    /// a batch of empty (or unused patch) parts: the first part is dropped and the per-part
+    /// freshness re-check leaves the rest to the current leader.
+    extern const char merge_tree_leader_election_stale_lease_mid_clear_empty_parts[];
 }
 
 namespace Setting
@@ -263,6 +269,48 @@ static bool supportTransaction(const Disks & disks, LoggerPtr log)
     return true;
 }
 
+namespace
+{
+
+/// Answers the disks of a table with `leader_election` about the lease (see `ISharedPathWriter`). A disk keeps the
+/// object for as long as the server works, so it does not keep the election of the table: for a table that is gone
+/// this server is not a writer.
+class LeaseHolderAsSharedPathWriter final : public ISharedPathWriter
+{
+public:
+    explicit LeaseHolderAsSharedPathWriter(std::weak_ptr<MergeTreeLeaderElection> election_)
+        : election(std::move(election_))
+    {
+    }
+
+    [[nodiscard]] UInt64 getEpoch() const override
+    {
+        const auto locked = election.lock();
+        return locked ? locked->leadershipEpoch() : 0;
+    }
+
+    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch) const override
+    {
+        /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+        const auto locked = election.lock();
+        return locked && locked->isLeader() && locked->leadershipEpoch() == epoch;
+    }
+
+    void onRollbackAbandoned(UInt64 epoch) const noexcept override
+    {
+        /// The lease may be healthy again (`isLeader` also refuses while the last renewal is too old), and then this
+        /// server would go on with a disk whose memory lacks what the failed transaction left in the storage. The
+        /// takeover that follows the step-down reads the disk again, like after any other change of the leader.
+        if (const auto locked = election.lock())
+            locked->onStorageRollbackAbandoned(epoch);
+    }
+
+private:
+    const std::weak_ptr<MergeTreeLeaderElection> election;
+};
+
+}
+
 StoragePolicyPtr StorageMergeTree::getStoragePolicy() const
 {
     if (leader_election_state)
@@ -319,7 +367,7 @@ StorageMergeTree::StorageMergeTree(
             getStorageID().getNameForLogs());
 
     /// The path that `initializeDirectoriesAndFormatVersion` below makes the relative data path of the table.
-    /// Under `leader_election` the path of the lease is made of it before that.
+    /// Under `leader_election` the lease is needed before that, see the registration of the reader.
     const String relative_data_path_for_lease = (*getSettings())[MergeTreeSetting::table_disk] ? String() : relative_data_path_;
 
     if ((*getSettings())[MergeTreeSetting::leader_election])
@@ -476,10 +524,31 @@ StorageMergeTree::StorageMergeTree(
             }
         }
 
+        /// The lease coordinates what the nodes do with the table, but not what a disk does on its own. So the directory
+        /// of the table is declared to the disk as written by other servers, before anything is written to it.
+        ///
+        /// What an operation in the directory of the table leaves on
+        /// the disk when it is not finished is rolled back or deleted only by the node that takes over the table (in
+        /// `dropCache`, see `loadNewlyAppearedParts`), and not by a node that starts while the leader may be in the
+        /// middle of that operation.
+        ///
+        /// What a disk does on its own after a failure is not coordinated by the lease either: it reverses a
+        /// transaction that failed in the middle by more writes, and repeats them until the object storage accepts
+        /// them. That can be after another node has taken over and has loaded what the transaction published, for
+        /// example the result of a merge whose source parts the new leader has removed since. So the disk is given
+        /// the lease to ask (`LeaseHolderAsSharedPathWriter`), and it reverses a transaction under the directory
+        /// of the table only while this node holds the lease in the epoch in which the transaction began to change
+        /// the storage. Otherwise what the transaction changed stays, as after a node that stopped in the middle
+        /// of it, and the blobs that it wrote stay too.
+        ///
+        /// Only after every disk is validated: the declaration stays in effect for as long as the server works.
+        /// It is made below, once the election exists.
+
         /// Create the election state before the storage is exposed: `CREATE` / `ATTACH` publish the
         /// table before calling `startup`, and a concurrent `INSERT` must already see a follower then.
         /// Until `startup` starts the lease task, `isLeader` is false, so every write is rejected.
-        /// It is created before the parts are loaded: a part asks `hasLeaderElection` while it is loaded.
+        /// It is created before the directory of the table is initialized and the parts are loaded, after
+        /// the disks are validated above: see the registration of the reader below.
 
         /// The lease is kept on the disk of the storage policy: it has one disk, see above.
         const DiskPtr lease_disk = getDisks().front();
@@ -509,12 +578,27 @@ StorageMergeTree::StorageMergeTree(
             heartbeat_ms,
             session_timeout_ms);
 
+        /// See the comment above. Nothing was written to the directory of the table so far.
+        const auto shared_path_writer = std::make_shared<LeaseHolderAsSharedPathWriter>(leader_election_ptr);
+        for (const auto & disk : getDisks())
+            disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease, shared_path_writer);
+
+        /// Tell the leader that this server reads the table before the parts are listed below: the leader removes
+        /// an outdated part only after every registered server has refreshed its parts past the replacement of
+        /// that part, and it looks for the registrations after the part became outdated. So a server that lists a
+        /// part as active must be registered already (see `MergeTreeLeaderElection`). The registration is an
+        /// object of this server next to the lease; it changes nothing in the data of the table.
+        leader_election_ptr->registerReader();
+
         /// The disks are written by the leader, which may be another server, and a disk object outlives the tables
-        /// that use it, so its metadata may be as old as its last reload. Reload it now, before anything of the table
-        /// is looked at:
+        /// that use it, so its metadata may be as old as its last reload. Reload it now, after the registration
+        /// and before anything of the table is looked at:
         ///  - `initializeDirectoriesAndFormatVersion` below creates the directory of the table and `format_version.txt`
         ///    if they are missing. Judged on an old state, a server that attaches a table created by another server
         ///    would create them again on the shared storage, without holding the lease.
+        ///  - The parts loaded below are then listed from a state that is not older than the registration. A set of
+        ///    parts built from an older state could contain parts that the leader removed before it could see the
+        ///    registration.
         for (const auto & disk : getDisks())
             if (!disk->isBroken())
                 disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
@@ -629,7 +713,9 @@ void StorageMergeTree::startup()
                     /// `MergeTreeLeaderElection::setBlockNumberCounter`.
                     ///
                     /// The strict scan forces that reload itself (bypassing the rate limit of the
-                    /// periodic follower path, `refreshDataParts`). Leadership transitions are infrequent, so the
+                    /// periodic follower path, `refreshDataParts`), after it has checked that no
+                    /// write of an earlier leadership epoch still holds a part: see the beginning
+                    /// of `loadNewlyAppearedParts`. Leadership transitions are infrequent, so the
                     /// extra unrate-limited listing pressure is bounded.
                     ///
                     /// User-facing writes are gated by the `LeaderWritable` state of
@@ -643,6 +729,11 @@ void StorageMergeTree::startup()
                     /// election task will retry on the next heartbeat.
                     try
                     {
+                        /// No operation of an earlier leadership epoch of this server publishes a part from here
+                        /// on, and the ones that had checked their epoch have finished the rename: the listing
+                        /// below sees their parts. See `takeover_publication_mutex`.
+                        std::lock_guard publication_lock(takeover_publication_mutex);
+
                         /// Strict load: broken/duplicate parts get the cleanup (detach/remove)
                         /// that the read-only pre-lease and follower loaders skipped, replayed
                         /// here under the held lease — bounded by `max_suspicious_broken_parts`,
@@ -652,13 +743,20 @@ void StorageMergeTree::startup()
                         /// retry would rediscover the same part, keeping the table read-only.
                         size_t newly_loaded = loadNewlyAppearedParts(/* strict_takeover = */ true);
 
+                        /// From the same listing as the parts above, and before writes are enabled: a part that an
+                        /// earlier leader was publishing when it lost the lease must not appear later, next to what
+                        /// this node makes of the parts that it replaces. If such a part has appeared since the
+                        /// listing, this throws, and the next attempt of the takeover loads it.
+                        size_t renamed_directories = renameTemporaryDirectoriesOfEarlierLeaders();
+
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
                         /// The block numbers that the previous leaders reserved in the lease.
                         next_block = std::max(next_block, leader_election_ptr->getBlockNumberFloor());
                         increment.set(next_block);
-                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, max block {}, advanced counter to {}",
-                            newly_loaded, max_block_number, increment.value.load());
+                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
+                            "max block {}, advanced counter to {}",
+                            newly_loaded, renamed_directories, max_block_number, increment.value.load());
                     }
                     catch (...)
                     {
@@ -1004,6 +1102,12 @@ std::optional<UInt64> StorageMergeTree::totalBytesUncompressed(const Settings &)
 SinkToStoragePtr
 StorageMergeTree::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    /// Capture the leadership epoch BEFORE the admission gate and hand it to the sink. If it
+    /// were sampled after the gate, an `INSERT` that passes the gate under one lease, survives
+    /// a lose-and-reacquire window, and only then samples the epoch would inherit the new epoch
+    /// without ever passing the new epoch's writable-leader check. Captured first, any leadership
+    /// change after the gate makes the sink's commit-time `assertWritableLeaderAtEpoch` fail closed.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
 
     if (metadata_snapshot->hasUniqueKey() && !support_transaction)
@@ -1014,7 +1118,8 @@ StorageMergeTree::write(const ASTPtr & /*query*/, const StorageMetadataPtr & met
     stopDelayingMergesAfterStartup();
 
     const auto & settings = local_context->getSettingsRef();
-    return std::make_shared<MergeTreeSink>(*this, metadata_snapshot, settings[Setting::max_partitions_per_insert_block], local_context);
+    return std::make_shared<MergeTreeSink>(
+        *this, metadata_snapshot, settings[Setting::max_partitions_per_insert_block], local_context, admission_epoch);
 }
 
 void StorageMergeTree::checkInsertIsAllowed(ContextPtr /*context*/) const
@@ -1043,6 +1148,13 @@ void StorageMergeTree::drop()
     /// `startup` was never called.
     bool skip_data_cleanup = (*getSettings())[MergeTreeSetting::leader_election];
     shutdown(true);
+
+    /// The table is dropped once no query uses it anymore, and its heartbeat is stopped by now, so this server
+    /// no longer reads the table: remove its reader file, or the leader would keep the outdated parts for it
+    /// until the file expires. (The file is an object of this server next to the lease, not data of the table.)
+    if (leader_election_ptr)
+        leader_election_ptr->unregisterReader();
+
     if (!skip_data_cleanup)
         dropAllData();
 }
@@ -2833,6 +2945,11 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     bool optimize_skip_merged_partitions,
     const std::function<void()> & on_wait_for_running_merges)
 {
+    /// Sample the leadership epoch before selecting the source parts and carry it with the
+    /// selected entry: the merge task publishes only if the epoch is still the same, so a
+    /// selection that outlives a leadership loss and reacquire is rejected. See `MergeMutateSelectedEntry::leadership_epoch`.
+    const UInt64 leadership_epoch = currentLeadershipEpoch();
+
     /// TODO(unique-key): support TTL; see `MergeTreeData::checkProperties`.
     if (metadata_snapshot->hasUniqueKey() && metadata_snapshot->hasAnyTTL())
         return std::unexpected(SelectMergeFailure{
@@ -2928,6 +3045,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
+        entry->leadership_epoch = leadership_epoch;
         return entry;
     };
 
@@ -4098,26 +4216,167 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
     return mutations_to_delete.size();
 }
 
+bool StorageMergeTree::stampOutdatedPartsForReaders()
+{
+    auto parts_lock = lockParts();
+
+    /// Sampled with the lock held: every part found outdated below became outdated before this moment, so a write
+    /// of the lease with a greater number starts after the replacement of the part was committed to the storage.
+    const UInt64 lease_sequence = leader_election_ptr->currentLeaseSequence();
+
+    bool has_outdated_parts = false;
+    for (const auto & part : getDataPartsStateRange(DataPartState::Outdated))
+    {
+        has_outdated_parts = true;
+
+        /// The first stamp stays: it is still true later, and a greater one would only make the readers catch up again.
+        UInt64 not_stamped = 0;
+        part->removal_lease_sequence.compare_exchange_strong(not_stamped, lease_sequence, std::memory_order_acq_rel);
+    }
+
+    return has_outdated_parts;
+}
+
 size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause_fail_point)
 {
-    DataPartsVector parts_to_remove = grabOldParts(force);
+    /// Under `leader_election` the parts are removed only in the leadership epoch sampled BEFORE they are selected:
+    /// see `clearPartsFromFilesystemImplMaybeInParallel`.
+    std::optional<UInt64> cleanup_epoch;
+    if (hasLeaderElection())
+        cleanup_epoch = currentLeadershipEpoch();
+
+    /// Under `leader_election` the other servers read the same parts, and their queries hold the parts where this
+    /// server cannot see them. Every such server says in its reader file how recent its set of parts is and which
+    /// outdated parts its queries still hold (see `MergeTreeLeaderElection`), and a part is removed only if no
+    /// reader can still use it. The order of the three steps matters:
+    ///  1. Stamp the parts that are outdated by now with the number of the latest write of the lease. A reader
+    ///     that names a later write listed the storage after the part was replaced.
+    ///  2. Only then list the reader files. A server writes its reader file before it lists the storage, so a
+    ///     server that still considers a stamped part active is in this listing.
+    ///  3. Select the parts. A part that became outdated after the first step has no stamp and waits for the next round.
+    std::optional<MergeTreeLeaderElection::ReadersSnapshot> readers;
+    OutdatedPartPredicate may_be_used_by_other_servers;
+    if (leader_election_ptr)
+    {
+        if (!stampOutdatedPartsForReaders())
+            return 0;
+
+        try
+        {
+            readers = leader_election_ptr->scanReaders();
+        }
+        catch (...)
+        {
+            /// This runs inside partition DDL too, after its changes are committed, so it must not fail the query.
+            /// Nothing is removed without knowing the readers; the next cleanup round retries.
+            tryLogCurrentException(log, "Cannot read the reader files of the other servers, not removing old parts (leader_election)");
+            return 0;
+        }
+
+        may_be_used_by_other_servers = [&readers](const DataPartPtr & part)
+        {
+            const UInt64 removal_lease_sequence = part->removal_lease_sequence.load(std::memory_order_acquire);
+            return removal_lease_sequence == 0 || !readers->allowsRemoval(part->name, removal_lease_sequence);
+        };
+    }
+
+    DataPartsVector parts_to_remove = grabOldParts(force, may_be_used_by_other_servers);
     if (parts_to_remove.empty())
         return 0;
 
-    if (with_pause_fail_point)
+    /// `grabOldParts` moved the whole batch to the `Deleting` state, and nothing selects a part in that state again.
+    /// So until `clearPartsFromFilesystemAndRollbackIfError` takes the batch over, an exception thrown below must
+    /// return to the `Outdated` state every part of the batch that is still `Deleting`, for a later round to retry.
+    /// This also runs in the query of a partition command, under its memory limit, so the lookups of the
+    /// directories and the allocations below can throw.
+    auto roll_back_parts_that_are_still_deleting = [&]
     {
-        // storage_merge_tree_background_clear_old_parts_pause is set after grabOldParts intentionally
-        // It allows the use case
-        // - firstly SYSTEM ENABLE FAILPOINT storage_merge_tree_background_clear_old_parts_pause
-        // - after do operation like merge / optimize final (operations like drop part / drop partition / truncate do not fit here, they remove old parts synchronously without timeout)
-        // All parts which are dropped in that operations are not removed until failpoint is released
-        // If we would set this failpoint before grabOldParts, it leads us to a case when
-        // background thread already passed the failpoint but did not reach grabOldParts yet
-        // if failpoint is enabled at that time, background thread could grab parts from those operations and remove them regardless enabled failpoint
-        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_background_clear_old_parts_pause);
+        auto lock = lockParts();
+        for (const auto & part : parts_to_remove)
+        {
+            /// A part that `removePartsFinally` has taken out of the set is not rolled back.
+            auto it = data_parts_by_info.find(part->info);
+            if (it == data_parts_by_info.end() || it->get() != part.get() || part->getState() != DataPartState::Deleting)
+                continue;
+
+            modifyPartState(it, DataPartState::Outdated, lock);
+            part->removal_state.store(DataPartRemovalState::REMOVE_ROLLED_BACK, std::memory_order_relaxed);
+        }
+    };
+
+    DataPartsVector parts_with_own_directory;
+    DataPartsVector parts_with_replaced_directory;
+    try
+    {
+        if (with_pause_fail_point)
+        {
+            // storage_merge_tree_background_clear_old_parts_pause is set after grabOldParts intentionally
+            // It allows the use case
+            // - firstly SYSTEM ENABLE FAILPOINT storage_merge_tree_background_clear_old_parts_pause
+            // - after do operation like merge / optimize final (operations like drop part / drop partition / truncate do not fit here, they remove old parts synchronously without timeout)
+            // All parts which are dropped in that operations are not removed until failpoint is released
+            // If we would set this failpoint before grabOldParts, it leads us to a case when
+            // background thread already passed the failpoint but did not reach grabOldParts yet
+            // if failpoint is enabled at that time, background thread could grab parts from those operations and remove them regardless enabled failpoint
+            FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_background_clear_old_parts_pause);
+        }
+
+        /// Re-check lease freshness at the actual deletion point, not only at the entry into the
+        /// cleanup pass: selecting the parts above (and the pause point) can hold this thread past
+        /// `leader_election_session_timeout`, and deleting the selected parts as a stale leader
+        /// would destroy data the next leader still serves. Return the parts to the Outdated state
+        /// so a later pass (as the leader) can retry.
+        if (!canRunDestructiveCleanup() || (cleanup_epoch && currentLeadershipEpoch() != *cleanup_epoch))
+        {
+            LOG_WARNING(log, "Not removing {} old parts: the leader lease is no longer fresh, or the leadership epoch changed "
+                "since they were selected (leader_election)", parts_to_remove.size());
+            rollbackDeletingParts(parts_to_remove);
+            return 0;
+        }
+
+        if (cleanup_epoch)
+        {
+            /// A part may outlive the directory it was loaded from: a cleanup rejected by the epoch fence above returns
+            /// its parts to the `Outdated` state, possibly after the takeover scan of a later epoch, which reconciles
+            /// only the parts that are not being removed. If an intermediate leader removed the directory and then
+            /// reused its name for new data, removing the part would remove the new data. Its own directory is gone
+            /// already, so it is only forgotten in memory.
+            for (const auto & part : parts_to_remove)
+            {
+                std::optional<String> current_incarnation;
+                if (part->shared_storage_incarnation)
+                    current_incarnation = getPartSharedStorageIncarnation(*part);
+
+                if (current_incarnation && *current_incarnation != *part->shared_storage_incarnation)
+                    parts_with_replaced_directory.push_back(part);
+                else
+                    parts_with_own_directory.push_back(part);
+            }
+
+            if (!parts_with_replaced_directory.empty())
+            {
+                Strings names;
+                for (const auto & part : parts_with_replaced_directory)
+                    names.push_back(part->name);
+                LOG_WARNING(log, "Forgetting {} old parts without removing them from the shared storage: their directories were "
+                    "replaced by other ones with the same names (leader_election). Parts: [{}]",
+                    names.size(), fmt::join(names, ", "));
+                removePartsFinally(parts_with_replaced_directory);
+            }
+        }
+    }
+    catch (...)
+    {
+        roll_back_parts_that_are_still_deleting();
+        throw;
     }
 
-    clearPartsFromFilesystemAndRollbackIfError(parts_to_remove, "old");
+    /// With an epoch, every part of the batch went to one of the two lists above, and the parts whose directories
+    /// were replaced are forgotten already.
+    if (cleanup_epoch)
+        parts_to_remove = std::move(parts_with_own_directory);
+
+    clearPartsFromFilesystemAndRollbackIfError(parts_to_remove, "old", cleanup_epoch);
 
     /// This is needed to close files to avoid they reside on disk after being deleted.
     /// NOTE: we can drop files from cache more selectively but this is good enough.
@@ -4492,6 +4751,149 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
     /// Once per batch: each call scans all outdated parts.
     if (outdated_any)
         clearOldPartsFromFilesystem();
+}
+
+size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty)
+{
+    if (!leader_election_ptr)
+        return MergeTreeData::dropPartsSelectedByCleanup(std::move(parts), cleanup_epoch, only_empty);
+
+    if (parts.empty())
+        return 0;
+
+    /// Under `leader_election` a part is dropped only if all of this holds at the moment it is retired, under the
+    /// lock of the parts:
+    ///  - this server holds a fresh lease, in the leadership epoch the parts were selected in (`cleanup_epoch`);
+    ///  - its name still resolves to the selected part itself, and the part is still what the cleanup looks for.
+    /// A name is not enough: this runs after a partition DDL too, with none of its locks, so the cleanup can be
+    /// suspended across a loss and a reacquisition of the leadership. The leader in between may have removed the
+    /// empty part, restarted with an empty table, so that the block numbers start again, and written new data into
+    /// a part with the same name. This server loads that part on its next takeover, and a cleanup that resolved the
+    /// name again would retire the new data, for the removal of the outdated parts to delete it in the new epoch.
+
+    enum class Verdict : uint8_t
+    {
+        Drop,
+        Skip,
+        Stop,
+    };
+
+    /// `simulate_stale_lease` gates the test hook so that the simulated staleness fires only after the first part
+    /// was actually dropped (the failpoint is global, but must only fire for the table under test).
+    auto check = [&](const DataPartPtr & part, bool simulate_stale_lease, DataPartsLock & parts_lock)
+    {
+        /// The lease first, the epoch second: an acquisition increments the epoch before it publishes the leadership,
+        /// so a lease that is fresh because of a later acquisition is always seen together with its own epoch.
+        bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch;
+        if (simulate_stale_lease)
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_clear_empty_parts, { lease_went_stale = true; });
+        if (lease_went_stale)
+            return Verdict::Stop;
+
+        /// The part was removed in some different way, or replaced by another part with the same name.
+        if (getPartIfExistsUnlocked(part->name, {DataPartState::Active}, parts_lock) != part)
+            return Verdict::Skip;
+
+        if (only_empty)
+        {
+            if (part->rows_count != 0)
+                return Verdict::Skip;
+
+            /// First remove all covered parts, then remove the covering empty part. Under
+            /// `leader_election` the active empty covering part is the durable tombstone
+            /// for the outdated parts it covers: if some covered part is still on the shared
+            /// storage (for example, a reader still holds it, or its delete rolled back after
+            /// an I/O error), dropping the covering part now would let the old part be loaded
+            /// again on the next ATTACH or leader takeover — undoing the TRUNCATE /
+            /// DROP PARTITION / REPLACE PARTITION that produced the empty part. This mirrors
+            /// the `EMPTY_PART_COVERS_OTHER_PARTS` invariant in `grabOldParts`; the skipped
+            /// parts are retried on the next cleanup round. Dropping the covering part once the
+            /// covered parts are gone is safe for the other replicas: `loadNewlyAppearedParts`
+            /// retires active parts that vanished from the shared storage
+            /// (`retirePartsVanishedFromStorage`), so the retirement converges without the
+            /// tombstone. Without `leader_election` the
+            /// empty part is dropped right away, as before: keeping it active until the
+            /// covered parts are gone would change the long-standing visible behavior of
+            /// ordinary tables (an extra active part lingering after TRUNCATE or DETACH).
+            if (hasCoveredRetiredParts(part, parts_lock))
+            {
+                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part->name);
+                return Verdict::Skip;
+            }
+        }
+
+        return Verdict::Drop;
+    };
+
+    const size_t num_parts = parts.size();
+    size_t dropped = 0;
+
+    auto log_stop = [&]
+    {
+        LOG_INFO(log, "Stopping the removal of {} parts after {} of {}: the leadership lease went stale, "
+            "or the leadership epoch changed since they were selected; the remaining parts are left to the current leader "
+            "(leader_election)", only_empty ? "empty" : "unused patch", dropped, num_parts);
+    };
+
+    for (auto & selected_part : parts)
+    {
+        /// Released at the end of the iteration: the cleanup of the outdated parts below
+        /// does not remove a part that somebody else holds.
+        const DataPartPtr part = std::move(selected_part);
+
+        /// Each drop below persists removal metadata before the
+        /// filesystem cleanup at the end re-checks the lease, so the freshness is re-checked per
+        /// part: a lease that goes stale in the middle of the loop must leave the remaining parts to
+        /// the current leader instead of mutating shared metadata under the stale lease.
+        Verdict verdict = Verdict::Skip;
+        {
+            auto parts_lock = lockParts();
+            verdict = check(part, /*simulate_stale_lease=*/ dropped > 0, parts_lock);
+        }
+
+        if (verdict == Verdict::Stop)
+        {
+            log_stop();
+            break;
+        }
+        if (verdict == Verdict::Skip)
+            continue;
+
+        /// The retirement. The lock of the parts was released above, so everything is checked again
+        /// under the lock that the part is retired under: the lease, the epoch, the identity of the part.
+        {
+            /// Wait merges selector
+            std::unique_lock lock(currently_processing_in_background_mutex);
+            auto parts_lock = lockParts();
+
+            verdict = check(part, /*simulate_stale_lease=*/ false, parts_lock);
+
+            /// Part will be "removed" by merge or mutation, it's OK in case of some
+            /// background cleanup processes like removing of empty parts.
+            if (verdict == Verdict::Drop && currently_merging_mutating_parts.contains(part))
+                verdict = Verdict::Skip;
+
+            if (verdict == Verdict::Drop)
+            {
+                removePartsFromWorkingSet(NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ false, parts_lock);
+                ++dropped;
+            }
+        }
+
+        if (verdict == Verdict::Stop)
+        {
+            log_stop();
+            break;
+        }
+    }
+
+    parts.clear();
+
+    /// Once per batch: each call scans all outdated parts.
+    if (dropped)
+        clearOldPartsFromFilesystem();
+
+    return dropped;
 }
 
 void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
@@ -5702,6 +6104,11 @@ IStorage::DataValidationTasksPtr StorageMergeTree::getCheckTaskList(
         if (!part)
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "No such data part '{}' to check in table '{}'",
                             *part_name, getStorageID().getFullTableName());
+        /// The leader may remove the files of this outdated part at any time, see `released_to_leader_cleanup`.
+        if (part->getState() != MergeTreeDataPartState::Active && part->released_to_leader_cleanup.load(std::memory_order_relaxed))
+            throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                            "The data part '{}' of table '{}' is outdated and its files are being removed by the leader",
+                            *part_name, getStorageID().getFullTableName());
         data_parts.emplace_back(std::move(part));
     }
     else
@@ -6108,9 +6515,76 @@ bool StorageMergeTree::canRunDestructiveCleanup() const
     return leader_election_ptr->isLeader();
 }
 
+UInt64 StorageMergeTree::currentLeadershipEpoch() const
+{
+    return leader_election_ptr ? leader_election_ptr->leadershipEpoch() : 0;
+}
+
+String StorageMergeTree::getLeadershipEpochName(UInt64 epoch) const
+{
+    return leader_election_ptr ? leader_election_ptr->getLeadershipEpochName(epoch) : String();
+}
+
+UInt64 StorageMergeTree::getAbandonedStorageRollbacks() const
+{
+    return leader_election_ptr ? leader_election_ptr->getAbandonedStorageRollbacks() : 0;
+}
+
+void StorageMergeTree::stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept
+{
+    if (leader_election_ptr)
+        leader_election_ptr->stepDownFromEpoch(epoch);
+}
+
 bool StorageMergeTree::hasLeaderElection() const
 {
     return leader_election_ptr != nullptr;
+}
+
+void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep)
+{
+    if (leader_election_ptr)
+        leader_election_ptr->publishReaderView(view_time, std::move(parts_to_keep));
+}
+
+bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const
+{
+    if (!leader_election_ptr)
+        return true;
+
+    /// The state first, the epoch second: an acquisition increments the epoch before it publishes the leadership, and
+    /// it publishes the writable state only after the takeover synchronization. So if the node is the writable leader
+    /// because of a later acquisition, the epoch that is read after that is already another one.
+    return leader_election_ptr->isLeaderAndWritable() && leader_election_ptr->leadershipEpoch() == epoch;
+}
+
+void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
+{
+    if (!leader_election_ptr)
+        return;
+
+    /// Test hook: deterministically simulate a leadership loss+reacquire between a write's
+    /// admission and its commit by presenting an older admission epoch than the current one, so
+    /// the epoch comparison below rejects the write before any shared write. Placed here so every
+    /// fenced publish path (insert, merge, partition DDL, attach) is covered.
+    fiu_do_on(FailPoints::merge_tree_leader_election_stale_epoch_before_commit,
+    {
+        admission_epoch = admission_epoch >= 1 ? admission_epoch - 1 : admission_epoch + 1;
+    });
+
+    /// Must still be the writable leader (not merely hold the lease): user/background writes are
+    /// only valid once the post-failover takeover sync has completed.
+    leader_election_ptr->assertIsLeaderAndWritable();
+
+    /// And must be the SAME leadership epoch that admitted this write. If leadership was lost and
+    /// reacquired in between, the block numbers were prepared under the previous
+    /// lease; publishing the part now would race the new leadership's own writes.
+    const UInt64 current_epoch = leader_election_ptr->leadershipEpoch();
+    if (current_epoch != admission_epoch)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Leadership epoch changed ({} -> {}) between this write's admission and its commit; "
+            "rejecting before publishing a part prepared under a stale lease (leader_election)",
+            admission_epoch, current_epoch);
 }
 
 std::string StorageMergeTree::getPostfixForTempPartName() const

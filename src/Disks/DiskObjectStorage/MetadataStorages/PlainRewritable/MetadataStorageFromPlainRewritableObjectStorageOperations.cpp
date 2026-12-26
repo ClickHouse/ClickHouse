@@ -9,7 +9,9 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <ranges>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <fmt/ranges.h>
@@ -36,12 +38,16 @@ namespace ErrorCodes
     extern const int CANNOT_RMDIR;
     extern const int CANNOT_CREATE_DIRECTORY;
     extern const int CORRUPTED_DATA;
+    extern const int ABORTED;
+    extern const int NOT_IMPLEMENTED;
 };
 
 namespace FailPoints
 {
     extern const char plain_object_storage_write_fail_on_directory_create[];
     extern const char plain_object_storage_write_fail_on_directory_move[];
+    extern const char plain_object_storage_write_fail_on_shared_directory_move_after_first[];
+    extern const char plain_object_storage_fail_after_shared_directory_rename[];
     extern const char plain_object_storage_copy_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_source_file_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_target_file_fail_on_file_move[];
@@ -56,6 +62,10 @@ namespace FailPoints
 namespace
 {
 
+/// A `prefix.path` object with an explicit file list has a line per file of the directory. The limit is only there
+/// because the function that returns the contents together with the ETag takes one.
+constexpr size_t MAX_SIZE_OF_DIRECTORY_METADATA = 1ULL << 30;
+
 /// A name of the shape of `generateRemovedName` is garbage only if it is marked as such: the marker object is
 /// written before the removal is committed and deleted only after all the objects of the removal are gone.
 /// The shape of the name decides nothing by itself, because an older version, which reserved nothing, could
@@ -63,13 +73,17 @@ namespace
 ///
 /// A marker written with `pending_original_path` belongs to a removal that is not committed yet, see
 /// `PlainRewritableLayout::PENDING_TOMBSTONE_PREFIX`.
+///
+/// `owner` is not empty for an operation under a path shared with other servers, see
+/// `PlainRewritableLayout::makeTombstoneOwner`. Every write and the removal of one marker take the same owner.
 void writeTombstoneMarkerContent(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const std::string & content)
 {
-    StoredObject marker_object(layout.constructTombstoneMarkerKey(removed_name));
+    StoredObject marker_object(layout.constructTombstoneMarkerKey(removed_name, owner));
     auto buf = object_storage.writeObject(
         marker_object,
         WriteMode::Rewrite,
@@ -85,12 +99,14 @@ void writeTombstoneMarker(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const std::optional<std::string> & pending_original_path = std::nullopt)
 {
     writeTombstoneMarkerContent(
         object_storage,
         layout,
         removed_name,
+        owner,
         pending_original_path ? PlainRewritableLayout::makePendingTombstoneContent(*pending_original_path)
                               : PlainRewritableLayout::makeCommittedTombstoneContent(removed_name));
 }
@@ -100,14 +116,16 @@ void writePendingReplaceTombstoneMarker(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const std::string & removed_name,
+    const std::string & owner,
     const PlainRewritableLayout::PendingReplace & pending_replace)
 {
-    writeTombstoneMarkerContent(object_storage, layout, removed_name, PlainRewritableLayout::makePendingReplaceTombstoneContent(pending_replace));
+    writeTombstoneMarkerContent(object_storage, layout, removed_name, owner, PlainRewritableLayout::makePendingReplaceTombstoneContent(pending_replace));
 }
 
-void removeTombstoneMarker(IObjectStorage & object_storage, const PlainRewritableLayout & layout, const std::string & removed_name)
+void removeTombstoneMarker(
+    IObjectStorage & object_storage, const PlainRewritableLayout & layout, const std::string & removed_name, const std::string & owner)
 {
-    object_storage.removeObjectIfExists(StoredObject(layout.constructTombstoneMarkerKey(removed_name)));
+    object_storage.removeObjectIfExists(StoredObject(layout.constructTombstoneMarkerKey(removed_name, owner)));
 }
 
 }
@@ -115,12 +133,50 @@ void removeTombstoneMarker(IObjectStorage & object_storage, const PlainRewritabl
 namespace
 {
 
+/// What a `prefix.path` object has, and the ETag that a write has to give to replace exactly that object.
+struct StoredDirectoryMetadata
+{
+    PrefixPathContents contents;
+    std::string etag;
+};
+
+/// The contents and the ETag come from one request, so a write with the ETag replaces the object only if it is the
+/// one whose contents the caller has checked.
+StoredDirectoryMetadata readDirectoryMetadataWithETag(IObjectStorage & object_storage, const std::string & metadata_object_key)
+{
+    auto read_settings = getReadSettings();
+    read_settings.useForSmallRemoteRead(1024);
+
+    auto stored = object_storage.readSmallObjectAndGetObjectMetadata(StoredObject(metadata_object_key), read_settings, MAX_SIZE_OF_DIRECTORY_METADATA);
+    if (stored.metadata.etag.empty())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot change a directory under a path shared with other servers: "
+            "the object storage did not return the ETag of the object '{}'",
+            metadata_object_key);
+
+    return {.contents = parsePrefixPath(stored.data), .etag = std::move(stored.metadata.etag)};
+}
+
 /// The logical path of a directory as it is written to `prefix.path`.
 std::string getLogicalDirectoryPath(const NormalizedPath & directory)
 {
     if (directory.empty())
         return "/";
     return pathToGenericString(directory) + "/";
+}
+
+/// Whether a `prefix.path` object has a directory as this server has it: under the same name and in the same form
+/// (with a list of files or without one).
+bool hasDirectoryAsKnown(const PrefixPathContents & stored, const std::string & logical_path, const DirectoryRemoteInfo & known)
+{
+    return normalizePath(stored.logical_path) == normalizePath(logical_path)
+        && stored.has_explicit_file_list == known.has_explicit_file_list;
+}
+
+std::string describeFileList(bool has_explicit_file_list, size_t files)
+{
+    return has_explicit_file_list ? fmt::format("{} files listed explicitly", files) : "no list of files";
 }
 
 /// Rewrites the `prefix.path` object of a directory with the given contents.
@@ -372,8 +428,35 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
 {
     auto metadata_object_key = layout->constructDirectoryObjectKey(remote_info.remote_path);
     StoredObject metadata_object(metadata_object_key);
+    auto write_settings = getWriteSettings();
 
-    if (expected_logical_path)
+    if (expected_logical_path && conditional_on_stored_state)
+    {
+        chassert(expected_logical_path.value().ends_with('/'));
+
+        /// The write below replaces the object only if it is the one that is checked here.
+        const auto stored = readDirectoryMetadataWithETag(*object_storage, metadata_object_key);
+        const auto & parsed = stored.contents;
+        if (!hasDirectoryAsKnown(parsed, expected_logical_path.value(), remote_info))
+        {
+            /// Repeating the rename would find the same: this server has to read the object storage again.
+            if (undo_fence)
+                undo_fence->onStoredStateDiffers();
+
+            throw Exception(
+                ErrorCodes::ABORTED,
+                "Not going to rename the directory '{}' ({}): the object '{}' has it as '{}' ({}), "
+                "so another server has changed it under a path that this server shares with other servers",
+                expected_logical_path.value(),
+                describeFileList(remote_info.has_explicit_file_list, remote_info.files.size()),
+                metadata_object_key,
+                parsed.logical_path,
+                describeFileList(parsed.has_explicit_file_list, parsed.files.size()));
+        }
+
+        write_settings.object_storage_write_if_match = stored.etag;
+    }
+    else if (expected_logical_path)
     {
         chassert(expected_logical_path.value().ends_with('/'));
         LockMemoryExceptionInThread temporarily_lock_exceptions;
@@ -402,7 +485,7 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ 128,
-        /*settings*/ getWriteSettings());
+        /*settings*/ write_settings);
 
     return write_buf;
 }
@@ -435,8 +518,36 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
 
     from_tree_info = fs_tree->getSubtreeRemoteInfo(pathToGenericString(path_from));
 
-    for (const auto & [subdir, remote_info] : from_tree_info)
+    /// The directories of the subtree are renamed one by one, the deepest first and the directory itself last
+    /// (`getSubtreeRemoteInfo` gives it under the empty key). Until the last request, the directory has its old name,
+    /// so no server takes it under the new one: the renames of its subdirectories can still be reversed if a later
+    /// request fails. Only the request that renames the directory itself is the one after which the transaction
+    /// is not reversed (see `UndoFence::onDirectoryRename`). A directory that is virtual itself has no object with its
+    /// name, so there every request gives a part of it the new name.
+    /// A request after which the transaction is not reversed must not be left unfinished either, or the directory
+    /// would keep its old name while everything inside it has the new paths: see `finishWithRetries` below.
+    VectorWithMemoryTracking<std::string> subdirs_in_order;
+    subdirs_in_order.reserve(from_tree_info.size());
+    for (const auto & [subdir, _] : from_tree_info)
+        subdirs_in_order.push_back(subdir);
+    std::ranges::sort(subdirs_in_order, [](const std::string & lhs, const std::string & rhs)
     {
+        const auto depth = [](const std::string & subdir)
+        {
+            return subdir.empty() ? 0 : std::ranges::count(subdir, '/') + 1;
+        };
+        const auto lhs_depth = depth(lhs);
+        const auto rhs_depth = depth(rhs);
+        return lhs_depth != rhs_depth ? lhs_depth > rhs_depth : lhs < rhs;
+    });
+
+    const auto root_info = from_tree_info.find("");
+    const bool root_is_virtual = root_info == from_tree_info.end() || !root_info->second.has_value();
+    attempted_subdirs.reserve(subdirs_in_order.size());
+
+    for (const auto & subdir : subdirs_in_order)
+    {
+        const auto & remote_info = from_tree_info.at(subdir);
         auto sub_path_to = path_to / pathFromString(subdir) / "";
         auto sub_path_from = path_from / pathFromString(subdir) / "";
 
@@ -446,7 +557,17 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
             continue;
         }
 
-        auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/validate_content ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
+        /// An unconditional write may change the marker already when its buffer is created (a local object storage
+        /// opens and truncates the file), so the marker is written back by `undo` from here on, also when the buffer
+        /// or a fault below throws. Writing the old contents back over an unchanged marker does no harm. The vector is
+        /// reserved above, so the addition does not throw.
+        const bool reversed_before_write = !conditional_on_stored_state;
+        if (reversed_before_write)
+            attempted_subdirs.push_back(subdir);
+
+        auto write_buf = createWriteBuf(
+            remote_info.value(),
+            /*expected_logical_path*/ validate_content || conditional_on_stored_state ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
 
         /// Forward pass only: the reversal rewrites markers through the same helper, and a fault that never stops
         /// firing cannot be retried to an end.
@@ -456,7 +577,85 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
                 ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
         });
 
-        rewriteSingleDirectory(sub_path_from, sub_path_to, remote_info.value(), *write_buf);
+        /// The same for a rename under a path that this server shares with other servers, but only after a directory
+        /// of the subtree has got its new path: the rename stops in the middle.
+        if (rename_attempted && conditional_on_stored_state)
+        {
+            fiu_do_on(FailPoints::plain_object_storage_write_fail_on_shared_directory_move_after_first,
+            {
+                throw Exception(
+                    ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}' after a part of the subtree was moved",
+                    sub_path_from, sub_path_to);
+            });
+        }
+
+        /// After the faults above, which fail before anything is sent: see `setUndoFence`.
+        const bool gives_directory_its_new_name = !is_move_of_removal && (subdir.empty() || root_is_virtual);
+        if (undo_fence && gives_directory_its_new_name)
+            undo_fence->onDirectoryRename();
+        rename_attempted = true;
+        if (!reversed_before_write)
+            attempted_subdirs.push_back(subdir);
+
+        /// Under a path that this server shares with other servers the transaction is not reversed from here.
+        const bool is_not_reversed_anymore = conditional_on_stored_state && undo_fence && gives_directory_its_new_name;
+
+        bool request_failed = false;
+        try
+        {
+            try
+            {
+                rewriteSingleDirectory(sub_path_from, sub_path_to, remote_info.value(), *write_buf);
+
+                /// The request has reached the object storage, and this server does not know it.
+                if (is_not_reversed_anymore)
+                {
+                    fiu_do_on(FailPoints::plain_object_storage_fail_after_shared_directory_rename,
+                    {
+                        throw Exception(
+                            ErrorCodes::FAULT_INJECTED, "Injecting fault after the directory '{}' was renamed to '{}'", sub_path_from, sub_path_to);
+                    });
+                }
+            }
+            catch (Exception & e)
+            {
+                if (conditional_on_stored_state)
+                    e.addMessage(
+                        "While renaming the directory '{}' to '{}' under a path shared with other servers: "
+                        "the object storage refuses the rename if another server has changed the directory meanwhile",
+                        pathToGenericString(sub_path_from),
+                        pathToGenericString(sub_path_to));
+                throw;
+            }
+        }
+        catch (...)
+        {
+            if (!is_not_reversed_anymore || getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
+                throw;
+
+            tryLogCurrentException(
+                getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"),
+                fmt::format("The request that renames the directory '{}' to '{}' has failed, and the rename is going to be finished",
+                    pathToGenericString(sub_path_from), pathToGenericString(sub_path_to)));
+
+            /// The request is made anew, so nothing more is written to the buffer of the failed one. It does nothing
+            /// if the buffer is finalized (the failure was after the write) or canceled (the write has failed).
+            write_buf->cancel();
+            request_failed = true;
+        }
+
+        /// The failed request may have reached the object storage, or may reach it later, and the rename is not going
+        /// to be reversed. Leaving it here would leave the directory without its new name while everything inside it
+        /// has the new paths, so the request is repeated for as long as this server is the writer of the path, unless
+        /// the object has the new name already. If another server has changed the object, it is that server that
+        /// reads the object storage as it is.
+        if (request_failed)
+        {
+            finishWithRetries(
+                getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"),
+                fmt::format("finish the rename of the directory '{}' to '{}'", pathToGenericString(sub_path_from), pathToGenericString(sub_path_to)),
+                [&] { moveSingleDirectoryIfStoredAs(sub_path_from, sub_path_to, remote_info.value()); });
+        }
     }
 
     fs_tree->moveDirectory(pathToGenericString(path_from), pathToGenericString(path_to));
@@ -465,24 +664,81 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
 {
     auto log = getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation");
+
+    /// A conditional rename that sent no request has changed nothing. What it has found in the object storage may
+    /// differ from what this server knows (that is why it has stopped), so the old logical paths are not written back:
+    /// the directories may have their new names from another server.
+    if (conditional_on_stored_state && !rename_attempted)
+        return;
+
     LOG_TRACE(log, "Reversing directory move from '{}' to '{}'", path_from, path_to);
 
-    /// Every marker of the subtree is rewritten, not only the ones `execute` reported as written: each old logical
-    /// path is known here, so rewriting one that `execute` never reached costs a write and changes nothing.
-    for (const auto & [subdir, remote_info] : from_tree_info)
+    /// Only the markers that `execute` has started to rewrite are written back, in the reverse order. A marker that
+    /// `execute` never reached has the old logical path, and under a path shared with other servers a write of it
+    /// could reach the object storage after another server has changed it.
+    for (const auto & subdir : attempted_subdirs | std::views::reverse)
     {
         auto sub_path_to = path_to / pathFromString(subdir) / "";
         auto sub_path_from = path_from / pathFromString(subdir) / "";
-
-        if (!remote_info.has_value())
-            continue;
+        const auto & remote_info = from_tree_info.at(subdir);
 
         undoWithRetries(log, fmt::format("restore the metadata of the directory '{}'", sub_path_from), [&]
         {
+            if (conditional_on_stored_state)
+            {
+                /// For the same reason a marker that `execute` has started to rewrite is written back only if it is
+                /// what `execute` has written, and only over the object that was read. If the request of `execute`
+                /// has not reached the object storage, the marker has the old logical path, and nothing is written.
+                moveSingleDirectoryIfStoredAs(sub_path_to, sub_path_from, remote_info.value());
+                return;
+            }
+
             auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/std::nullopt);
             rewriteSingleDirectory(sub_path_to, sub_path_from, remote_info.value(), *write_buf);
         });
     }
+}
+
+void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::moveSingleDirectoryIfStoredAs(
+    const std::filesystem::path & current_path, const std::filesystem::path & target_path, const DirectoryRemoteInfo & remote_info)
+{
+    const auto metadata_object_key = layout->constructDirectoryObjectKey(remote_info.remote_path);
+    const auto stored = readDirectoryMetadataWithETag(*object_storage, metadata_object_key);
+
+    /// The directory is as it has to be: no request has changed it, or an earlier request for the same has reached
+    /// the object storage.
+    if (hasDirectoryAsKnown(stored.contents, pathToGenericString(target_path), remote_info))
+        return;
+
+    if (!hasDirectoryAsKnown(stored.contents, pathToGenericString(current_path), remote_info))
+    {
+        /// Neither what this server expects nor what it is going to write: it has to read the object storage again.
+        if (undo_fence)
+            undo_fence->onStoredStateDiffers();
+
+        throw Exception(
+            ErrorCodes::ABORTED,
+            "Not going to give the directory '{}' the path '{}': the object '{}' has it as '{}' ({}), "
+            "so another server has changed it under a path that this server shares with other servers",
+            pathToGenericString(current_path),
+            pathToGenericString(target_path),
+            metadata_object_key,
+            stored.contents.logical_path,
+            describeFileList(stored.contents.has_explicit_file_list, stored.contents.files.size()));
+    }
+
+    /// Only the object that was checked is replaced, like in `execute`.
+    auto write_settings = getWriteSettings();
+    write_settings.object_storage_write_if_match = stored.etag;
+
+    auto write_buf = object_storage->writeObject(
+        StoredObject(metadata_object_key),
+        WriteMode::Rewrite,
+        /*object_attributes*/ std::nullopt,
+        /*buf_size*/ 128,
+        /*settings*/ write_settings);
+
+    rewriteSingleDirectory(current_path, target_path, remote_info, *write_buf);
 }
 
 MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation(
@@ -510,6 +766,16 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
     else if (normalizePath(pathToGenericString(path)).empty())
         return;
 
+    if (removal_under_shared_path)
+    {
+        LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"),
+            "Removing directory '{}' if the object storage has it as this server knows it", path);
+
+        removal_under_shared_path->execute();
+        ProfileEvents::increment(metrics->directory_removed);
+        return;
+    }
+
     info = fs_tree->getDirectoryRemoteInfo(pathToGenericString(path)).value();
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"), "Removing directory '{}'", path);
@@ -526,6 +792,13 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
 
 void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::undo()
 {
+    if (removal_under_shared_path)
+    {
+        /// It does nothing if `execute` has not started the removal.
+        removal_under_shared_path->undo();
+        return;
+    }
+
     if (!remove_attempted)
         return;
 
@@ -546,6 +819,14 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::undo()
         writeString(serializePrefixPath(pathToGenericString(path), info), *buf);
         buf->finalize();
     });
+}
+
+void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::finalize()
+{
+    /// The object of the directory is deleted here, when the transaction is committed. It does nothing if `execute`
+    /// has not started the removal.
+    if (removal_under_shared_path)
+        removal_under_shared_path->finalize();
 }
 
 MetadataStorageFromPlainObjectStorageWriteFileOperation::MetadataStorageFromPlainObjectStorageWriteFileOperation(
@@ -639,6 +920,7 @@ MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::MetadataStorag
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_,
     StoredObjects & removed_objects_)
     : path(std::move(path_))
     , if_exists(if_exists_)
@@ -646,6 +928,7 @@ MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::MetadataStorag
     , object_storage(object_storage_)
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner(std::move(tombstone_owner_))
     , removed_objects(removed_objects_)
 {
     chassert(metrics);
@@ -694,7 +977,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
     copy_attempted = true;
 
     /// The marker has to be there before the backup copy exists, so that a load never sees the copy unmarked.
-    writeTombstoneMarker(*object_storage, *layout, tmp_name);
+    writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
     copyBlobOfListedFile(*object_storage, path, remote_source_path, remote_tmp_path, getReadSettings(), getWriteSettings());
 
@@ -751,7 +1034,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::undo()
     /// leaves either nothing or a marked leftover, never an unmarked one.
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the file '{}'", path), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
     });
 }
 
@@ -776,7 +1059,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::finalize(
         object_storage->removeObjectIfExists(StoredObject(remote_tmp_path));
         /// The marker outlives the objects it marks, so that a process that dies in the middle of this always
         /// leaves either nothing or a marked leftover, never an unmarked one.
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
     }
 }
 
@@ -943,6 +1226,8 @@ MetadataStorageFromPlainObjectStorageMoveFileOperation::MetadataStorageFromPlain
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_from_,
+    std::string tombstone_owner_to_,
     StoredObjects & removed_objects_)
     : replaceable(replaceable_)
     , path_from(std::move(path_from_))
@@ -951,6 +1236,8 @@ MetadataStorageFromPlainObjectStorageMoveFileOperation::MetadataStorageFromPlain
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner_from(std::move(tombstone_owner_from_))
+    , tombstone_owner_to(std::move(tombstone_owner_to_))
     , removed_objects(removed_objects_)
 {
     chassert(metrics);
@@ -1039,7 +1326,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", path_from, path_to);
         });
 
-        writeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        writeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
         copyBlobOfListedFile(*object_storage, path_from, remote_path_from, tmp_remote_path_from, read_settings, write_settings);
     }
 
@@ -1056,7 +1343,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
             .file_name = pathToGenericString(normalized_path_to.filename()),
             .size = fs_tree->getFileRemoteInfo(pathToGenericString(path_to)).value().bytes_size,
         };
-        writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+        writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to, *pending_replace);
         copyBlobOfListedFile(*object_storage, path_to, remote_path_to, tmp_remote_path_to, read_settings, write_settings);
 
         fs_tree->removeFile(pathToGenericString(path_to));
@@ -1085,7 +1372,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         /// The replacement is in place, and the source is deleted only after this, so the move is complete as seen
         /// from the object storage: from now on the backup of the target is garbage.
         if (had_existing_target)
-            writeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+            writeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
 
         source_remove_attempted = true;
         object_storage->removeObjectIfExists(StoredObject(remote_path_from));
@@ -1163,7 +1450,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
     {
         undoWithRetries(log, fmt::format("mark the replacement of '{}' as pending", path_to), [&]
         {
-            writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+            writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to, *pending_replace);
         });
     }
 
@@ -1206,7 +1493,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
 
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the source file '{}'", path_from), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
     });
 
     undoWithRetries(log, fmt::format("remove the temporary copy of the blob of the target file '{}'", path_to), [&]
@@ -1216,7 +1503,7 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
 
     undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the target file '{}'", path_to), [&]
     {
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
     });
 }
 
@@ -1246,8 +1533,8 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::finalize()
         object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_to));
         /// The markers outlive the objects they mark, so that a process that dies in the middle of this always
         /// leaves either nothing or a marked leftover, never an unmarked one.
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
-        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from, tombstone_owner_from);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to, tombstone_owner_to);
     }
 }
 
@@ -1257,12 +1544,14 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
+    std::string tombstone_owner_,
     StoredObjects & removed_objects_)
     : path(std::move(path_))
     , fs_tree(std::move(fs_tree_))
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
+    , tombstone_owner(std::move(tombstone_owner_))
     , removed_objects(removed_objects_)
     , log(getLogger("MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation"))
 {
@@ -1285,14 +1574,14 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
         /// never sees the moved subtree unmarked, which would make it look like ordinary data.
         /// The move rewrites the directories one at a time, so until it is complete the marker says that the
         /// removal is pending: a load that finds it moves whatever is under the reserved name back.
-        writeTombstoneMarker(*object_storage, *layout, tmp_name, pathToGenericString(path / ""));
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner, pathToGenericString(path / ""));
         marker_written = true;
 
         move_tried = true;
         move_to_tmp_op->execute();
 
         /// Only now the whole subtree is under the reserved name, and the removal can be reclaimed instead.
-        writeTombstoneMarker(*object_storage, *layout, tmp_name);
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
         for (const auto & [subdir, remote_info] : fs_tree->getSubtreeRemoteInfo(pathToGenericString(tmp_path)))
         {
@@ -1341,14 +1630,14 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::undo()
         /// pending, to finish moving the subtree back rather than reclaim what is still under the reserved name.
         undoWithRetries(log, fmt::format("mark the removal of '{}' as pending", path), [&]
         {
-            writeTombstoneMarker(*object_storage, *layout, tmp_name, pathToGenericString(path / ""));
+            writeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner, pathToGenericString(path / ""));
         });
 
         move_to_tmp_op->undo();
     }
 
     if (marker_written)
-        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 }
 
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
@@ -1376,7 +1665,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
 
     /// The marker is deleted last: it is what tells the next load that the leftovers of this removal are
     /// garbage, so it has to outlive every object it covers.
-    removeTombstoneMarker(*object_storage, *layout, tmp_name);
+    removeTombstoneMarker(*object_storage, *layout, tmp_name, tombstone_owner);
 
     removed_objects.append_range(data_objects_to_remove);
     removed_objects.append_range(metadata_objects_to_remove);

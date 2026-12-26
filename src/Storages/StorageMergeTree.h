@@ -290,7 +290,34 @@ private:
 
     void assertCanCommitTransaction() const override;
 
+    /// The current leadership epoch (0 when `leader_election` is disabled). A write path captures
+    /// this at admission / block-number allocation and passes it back to `assertWritableLeaderAtEpoch`
+    /// before publishing the part.
+    UInt64 currentLeadershipEpoch() const override;
+
+    String getLeadershipEpochName(UInt64 epoch) const override;
+
+    void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
+    UInt64 getAbandonedStorageRollbacks() const override;
+
     bool hasLeaderElection() const override;
+
+    /// Guard called by write paths immediately BEFORE the first irreversible rename that publishes
+    /// a part on (possibly shared) storage (`MergeTreeSink::commitPart`, the merge finalize). For a
+    /// non-`leader_election` table it is a no-op. Otherwise it requires that this node still holds a
+    /// fresh, writable lease AND is in the same leadership epoch as `admission_epoch`. Enforcing the
+    /// check before the rename (rather than only inside `commit`) prevents a node that lost — or lost
+    /// and reacquired — leadership from publishing a part prepared under a stale lease, which a new
+    /// leader could otherwise activate via `loadNewlyAppearedParts`.
+    /// Also called by `MergeTreeData::Transaction::renameParts` before each rename of a batched
+    /// publish, via `Transaction::setPublishFenceEpoch`.
+    void assertWritableLeaderAtEpoch(UInt64 admission_epoch) const override;
+
+    /// Whether this node is the leader that has finished the takeover synchronization of the given leadership epoch
+    /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
+    /// storage in this epoch (the takeover reloads the parts), and only this
+    /// node has changed the storage since then.
+    bool isWritableLeaderAtEpoch(UInt64 epoch) const override;
 
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
     /// (repair/detach/remove
@@ -464,8 +491,18 @@ private:
     /// If 'force' - don't wait for old_parts_lifetime.
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
+    /// Under `leader_election`: stamps every part that is outdated by now with the number of the latest write of
+    /// the lease (`IMergeTreeDataPart::removal_lease_sequence`), unless it has a stamp already. Returns false if
+    /// there are no outdated parts. See `clearOldPartsFromFilesystem`.
+    bool stampOutdatedPartsForReaders();
+
+    /// Under `leader_election`: tells the leader, through the reader file of this server, how recent the set of
+    /// parts of this follower is and which parts its queries still hold. See `MergeTreeLeaderElection`.
+    void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
+
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);

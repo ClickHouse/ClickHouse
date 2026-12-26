@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
 # `OPTIMIZE ... DRY RUN` runs a real merge and commits the temporary merged part on the table's
-# disks, bypassing the leadership check of a regular `OPTIMIZE`. For a
+# disks, bypassing the admission-epoch fence that a regular `OPTIMIZE` holds. For a
 # `leader_election` table those disks are shared, so the command is rejected outright.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

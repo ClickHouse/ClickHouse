@@ -22,7 +22,9 @@ MergeTreeSinkPatch::MergeTreeSinkPatch(
         storage_,
         patch_metadata_.metadata,
         /*max_parts_per_block=*/ 0,
-        std::move(context_))
+        std::move(context_),
+        /// Lightweight updates are refused under `leader_election`, so there is no leadership epoch to check.
+        /*commit_epoch_=*/ 0)
     , update_holder(std::move(update_holder_))
     , patch_metadata(std::move(patch_metadata_))
 {

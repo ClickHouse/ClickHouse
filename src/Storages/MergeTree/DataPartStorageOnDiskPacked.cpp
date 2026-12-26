@@ -84,6 +84,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::getProjection(const std::
         projection->temporary_data_for_transaction = temporary_data_for_transaction;
         projection->setTemporaryDataToWriter();
     }
+    pinProjectionStorage(*projection);
     return projection;
 }
 
@@ -95,12 +96,15 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::getProjectionNoInitialize
         projection->temporary_data_for_transaction = temporary_data_for_transaction;
         projection->setTemporaryDataToWriter();
     }
+    pinProjectionStorage(*projection);
     return projection;
 }
 
 DataPartStoragePtr DataPartStorageOnDiskPacked::getProjection(const std::string & name) const
 {
-    return std::make_shared<DataPartStorageOnDiskPacked>(volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, getReadSettings());
+    auto projection = std::make_shared<DataPartStorageOnDiskPacked>(volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, getReadSettings());
+    pinProjectionStorage(*projection);
+    return projection;
 }
 
 bool DataPartStorageOnDiskPacked::exists() const
@@ -374,6 +378,8 @@ void DataPartStorageOnDiskPacked::prepareReadImpl(
                 {
                     auto outer_buf = current_reader->readFile(
                         volume->getDisk(), getRelativeDataPath(), String(SKIP_INDICES_PACKED_FILENAME), s, std::nullopt);
+                    /// The archive is opened here, not when the pipeline was prepared. See `pinSharedStorageIdentity`.
+                    assertSharedStorageIdentityUnchanged();
                     return std::make_unique<ReadBufferFromFileView>(std::move(outer_buf), file_name, inner.offset, inner.offset + inner.size);
                 };
             pipeline.setSource(std::move(creator), StoredObjects{StoredObject{}}, settings);
@@ -397,7 +403,10 @@ void DataPartStorageOnDiskPacked::prepareReadImpl(
         [this, current_reader, file_name = name, read_hint](const StoredObject &, const ReadSettings & read_settings, bool, bool)
             -> std::unique_ptr<ReadBufferFromFileBase>
         {
-            return current_reader->readFile(volume->getDisk(), getRelativeDataPath(), file_name, read_settings, read_hint);
+            auto buf = current_reader->readFile(volume->getDisk(), getRelativeDataPath(), file_name, read_settings, read_hint);
+            /// The archive is opened here, not when the pipeline was prepared. See `pinSharedStorageIdentity`.
+            assertSharedStorageIdentityUnchanged();
+            return buf;
         },
         StoredObjects{StoredObject(name, "", current_reader->getFileSize(name))},
         settings);
@@ -775,6 +784,9 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskPacked::getSkipInd
             auto inner_archive_buf = current_reader->readFile(
                 volume->getDisk(), data_path, String(SKIP_INDICES_PACKED_FILENAME), getReadSettings(), std::nullopt);
             auto index = readSkipIndicesPackedIndex(*inner_archive_buf, data_path + "/" + String(SKIP_INDICES_PACKED_FILENAME));
+            /// The index was read from the directory the name of the part refers to now, and it is remembered for
+            /// the lifetime of this storage. See `pinSharedStorageIdentity`.
+            assertSharedStorageIdentityUnchanged();
             {
                 std::lock_guard lock(skip_indices_packed_mutex);
                 skip_indices_packed_unsupported = !index;
