@@ -8,8 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="$(cd "${CLICKHOUSE_TMP}" && pwd)/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$DIR"
-mkdir -p "$DIR/a/protected/sub" "$DIR/locked" "$DIR/readable/sub"
+mkdir -p "$DIR/a/protected/sub" "$DIR/a/x" "$DIR/locked" "$DIR/readable/sub"
 echo 1 > "$DIR/a/data.csv"
+echo 1 > "$DIR/a/x/data.tsv"
 chmod 0 "$DIR/locked" "$DIR/a/protected"
 # Readable but not searchable: listing works and finds a subdirectory that cannot be entered.
 ln -s ../a "$DIR/readable/link"
@@ -20,7 +21,7 @@ trap 'chmod 0755 "$DIR/locked" "$DIR/a/protected" "$DIR/readable"; rm -rf "$DIR"
 DROP_CAPS=()
 [ "$(id -u)" -eq 0 ] && DROP_CAPS=(setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-dac_override,-dac_read_search)
 
-for pattern in '*/*.csv' '*/data.csv' '**/*.csv' '**/data.csv' '**/protected/sub/data.csv'; do
+for pattern in '*/*.csv' '*/data.csv' '**/*.csv' '**/data.csv' '*/x/*.tsv' '**/x/*.tsv' '**/protected/sub/data.csv'; do
     "${DROP_CAPS[@]}" $CLICKHOUSE_LOCAL --query "SELECT '$pattern', count() FROM file('$DIR/$pattern', 'CSV', 'x UInt8')" 2>&1 \
         | grep -oE "^[^[:space:]]+[[:space:]][0-9]+$|Cannot expand the glob: Permission denied"
 done
