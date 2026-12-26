@@ -3592,11 +3592,41 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
+/// A column default must not name `n` when the storage keeps the `n.*` arrays independent.
+void validateDefaultsWithStorageNestedOffsets(const IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context)
+{
+    /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
+    /// A table function is executed on first use, not by CREATE.
+    if (mode == LoadingStrictnessLevel::RESTORE || isReplayedTableDefinition(mode, create, context) || context->getParentTable()
+        || create.as_table_function || !create.columns_list || !create.columns_list->columns)
+        return;
+
+    const auto metadata = storage.getInMemoryMetadataPtr(context, false);
+    DefaultExpressionsInfo default_expr_info;
+    default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
+    for (const auto & ast : create.columns_list->columns->children)
+    {
+        const auto & col_decl = ast->as<ASTColumnDeclaration &>();
+        if (!col_decl.getDefaultExpression())
+            continue;
+        if (const auto * column = metadata->columns.tryGet(col_decl.name))
+            getDefaultExpressionInfoInto(col_decl, column->type, default_expr_info);
+    }
+
+    if (default_expr_info.expr_list->children.empty() || storage.sharesNestedOffsets())
+        return;
+
+    validateColumnsDefaults(
+        default_expr_info.expr_list, metadata->columns.getAll(), context, /*insert_time_default_columns=*/ {},
+        /*share_nested_offsets=*/ false);
+}
+
 void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
     checkForUnsupportedColumns(storage, create, mode, context, is_temporary);
+    validateDefaultsWithStorageNestedOffsets(storage, create, mode, context);
 }
 catch (...)
 {

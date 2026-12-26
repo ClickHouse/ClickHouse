@@ -16,10 +16,12 @@ StorageDummy::StorageDummy(
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
     const StorageSnapshotPtr & original_storage_snapshot_,
-    bool supports_replication_)
+    bool supports_replication_,
+    bool share_nested_offsets_)
     : StorageWithCommonVirtualColumns(table_id_)
     , original_storage_snapshot(original_storage_snapshot_)
     , supports_replication(supports_replication_)
+    , share_nested_offsets(original_storage_snapshot_ ? original_storage_snapshot_->storage.sharesNestedOffsets() : share_nested_offsets_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);

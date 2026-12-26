@@ -144,7 +144,8 @@ protected:
 
             auto expression = buildQueryTree(predicate, execution_context);
 
-            auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, metadata_snapshot->getColumns());
+            auto dummy_storage = std::make_shared<StorageDummy>(
+                StorageID{"dummy", "dummy"}, metadata_snapshot->getColumns(), nullptr, false, merge_tree_data->sharesNestedOffsets());
             auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
 
             QueryAnalyzer analyzer(false);

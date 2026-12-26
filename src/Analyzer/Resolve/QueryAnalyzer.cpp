@@ -1149,7 +1149,8 @@ static void validateWatermarkSettings(
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
-    auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
+    auto dummy_storage = std::make_shared<StorageDummy>(
+        StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns(), nullptr, false, storage_snapshot->storage.sharesNestedOffsets());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
     auto expression_node = buildQueryTree(watermark.expression, scope.context);
     if (hasTableExpressionNode(expression_node))
@@ -6352,6 +6353,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
             get_column_options.withSubcolumns();
             table_expression_data.supports_subcolumns = true;
         }
+        table_expression_data.shares_nested_offsets = storage_snapshot->storage.sharesNestedOffsets();
 
         auto column_names_and_types = storage_snapshot->getColumns(get_column_options);
         table_expression_data.column_names_and_types = NamesAndTypes(column_names_and_types.begin(), column_names_and_types.end());

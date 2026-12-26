@@ -104,6 +104,13 @@ public:
         return true;
     }
 
+    bool sharesNestedOffsets() const override
+    {
+        if (auto destination = getDestinationTable())
+            return destination->sharesNestedOffsets();
+        return true;
+    }
+
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool /*async_insert*/) override;
