@@ -127,6 +127,33 @@ private:
         return pos < regexp.size() && (regexp[pos] == '*' || regexp[pos] == '?' || regexp[pos] == '+' || regexp[pos] == '{');
     }
 
+    /// Return the position after a character class, or npos if its end is unclear.
+    static size_t skipCharacterClass(const std::string & regexp, size_t pos)
+    {
+        ++pos;
+        if (pos < regexp.size() && regexp[pos] == '^')
+            ++pos;
+        /// A leading ']' is a literal.
+        if (pos < regexp.size() && regexp[pos] == ']')
+            ++pos;
+        while (pos < regexp.size())
+        {
+            if (regexp[pos] == ']')
+                return pos + 1;
+            if (regexp[pos] == '[' && pos + 1 < regexp.size() && regexp[pos + 1] == ':')
+            {
+                /// The ']' in a POSIX named class such as [[:alpha:]] does not close the outer class.
+                const size_t end = regexp.find(":]", pos + 2);
+                if (end == std::string::npos)
+                    return std::string::npos;
+                pos = end + 2;
+            }
+            else
+                pos += regexp[pos] == '\\' ? 2 : 1;
+        }
+        return std::string::npos;
+    }
+
     /// Split a pattern into its top-level elements. Deliberately conservative: an element that is
     /// not recognized, as well as anything that makes the shape of the pattern unclear, yields a
     /// single nullable atom, which only makes the caller decline the rewrite.
@@ -240,17 +267,9 @@ private:
             }
             else if (c == '[')
             {
-                /// A character class. `]` right after `[` or `[^` is a literal, not the terminator.
-                size_t j = i + 1;
-                if (j < regexp.size() && regexp[j] == '^')
-                    ++j;
-                if (j < regexp.size() && regexp[j] == ']')
-                    ++j;
-                while (j < regexp.size() && regexp[j] != ']')
-                    j += regexp[j] == '\\' ? 2 : 1;
-                if (j >= regexp.size())
-                    return giveUp(); /// Unterminated.
-                i = j + 1;
+                i = skipCharacterClass(regexp, i);
+                if (i == std::string::npos)
+                    return giveUp();
             }
             else if (c == '(')
             {
@@ -260,6 +279,22 @@ private:
                 size_t depth = 1;
                 while (j < regexp.size() && depth > 0)
                 {
+                    /// Literal parentheses must not hide a top-level alternation.
+                    if (regexp[j] == '[')
+                    {
+                        j = skipCharacterClass(regexp, j);
+                        if (j == std::string::npos)
+                            return giveUp();
+                        continue;
+                    }
+                    if (regexp[j] == '\\' && j + 1 < regexp.size() && regexp[j + 1] == 'Q')
+                    {
+                        const size_t end = regexp.find("\\E", j + 2);
+                        if (end == std::string::npos)
+                            return giveUp();
+                        j = end + 2;
+                        continue;
+                    }
                     if (regexp[j] == '\\')
                         ++j;
                     else if (regexp[j] == '(')
