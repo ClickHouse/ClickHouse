@@ -55,3 +55,9 @@ SELECT
     countIf(floor(x, -3) != floor(x, materialize(-3)) OR ceil(x, -3) != ceil(x, materialize(-3)) OR trunc(x, -3) != trunc(x, materialize(-3)))
 FROM (SELECT number, toInt8(number % 39 - 19) AS n FROM numbers(1000000))
 WHERE isFinite(x);
+
+-- If the next `Float64` is a step away or more, the argument is returned as is, also for a power of two.
+WITH reinterpretAsFloat64(bitShiftLeft(toUInt64(1023 + number % 1024), 52)) AS x
+SELECT countIf(floor(x, n) != x OR ceil(x, n) != x OR trunc(x, n) != x OR floor(-x, n) != -x OR ceil(-x, n) != -x OR trunc(-x, n) != -x)
+FROM (SELECT number, toInt8(intDiv(number, 1024) - 19) AS n FROM numbers(1024 * 39))
+WHERE x / exp2(52) * toFloat64(concat('1e', toString(n))) >= 1;

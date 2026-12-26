@@ -288,40 +288,66 @@ struct FloatRoundingComputation
 
 private:
     /// `floor(val)` is the largest value not above `val` among all `k / scale` (`k * scale` for a negative `N`) rounded to `Float64`.
-    /// `ceil(x)` is `-floor(-x)` and `trunc(x)` is `floor` of the magnitude: only the sign of the scale differs.
+    /// `ceil` is the smallest value not below `val`, and `trunc` is `floor` of the magnitude.
     static ALWAYS_INLINE Float64 computeDirected(Float64 val, Float64 scale)
     {
-        Float64 signed_scale = scale;
+        const Float64 argument = rounding_mode == RoundingMode::Trunc ? std::abs(val) : val;
+        const Float64 scaled = scale_mode == ScaleMode::Positive ? argument * scale : divide(argument, scale);
+
+        /// Half of the distance between `val` and the next `Float64`, in steps.
+        const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
+        const Float64 half_gap = power_of_two * ((scale_mode == ScaleMode::Positive ? scale : 1.0 / scale) * 0x1p-53);
+
+        /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or one step further in the rounding direction.
+        Float64 k;
         if constexpr (rounding_mode == RoundingMode::Ceil)
-            signed_scale = -scale;
-        else if constexpr (rounding_mode == RoundingMode::Trunc)
-            signed_scale = std::copysign(scale, val);
+        {
+            k = std::floor(scaled);
+            k += isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
+        }
+        else
+        {
+            k = std::ceil(scaled);
+            k -= isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
+        }
+        const Float64 res = scale_mode == ScaleMode::Positive ? divide(k, scale) : k * scale;
 
-        const Float64 scaled = scale_mode == ScaleMode::Positive ? val * signed_scale : val / signed_scale;
-
-        /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or at `k - 1`.
-        Float64 k = std::ceil(scaled);
-        k -= isAbove(k, val, scale, signed_scale) ? 1.0 : 0.0;
-        const Float64 res = scale_mode == ScaleMode::Positive ? k / signed_scale : k * signed_scale;
-
-        /// From 2^53 steps on, the neighbours of `val` are more than a step away, so `val` is one of these values.
-        const bool is_rounded = scale_mode == ScaleMode::Positive ? std::abs(scaled) < 0x1p53 : std::abs(val) < scale * 0x1p53;
-        return is_rounded ? res : val;
+        /// If the next `Float64` is a step away or more, `val` is one of these values.
+        /// Otherwise the result is `res` with the sign of `val`, which matters for a zero.
+        const UInt64 mask = half_gap < 0.5 ? 0x7FFFFFFFFFFFFFFFULL : 0;
+        const UInt64 bits = std::bit_cast<UInt64>(val);
+        return std::bit_cast<Float64>(bits ^ ((bits ^ std::bit_cast<UInt64>(res)) & mask));
     }
 
-    static ALWAYS_INLINE bool isAbove(Float64 k, Float64 val, Float64 scale, [[maybe_unused]] Float64 signed_scale)
+    /// Whether the value at `k` is above `argument` (below it for `ceil`).
+    static ALWAYS_INLINE bool isBeyond(Float64 k, Float64 argument, Float64 scale, [[maybe_unused]] Float64 half_gap)
     {
 #if defined(__FMA__) || defined(__FP_FAST_FMA)
         if constexpr (scale_mode == ScaleMode::Positive)
         {
-            /// `k / scale` rounds to `val` or below if it exceeds `val` by at most half of the last binary digit of `val`.
-            /// The residual is exact when it is that small, and a tie is not possible.
-            const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
-            return std::fma(val, signed_scale, -k) < -(power_of_two * (scale * 0x1p-53));
+            /// `k / scale` rounds to `argument` if it is at most half of the last binary digit away.
+            /// The difference is exact when it is that small, and a tie is not possible.
+            if constexpr (rounding_mode == RoundingMode::Ceil)
+                return std::fma(argument, scale, -k) > half_gap;
+            else
+                return std::fma(-argument, scale, k) > half_gap;
         }
 #endif
-        const Float64 argument = rounding_mode == RoundingMode::Trunc ? std::abs(val) : rounding_mode == RoundingMode::Ceil ? -val : val;
-        return (scale_mode == ScaleMode::Positive ? k / scale : k * scale) > argument;
+        const Float64 value = scale_mode == ScaleMode::Positive ? k / scale : k * scale;
+        return rounding_mode == RoundingMode::Ceil ? value < argument : value > argument;
+    }
+
+    /// `a / scale` without a division. It is correctly rounded for an integer `a` up to 2^53: `scale` is `10^N` with `5^N < 2^45`,
+    /// so the remainder is exact and the quotient is never close to the middle between two `Float64`.
+    static ALWAYS_INLINE Float64 divide(Float64 a, Float64 scale)
+    {
+#if defined(__FMA__) || defined(__FP_FAST_FMA)
+        const Float64 inverse = 1.0 / scale;
+        const Float64 quotient = a * inverse;
+        return std::fma(std::fma(-quotient, scale, a), inverse, quotient);
+#else
+        return a / scale;
+#endif
     }
 };
 

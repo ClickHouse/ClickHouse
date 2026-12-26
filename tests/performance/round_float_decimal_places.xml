@@ -3,4 +3,6 @@
     <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(ceil(toFloat64(number), 2))</query>
     <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(trunc(toFloat64(number), 2))</query>
     <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(floor(toFloat64(number), -2))</query>
+    <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(ceil(toFloat64(number), -2))</query>
+    <query>SELECT count() FROM numbers(100000000) WHERE NOT ignore(trunc(toFloat64(number), -2))</query>
 </test>
