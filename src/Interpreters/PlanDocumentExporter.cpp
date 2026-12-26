@@ -141,6 +141,17 @@ public:
             kept_names.insert(String(base));
     }
 
+    /// The id of a node of the document, such as `read_1`. An expression names a set by the id of a node, so an id is
+    /// never equal to a name of a column or of an argument of a lambda.
+    String makeNodeId(const String & word, size_t number)
+    {
+        String id = makeUniqueWithNumber(word, number);
+        node_ids.insert(id);
+        return id;
+    }
+
+    [[nodiscard]] bool isNodeId(const String & name) const { return node_ids.contains(name); }
+
 private:
     static std::string_view withoutTablePrefix(std::string_view plan_name)
     {
@@ -196,7 +207,12 @@ private:
             return word;
         }
 
-        for (size_t number = always_numbered ? 1 : 2;; ++number)
+        return makeUniqueWithNumber(word, always_numbered ? 1 : 2);
+    }
+
+    String makeUniqueWithNumber(const String & word, size_t first_number)
+    {
+        for (size_t number = first_number;; ++number)
         {
             String name = fmt::format("{}_{}", word, number);
             if (!kept_names.contains(name) && given_names.insert(name).second)
@@ -208,13 +224,14 @@ private:
     }
 
     MapWithMemoryTracking<String, String> name_of_plan_column;
-    /// The names given to the columns that are not table columns as the table names them.
+    /// The names given to the columns that are not table columns as the table names them, and the ids of the nodes.
     NameSet given_names;
     /// The names among them that have a number.
     NameSet numbered_names;
     /// The names that columns of the plan have in the document without a number: the name of a table column or a
-    /// name from the query.
+    /// name from the query. Also the names of the arguments of lambdas.
     NameSet kept_names;
+    NameSet node_ids;
 };
 
 String formatExpression(const ASTPtr & ast)
@@ -471,8 +488,8 @@ private:
             node.result_name);
     }
 
-    /// The argument keeps its name from the query when no column that the expression can use has this name. With an
-    /// equal name, the body would read the argument where the plan reads the column.
+    /// The argument keeps its name from the query when no column that the expression can use and no node has this
+    /// name. With an equal name, the body would read the argument where the plan reads the column.
     String nameOfLambdaArgument(const String & plan_name, const LambdaScope & scope_of_argument) const
     {
         const auto has_argument = [](const LambdaScope & scope, const String & name)
@@ -481,7 +498,7 @@ private:
         };
         const auto is_free = [&](const String & name)
         {
-            return !columns.contains(name) && !has_argument(scope_of_argument, name)
+            return !columns.contains(name) && !names.isNodeId(name) && !has_argument(scope_of_argument, name)
                 && std::ranges::none_of(lambda_scopes, [&](const auto & scope) { return has_argument(scope, name); });
         };
 
@@ -556,6 +573,7 @@ private:
         for (const auto & argument : capture.lambda_arguments)
         {
             arguments.push_back(nameOfLambdaArgument(argument.name, scope));
+            names.reserve(arguments.back());
             scope.name_of_argument.emplace(argument.name, arguments.back());
         }
 
@@ -801,8 +819,8 @@ private:
             collectStepsThatSaveRows(*child);
     }
 
-    /// The names of all columns that the steps of the plan and of the plans of its sets return, see
-    /// `DocumentNames::reserve`.
+    /// The names of all columns that the steps of the plan and of the plans of its sets return, and of all columns of the
+    /// tables, see `DocumentNames::reserve`.
     void reserveNamesOfColumns(const QueryPlan & plan)
     {
         reserveNamesOfColumns(*plan.getRootNode());
@@ -838,6 +856,11 @@ private:
             if (const auto prewhere = read->getPrewhereInfo())
                 for (const auto * input : prewhere->prewhere_actions.getInputs())
                     names.reserve(input->result_name);
+
+        /// The importer refuses an id of a set that is the name of any column of the table, also of one that nothing reads.
+        if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(plan_node.step.get()); read && read->getStorageSnapshot())
+            for (const auto & column : read->getStorageSnapshot()->metadata->getColumns())
+                names.reserve(column.name);
 
         for (const auto * child : plan_node.children)
             reserveNamesOfColumns(*child);
@@ -1078,7 +1101,7 @@ private:
     {
         auto & node = document.nodes.emplace_back();
         node.kind = kind;
-        node.id = fmt::format("{}_{}", name, document.nodes.size());
+        node.id = names.makeNodeId(name, document.nodes.size());
         node.inputs = std::move(inputs);
         return node;
     }
