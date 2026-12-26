@@ -70,6 +70,10 @@ ALTER TABLE $db.nested ADD PROJECTION m6 (SELECT id, toString(nt) AS nt WHERE in
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.nested ADD PROJECTION m4 (SELECT toString(tuple(*)) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN new1 Nested(x String), ADD PROJECTION m7 (SELECT toString(new1) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN IF NOT EXISTS new2 Nested(x String), ADD PROJECTION m8 (SELECT toString(new2) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN IF NOT EXISTS \`new3.x\` Array(String), ADD PROJECTION m9 (SELECT toString(new3) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD COLUMN \`new4.x\` Array(String), ADD PROJECTION m10 (SELECT toString(new4) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 EOF
 
 # The server computes these without the user, when it builds the projection or checks an inserted row.
@@ -166,6 +170,7 @@ ALTER TABLE $db.t MODIFY CONSTRAINT existing CHECK id < 1000;
 ALTER TABLE $db.t ADD CONSTRAINT a6 ASSUME secret != '';
 ALTER TABLE $db.t ADD COLUMN c String, ADD INDEX a7 c TYPE minmax;
 ALTER TABLE $db.nested ADD PROJECTION a12 (SELECT id, length(nt.public) AS x ORDER BY x);
+ALTER TABLE $db.nested ADD COLUMN \`new.x\` Array(String), ADD COLUMN y String, ADD PROJECTION a13 (SELECT id, length(new.x) AS x, upper(y) AS u ORDER BY x);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;

@@ -14,6 +14,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <Databases/DatabaseFactory.h>
@@ -1386,6 +1387,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
+    NameSet nested_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -1428,7 +1430,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             const bool prefer_column_name_to_alias
                 = command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
             if ((stores_expression
-                    && (mayReadColumnsAddedLater(expressions, table_id, metadata, columns_added_by_statement, other_table_names, prefer_column_name_to_alias)
+                    && (mayReadColumnsAddedLater(expressions, table_id, metadata, nested_added_by_statement, other_table_names, prefer_column_name_to_alias)
                         || readThroughSubquery(expressions)))
                 || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
@@ -1447,6 +1449,17 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             });
             if (is_new)
                 columns_added_by_statement.insert(name);
+        }
+
+        /// `n Nested(x ...)` is added as `n.x`. With `IF NOT EXISTS` the column may be new too.
+        if (command.type == ASTAlterCommand::ADD_COLUMN && command.col_decl)
+        {
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            const auto type = declaration.getType() ? DataTypeFactory::instance().tryGet(declaration.getType()) : nullptr;
+            if (!type || isNested(type))
+                nested_added_by_statement.insert(declaration.name);
+            else if (const size_t pos = declaration.name.rfind('.'); pos != String::npos)
+                nested_added_by_statement.insert(declaration.name.substr(0, pos));
         }
     }
 

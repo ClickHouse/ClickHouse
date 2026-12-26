@@ -36,12 +36,12 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 
 /// Whether a stored definition with `expressions` also reads the columns that are added to the table later: through `*` or `COLUMNS(...)`
 /// (`count(*)` reads none), through the name of a flattened `Nested`, or through an alias if the analysis has `prefer_column_name_to_alias`.
-/// `columns_added_by_statement` are columns that `metadata` does not have yet.
+/// `nested_added_by_statement` are the names of the `Nested` that the statement adds columns to: `metadata` does not have these columns yet.
 bool mayReadColumnsAddedLater(
     const ASTs & expressions,
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
-    const NameSet & columns_added_by_statement,
+    const NameSet & nested_added_by_statement,
     const Strings & other_table_names,
     bool prefer_column_name_to_alias);
 

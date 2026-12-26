@@ -375,7 +375,7 @@ bool mayReadColumnsAddedLater(
     const ASTs & expressions,
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
-    const NameSet & columns_added_by_statement,
+    const NameSet & nested_added_by_statement,
     const Strings & other_table_names,
     bool prefer_column_name_to_alias)
 {
@@ -388,7 +388,7 @@ bool mayReadColumnsAddedLater(
     {
         const String nested_prefix = name + ".";
         return (metadata && std::ranges::any_of(metadata->getColumns(), [&](const auto & column) { return column.name.starts_with(nested_prefix); }))
-            || std::ranges::any_of(columns_added_by_statement, [&](const String & column) { return column.starts_with(nested_prefix); });
+            || std::ranges::any_of(nested_added_by_statement, [&](const String & nested) { return nested == name || nested.starts_with(nested_prefix); });
     };
     if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
         || std::ranges::any_of(collected.dotted_names_as_written, is_nested))
