@@ -201,24 +201,27 @@ CREATE VIEW lower_keys_view AS SELECT lower(s) AS l FROM lower_keys;
 CREATE VIEW legacy_least_view AS SELECT least(x, '5') AS l FROM (SELECT arrayJoin([NULL, '3', '7']) AS x) SETTINGS least_greatest_legacy_null_behavior = 1;
 
 SELECT '-- Nested calls: the number of calls in the plan';
-SELECT 'idempotent', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view) WHERE explain ILIKE '%FUNCTION lower%';
-SELECT 'idempotent, 3 calls', count() FROM (EXPLAIN actions = 1 SELECT lower(lower(l)) FROM keys_view) WHERE explain ILIKE '%FUNCTION lower%';
-SELECT 'idempotent, the inner call is used too', count() FROM (EXPLAIN actions = 1 SELECT lower(l), l FROM keys_view) WHERE explain ILIKE '%FUNCTION lower%';
-SELECT 'idempotent, in a filter', count() FROM (EXPLAIN actions = 1 SELECT l FROM keys_view WHERE lower(l) = 'k00123') WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'idempotent', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'idempotent, 3 calls', count() FROM (EXPLAIN actions = 1 SELECT lower(lower(l)) FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'idempotent, the inner call is used too', count() FROM (EXPLAIN actions = 1 SELECT lower(l), l FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'idempotent, in a filter', count() FROM (EXPLAIN actions = 1 SELECT l FROM keys_view WHERE lower(l) = 'k00123' SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION lower%';
 SELECT 'idempotent, LowCardinality', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM (SELECT lower(ls) AS l FROM keys)) WHERE explain ILIKE '%FUNCTION lower%';
 SELECT 'idempotent, initcapUTF8', count() FROM (EXPLAIN actions = 1 SELECT initcapUTF8(i) FROM (SELECT initcapUTF8(s) AS i FROM keys)) WHERE explain ILIKE '%FUNCTION initcapUTF8%';
 SELECT 'idempotent, the type changes', count() FROM (EXPLAIN actions = 1 SELECT abs(a) FROM (SELECT abs(i) AS a FROM keys)) WHERE explain ILIKE '%FUNCTION abs%';
-SELECT 'idempotent, a constant', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, 'k') FROM keys_view) WHERE explain ILIKE '%FUNCTION trimBoth%';
-SELECT 'involution', count() FROM (EXPLAIN actions = 1 SELECT reverse(r) FROM keys_view) WHERE explain ILIKE '%FUNCTION reverse%';
-SELECT 'involution, 3 calls', count() FROM (EXPLAIN actions = 1 SELECT reverse(reverse(r)) FROM keys_view) WHERE explain ILIKE '%FUNCTION reverse%';
+SELECT 'idempotent, a constant', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, 'k') FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION trimBoth%';
+SELECT 'involution', count() FROM (EXPLAIN actions = 1 SELECT reverse(r) FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION reverse%';
+SELECT 'involution, 3 calls', count() FROM (EXPLAIN actions = 1 SELECT reverse(reverse(r)) FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION reverse%';
 SELECT 'involution, Nullable', count() FROM (EXPLAIN actions = 1 SELECT reverse(r) FROM (SELECT reverse(ns) AS r FROM keys)) WHERE explain ILIKE '%FUNCTION reverse%';
 SELECT 'involution, LowCardinality(Nullable)', count() FROM (EXPLAIN actions = 1 SELECT reverse(r) FROM (SELECT reverse(lns) AS r FROM keys)) WHERE explain ILIKE '%FUNCTION reverse%';
-SELECT 'not changed: other constants', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, '0') FROM keys_view) WHERE explain ILIKE '%FUNCTION trimBoth%';
+SELECT 'idempotent, a join key', count() FROM (EXPLAIN actions = 1 SELECT count() FROM (SELECT lower(s) AS l FROM keys) AS a JOIN reverse_keys AS b ON lower(a.l) = b.s SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION lower%';
+-- With parallel replicas, the calls are merged only in the local plan. The remote plan has one call here and one inside the view.
+SELECT 'idempotent, parallel replicas', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1, parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'not changed: other constants', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, '0') FROM keys_view SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%FUNCTION trimBoth%';
 SELECT 'not changed: other captured settings', count() FROM (EXPLAIN actions = 1 SELECT least(l, '5') FROM legacy_least_view) WHERE explain ILIKE '%FUNCTION least%';
 SELECT 'not changed: not idempotent', count() FROM (EXPLAIN actions = 1 SELECT cutWWW(cutWWW(s)) FROM keys) WHERE explain ILIKE '%FUNCTION cutWWW%';
 SELECT 'not changed: round of BFloat16', count() FROM (EXPLAIN actions = 1 SELECT round(round(toBFloat16(n), 2), 2) FROM keys) WHERE explain ILIKE '%FUNCTION round(%';
 SELECT 'not changed: roundBankers of BFloat16', count() FROM (EXPLAIN actions = 1 SELECT roundBankers(roundBankers(toBFloat16(n), 2), 2) FROM keys) WHERE explain ILIKE '%FUNCTION roundBankers(%';
-SELECT 'not changed: the setting', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view SETTINGS optimize_idempotent_and_involutive_functions = 0) WHERE explain ILIKE '%FUNCTION lower%';
+SELECT 'not changed: the setting', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view SETTINGS enable_parallel_replicas = 0, optimize_idempotent_and_involutive_functions = 0) WHERE explain ILIKE '%FUNCTION lower%';
 
 SELECT least(l, '5') FROM legacy_least_view;
 SELECT lower(l), reverse(r), reverse(reverse(r)), trimBoth(t, '0'), toTypeName(lower(l)) FROM keys_view WHERE lower(l) = 'k00120';

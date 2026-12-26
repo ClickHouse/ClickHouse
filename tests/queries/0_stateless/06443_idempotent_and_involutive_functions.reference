@@ -122,6 +122,8 @@ involution	0
 involution, 3 calls	1
 involution, Nullable	0
 involution, LowCardinality(Nullable)	0
+idempotent, a join key	1
+idempotent, parallel replicas	2
 not changed: other constants	2
 not changed: other captured settings	2
 not changed: not idempotent	2
