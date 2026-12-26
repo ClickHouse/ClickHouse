@@ -1,7 +1,6 @@
 ties	Limit 1, Limit 2, Limit 2, WITH TIES, Limit 2 with ties
 b	10
-right join	Limit 1, Limit 2, Limit 2, WITH TIES, Limit 2 with ties
-b	10
+setting off	Limit 1, Limit 2
 outer ties	Limit 2, WITH TIES, Limit 2 with ties, Limit 2, WITH TIES, Limit 2 with ties
 3
 chain	Limit 1, Limit 2, Limit 2, WITH TIES, Limit 2 with ties, Limit 2, WITH TIES, Limit 2 with ties

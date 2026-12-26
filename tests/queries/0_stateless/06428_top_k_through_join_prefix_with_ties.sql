@@ -1,16 +1,8 @@
 -- top-k goes below a join by a leading part of the sort key that is not unique, the pushed limit keeps the ties
 
-SET explain_query_plan_default = 'legacy';
-SET query_plan_top_k_through_join = 1, join_use_nulls = 0;
-SET query_plan_join_swap_table = false, query_plan_optimize_join_order_randomize = 0,
-    query_plan_max_limit_for_top_k_optimization = 0, query_plan_read_in_order_through_join = 0,
-    enable_join_runtime_filters = 0, enable_lazy_columns_replication = 0,
-    query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0,
-    use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0;
-
-DROP TABLE IF EXISTS items;
-DROP TABLE IF EXISTS facts;
-DROP TABLE IF EXISTS tags;
+SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 0;
+SET query_plan_join_swap_table = false, query_plan_optimize_join_order_randomize = 0, query_plan_max_limit_for_top_k_optimization = 0;
+SET query_plan_top_k_through_join_with_ties = 1;
 
 CREATE TABLE items (id UInt64, name String) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE facts (item UInt64, id UInt64) ENGINE = MergeTree ORDER BY tuple();
@@ -25,10 +17,10 @@ SELECT 'ties', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN 
 WHERE match(explain, '^ *(Limit \\d|WITH TIES)');
 SELECT i.name, f.id FROM items AS i LEFT JOIN facts AS f ON f.item = i.id ORDER BY i.name, f.id LIMIT 1 OFFSET 1;
 
-SELECT 'right join', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
-    SELECT i.name, f.id FROM facts AS f RIGHT JOIN items AS i ON f.item = i.id ORDER BY i.name, f.id LIMIT 1 OFFSET 1)
+SELECT 'setting off', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
+    SELECT i.name, f.id FROM items AS i LEFT JOIN facts AS f ON f.item = i.id ORDER BY i.name, f.id LIMIT 1 OFFSET 1
+    SETTINGS query_plan_top_k_through_join_with_ties = 0)
 WHERE match(explain, '^ *(Limit \\d|WITH TIES)');
-SELECT i.name, f.id FROM facts AS f RIGHT JOIN items AS i ON f.item = i.id ORDER BY i.name, f.id LIMIT 1 OFFSET 1;
 
 SELECT 'outer ties', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
     SELECT i.name, f.id FROM items AS i LEFT JOIN facts AS f ON f.item = i.id ORDER BY i.name LIMIT 2 WITH TIES)
@@ -37,10 +29,10 @@ SELECT count() FROM (SELECT i.name, f.id FROM items AS i LEFT JOIN facts AS f ON
 
 -- the limit above the first join keeps its ties below that join too
 SELECT 'chain', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
-    SELECT i.name, f.id, t.score FROM items AS i LEFT JOIN facts AS f ON f.item = i.id LEFT JOIN tags AS t ON t.fact = f.id
+    SELECT i.name, f.id, t.score FROM facts AS f RIGHT JOIN items AS i ON f.item = i.id LEFT JOIN tags AS t ON t.fact = f.id
     ORDER BY i.name, t.score, f.id LIMIT 1 OFFSET 1)
 WHERE match(explain, '^ *(Limit \\d|WITH TIES)');
-SELECT i.name, f.id, t.score FROM items AS i LEFT JOIN facts AS f ON f.item = i.id LEFT JOIN tags AS t ON t.fact = f.id
+SELECT i.name, f.id, t.score FROM facts AS f RIGHT JOIN items AS i ON f.item = i.id LEFT JOIN tags AS t ON t.fact = f.id
 ORDER BY i.name, t.score, f.id LIMIT 1 OFFSET 1;
 
 -- the ties cross blocks and parts, same rows as without the pushed limit
