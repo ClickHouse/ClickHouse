@@ -60,3 +60,23 @@ SELECT [arrayMap(i -> range(toUInt64(i = 0)), range(400)), [], arrayMap(i -> ran
 SELECT sum(arraySum(a -> arraySum(b -> length(substring(s, length(b) + 1, 1)), a), items))
 FROM aj_ragged_capture ARRAY JOIN r AS item
 SETTINGS max_memory_usage = '100Mi', max_threads = 1;
+
+-- The tuple field carries the inner array's offsets.
+CREATE TEMPORARY TABLE aj_tuple_capture
+    (a Array(Tuple(Array(UInt64))), r Array(UInt64), s String);
+INSERT INTO aj_tuple_capture
+SELECT [tuple(range(1000))], range(1000), repeat('a', 256);
+
+SELECT sum(length(arrayMap(a -> arrayMap(v -> substring(s, v + 1, 1), a.1), a)[1]))
+FROM aj_tuple_capture ARRAY JOIN r AS item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- Follow both second fields and combine the 400 and 600 elements across siblings.
+CREATE TEMPORARY TABLE aj_tuple_paths
+    (a Array(Tuple(Array(UInt64), Array(Tuple(UInt64, Array(UInt64))))), r Array(UInt64), s String);
+INSERT INTO aj_tuple_paths
+SELECT [tuple([0], [tuple(1, range(400)), tuple(2, range(600))])], range(1000), repeat('a', 256);
+
+SELECT sum(arraySum(t -> arraySum(u -> arraySum(v -> length(substring(s, v % 256 + 1, 1)), u.2), t.2), a))
+FROM aj_tuple_paths ARRAY JOIN r AS item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
