@@ -24,6 +24,7 @@
 #include <base/sort.h>
 #include <base/unaligned.h>
 
+#include <limits>
 #include <theta_sketch.hpp>
 #endif
 
@@ -205,28 +206,49 @@ struct PuffinColumnThetaSketch::Impl
         const uint64_t hash = datasketches::compute_hash(data, size, datasketches::DEFAULT_SEED);
         if (hash == 0 || hash >= theta)
             return;
-        uint64_t * slot = recent_hashes.empty() ? nullptr : &recent_hashes[hash % RECENT_HASHES_SIZE];
-        if (slot && *slot == hash)
+        auto * slot = hash_index.empty() ? nullptr : &findSlot(hash);
+        if (slot && *slot)
             return;
         hashes.push_back(hash);
         if (slot)
-            *slot = hash;
+            *slot = static_cast<uint16_t>(hashes.size());
         if (hashes.size() == 2 * NOMINAL_SIZE)
-        {
-            trim(hashes, theta);
-            recent_hashes.resize(RECENT_HASHES_SIZE);
-        }
+            trimAndReindex();
     }
 
-    static void trim(VectorWithMemoryTracking<uint64_t> & hashes, uint64_t & theta)
+    void trimAndReindex()
+    {
+        /// All-distinct columns need neither the index nor the probes on subsequent updates.
+        const bool had_duplicates = trim(hashes, theta);
+        if (!had_duplicates && hash_index.empty())
+            return;
+
+        /// `trim` sorts the buffer, so rebuild the index with the new positions.
+        hash_index.assign(INDEX_SIZE, 0);
+        for (size_t i = 0; i < hashes.size(); ++i)
+            findSlot(hashes[i]) = static_cast<uint16_t>(i + 1);
+    }
+
+    ALWAYS_INLINE uint16_t & findSlot(uint64_t hash)
+    {
+        size_t pos = hash % INDEX_SIZE;
+        while (hash_index[pos] && hashes[hash_index[pos] - 1] != hash)
+            pos = (pos + 1) % INDEX_SIZE;
+        return hash_index[pos];
+    }
+
+    static bool trim(VectorWithMemoryTracking<uint64_t> & hashes, uint64_t & theta)
     {
         ::sort(hashes.begin(), hashes.end());
-        hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+        const auto end = std::unique(hashes.begin(), hashes.end());
+        const bool had_duplicates = end != hashes.end();
+        hashes.erase(end, hashes.end());
         if (hashes.size() > NOMINAL_SIZE)
         {
             theta = hashes[NOMINAL_SIZE];
             hashes.resize(NOMINAL_SIZE);
         }
+        return had_duplicates;
     }
 
     [[nodiscard]] datasketches::compact_theta_sketch compact() const;
@@ -236,10 +258,11 @@ struct PuffinColumnThetaSketch::Impl
         empty = true;
         theta = datasketches::theta_constants::MAX_THETA;
         hashes.clear();
-        recent_hashes = VectorWithMemoryTracking<uint64_t>{};
+        hash_index = VectorWithMemoryTracking<uint16_t>{};
     }
 
-    static constexpr size_t RECENT_HASHES_SIZE = 4096;
+    static constexpr size_t INDEX_SIZE = 4 * NOMINAL_SIZE;
+    static_assert(2 * NOMINAL_SIZE <= std::numeric_limits<uint16_t>::max());
 
     DataTypePtr type;
     DataTypePtr cast_to;
@@ -248,10 +271,9 @@ struct PuffinColumnThetaSketch::Impl
     /// `theta_union` of an `update_theta_sketch` fed the same values keeps the same, as that sketch holds every distinct hash below its theta.
     uint64_t theta = datasketches::theta_constants::MAX_THETA;
     VectorWithMemoryTracking<uint64_t> hashes;
-    /// Direct-mapped by the hash, so a repeated value is not appended again; allocated at the first trim, so that small inserts into
-    /// wide tables do not hold it. A hash in its slot is in `hashes`: a trim drops only hashes not below the new theta, which
-    /// `updateValue` rejects first. 0 marks an empty slot.
-    VectorWithMemoryTracking<uint64_t> recent_hashes;
+    /// Once `trim` finds duplicates, index every buffered hash so colliding repeats cannot keep filling the buffer.
+    /// One-based positions in `hashes` (0 means empty) keep the table at 32 KiB and at most half full.
+    VectorWithMemoryTracking<uint16_t> hash_index;
 };
 
 bool PuffinColumnThetaSketch::isSupportedType(const DataTypePtr & type)

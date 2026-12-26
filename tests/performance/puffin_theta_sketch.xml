@@ -1,0 +1,32 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>type</name>
+            <values>
+                <value>Int64</value>
+                <value>String</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE puffin_theta_{type} (x {type}) ENGINE = File(Puffin, '/dev/null')
+        SETTINGS output_format_puffin_blob_type = 'apache-datasketches-theta-v1',
+                 output_format_puffin_field_ids = '1',
+                 output_format_puffin_snapshot_id = 1,
+                 output_format_puffin_sequence_number = 1
+    </create_query>
+
+    <!-- At 4096 distinct values the sketch retains every hash. Repeats should never refill the buffer. -->
+    <query>INSERT INTO puffin_theta_{type} SELECT to{type}(number % 4096) FROM numbers(10000000)</query>
+    <query>INSERT INTO puffin_theta_Int64 SELECT toInt64(cityHash64(number) % 4096) FROM numbers(10000000)</query>
+    <!-- With all distinct values the sketch should skip building the duplicate index. -->
+    <query>INSERT INTO puffin_theta_{type} SELECT to{type}(number) FROM numbers(10000000)</query>
+
+    <drop_query>DROP TABLE IF EXISTS puffin_theta_{type}</drop_query>
+</test>
