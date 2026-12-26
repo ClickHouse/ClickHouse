@@ -1,0 +1,11 @@
+--- both fields take one value of randConstant, so the target is (0, 0) or (1, 1) ---
+3
+--- a field that untuple expands to no value or to several values ---
+INVALID_PARTITION_VALUE
+INVALID_PARTITION_VALUE
+3
+--- drop (1, 3) ---
+0	1
+1	0
+--- the literal true is a Bool and names the partition 'true' ---
+1

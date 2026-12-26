@@ -50,6 +50,19 @@ DataTypePtr icebergPartitionFieldType(
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
+void insertTransformArgument(ColumnsWithTypeAndName & arguments, ColumnWithTypeAndName argument, Iceberg::TransformArgument::Position position)
+{
+    switch (position)
+    {
+        case Iceberg::TransformArgument::Position::BeforeColumn:
+            arguments.insert(arguments.begin(), std::move(argument));
+            return;
+        case Iceberg::TransformArgument::Position::AfterColumn:
+            arguments.push_back(std::move(argument));
+            return;
+    }
+}
+
 }
 
 ChunkPartitioner::ChunkPartitioner(
@@ -69,6 +82,7 @@ ChunkPartitioner::ChunkPartitioner(
                 id_to_iceberg_type[field_id] = field_type.extract<String>();
         }
     }
+    const auto canonical_iceberg_types = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_fields);
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
@@ -87,23 +101,28 @@ ChunkPartitioner::ChunkPartitioner(
         if (!transform_and_argument)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform {}", transform_name);
 
-        auto function = factory.get(transform_and_argument->transform_name, context);
-
-        ColumnsWithTypeAndName columns_for_function;
-        if (transform_and_argument->argument)
-            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
-        columns_for_function.push_back(sample_block_->getByName(column_name));
-
         String source_iceberg_type;
         if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
             source_iceberg_type = it->second;
+
+        const auto canonical_type = canonical_iceberg_types.find(source_id);
+        const bool source_is_binary = canonical_type != canonical_iceberg_types.end() && canonical_type->second == Iceberg::f_binary;
+        const auto transform_function = Iceberg::getTransformFunction(*transform_and_argument, source_is_binary);
+        auto function = factory.get(transform_function.name, context);
+
+        ColumnsWithTypeAndName columns_for_function{sample_block_->getByName(column_name)};
+        if (transform_function.argument)
+            insertTransformArgument(
+                columns_for_function,
+                ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""),
+                transform_function.argument->position);
 
         auto transform_result_type = function->getReturnType(columns_for_function);
         transform_result_data_types.push_back(transform_result_type);
         result_data_types.push_back(icebergPartitionFieldType(transform_and_argument->transform_name, transform_result_type, source_iceberg_type));
         is_truncate_of_int.push_back(isTruncateOfInt(transform_and_argument->transform_name, source_iceberg_type));
         functions.push_back(function);
-        function_params.push_back(transform_and_argument->argument);
+        function_params.push_back(transform_function.argument);
         columns_to_apply.push_back(column_name);
         partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
@@ -117,8 +136,23 @@ size_t ChunkPartitioner::PartitionKeyHasher::operator()(const PartitionKey & key
     return result;
 }
 
+void ChunkPartitioner::checkPartitionValues(const PartitionKey & key) const
+{
+    for (size_t transform_ind = 0; transform_ind < key.size(); ++transform_ind)
+    {
+        if (key[transform_ind].getType() != Field::Types::String)
+            continue;
+        const auto & value = key[transform_ind].safeGet<String>();
+        if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Cannot write a partition value that is not valid UTF-8 into Iceberg partition column '{}'",
+                columns_to_apply[transform_ind]);
+    }
+}
+
 std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>
-ChunkPartitioner::partitionChunk(const Chunk & chunk)
+ChunkPartitioner::partitionChunk(const Chunk & chunk, ValueCheck value_check)
 {
     /// Not `chunk.empty()`: a chunk whose rows were all position-deleted has columns but no rows,
     /// and there is nothing to scatter in it either.
@@ -137,25 +171,25 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
     Columns functions_columns;
     for (size_t transform_ind = 0; transform_ind < functions.size(); ++transform_ind)
     {
+        const auto & function_param = function_params[transform_ind];
         /// The final cast equals Java's 32-bit `v - (((v % W) + W) % W)` only while `2W - 1` fits in `int`.
-        if (is_truncate_of_int[transform_ind] && function_params[transform_ind].value_or(0) > (1ULL << 30))
+        if (is_truncate_of_int[transform_ind] && function_param && function_param->value > (1ULL << 30))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Writing an Iceberg `truncate[{}]` partition of the `int` column {} is not supported for widths above 2^30: "
                 "Iceberg implementations compute different values for them",
-                *function_params[transform_ind],
+                function_param->value,
                 columns_to_apply[transform_ind]);
 
-        ColumnsWithTypeAndName arguments;
-        if (function_params[transform_ind].has_value())
+        ColumnsWithTypeAndName arguments{name_to_column[columns_to_apply[transform_ind]]};
+        if (function_param)
         {
             auto type = make_intrusive<DataTypeUInt64>();
             auto column_value = ColumnUInt64::create();
-            column_value->insert(*function_params[transform_ind]);
+            column_value->insert(function_param->value);
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
-            arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
+            insertTransformArgument(arguments, ColumnWithTypeAndName(const_column->clone(), type, "#"), function_param->position);
         }
-        arguments.push_back(name_to_column[columns_to_apply[transform_ind]]);
         const auto & transform_result_type = transform_result_data_types[transform_ind];
         const auto & partition_field_type = result_data_types[transform_ind];
         auto result
@@ -195,18 +229,8 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
     for (size_t i = 0; i < partitions_count; ++i)
     {
         auto partition_key = get_partition(partition_num_to_first_row[i]);
-        for (size_t transform_ind = 0; transform_ind < partition_key.size(); ++transform_ind)
-        {
-            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
-            if (partition_key[transform_ind].getType() != Field::Types::String)
-                continue;
-            const auto & value = partition_key[transform_ind].safeGet<String>();
-            if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Cannot write a partition value that is not valid UTF-8 into Iceberg partition column '{}'",
-                    columns_to_apply[transform_ind]);
-        }
+        if (value_check == ValueCheck::WhenPartitioning)
+            checkPartitionValues(partition_key);
         result_columns.push_back({std::move(partition_key), chunk.cloneEmptyColumns()});
     }
 

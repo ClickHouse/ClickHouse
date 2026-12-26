@@ -19,6 +19,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <IO/ReadHelpers.h>
 #include <Common/quoteString.h>
+#include <Common/UTF8Helpers.h>
 #include <fmt/ranges.h>
 
 #include <Interpreters/ExpressionActions.h>
@@ -34,7 +35,7 @@ using namespace DB;
 namespace DB::Iceberg
 {
 
-DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String & column_name)
+DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String & column_name, bool source_is_binary)
 {
     auto transform_and_argument = parseTransformAndArgument(transform_name_src);
     if (!transform_and_argument)
@@ -50,18 +51,43 @@ DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String &
     if (transform_name == "void")
         return makeASTOperator("tuple");
 
-    if (transform_and_argument->argument.has_value())
+    const auto function = getTransformFunction(*transform_and_argument, source_is_binary);
+    auto column = make_intrusive<ASTIdentifier>(column_name);
+    if (!function.argument)
+        return makeASTFunction(function.name, column);
+
+    auto argument = make_intrusive<ASTLiteral>(function.argument->value);
+    switch (function.argument->position)
     {
-        return makeASTFunction(
-                transform_and_argument->transform_name, make_intrusive<ASTLiteral>(*transform_and_argument->argument), make_intrusive<ASTIdentifier>(column_name));
+        case TransformArgument::Position::BeforeColumn:
+            return makeASTFunction(function.name, argument, column);
+        case TransformArgument::Position::AfterColumn:
+            return makeASTFunction(function.name, column, argument);
     }
-    return makeASTFunction(transform_and_argument->transform_name, make_intrusive<ASTIdentifier>(column_name));
+    UNREACHABLE();
 }
 
 namespace
 {
     constexpr const char * row_id_column = "_row_id";
     constexpr const char * last_sequence_number_column = "_last_updated_sequence_number";
+
+    bool isTruncateOfBinary(
+        const String & transform_name, Int32 source_id, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+    {
+        const auto transform = parseTransformAndArgument(transform_name);
+        if (!transform || transform->transform_name != "icebergTruncate")
+            return false;
+
+        const auto source = schema_processor.tryGetFieldCharacteristics(schema_id, source_id);
+        if (!source || !WhichDataType(removeNullable(source->type)).isString())
+            return false;
+
+        const auto schema = schema_processor.getIcebergTableSchemaById(schema_id);
+        const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
+        const auto type = types.find(source_id);
+        return type != types.end() && type->second == f_binary;
+    }
 }
 
 std::unique_ptr<DB::ActionsDAG> renameFilterDagColumnsToFieldIds(
@@ -178,6 +204,7 @@ ManifestFilesPruner::ManifestFilesPruner(
             require_ready_sets);
 
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
+        binary_truncates = getBinaryTruncates(partition_specification, schema_processor, initial_schema_id);
     }
 
     UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
@@ -257,7 +284,8 @@ PartitionKeyFromSpec buildPartitionKeyFromSpec(
         auto transform_name = partition_specification_field->getValue<String>(f_partition_transform);
         auto partition_name = partition_specification_field->getValue<String>(f_partition_name);
         result.partition_specification.emplace_back(source_id, transform_name, partition_name, static_cast<Int32>(i));
-        auto partition_ast = getASTFromTransform(transform_name, numeric_column_name);
+        const bool source_is_binary = isTruncateOfBinary(transform_name, source_id, schema_processor, schema_id);
+        auto partition_ast = getASTFromTransform(transform_name, numeric_column_name, source_is_binary);
         /// Unsupported partition key expression
         if (partition_ast == nullptr)
             continue;
@@ -302,6 +330,35 @@ std::vector<Int32TruncateWraparound> getInt32TruncateWraparounds(
         const Int64 value = min_value - ((min_value % signed_width) + signed_width) % signed_width;
         if (value < min_value)
             result.push_back({static_cast<size_t>(field.tuple_index), value + (Int64{1} << 32), value, width <= (size_t{1} << 30)});
+    }
+    return result;
+}
+
+void BinaryTruncate::restore(DB::Field & value) const
+{
+    if (value.getType() != Field::Types::String)
+        return;
+
+    auto & bytes = value.safeGet<String>();
+    size_t code_points_end = 0;
+    for (size_t code_point = 0; code_point < width && code_points_end < bytes.size(); ++code_point)
+        code_points_end += UTF8::seqLength(static_cast<UInt8>(bytes[code_points_end]));
+
+    if (bytes.size() > width && code_points_end >= bytes.size())
+        bytes.resize(width);
+}
+
+std::vector<BinaryTruncate> getBinaryTruncates(
+    const PartitionSpecification & partition_specification, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    std::vector<BinaryTruncate> result;
+    for (const auto & field : partition_specification)
+    {
+        const auto transform = parseTransformAndArgument(field.transform_name);
+        if (!transform || transform->argument.value_or(0) == 0 || field.tuple_index < 0
+            || !isTruncateOfBinary(field.transform_name, field.source_id, schema_processor, schema_id))
+            continue;
+        result.push_back({static_cast<size_t>(field.tuple_index), *transform->argument});
     }
     return result;
 }
@@ -533,6 +590,13 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                     ambiguous_key |= !wraparound.exact;
                     field = wraparound.value;
                 }
+            }
+
+            for (const auto & binary_truncate : binary_truncates)
+            {
+                if (binary_truncate.tuple_index >= index_value.size())
+                    continue;
+                binary_truncate.restore(index_value[binary_truncate.tuple_index]);
             }
 
             bool can_be_true = ambiguous_key

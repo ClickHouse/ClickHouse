@@ -4,6 +4,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Core/Range.h>
 #include <Processors/Chunk.h>
@@ -33,7 +34,17 @@ public:
         mutable std::hash<String> hasher;
     };
 
-    std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk);
+    /// `ByCaller`: the caller writes other partition values than the computed ones, and checks them with `checkPartitionValues`.
+    enum class ValueCheck
+    {
+        WhenPartitioning,
+        ByCaller,
+    };
+
+    std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk, ValueCheck value_check = ValueCheck::WhenPartitioning);
+
+    /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
+    void checkPartitionValues(const PartitionKey & key) const;
 
     [[nodiscard]] const std::vector<String> & getColumns() const { return columns_to_apply; }
 
@@ -50,7 +61,7 @@ private:
     SharedHeader sample_block;
 
     std::vector<FunctionOverloadResolverPtr> functions;
-    std::vector<std::optional<size_t>> function_params;
+    std::vector<std::optional<Iceberg::TransformArgument>> function_params;
     std::vector<String> columns_to_apply;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
