@@ -56,6 +56,10 @@ void readWKT(std::string_view wkt, Ring & ring);
 void readWKT(std::string_view wkt, Polygon & polygon);
 void readWKT(std::string_view wkt, MultiPolygon & multi_polygon);
 
+/// Parses one coordinate token with the same syntax as the readers above (see the description of a coordinate).
+/// Returns false if the whole token is not a coordinate.
+[[nodiscard]] bool parseWKTCoordinate(std::string_view token, Float64 & value);
+
 /// The result has no nested collections. The memory of the members is not reused.
 void readWKT(std::string_view wkt, GeometryCollection & collection);
 
