@@ -17,6 +17,7 @@
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -126,7 +127,10 @@ std::vector<NodeShare> divideBetweenNodes(const RangesInDataParts & parts, size_
     return shares;
 }
 
-/// The `disk(...)` of the table definition, which is what the nodes create their disk from.
+/// The `disk` argument of `mergeTreeParts` for the nodes. For a table that is defined with `SETTINGS disk = disk(...)`
+/// it is that description, which the nodes create their disk from in every query. For a table that is defined with the
+/// name of a disk, `SETTINGS disk = 'name'`, it is `disk('name')`: the nodes have a disk with this name in their
+/// configuration and use it as it is.
 ASTPtr getDiskFunctionOfTable(const StorageMetadataPtr & metadata, const StorageID & table_id)
 {
     if (const auto settings_changes = metadata->getSettingsChanges())
@@ -142,14 +146,19 @@ ASTPtr getDiskFunctionOfTable(const StorageMetadataPtr & metadata, const Storage
                     if (isDiskFunction(ast))
                         return ast;
                 }
+
+                String disk_name;
+                if (value->tryGet<String>(disk_name) && !disk_name.empty())
+                    return makeASTFunction("disk", make_intrusive<ASTLiteral>(disk_name));
             }
         }
     }
 
     throw Exception(
         ErrorCodes::BAD_ARGUMENTS,
-        "Table function `{}` requires a table that is defined with `SETTINGS disk = disk(...)`, because the nodes of the "
-        "cluster create the disk from this description, and table {} is not",
+        "Table function `{}` requires a table that is defined with `SETTINGS disk = disk(...)` or `SETTINGS disk = 'name'`, "
+        "because the nodes of the cluster create the disk from this description or use their disk with this name, and "
+        "table {} is not",
         cluster_function_name, table_id.getNameForLogs());
 }
 
