@@ -1160,7 +1160,13 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         if (!function)
             function = FunctionFactory::instance().get(name, context);
 
-        function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
+        /// `getArgumentColumns` supplies the new types and constants without the argument names. Keep the names that
+        /// `formatRow` and `tuple` were built with, e.g. when rebinding the body of a lambda in `PREWHERE`.
+        auto arguments = function_node->getArgumentColumns();
+        if (auto names = function_node->getFunctionOrThrow()->getUsedArgumentNames(); names && names->size() == arguments.size())
+            for (size_t i = 0; i < arguments.size(); ++i)
+                arguments[i].name = std::move((*names)[i]);
+        function_node->resolveAsFunction(function->build(arguments));
     }
     else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
     {

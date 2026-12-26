@@ -522,7 +522,7 @@ public:
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
     /// An argument without a declared name is passed with the name of its column (see `getArgumentsBlock`),
     /// and a format such as `JSONEachRow` writes it.
-    bool dependsOnArgumentNames() const override
+    bool dependsOnArgumentNames(const DataTypePtr & /*result_type*/) const override
     {
         return argument_names.size() < user_defined_function->getArguments().size()
             || std::ranges::any_of(argument_names, [](const String & argument_name) { return argument_name.empty(); });

@@ -112,8 +112,8 @@ public:
     /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
     /// It is true also for formats without names, e.g. `RowBinary`: `formatRow` is not useful in a key or an index,
     /// and one rule for all formats is simpler than a list of formats that must be kept up to date.
-    [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
-    [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
+    [[nodiscard]] bool dependsOnArgumentNames(const DataTypePtr & /*result_type*/) const override { return true; }
+    [[nodiscard]] std::optional<Names> getUsedArgumentNames(const DataTypePtr & /*result_type*/) const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {

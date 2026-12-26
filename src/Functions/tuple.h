@@ -8,6 +8,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/isUnquotedIdentifier.h>
+#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -50,8 +51,18 @@ public:
 
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
-    /// With `enable_named_columns_in_function_tuple` the names of the arguments become the names of the tuple elements.
-    [[nodiscard]] bool dependsOnArgumentNames() const override { return enable_named_columns; }
+    /// Even with `enable_named_columns_in_function_tuple`, only a named tuple uses the names of the arguments.
+    [[nodiscard]] bool dependsOnArgumentNames(const DataTypePtr & result_type) const override
+    {
+        return assert_cast<const DataTypeTuple &>(*result_type).hasExplicitNames();
+    }
+
+    [[nodiscard]] std::optional<Names> getUsedArgumentNames(const DataTypePtr & result_type) const override
+    {
+        if (!dependsOnArgumentNames(result_type))
+            return {};
+        return assert_cast<const DataTypeTuple &>(*result_type).getElementNames();
+    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 

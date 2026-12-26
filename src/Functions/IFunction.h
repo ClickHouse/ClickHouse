@@ -915,9 +915,9 @@ public:
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
     /// See `IFunctionBase::dependsOnArgumentNames`.
-    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
+    [[nodiscard]] virtual bool dependsOnArgumentNames(const DataTypePtr & /*result_type*/) const { return false; }
     /// See `IFunctionBase::getUsedArgumentNames`.
-    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
+    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames(const DataTypePtr & /*result_type*/) const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
