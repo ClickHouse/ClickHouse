@@ -74,12 +74,19 @@ def get_implicit_entities():
     )
 
 
+def get_cpu_limit(resource):
+    return node.query(
+        f"SELECT max_requests FROM system.scheduler WHERE resource = '{resource}' AND type = 'inflight_limit'"
+    )
+
+
 def check_scheduled_by_workloads():
     assert (
         get_scheduler_settings()
         == "implicit_default_workload\t1\nworkloads_respect_server_cpu_limit\t1\n"
     )
     assert get_implicit_entities() == "__server_cpu__\ndefault\n"
+    assert get_cpu_limit("__server_cpu__") == "6\n"
     acquired, noncompeting = get_slots()
     assert acquired > 0
     assert noncompeting == 0
@@ -121,12 +128,7 @@ def test_own_cpu_resource_without_default_workload():
     acquired, noncompeting = get_slots()
     assert acquired > 0
     assert noncompeting == 0
-    assert (
-        node.query(
-            "SELECT max_requests FROM system.scheduler WHERE resource = 'cpu' AND type = 'inflight_limit'"
-        )
-        == "6\n"
-    )
+    assert get_cpu_limit("cpu") == "6\n"
 
     # Without the `default` workload, the query is not limited at all.
     reload_config(implicit_default_workload="false")
