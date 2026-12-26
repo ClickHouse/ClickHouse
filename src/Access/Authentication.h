@@ -63,6 +63,13 @@ struct Authentication
       */
     static bool mysqlNative41CannotVerify(const AuthenticationData & authentication_method);
 
+    /** The AWS Signature Version 4 (`AWSSignatureV4Credentials`) is derived from the plaintext secret, so it can be verified
+      * only against `no_password` and `plaintext_password` methods, and it cannot carry a one-time password.
+      * For the same reason as with `mysqlNative41CannotVerify`, the login is rejected if any other method that limits
+      * the `GRANTS` or the `VALID UNTIL` returns true here: it could not take part in the combination of the matching methods.
+      */
+    static bool awsSignatureV4CannotVerify(const AuthenticationData & authentication_method);
+
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
     /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)
     /// and key- or certificate-based methods do not count, nor do methods with a one-time password, which is a secret on its own.
