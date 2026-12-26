@@ -12,7 +12,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
+#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB
@@ -44,26 +44,22 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
         return return_timestamp ? "timeSeriesTimestampOfFirstToGrid" : "timeSeriesFirstToGrid";
     }
 
-    /// The earliest sample. Samples at the same timestamp are collapsed by `timeseriesMaxValueForDuplicateTimestamp`.
-    struct Summary
+    /// The earliest sample of a bucket. Of samples at the same timestamp the one preferred by `TimeSeriesDuplicateTimestampRule::compareFloats` is kept.
+    struct Bucket
     {
         TimestampType timestamp{};
         ValueType value{};
         bool has_value = false;
 
-        bool empty() const { return !has_value; }
+        [[nodiscard]] bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
-            if (!has_value || sample_timestamp < timestamp)
+            if (isLater(sample_timestamp, sample_value))
             {
                 timestamp = sample_timestamp;
                 value = sample_value;
                 has_value = true;
-            }
-            else if (sample_timestamp == timestamp)
-            {
-                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
             }
         }
 
@@ -74,7 +70,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
                 add(timestamps[i], values[i]);
         }
 
-        void merge(const Summary & other)
+        void merge(const Bucket & other)
         {
             if (other.has_value)
                 add(other.timestamp, other.value);
@@ -102,6 +98,21 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
                     "Cannot deserialize data: timestamp {} is outside its bucket's range",
                     static_cast<Int64>(timestamp));
         }
+
+    private:
+        /// Whether the kept sample is later than the given one, so the given one replaces it.
+        [[nodiscard]] ALWAYS_INLINE bool isLater(TimestampType sample_timestamp, ValueType sample_value) const
+        {
+            /// An empty bucket is also considered later than any sample.
+            if (!has_value)
+                return true;
+
+            if (timestamp != sample_timestamp)
+                return timestamp > sample_timestamp;
+
+            /// At the same timestamp the sample which is not preferred by the duplicate-timestamp rule is also considered later.
+            return TimeSeriesDuplicateTimestampRule::compareFloats(value, sample_value) < 0;
+        }
     };
 
     /// Sliding aggregator: the result at a grid point is the earliest sample inside its window. Buckets arrive in time
@@ -109,7 +120,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
     /// a bucket added at the back never changes the result and the front is dropped in O(1) when it leaves the window.
     struct Aggregator
     {
-        DequeWithMemoryTracking<Summary> window;
+        DequeWithMemoryTracking<Bucket> window;
         Int64 column_to_grid_multiplier;
 
         explicit Aggregator(Int64 column_to_grid_multiplier_)
@@ -117,7 +128,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
         {
         }
 
-        void add(const Summary & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
+        void add(const Bucket & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
         {
             if (!bucket.empty())
                 window.push_back(bucket);
@@ -130,20 +141,17 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
                 window.pop_front();
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             if (window.empty())
                 return std::nullopt;
-            const Summary & earliest = window.front();
+            const Bucket & earliest = window.front();
             if constexpr (return_timestamp)
                 return earliest.timestamp;
             else
                 return earliest.value;
         }
     };
-
-    /// The summary itself, see above.
-    using Bucket = Summary;
 
     static constexpr UInt16 FORMAT_VERSION = 1;
 };

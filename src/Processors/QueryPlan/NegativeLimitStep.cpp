@@ -1,5 +1,7 @@
 #include <Core/ProtocolDefines.h>
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <Processors/NegativeLimitTransform.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/NegativeLimitStep.h>
@@ -133,7 +135,7 @@ QueryPlanStepPtr NegativeLimitStep::deserialize(Deserialization & ctx)
 
     SortDescription sort_description;
     if (with_ties_v)
-        deserializeSortDescription(sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(sort_description, ctx.in, ctx.max_type_complexity);
 
     return std::make_unique<NegativeLimitStep>(ctx.input_headers.front(), limit_v, offset_v, with_ties_v, std::move(sort_description));
 }

@@ -28,13 +28,13 @@ public:
     /// Array(Nullable(ResultType)) for a numeric result.
     static DataTypePtr createResultType()
     {
-        return createResultType(std::make_shared<DataTypeNumber<ResultType>>());
+        return createResultType(make_intrusive<DataTypeNumber<ResultType>>());
     }
 
     /// Array(Nullable(element_type)) for a result keeping the data type of an argument (e.g. DateTime64 with its scale).
     static DataTypePtr createResultType(const DataTypePtr & element_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(element_type));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(element_type));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
@@ -90,9 +90,9 @@ public:
     static DataTypePtr createResultType(const Strings & tuple_element_names)
     {
         DataTypes element_types{
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T1>>()),
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T2>>())};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), tuple_element_names));
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<T1>>()),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<T2>>())};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), tuple_element_names));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)

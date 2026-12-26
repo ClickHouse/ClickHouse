@@ -1,0 +1,15 @@
+syntax = "proto2";
+package seed.features;
+enum Color { RED = 0; GREEN = 1; BLUE = 2; }
+message M {
+  optional int64 id = 1 [default = 42];
+  oneof value { string s = 2; double d = 3; bytes b = 4; }
+  map<string, int32> counts = 5;
+  repeated Color colors = 6 [packed = true];
+  optional group G = 7 { optional uint32 g = 8; }
+  extensions 100 to 536870911;
+  reserved 50, 51;
+  message Nested { optional fixed64 f = 1; optional sint32 z = 2; }
+  repeated Nested nested = 9;
+}
+extend M { optional string ext = 100; }

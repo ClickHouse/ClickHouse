@@ -1,0 +1,106 @@
+# The tokens and the types of the TDS protocol of Microsoft SQL Server, for `mssql_tokens_fuzzer` and `mssql_values_fuzzer`.
+
+# The header of a packet of a response, the last one of its message.
+"\x04\x01"
+"\x04\x00"
+
+# Tokens.
+"\x79"
+"\x81"
+"\xa4"
+"\xa5"
+"\xa9"
+"\xaa"
+"\xab"
+"\xad"
+"\xae"
+"\xd1"
+"\xd2"
+"\xe3"
+"\xe4"
+"\xed"
+"\xee"
+"\xfd"
+"\xfe"
+"\xff"
+# `DONE` with a count of rows, with an error, with more to follow.
+"\xfd\x10\x00"
+"\xfd\x02\x00"
+"\xfd\x01\x00"
+# No metadata.
+"\x81\xff\xff"
+
+# The changes of the environment: database, packet size, collation, transactions, routing.
+"\x01"
+"\x04"
+"\x07"
+"\x08"
+"\x09"
+"\x0a"
+"\x11"
+"\x14"
+# The feature extension of UTF-8, the terminator.
+"\x0a"
+"\xff"
+
+# Type identifiers.
+"\x1f"
+"\x22"
+"\x23"
+"\x24"
+"\x26"
+"\x28"
+"\x29"
+"\x2a"
+"\x2b"
+"\x30"
+"\x32"
+"\x34"
+"\x38"
+"\x3a"
+"\x3b"
+"\x3c"
+"\x3d"
+"\x3e"
+"\x62"
+"\x63"
+"\x68"
+"\x6a"
+"\x6c"
+"\x6d"
+"\x6e"
+"\x6f"
+"\x7a"
+"\x7f"
+"\xa5"
+"\xa7"
+"\xad"
+"\xaf"
+"\xe7"
+"\xef"
+"\xf0"
+"\xf1"
+# A decimal of the precision 38 and the scale 10, of the size 17.
+"\x6a\x11\x26\x0a"
+# `max` types.
+"\xe7\xff\xff"
+"\xa7\xff\xff"
+"\xa5\xff\xff"
+
+# Collations: SQL_Latin1_General_CP1_CI_AS, Cyrillic, UTF-8, Japanese.
+"\x09\x04\xd0\x00\x34"
+"\x19\x04\xd0\x00\x00"
+"\x09\x04\xd0\x24\x00"
+"\x11\x04\xd0\x00\x00"
+
+# Lengths: NULL of a two-byte length, partially length-prefixed NULL and unknown length, the end of the chunks.
+"\xff\xff"
+"\xff\xff\xff\xff\xff\xff\xff\xff"
+"\xfe\xff\xff\xff\xff\xff\xff\xff"
+"\x00\x00\x00\x00"
+"\xff\xff\xff\x7f"
+
+# UTF-16: a surrogate pair, a high surrogate, a low surrogate.
+"\x3d\xd8\x00\xde"
+"\x3d\xd8"
+"\x00\xde"

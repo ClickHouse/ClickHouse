@@ -93,7 +93,7 @@ public:
         /// Set only by the order-preserving probe.
         std::shared_ptr<OrderedProbeState> ordered_state{};
 
-        bool empty() const { return block.empty(); }
+        [[nodiscard]] bool empty() const { return block.empty(); }
     };
 
     std::string getName() const override { return "PartialMergeJoin"; }
@@ -120,10 +120,7 @@ public:
     size_t getTotalRowCount() const override { return right_blocks.row_count; }
     size_t getTotalByteCount() const override { return right_blocks.bytes; }
     /// Has to be called only after `runPostBuildPhase`
-    bool alwaysReturnsEmptySet() const override
-    {
-        return (is_right || is_inner || (is_left && is_semi_join)) && min_max_right_blocks.empty();
-    }
+    bool alwaysReturnsEmptySet() const override;
 
     IBlocksStreamPtr getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
 

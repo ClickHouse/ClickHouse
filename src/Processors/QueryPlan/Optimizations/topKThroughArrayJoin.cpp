@@ -1,4 +1,5 @@
 #include <Core/SortDescription.h>
+#include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -52,11 +53,20 @@ bool shouldSkipTopKAboveMergeTreeInput(
 void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
 {
     ActionsDAG dag(input_node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    auto not_empty_function = FunctionFactory::instance().get("notEmpty", nullptr);
-
     ActionsDAG::NodeRawConstPtrs not_empty;
     for (const auto & name : array_join.getColumns())
-        not_empty.push_back(&dag.addFunction(not_empty_function, {&dag.findInOutputs(name)}, {}));
+    {
+        const auto * sizes = &dag.findInOutputs(name);
+        /// Expose `size0` to subcolumn pruning unless the step already takes sizes.
+        if (!isUInt64(sizes->result_type))
+        {
+            const auto type = make_intrusive<DataTypeString>();
+            const auto & subcolumn = dag.addColumn(type->createColumnConst(1, "size0"), type, "size0");
+            sizes = &dag.addFunction(FunctionFactory::instance().get("getSubcolumn", nullptr), {sizes, &subcolumn}, {});
+        }
+        const auto & zero = dag.addColumn(sizes->result_type->createColumnConst(1, 0), sizes->result_type, "0");
+        not_empty.push_back(&dag.addFunction(FunctionFactory::instance().get("notEquals", nullptr), {sizes, &zero}, {}));
+    }
 
     const auto * condition = not_empty.front();
     if (not_empty.size() > 1)
@@ -85,16 +95,17 @@ void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::No
 /// so the top-n input rows give the top-n output rows if each of them gives at least one row
 size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
+    /// a sort that this function moved has `ARRAY JOIN` above it and the checked `LIMIT` higher up, so it can move again
     auto * limit_step = typeid_cast<LimitStep *>(parent_node->step.get());
-    if (!limit_step)
+    if (!limit_step && !typeid_cast<ArrayJoinStep *>(parent_node->step.get()))
         return 0;
 
     /// `WITH TIES` needs all rows equal to the last one
-    if (limit_step->withTies())
+    if (limit_step && limit_step->withTies())
         return 0;
 
     /// `WITH TOTALS` and `exact_rows_before_limit` need all rows
-    if (limit_step->alwaysReadTillEnd())
+    if (limit_step && limit_step->alwaysReadTillEnd())
         return 0;
 
     if (parent_node->children.size() != 1)
@@ -137,7 +148,7 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
         if (std::ranges::contains(array_join_columns, sort_column.column_name) || !array_join_input_header->has(sort_column.column_name))
             return 0;
 
-    const size_t n = limit_step->getLimitForSorting();
+    const size_t n = limit_step ? limit_step->getLimitForSorting() : sort_step->getLimit();
     if (n == 0)
         return 0;
 

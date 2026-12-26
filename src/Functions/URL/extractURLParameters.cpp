@@ -1,5 +1,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionTokens.h>
+#include <base/find_symbols.h>
 
 
 namespace DB
@@ -59,7 +60,7 @@ public:
         {
             first = false;
             pos = find_first_symbols<'?', '#'>(pos, end);
-            if (pos + 1 >= end)
+            if (end - pos <= 1)
                 return false;
             ++pos;
         }

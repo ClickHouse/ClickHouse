@@ -92,7 +92,7 @@ struct MultiReadResponses
         static_assert(try_multi, "A MultiRead awaited on the first access exists only for try-requests");
     }
 
-    size_t size() const
+    [[nodiscard]] size_t size() const
     {
         return std::visit(
             [&]<typename TResponses>(const TResponses & resp) -> size_t
@@ -183,7 +183,7 @@ private:
             }
         }
 
-        size_t size() const { return future_responses.size(); }
+        [[nodiscard]] size_t size() const { return future_responses.size(); }
     };
 
     /// One MultiRead request in flight, awaited on the first access: the lazy counterpart of
@@ -212,7 +212,7 @@ private:
             return response->responses;
         }
 
-        size_t size() const { return num_requests; }
+        [[nodiscard]] size_t size() const { return num_requests; }
     };
 
     std::variant<std::monostate, RegularResponses, ResponsesWithFutures, MultiResponseWithFuture> responses;
@@ -256,7 +256,7 @@ public:
 
     ~ZooKeeper();
 
-    ZooKeeperArgs getArgs() const { return args; }
+    const ZooKeeperArgs & getArgs() const { return args; }
 
     std::vector<ShuffleHost> shuffleHosts() const;
 
@@ -303,6 +303,15 @@ public:
     /// Create a Persistent node.
     /// Does nothing if the node already exists.
     void createIfNotExists(const std::string & path, const std::string & data);
+
+    /// Increments the number in the node by `delta` and returns the new value. If the node does not exist, creates it with the value `delta`.
+    /// See `Coordination::IncrementRequest`: to use the new value in the same transaction, add `makeIncrementRequest` to a multi request.
+    /// Throws if Keeper does not support the `Increment` request: check `KeeperFeatureFlag::INCREMENT` before.
+    Int64 increment(const std::string & path, Int64 delta = 1);
+
+    /// The same, but returns the error of Keeper instead of throwing it, as `tryMultiNoThrow` does.
+    /// For example, `ZBADARGUMENTS` if the node has something else than a number, or if the new value does not fit into `Int64`.
+    Coordination::Error tryIncrement(const std::string & path, Int64 delta, Int64 & value);
 
     /// Creates all non-existent ancestors of the given path with empty contents.
     /// Does not create the node itself.
@@ -518,7 +527,12 @@ public:
     /// and will fall back to recursive removal if it gets ZNOTEMPTY for some child.
     /// Returns true if no kind of fallback happened.
     /// Node defined as RemoveException will not be deleted.
-    bool tryRemoveChildrenRecursive(const std::string & path, bool probably_flat = false, RemoveException keep_child= RemoveException{});
+    /// throw_if_cancelled is called before each batch of removals and stops them by throwing.
+    bool tryRemoveChildrenRecursive(
+        const std::string & path,
+        bool probably_flat = false,
+        RemoveException keep_child = RemoveException{},
+        const std::function<void()> & throw_if_cancelled = {});
 
     /// Remove all children nodes (non recursive).
     void removeChildren(const std::string & path);
@@ -684,6 +698,8 @@ public:
 
     const DB::KeeperFeatureFlags * getKeeperFeatureFlags() const { return impl->getKeeperFeatureFlags(); }
 
+    Coordination::IKeeper & getImpl() { return *impl; }
+
     /// Checks that our session was not killed, and allows to avoid applying a request from an old lost session.
     /// Imagine a "connection-loss-on-commit" situation like this:
     /// - We have written some write requests to the socket and immediately disconnected (e.g. due to "Operation timeout")
@@ -845,12 +861,23 @@ public:
         }
     }
 
-    std::string getPath() const
+    [[nodiscard]] std::string getPath() const
     {
         return path;
     }
 
-    bool isCreated() const
+    [[nodiscard]] ZooKeeper & getZooKeeper() const
+    {
+        return zookeeper;
+    }
+
+    /// Keeper removes the ephemeral nodes of an expired session.
+    [[nodiscard]] bool isLost() const
+    {
+        return zookeeper.expired();
+    }
+
+    [[nodiscard]] bool isCreated() const
     {
         return created;
     }

@@ -39,7 +39,7 @@ std::random_device device;
 class FakeExecutableTask : public IExecutableTask
 {
 public:
-    explicit FakeExecutableTask(String name_) : generator(device()), distribution(0, 5), name(name_)
+    explicit FakeExecutableTask(String name_) : generator(device()), distribution(0, 5), name(std::move(name_))
     {
     }
 
@@ -57,7 +57,7 @@ public:
 
     void cancel() noexcept override { /* no op */ }
 
-    StorageID getStorageID() const override
+    [[nodiscard]] StorageID getStorageID() const override
     {
         return {"test", name};
     }
@@ -69,8 +69,8 @@ public:
             throw TestException();
     }
 
-    Priority getPriority() const override { return {}; }
-    String getQueryId() const override { return {}; }
+    [[nodiscard]] Priority getPriority() const override { return {}; }
+    [[nodiscard]] String getQueryId() const override { return {}; }
 
 private:
     std::mt19937 generator;
@@ -87,7 +87,7 @@ public:
     explicit LambdaExecutableTask(const String & name_, size_t step_count_, StepFunc step_func_ = {}, Int64 priority_value = 0)
         : name(name_)
         , step_count(step_count_)
-        , step_func(step_func_)
+        , step_func(std::move(step_func_))
         , priority{priority_value}
     {}
 
@@ -361,10 +361,10 @@ public:
 
     bool executeStep() override { return false; }
     void cancel() noexcept override {}
-    StorageID getStorageID() const override { return {"test", name}; }
+    [[nodiscard]] StorageID getStorageID() const override { return {"test", name}; }
     void onCompleted() override {}
-    Priority getPriority() const override { return {}; }
-    String getQueryId() const override { return "test::slow_destructor"; }
+    [[nodiscard]] Priority getPriority() const override { return {}; }
+    [[nodiscard]] String getQueryId() const override { return "test::slow_destructor"; }
 
 private:
     String name;

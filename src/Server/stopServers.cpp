@@ -1,7 +1,7 @@
 #include <Server/stopServers.h>
 
 #include <Server/ProtocolServerAdapter.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 
 #include <functional>
 

@@ -235,42 +235,103 @@ return rows.Err()
 
 ## الإدراج غير المتزامن {#async-insert}
 
-تدعم عمليات الإدراج غير المتزامنة عبر الطريقة Async. ويتيح ذلك للمستخدم تحديد ما إذا كان ينبغي للعميل انتظار الخادم حتى يُكمل عملية الإدراج، أو أن يستجيب بمجرد استلام البيانات. وهذا يتحكم فعليًا في المعلَمة [wait&#95;for&#95;async&#95;insert](/ar/reference/settings/session-settings#wait_for_async_insert).
+عند استخدام [الإدراج غير المتزامن](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts)، يحتفظ الخادم ببيانات عمليات الإدراج الصغيرة المتعددة في ذاكرة مؤقتة ثم يكتبها دفعةً واحدة. ويتحكم في ذلك إعدادان من إعدادات الخادم:
+
+* [`async_insert`](/ar/reference/settings/session-settings#async_insert): القيمة `1` تفعّل الإدراج غير المتزامن، والقيمة `0` تعطّله.
+* [`wait_for_async_insert`](/ar/reference/settings/session-settings#wait_for_async_insert): مع القيمة `1` يرسل الخادم الاستجابة بعد كتابة البيانات، ومع القيمة `0` يرسلها فور استلام البيانات.
+
+اضبط هذه الإعدادات باستخدام `WithSettings`. وتسري على `Exec` وعلى الدفعات الناتجة عن `PrepareBatch`، عبر بروتوكولَي Native وHTTP.
 
 ```go
-conn, err := GetNativeConnection(nil, nil, nil)
-if err != nil {
-    return err
-}
-ctx := context.Background()
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0); err != nil {
-    return nil
-}
-defer func() {
-    conn.Exec(ctx, "DROP TABLE example")
-}()
-conn.Exec(ctx, `DROP TABLE IF EXISTS example`)
-const ddl = `
-    CREATE TABLE example (
-            Col1 UInt64
-        , Col2 String
-        , Col3 Array(UInt8)
-        , Col4 DateTime
-    ) ENGINE = Memory
-`
-if err := conn.Exec(ctx, ddl); err != nil {
-    return err
-}
+ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+}))
 for i := 0; i < 100; i++ {
-    if err := conn.AsyncInsert(ctx, fmt.Sprintf(`INSERT INTO example VALUES (
-        %d, '%s', [1, 2, 3, 4, 5, 6, 7, 8, 9], now()
-    )`, i, "Golang SQL database driver"), false); err != nil {
+    if err := conn.Exec(ctx, `INSERT INTO example VALUES (?, ?, [1, 2, 3, 4, 5, 6, 7, 8, 9], now())`,
+        i, "Golang SQL database driver"); err != nil {
         return err
     }
 }
 ```
 
-[المثال الكامل](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async.go)
+[مثال كامل](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
+
+إذا كانت قيمة `wait_for_async_insert` تساوي `0`، فسيكون الإدراج سريعًا، لكن العميل لن يتلقى أخطاء الإدراج. يمكنك الاطلاع على هذه الأخطاء في `system.asynchronous_insert_log`.
+
+### الإدراج غير المتزامن باستخدام دفعة {#async-insert-batch}
+
+لا تستخدم الدفعة إلا السياق الذي تمرّره إلى `PrepareBatch`، ثم يرسل `Send` الدفعة بالإعدادات المأخوذة من ذلك السياق.
+
+```go
+ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+}))
+batch, err := conn.PrepareBatch(ctx, "INSERT INTO example") // the settings must be on this context
+if err != nil {
+    return err
+}
+for i := 0; i < 100; i++ {
+    if err := batch.Append(uint64(i), "Golang SQL database driver", []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, time.Now()); err != nil {
+        return err
+    }
+}
+return batch.Send()
+```
+
+[مثال كامل](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
+
+### الإدراج غير المتزامن هو السلوك الافتراضي في ClickHouse 26.2 والإصدارات الأحدث {#async-insert-default}
+
+يضبط ClickHouse 26.2 والإصدارات الأحدث `async_insert=1` و`wait_for_async_insert=1` افتراضيًا. ولذلك لا يكتب الخادم عملية `INSERT` فورًا، بل يحتفظ بالبيانات في ذاكرة مؤقتة لمدة `async_insert_busy_timeout_min_ms` على الأقل (50 ms افتراضيًا). وإذا تواترت عمليات الإدراج، يمدّد الخادم هذه المدة حتى `async_insert_busy_timeout_max_ms` (200 ms افتراضيًا). ثم يكتب محتوى الذاكرة المؤقتة ويرسل الاستجابة.
+
+عندما يكون معدل الإدراج منخفضًا، تستغرق كل عملية `INSERT` مدة 50 ms أو أكثر. ويحدث ذلك مع بروتوكولي Native وHTTP ومع جميع العملاء. ويقع هذا التأخير مرة واحدة لكل عملية `INSERT`، لا لكل صف.
+
+إذا أرسلت صفًا واحدًا في كل استدعاء لـ `Exec`، فلن يتمكن goroutine واحد إلا من تنفيذ نحو 5 إلى 20 عملية إدراج في الثانية. ولتفادي ذلك، اتّبع أحد الحلول التالية:
+
+* أرسل صفوفًا متعددة في عملية `INSERT` واحدة باستخدام `PrepareBatch`.
+* عطّل الإدراج غير المتزامن للاستعلام:
+
+  ```go
+  ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+      "async_insert": 0,
+  }))
+  if err := conn.Exec(ctx, "INSERT INTO example VALUES (1)"); err != nil {
+      return err
+  }
+  ```
+
+  لتعطيل الإدراج غير المتزامن لجميع الاستعلامات، اضبط `"async_insert": 0` في `Options.Settings`.
+* اضبط `wait_for_async_insert` على `0`. يصبح الإدراج سريعًا، لكن العميل لن يتلقى أخطاء الإدراج.
+
+### `WithAsync` و`AsyncInsert` لم يعودا موصى بهما {#async-insert-deprecated}
+
+لم تعد `WithAsync` و`WithStdAsync` و`Conn.AsyncInsert` موصى بها، وستُزال في الإصدار الرئيسي التالي. فهي لا تفعل سوى ضبط الإعدادين المذكورين أعلاه، كما أن `WithAsync(false)` لا يعطّل الإدراج غير المتزامن، بل يضبط `async_insert=1` و`wait_for_async_insert=0`، ومن ثَمّ لا يتلقى العميل أخطاء الإدراج.
+
+| لم يعد موصى به                                    | النص البديل                                                                                                                                                          |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WithAsync(true)`                                 | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1})`. في ClickHouse 26.2 والإصدارات الأحدث، ومع إعدادات الخادم الافتراضية، يمكنك حذفه. |
+| `WithAsync(false)`، `WithStdAsync(false)`         | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 0})`                                                                                   |
+| `conn.AsyncInsert(ctx, query, wait)`              | `conn.Exec(ctx, query)` مع ضبط الإعدادات المذكورة أعلاه على `ctx`                                                                                                    |
+| لم يكن له بديل سابقًا: تعطيل الإدراج غير المتزامن | `WithSettings(clickhouse.Settings{"async_insert": 0})`                                                                                                               |
+
+يستبدل `WithSettings` إعدادات أي `WithSettings` سابق بدلًا من دمجها معها. فإذا كنت تستخدم `WithSettings` بالفعل، فأضف إعدادات الإدراج غير المتزامن إلى خريطة `Settings` نفسها. أما إذا استخدمت خيارين من `WithSettings`، فلن يتلقى الخادم إعدادات الخيار الأول:
+
+```go
+// Incorrect: the second WithSettings removes async_insert and wait_for_async_insert.
+ctx = clickhouse.Context(ctx,
+    clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1}),
+    clickhouse.WithSettings(clickhouse.Settings{"log_comment": "import"}),
+)
+
+// Correct: all settings are in one map.
+ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+    "log_comment":           "import",
+}))
+```
 
 ## الإدراج بصيغة الأعمدة {#columnar-insert}
 
@@ -564,7 +625,7 @@ if err = conn.QueryRow(ctx, "SELECT sleep(3)").Scan(); err == nil {
 ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 defer cancel()
 if err := conn.Ping(ctx); err == nil {
-    return fmt.Errorf("expected deadline exceeeded")
+    return fmt.Errorf("expected deadline exceeded")
 }
 
 // set a query id to assist tracing queries in logs e.g. see system.query_log

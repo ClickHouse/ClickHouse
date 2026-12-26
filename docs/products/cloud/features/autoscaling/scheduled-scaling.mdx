@@ -1,13 +1,10 @@
 ---
 sidebarTitle: 'Scheduled scaling'
-slug: /cloud/features/autoscaling/scheduled-scaling
 description: 'Article discussing the Scheduled Scaling feature in ClickHouse Cloud'
 keywords: ['scheduled scaling']
 title: 'Scheduled scaling'
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 ClickHouse Cloud services automatically scale based on CPU and memory utilization, but many workloads follow predictable patterns — daily ingestion spikes, batch jobs that run overnight, or traffic that drops sharply on weekends. For these use cases, Scheduled Scaling lets you define exactly when your service should scale up or down, independent of real-time metrics.
 
@@ -19,9 +16,25 @@ This is distinct from metric-based autoscaling, which responds dynamically to CP
 
 To configure a schedule, navigate to your service in the ClickHouse Cloud console and go to settings. From there, select **Schedule Override** and add a new rule.
 
-<Image img="/images/cloud/features/autoscaling/scheduled-scaling-1.webp" size="md" alt="The Scaling Schedules interface in the ClickHouse Cloud console, showing time-based scaling rules" border/>
+<div className="ch-image-md">
 
-<Image img="/images/cloud/features/autoscaling/scheduled-scaling-2.webp" size="md" alt="Configuring a scheduled scaling rule in the ClickHouse Cloud console" border/>
+<Frame>
+
+![The Scaling Schedules interface in the ClickHouse Cloud console, showing time-based scaling rules](/images/cloud/features/autoscaling/scheduled-scaling-1.webp)
+
+</Frame>
+
+</div>
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Configuring a scheduled scaling rule in the ClickHouse Cloud console](/images/cloud/features/autoscaling/scheduled-scaling-2.webp)
+
+</Frame>
+
+</div>
 
 Each rule requires:
 

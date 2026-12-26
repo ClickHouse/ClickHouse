@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Interpreters/DatabaseAndTableWithAlias.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {

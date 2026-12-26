@@ -1,14 +1,11 @@
 ---
 description: 'Analyzing Stack Overflow data with ClickHouse'
 sidebarTitle: 'Stack Overflow'
-slug: /getting-started/example-datasets/stackoverflow
 title: 'Analyzing Stack Overflow data with ClickHouse'
 keywords: ['StackOverflow']
 show_related_blogs: true
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 This dataset contains every `Posts`, `Users`, `Votes`, `Comments`, `Badges`, `PostHistory`, and `PostLinks` that has occurred on Stack Overflow.
 
@@ -16,7 +13,15 @@ You can either download pre-prepared Parquet versions of the data, containing ev
 
 The following diagram shows the schema for the available tables assuming Parquet format.
 
-<Image img="/images/getting-started/example-datasets/stackoverflow.webp" alt="Stack Overflow schema" size="md"/>
+<div className="ch-image-md">
+
+<Frame>
+
+![Stack Overflow schema](/images/getting-started/example-datasets/stackoverflow.webp)
+
+</Frame>
+
+</div>
 
 A description of the schema of this data can be found [here](https://meta.stackexchange.com/questions/2677/database-schema-documentation-for-the-public-data-dump-and-sede).
 

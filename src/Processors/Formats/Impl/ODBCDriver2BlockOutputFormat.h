@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Processors/Formats/IOutputFormat.h>
+#include <Processors/Formats/Impl/TextOutputColumn.h>
 #include <Formats/FormatSettings.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <string>
 
@@ -9,6 +11,7 @@ namespace DB
 {
 class Block;
 class WriteBuffer;
+class WriteBufferFromOwnString;
 
 
 /** A data format designed to simplify the implementation of the ODBC driver.
@@ -31,8 +34,11 @@ private:
 
     const FormatSettings format_settings;
     Serializations serializations;
+    DataTypes types;
+    VectorWithMemoryTracking<TextOutputColumn> chunk_columns;
 
-    void writeRow(const Columns & columns, size_t row_idx, std::string & buffer);
+    template <bool with_number_columns>
+    void writeRow(size_t row_idx, WriteBufferFromOwnString & text_out);
     void write(Chunk chunk, PortKind port_kind);
 };
 

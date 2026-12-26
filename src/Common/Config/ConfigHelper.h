@@ -2,11 +2,13 @@
 
 #include <Poco/AutoPtr.h>
 #include <string>
+#include <string_view>
 
 
 namespace Poco::Util
 {
     class AbstractConfiguration;
+    class XMLConfiguration;
 }
 
 
@@ -19,6 +21,9 @@ namespace DB::ConfigHelper
 Poco::AutoPtr<Poco::Util::AbstractConfiguration> clone(const Poco::Util::AbstractConfiguration & src);
 
 Poco::AutoPtr<Poco::Util::AbstractConfiguration> createEmpty();
+
+/// Creates a configuration from the text of an XML document, in the way `Poco::Util::XMLConfiguration` loads a file.
+Poco::AutoPtr<Poco::Util::XMLConfiguration> createFromXMLString(std::string_view xml);
 
 /// The behavior is like `config.getBool(key, default_)`,
 /// except when the tag is empty (aka. self-closing), `empty_as` will be used instead of throwing Poco::Exception.

@@ -1,0 +1,16 @@
+SZ3 refused
+Quantized refused
+ZXC refused
+PCO refused
+GDeflate refused
+Wallaby refused
+MinLZ refused
+Codec MinLZ (method byte 0xa3) is not accepted in compressed data received from a client or another server
+SUPPORT_IS_DISABLED
+Multiple(MinLZ) refused
+Multiple(Multiple(MinLZ)) refused
+T64 byte_mask refused
+MinLZ with the setting accepted
+Multiple(MinLZ) with the setting accepted
+T64 byte_mask with the setting accepted
+none is ok

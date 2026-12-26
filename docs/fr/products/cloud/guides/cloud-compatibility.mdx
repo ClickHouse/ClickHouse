@@ -70,9 +70,11 @@ Les moteurs de table expérimentaux `PaimonS3` et `PaimonAzure` peuvent être ac
 
 ClickHouse Cloud prend en charge HTTPS, les interfaces natives et le [MySQL wire protocol](/fr/concepts/features/interfaces/mysql). D’autres interfaces, comme Postgres, seront bientôt prises en charge.
 
-### Dictionaries {#dictionaries}
+### Dictionnaires {#dictionaries}
 
 Les dictionnaires sont un moyen courant d’accélérer les recherches dans ClickHouse. ClickHouse Cloud prend actuellement en charge les dictionnaires issus de PostgreSQL, MySQL, de serveurs ClickHouse distants et locaux, de Redis, de MongoDB et de sources HTTP.
+
+Lorsque vous créez un dictionnaire qui lit les données d’une table ClickHouse, indiquez le nom d’utilisateur et le mot de passe d’un utilisateur dédié dans la clause `SOURCE`. Cet utilisateur doit disposer de la permission `SELECT` sur la table source. Consultez l’[exemple de source de dictionnaire ClickHouse](/fr/reference/statements/create/dictionary/sources/clickhouse).
 
 ### Requêtes fédérées {#federated-queries}
 
@@ -115,7 +117,9 @@ Les fonctionnalités expérimentales sont désactivées dans les services ClickH
 
 ### Collections nommées {#named-collections}
 
-Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées avec DDL peuvent être activées sur certains services ClickHouse Cloud. Contactez le Support pour confirmer leur disponibilité. Les collections nommées définies dans des fichiers de configuration ne sont pas disponibles, car les utilisateurs ne peuvent pas modifier les fichiers de configuration du serveur dans ClickHouse Cloud.
+Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées avec DDL sont en aperçu privé dans ClickHouse Cloud. Contactez l’Assistance pour les activer sur votre service. Les collections nommées définies dans des fichiers de configuration ne sont pas disponibles, car les utilisateurs ne peuvent pas modifier les fichiers de configuration du serveur dans ClickHouse Cloud.
+
+Les sauvegardes ne prennent pas encore en charge les collections nommées : la restauration d’une sauvegarde contenant des tables ou des dictionnaires qui en utilisent échouera donc. Pour vérifier si votre service utilise des collections nommées, exécutez `SELECT name FROM system.named_collections` en tant qu’utilisateur pouvant voir toutes les collections nommées (par exemple, un administrateur). Si la requête renvoie des lignes, contactez l’Assistance avant de restaurer une sauvegarde. Un ensemble de résultats vide n’est pas concluant lorsque des privilèges `SHOW NAMED COLLECTIONS` à portée limitée masquent une ou plusieurs collections. Ce problème sera résolu dans ClickHouse 26.12.
 
 ## Valeurs par défaut et considérations opérationnelles {#operational-defaults-and-considerations}
 

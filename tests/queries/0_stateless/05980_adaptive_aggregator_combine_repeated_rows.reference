@@ -1,0 +1,111 @@
+results
+20000	10063584699099226666
+20000	10063584699099226666
+shapes
+20000	4408747811520109792
+20000	4408747811520109792
+20000	10383584324521552587
+20000	10383584324521552587
+20000	5835073245211646340
+20000	5835073245211646340
+20000	17900036685023938254
+20000	17900036685023938254
+20000	12688757122303338402
+20000	12688757122303338402
+20000	13016352010532816005
+20000	13016352010532816005
+20000	13759842713123510450
+20000	13759842713123510450
+20000	10951656927672087008
+20000	10951656927672087008
+20000	6845361994304356830
+20000	6845361994304356830
+tails
+50000	50000
+150000	150000	200000
+16383	134196225	134196224
+16383	134196225	134196224
+200	280731990474377445
+200	280731990474377445
+200	8117280395541653198
+200	8117280395541653198
+200	13540318676205517194
+200	13540318676205517194
+200	3226353023481206788
+200	3226353023481206788
+200	8109209695248490620
+200	8109209695248490620
+constant keys
+0	2048
+1	2048
+2	2048
+3	2048
+0	4095	2048
+1	8191	2048
+2	12287	2048
+3	16383	2048
+0	0	4096
+1	1	4096
+2	2	4096
+3	3	4096
+sparse
+200000	4052223078143175439
+200000	4052223078143175439
+bucket top-K
+1
+1
+uniq	1	0
+uniqExact	1	0
+uniqHLL12	1	0
+uniqCombined	1	0
+uniqCombined64 variadic	1	0
+uniqUpTo	1	0
+uniqUpTo variadic	1	0
+groupUniqArray	1	0
+groupBitOr	1	0
+groupBitAnd	1	0
+groupBitmap	1	0
+retention	1	0
+boundingRatio	1	0
+singleValueOrNull	1	0
+min of Tuple	1	0
+min of Float64	1	0
+argMax of Tuple	1	0
+argMax of Float64	1	0
+sumDistinct	1	0
+uniqIf	1	0
+uniq of Nullable	1	0
+uniq, max and count	1	0
+uniqExact of FixedString	1	0
+uniqUpTo of Float64	0	0
+singleValueOrNull of Float64	0	0
+groupBitXor	0	0
+anyLast	0	0
+uniq and sum	0	0
+uniqExact of Array	0	0
+argMax and uniq	1	0
+any and uniq	1	0
+any	1	1
+any and count	1	1
+two counts	1	1
+argMax and compared max	1	0
+two groups with an Array	1	1
+two groups and uniq	1	0
+any of Nullable	0	1
+tails taking turns	1	0
+closed tails	1	1
+a repeat across chunks after the tails closed	1	1
+written tails of any and count	1	0
+written tails of uniq and count	1	0
+written tails of two groups, no better row	1	0
+written tails of two groups, better rows	1	0
+written tails of two groups, rows better in one	1	0
+constant keys	1	0
+constant keys with an ordering group	1	0
+constant keys of any	1	0
+sparse	1	1
+bucket top-K	1	0
+bucket top-K by count	1	1
+without keys
+1	1	5	5	1	[1,1]	nan	5	1	1	5	5	-0	FFF8000000000000
+2	2	\N	0

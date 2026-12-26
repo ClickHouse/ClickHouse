@@ -28,6 +28,18 @@ Verifica se o PR pode ser mesclado na branch `master`.
 Caso contrário, a verificação falhará com a mensagem `Cannot fetch mergecommit`.
 Para corrigir essa verificação, resolva o conflito conforme descrito na [documentação do GitHub](https://docs.github.com/en/github/collaborating-with-issues-and-pull-requests/resolving-a-merge-conflict-on-github) ou faça o merge da branch `master` na branch do seu pull request usando git.
 
+## Verificação de threads de revisão {#review-threads-check}
+
+Quando o CI é iniciado enquanto seu pull request tem threads de revisão bloqueantes não resolvidas, a verificação `Code Review` fica vermelha, e todas as compilações e todos os testes que dependem de uma compilação são descartados e bloqueiam a mesclagem: espera-se que o código mude novamente enquanto os comentários da revisão são tratados, portanto executar a suíte de testes completa desperdiçaria recursos. Apenas as verificações preliminares (a verificação de estilo, o Teste rápido, as compilações do clang-tidy e a verificação da documentação) e a própria revisão são executadas.
+
+Somente as threads iniciadas pela revisão por IA (`clickhouse-gh`) são consideradas, exceto aquelas cujo primeiro comentário começa com um rótulo não bloqueante: `[Major]`, `[Minor]`, `[Nit]`, `[P2]`, `[P3]` ou `Nit:`. Threads iniciadas por pessoas não bloqueiam a verificação. Para bloquear uma mesclagem, envie `Request changes`.
+
+Quando a última thread de revisão bloqueante é resolvida, o CI detecta isso automaticamente: se isso acontecer enquanto o CI ainda estiver em execução, a conclusão da execução dispara uma nova execução; caso contrário, uma verificação agendada detecta a mudança em cerca de dez minutos. Ela executa novamente os jobs que falharam na última execução de `PR`, o que executa novamente a verificação `Code Review` e as etapas que dependem dela: a verificação reavalia apenas as threads ativas (ela não revisa o código novamente) e fica verde, e os jobs de compilação e de teste descartados passam então a ser executados. Os jobs que já haviam passado são mantidos e não são executados novamente. Não é necessário enviar um novo commit para isso: basta resolver as threads, por exemplo, após responder que um apontamento não se aplica.
+
+Executar novamente a verificação `Code Review` por conta própria também é uma forma explícita de prosseguir: uma nova execução a deixa verde mesmo que ainda restem threads bloqueantes (seu status passa a exibir `… bypassed by re-run`) e libera a matriz de compilações e testes, pois o código já foi revisado. Alternativamente, um mantenedor do repositório pode adicionar o rótulo `ignore-unresolved-threads` para contornar essa condição.
+
+As novas execuções automáticas têm limites. O CI só executa novamente uma execução até 29 dias após o seu início (o GitHub permite novas execuções por 30 dias) e deixa de fazê-lo quando uma execução atinge cinco tentativas. Ultrapassados esses limites, envie um novo commit, por exemplo, mesclando o branch `master`, para iniciar uma nova execução do CI.
+
 ## Verificação da documentação (Mintlify) {#docs-check}
 
 Valida a documentação do Mintlify, links e âncoras internos, redirecionamentos, importações de snippets e changelogs. Falhas em links externos são relatadas como avisos.
@@ -197,28 +209,27 @@ Nenhuma dependência além de Python 3 e Docker é necessária.
 
 Os nomes dos jobs de compilação são exatamente os mesmos exibidos no relatório de CI:
 
-**Builds AMD64:**
+**Compilações AMD64:**
 
-* `Build (amd_debug)` - Build de depuração com símbolos
-* `Build (amd_release)` - Build de release otimizada
-* `Build (amd_asan)` - Build com Address Sanitizer
-* `Build (amd_tsan)` - Build com Thread Sanitizer
-* `Build (amd_msan)` - Build com Memory Sanitizer
-* `Build (amd_ubsan)` - Build com Undefined Behavior Sanitizer
-* `Build (amd_binary)` - Build de release rápida sem Thin LTO
-* `Build (amd_compat)` - Build de compatibilidade para sistemas mais antigos
-* `Build (amd_musl)` - Build com musl libc
-* `Build (amd_darwin)` - Build para macOS
-* `Build (amd_freebsd)` - Build para FreeBSD
+* `Build (amd_debug)` - Compilação de depuração com símbolos
+* `Build (amd_release)` - Compilação de release otimizada
+* `Build (amd_asan)` - Compilação com Address Sanitizer
+* `Build (amd_tsan)` - Compilação com Thread Sanitizer
+* `Build (amd_msan)` - Compilação com Memory Sanitizer
+* `Build (amd_ubsan)` - Compilação com Undefined Behavior Sanitizer
+* `Build (amd_binary)` - Compilação de release rápida sem Thin LTO
+* `Build (amd_compat)` - Compilação de compatibilidade para sistemas mais antigos
+* `Build (amd_darwin)` - Compilação para macOS
+* `Build (amd_freebsd)` - Compilação para FreeBSD
 
-**Builds ARM64:**
+**Compilações ARM64:**
 
-* `Build (arm_release)` - Build de release otimizada para ARM64
-* `Build (arm_asan)` - Build ARM64 com Address Sanitizer
-* `Build (arm_coverage)` - Build ARM64 com instrumentação de cobertura
-* `Build (arm_binary)` - Build de release rápida para ARM64 sem Thin LTO
-* `Build (arm_darwin)` - Build ARM64 para macOS
-* `Build (arm_v80compat)` - Build de compatibilidade para ARMv8.0
+* `Build (arm_release)` - Compilação de release otimizada para ARM64
+* `Build (arm_asan)` - Compilação ARM64 com Address Sanitizer
+* `Build (arm_coverage)` - Compilação ARM64 com instrumentação de cobertura
+* `Build (arm_binary)` - Compilação de release rápida para ARM64 sem Thin LTO
+* `Build (arm_darwin)` - Compilação ARM64 para macOS
+* `Build (arm_v80compat)` - Compilação de compatibilidade para ARMv8.0
 
 **Outras arquiteturas:**
 
@@ -230,7 +241,7 @@ Os nomes dos jobs de compilação são exatamente os mesmos exibidos no relatór
 
 Se o job for concluído com sucesso, os resultados da compilação estarão disponíveis no diretório `<repo_root>/ci/tmp/build`.
 
-**Observação:** Para builds que não estejam na categoria &quot;Outras arquiteturas&quot; (que usam compilação cruzada), a arquitetura da sua máquina local deve corresponder ao tipo de build para gerar a compilação solicitada por `BUILD_JOB_NAME`.
+**Observação:** Para compilações que não estejam na categoria &quot;Outras arquiteturas&quot; (que usam compilação cruzada), a arquitetura da sua máquina local deve corresponder ao tipo de compilação para gerar a compilação solicitada por `BUILD_JOB_NAME`.
 
 #### Exemplo {#example-run-local}
 
@@ -241,6 +252,39 @@ python -m ci.praktika run "Build (amd_debug)"
 ```
 
 Se a abordagem acima não funcionar para você, use as opções do cmake presentes no log de compilação e siga o [processo geral de compilação](/pt-BR/resources/develop-contribute/build/build).
+
+## Verificações do clang-tidy {#clang-tidy-checks}
+
+Dois jobs executam o `clang-tidy` com as verificações configuradas no arquivo `.clang-tidy` na raiz do repositório.
+
+`Build (arm_tidy, i/N)` analisa todas as unidades de tradução da árvore, divididas em shards.
+Ele é minucioso, mas leva horas, e é por isso que não faz parte da merge queue -- e também por isso que um pull request que estava verde isoladamente ainda pode quebrar o `clang-tidy` no `master` depois de ser mesclado sobre alterações que entraram após sua última execução.
+
+`Clang-tidy (changed files)` é o equivalente na merge queue.
+Ele configura a mesma compilação, mas analisa apenas as unidades de tradução afetadas pelo pull request: os arquivos `.cpp` alterados e, no caso de um cabeçalho alterado, o arquivo `.cpp` de mesmo nome ou, quando o cabeçalho não tem um, algumas das unidades de tradução que o incluem, diretamente ou por meio de outros cabeçalhos.
+Um fragmento C++ alterado que é incluído por unidades de tradução, como um arquivo `.inc` ou `.txx`, também é verificado por meio de alguns dos arquivos que o incluem; o `clang-tidy` não reporta nenhum achado localizado nesse tipo de arquivo, portanto, para ele, são reportados apenas os erros de compilação e os achados próprios desses arquivos.
+Assim como o job completo, ele analisa apenas os alvos que habilitam o `clang-tidy`: um arquivo-fonte alterado do Poco, por exemplo, não é analisado, enquanto um cabeçalho alterado do Poco é verificado por meio das unidades de tradução analisadas que o incluem.
+Ele reporta apenas os diagnósticos localizados nos arquivos alterados, de modo que um diagnóstico já presente no `master` não pode causar a falha de um pull request não relacionado; já um erro de compilador é reportado onde quer que ocorra, porque, nesse caso, a unidade de tradução não foi analisada.
+Esse escopo mais restrito é o trade-off: uma alteração em um cabeçalho amplamente incluído é verificada aqui apenas por amostragem, e é o job completo que cobre o restante da árvore.
+Uma alteração em uma entrada de um gerador de código, como um arquivo `.proto`, um schema FlatBuffers `.fbs`, um template de `configure_file` como `config.h.in` ou os recursos da interface web embutida, é verificada por meio de alguns dos arquivos que incluem o cabeçalho gerado, como se esses arquivos tivessem sido alterados.
+Um template de `configure_file` de uma unidade de tradução, como `config_version.cpp.in`, é verificado por meio da análise da unidade de tradução gerada a partir dele.
+Em `contrib`, são cobertos apenas as entradas de geradores e os submódulos listados explicitamente pela verificação: os protocol buffers do Prometheus, por exemplo, por meio de alguns arquivos que incluem os cabeçalhos gerados, e os submódulos Arrow e LLVM e sua configuração CMake por meio de todo arquivo analisado que inclua diretamente um de seus cabeçalhos `<arrow/...>`, `<parquet/...>` ou `<llvm/...>`. Qualquer outra alteração em `contrib` fica a cargo do job completo.
+Uma alteração na configuração do `clang-tidy`, na própria verificação ou na definição do job não afeta nenhuma unidade de tradução; por isso, nesse caso, ele analisa um pequeno conjunto fixo de unidades de tradução e reporta todos os diagnósticos encontrados nelas.
+Uma alteração em um arquivo `.clang-tidy` local de um diretório, como `src/Functions/.clang-tidy`, é verificada da mesma forma em uma unidade de tradução dentro desse diretório.
+Uma alteração na própria verificação também executa um autoteste da forma como ela seleciona unidades de tradução e atribui diagnósticos, além de analisar um cabeçalho alterado representativo e uma entrada de gerador representativa como se o pull request os tivesse alterado.
+
+Ambos os jobs podem ser executados localmente:
+
+```bash
+python -m ci.praktika run "Clang-tidy (changed files)" --workflow MergeQueueCI --pr <PR number>
+```
+
+A verificação limitada é registrada apenas no fluxo de trabalho `MergeQueueCI` e define o que analisar com base nos arquivos alterados pelo pull request indicado em `--pr`; por isso, execute-a a partir do branch desse pull request.
+Também é possível verificar um único arquivo diretamente com base em um diretório de compilação configurado:
+
+```bash
+clang-tidy -p ci/tmp/build src/Common/StringUtils.cpp
+```
 
 ## Testes funcionais sem estado {#functional-stateless-tests}
 
@@ -261,7 +305,9 @@ Executa os [testes de integração](/pt-BR/resources/develop-contribute/contribu
 
 A cada commit, a branch master executa os testes sem estado, de integração e unitários em uma compilação com instrumentação de cobertura LLVM e publica o relatório de cobertura.
 Os pull requests só executam esses jobs quando têm o rótulo `ci-coverage` (ou quando alteram o código que coleta e reporta a cobertura); adicione-o para obter o relatório de cobertura do pull request e a cobertura das linhas alteradas.
-Sem o rótulo, os pull requests executam as mesmas configurações de testes sem estado e de integração na compilação `arm_binary`; os testes unitários já são executados com sanitizadores.
+Sem o rótulo, os pull requests executam as mesmas configurações de testes sem estado e de integração na compilação `arm_binary`; os testes unitários são executados nas compilações `arm_debug`, `arm_asan_ubsan`, `arm_tsan` e `amd_msan` em todos os pull requests.
+Os módulos de testes de integração que são ignorados automaticamente no ARM são executados nos jobs direcionados de sanitizador quando a alteração afeta o código que eles cobrem.
+Um pull request que apenas adiciona testes sem estado e precisa do relatório de cobertura pode usar, em vez disso, o rótulo `ci-llvm-coverage`: ele executa os jobs de cobertura, os jobs dos testes excluídos da cobertura, as verificações de instabilidade dos testes sem estado alterados, a verificação de estilo e a revisão de código por IA, e pula todos os demais jobs. Um pull request desse tipo pode ser mesclado com o rótulo; já um pull request que altere qualquer outra coisa, não.
 
 ## Verificação de validação de correção de bug {#bugfix-validate-check}
 
@@ -292,6 +338,16 @@ Meça as mudanças no desempenho das consultas.
 Esta é a verificação mais demorada e leva pouco menos de 6 horas para ser executada.
 O relatório do teste de desempenho é descrito em detalhes [aqui](https://github.com/ClickHouse/ClickHouse/blob/master/tests/performance/scripts/README.md#how-to-read-the-report).
 
+## Pull requests em rascunho {#draft-pull-requests}
+
+Um pull request em rascunho executa apenas o teste rápido: isso fornece um feedback ágil sobre o trabalho em andamento sem gastar horas de CI com ele.
+A CI completa começa quando você marca o pull request como pronto para revisão.
+Até que ela termine, o `Mergeable Check` de uma execução em rascunho falha, de modo que o pull request não pode ser mesclado apenas com base no teste rápido; a validação de correção de bug também aguarda a CI completa.
+
+Para executar a CI completa em um rascunho mesmo assim, adicione o rótulo `ci-force-all` e execute o fluxo de trabalho novamente (ou faça push de um commit).
+
+Um pull request de backport em rascunho continua executando a CI completa.
+
 ## Reversão de pull requests {#revert-pull-requests}
 
 Um pull request que faz a reversão de uma alteração já mesclada recebe luz verde de imediato: todos os jobs de CI, exceto o Style Verificação, são ignorados, para que a reversão possa ser mesclada o mais rápido possível.
@@ -319,7 +375,7 @@ O limite conta commits, não linhas com falha; portanto, um commit ruim que falh
 Também há contagem por modo de falha: as saídas registradas recebem uma impressão digital, com as partes voláteis (endereços, timestamps, nomes aleatórios de bancos de dados) normalizadas, e um teste cujo nome abrange duas causas diferentes -- uma regressão em um commit e uma falha intermitente não relacionada em outro -- não é considerado uma falha repetida; assim, nada é investigado até que uma causa se repita por si só.
 
 Somente uma resposta inequívoca leva a uma ação.
-Quando o agente relata uma regressão com alta confiança e o pull request identificado passa pelas verificações de segurança (foi mesclado em `master` nos últimos três dias, não é uma reversão, ainda não foi revertido e a reversão pode ser aplicada sem conflitos), o job o reverte, mescla a reversão imediatamente sem esperar pelas verificações e abre um pull request em rascunho intitulado `Reapply "..."`, que reintroduz a alteração.
+Quando o agente relata uma regressão com confiança alta ou média (a confiança baixa é apenas registrada) e o pull request identificado passa pelas verificações de segurança (foi mesclado em `master` nos últimos três dias, não é uma reversão, ainda não foi revertido e a reversão pode ser aplicada sem conflitos), o job o reverte, mescla a reversão imediatamente sem esperar pelas verificações e abre um pull request em rascunho intitulado `Reapply "..."`, que reintroduz a alteração.
 Um veredito de regressão precisa identificar tanto o pull request quanto o commit de `master` em que ele foi incluído, e ambos devem corresponder: o job compara o número ao registro do GitHub que indica qual commit de merge esse pull request gerou e não toma nenhuma ação se houver divergência.
 Nada é revertido depois que a falha desaparece: uma falha permanece na janela de observação por um dia inteiro após deixar de ocorrer; portanto, imediatamente antes de reverter, o job consulta novamente o banco de dados da CI, e uma falha ausente dos commits mais recentes de `master` executados por todas as verificações afetadas é registrada como já corrigida e deixada de lado.
 Os commits mais recentes são determinados pelo histórico da própria branch, e não pelo momento em que suas verificações foram executadas -- um commit antigo cuja verificação começou tarde não deve ser interpretado como evidência recente de sucesso.

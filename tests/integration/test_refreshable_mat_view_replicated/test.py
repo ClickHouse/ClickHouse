@@ -8,6 +8,7 @@ from jinja2 import Environment, Template
 
 import helpers.client
 from helpers.cluster import ClickHouseCluster
+from helpers.network import PartitionManager
 from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -344,8 +345,6 @@ def test_alters(
         db="test_db",
         refresh_interval=f"EVERY 1 HOUR OFFSET {schedule_offset} MINUTE",
         depends_on=depends_on,
-        # can't change select with alter
-        # select_query="SELECT * FROM src1",
         with_append=with_append,
         settings=settings,
     )
@@ -409,9 +408,12 @@ def test_long_query_cancel(fn_setup_tables):
     if node.is_built_with_sanitizer():
         pytest.skip("Disabled for sanitizers")
 
+    # A refresh takes 5 seconds, so with this period the view stays `Scheduled` for at least 10 seconds
+    # after a cancelled refresh, which is what the checks below rely on. With a period of 5 seconds
+    # the next refresh started in less than 2 seconds, and the view was running almost all the time.
     create_sql = CREATE_RMV.render(
         table_name="test_rmv",
-        refresh_interval="EVERY 5 SECONDS",
+        refresh_interval="EVERY 15 SECONDS",
         to_clause="tgt1",
         select_query="SELECT now() a, sleep(1) b from numbers(5) settings max_block_size=1",
         with_append=False,
@@ -429,7 +431,8 @@ def test_long_query_cancel(fn_setup_tables):
                 done = True
 
         time.sleep(0.1)
-        if time.time() - start > 10:
+        # The view is created with `EMPTY`, so the first refresh starts up to 15 seconds later.
+        if time.time() - start > 60:
             raise AssertionError("Can't cancel query")
 
     rmv = get_rmv_info(node, "test_rmv", wait_status="Scheduled")
@@ -439,10 +442,17 @@ def test_long_query_cancel(fn_setup_tables):
 
     assert node.query("SELECT count() FROM tgt1") == "0\n"
 
-    get_rmv_info(node, "test_rmv", delay=0.1, max_attempts=1000, wait_status="Running")
+    # The next refresh is not cancelled. Either replica may run it, so wait for its result
+    # instead of the `Running` status of this replica.
     get_rmv_info(
-        node, "test_rmv", delay=0.1, max_attempts=1000, wait_status="Scheduled"
+        node,
+        "test_rmv",
+        delay=0.1,
+        max_attempts=600,
+        condition=lambda x: x["last_success_time"] is not None,
     )
+    node.query("SYSTEM SYNC DATABASE REPLICA default")
+    node.query("SYSTEM SYNC REPLICA tgt1")
 
     assert node.query("SELECT count() FROM tgt1") == "5\n"
 
@@ -960,9 +970,13 @@ def test_refresh_request_is_shared_and_durable(fn3_setup_tables):
     assert requested_znode(zk, path, 1) is None
 
     # Dropped with a request pending: the coordination znode must go all the same.
+    # The last replica to drop removes it, so wait until every replica has finished its drop, not only committed it.
     node.query("SYSTEM STOP REPLICATED VIEW test_rmv")
     node.query("SYSTEM REFRESH VIEW test_rmv")
-    node.query("DROP TABLE test_rmv ON CLUSTER default SYNC")
+    node.query(
+        "DROP TABLE test_rmv ON CLUSTER default SYNC",
+        settings={"database_replicated_enforce_synchronous_settings": 1},
+    )
     zk.sync(path)
     assert zk.exists(path) is None
 
@@ -1216,3 +1230,90 @@ def test_randomize_for_is_applied_before_the_first_refresh(module_setup_tables):
         assert attempt == 0, f"both replicas scheduled the first refresh for {time1}, so it carries no per-replica offset"
 
     _drop_randomize_objects()
+
+
+def test_coordinated_refresh_is_spread_across_replicas(module_setup_tables):
+    """Without RANDOMIZE FOR, each replica waits a random refresh_coordination_jitter_ms delay before
+    racing for a due refresh, so the replica closest to Keeper doesn't win every time."""
+    node.query("DROP TABLE IF EXISTS jitter_rmv ON CLUSTER default SYNC")
+    node.query("DROP TABLE IF EXISTS jitter_tgt ON CLUSTER default SYNC")
+    node.query("CREATE TABLE jitter_tgt ON CLUSTER default (host String) ENGINE = ReplicatedMergeTree ORDER BY tuple()")
+
+    # Without the delay, the replica with the extra latency to Keeper would lose every race.
+    with PartitionManager() as pm:
+        pm.add_network_delay(node2, 100)
+        node.query(
+            "CREATE MATERIALIZED VIEW jitter_rmv ON CLUSTER default REFRESH EVERY 1 SECOND APPEND TO jitter_tgt "
+            "AS SELECT hostName() AS host"
+        )
+
+        # The initial refresh is due right away, so SYSTEM WAIT VIEW must wait for it through the random delay.
+        node.query("SYSTEM WAIT VIEW jitter_rmv")
+        node.query("SYSTEM SYNC REPLICA jitter_tgt")
+        assert int(node.query("SELECT count() FROM jitter_tgt")) > 0
+
+        # The chance that one replica wins every one of ~60 refreshes is negligible.
+        hosts = node.query_with_retry(
+            "SELECT uniqExact(host) FROM jitter_tgt", check_callback=lambda r: r.strip() == "2", retry_count=60, sleep_time=1
+        )
+        assert hosts.strip() == "2", "the same replica performed every refresh"
+
+    node.query("DROP TABLE jitter_rmv ON CLUSTER default SYNC")
+    node.query("DROP TABLE jitter_tgt ON CLUSTER default SYNC")
+
+
+def _wait_settled_last_success_time(n, view):
+    """last_success_time once the view is idle with its next refresh in the future.
+
+    That is the state a view ends up in whether or not it refreshed at startup, so reading
+    last_success_time there tells the two apart without waiting for a fixed amount of time.
+    """
+    query = (
+        "SELECT toString(last_success_time) FROM system.view_refreshes "
+        f"WHERE view = '{view}' AND status = 'Scheduled' AND next_refresh_time > now() "
+        "AND last_success_time IS NOT NULL"
+    )
+    value = n.query_with_retry(
+        query,
+        check_callback=lambda r: r.strip() != "",
+        retry_count=200,
+        sleep_time=0.3,
+    ).strip()
+    assert value != "", f"{view} did not settle on {n.name}"
+    return value
+
+
+def test_all_replicas_append_view_keeps_its_schedule_across_restart(module_setup_tables):
+    """`APPEND` with `all_replicas = 1` in a Replicated database is not coordinated through Keeper:
+    every replica refreshes on its own schedule, which it has to keep locally. The replicas share the
+    view's UUID, so each one must reload its own schedule after a restart rather than refresh again
+    and append a second copy of its rows."""
+    view = "all_replicas_rmv"
+    node.query(f"DROP TABLE IF EXISTS {view} ON CLUSTER default SYNC")
+    # hostName keeps the rows of the two replicas apart, so that the replicated target does not
+    # deduplicate them as the same block.
+    node.query(
+        f"CREATE MATERIALIZED VIEW {view} ON CLUSTER default "
+        "REFRESH AFTER 1 DAY SETTINGS all_replicas = 1 APPEND (a DateTime, host String) "
+        "ENGINE = ReplicatedMergeTree ORDER BY tuple() AS SELECT now() AS a, hostName() AS host"
+    )
+
+    def rows_per_host(n):
+        n.query(f"SYSTEM SYNC REPLICA {view}")
+        return n.query(f"SELECT host, count() FROM {view} GROUP BY host ORDER BY host")
+
+    try:
+        before = {n.name: _wait_settled_last_success_time(n, view) for n in nodes}
+        expected_rows = "".join(f"{name}\t1\n" for name in sorted(n.name for n in nodes))
+        for n in nodes:
+            assert rows_per_host(n) == expected_rows
+
+        for n in nodes:
+            n.restart_clickhouse()
+
+        after = {n.name: _wait_settled_last_success_time(n, view) for n in nodes}
+        assert after == before, "a replica refreshed at startup instead of reloading its schedule"
+        for n in nodes:
+            assert rows_per_host(n) == expected_rows
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {view} ON CLUSTER default SYNC")

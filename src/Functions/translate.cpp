@@ -53,8 +53,8 @@ struct TranslateImpl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -72,7 +72,7 @@ struct TranslateImpl
         UInt64 data_size = 0;
         for (UInt64 i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * src = data.data() + offsets[i - 1];
+            const UInt8 * src = data.data() + offsets[static_cast<ssize_t>(i) - 1];
             const UInt8 * src_end = data.data() + offsets[i];
 
             while (src < src_end)
@@ -100,7 +100,7 @@ struct TranslateImpl
     }
 
     static void vectorFixed(
-        const ColumnString::Chars & data,
+        ColumnString::CharsView data,
         size_t /*n*/,
         const std::string & map_from,
         const std::string & map_to,
@@ -159,7 +159,7 @@ struct TranslateUTF8Impl
             std::optional<UInt32> res_from;
             std::optional<UInt32> res_to;
 
-            if (map_from_ptr + len_from <= map_from_end)
+            if (static_cast<size_t>(map_from_end - map_from_ptr) >= len_from)
                 res_from = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(map_from_ptr), len_from);
 
             if (!res_from)
@@ -169,7 +169,7 @@ struct TranslateUTF8Impl
             {
                 size_t len_to = UTF8::seqLength(*map_to_ptr);
 
-                if (map_to_ptr + len_to <= map_to_end)
+                if (static_cast<size_t>(map_to_end - map_to_ptr) >= len_to)
                     res_to = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(map_to_ptr), len_to);
 
                 if (!res_to)
@@ -195,8 +195,8 @@ struct TranslateUTF8Impl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -215,7 +215,7 @@ struct TranslateUTF8Impl
 
         for (UInt64 i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * src = data.data() + offsets[i - 1];
+            const UInt8 * src = data.data() + offsets[static_cast<ssize_t>(i) - 1];
             const UInt8 * src_end = data.data() + offsets[i];
 
             while (src < src_end)
@@ -247,7 +247,7 @@ struct TranslateUTF8Impl
                 size_t src_len = UTF8::seqLength(*src);
                 chassert(0 < src_len && src_len <= 4);
 
-                if (src + src_len <= src_end)
+                if (static_cast<size_t>(src_end - src) >= src_len)
                 {
                     auto src_code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(src), src_len);
 
@@ -287,7 +287,7 @@ struct TranslateUTF8Impl
     }
 
     [[noreturn]] static void vectorFixed(
-        const ColumnString::Chars & /*data*/,
+        ColumnString::CharsView /*data*/,
         size_t /*n*/,
         const std::string & /*map_from*/,
         const std::string & /*map_to*/,
@@ -309,21 +309,21 @@ public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTranslate>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(T : StringOrFixedString, const StringOrFixedString, const StringOrFixedString) -> T";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr column_src = arguments[0].column;
         const ColumnPtr column_map_from = arguments[1].column;

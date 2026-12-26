@@ -12,6 +12,7 @@ namespace DB
 {
 
 class Pipe;
+class ColumnsDescription;
 
 /// Prepares a input format, which produce data containing in INSERT query.
 InputFormatPtr getInputFormatFromASTInsertQuery(
@@ -24,8 +25,8 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 /// Prepares a pipe from input format got from ASTInsertQuery,
 /// which produce data containing in INSERT query.
 Pipe getSourceFromInputFormat(
-    const ASTPtr & ast,
     InputFormatPtr format,
+    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function);
 
@@ -41,7 +42,8 @@ class ReadBuffer;
 
 /// Prepares a read buffer, that allows to read inlined data
 /// from ASTInsertQuert directly, and from tail buffer, if it exists.
-/// `snappy_mode` selects the snappy framing used when the data (e.g. `INSERT ... FROM INFILE`) is snappy-compressed.
-std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, SnappyMode snappy_mode = SnappyMode::Basic);
+/// The `snappy_mode` setting of `context` selects the snappy framing for snappy-compressed data (e.g. `INSERT ... FROM INFILE`).
+/// Throws for `INSERT ... FROM INFILE` in the server: the client reads the file, the server must not open the path.
+std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, const ContextPtr & context);
 
 }

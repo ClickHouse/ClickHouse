@@ -73,6 +73,22 @@ class DeltaRsWriter(Writer):
     def uri(self):
         return f"s3://{self.ctx.bucket}/{self.prefix}"
 
+    def _string_partition_columns(self):
+        return {
+            p.column
+            for p in self.model.partitioning
+            if self.model.column_type(p.column).kind == "string"
+        }
+
+    def _to_arrow(self, rows):
+        # delta-rs reads an empty partition string as NULL, delta-kernel-rs and Spark as ''.
+        blank = self._string_partition_columns()
+        rows = [
+            {n: None if n in blank and v == "" else v for n, v in r.items()}
+            for r in rows
+        ]
+        return rows_to_arrow(self.model.columns, rows)
+
     def _table(self):
         from deltalake import DeltaTable
 
@@ -102,7 +118,7 @@ class DeltaRsWriter(Writer):
         for start in range(0, max(1, len(rows)), size):
             write_deltalake(
                 self.uri,
-                rows_to_arrow(self.model.columns, rows[start : start + size]),
+                self._to_arrow(rows[start : start + size]),
                 mode=mode,
                 partition_by=[p.column for p in self.model.partitioning] or None,
                 storage_options=self.ctx.delta_rs_storage_options(),
@@ -118,12 +134,15 @@ class DeltaRsWriter(Writer):
             self._table().delete(render(pred_from_json(op["predicate"]), "datafusion"))
         elif kind == "update":
             column = '"' + op["column"].replace('"', '""') + '"'
+            value = payload["value"]
+            if value == "" and op["column"] in self._string_partition_columns():
+                value = None
             self._table().update(
-                updates={column: _sql_value(payload["type"], payload["value"])},
+                updates={column: _sql_value(payload["type"], value)},
                 predicate=render(pred_from_json(op["predicate"]), "datafusion"),
             )
         elif kind == "merge":
-            source = rows_to_arrow(self.model.columns, payload["rows"])
+            source = self._to_arrow(payload["rows"])
             (
                 self._table()
                 .merge(

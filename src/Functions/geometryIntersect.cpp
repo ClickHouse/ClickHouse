@@ -1,8 +1,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
+#include <Common/Geometry/Relate.h>
 
 
 #include <Columns/ColumnConst.h>
@@ -72,7 +71,7 @@ void checkGeometryIntersectArgument(const DataTypePtr & type, const String & fun
 /// The Geometry data type (a Variant of the geometry types above) is supported automatically
 /// via useDefaultImplementationForVariant(): the Variant adaptor decomposes it into its concrete
 /// alternatives and calls this function on each of them.
-template <typename Point>
+template <typename CoordinateSystem>
 class FunctionGeometryIntersect final : public IFunction
 {
 public:
@@ -82,68 +81,58 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeometryIntersect>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return false; }
 
-    size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         checkGeometryIntersectArgument(arguments[0], getName());
         checkGeometryIntersectArgument(arguments[1], getName());
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    ColumnPtr
+    [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnUInt8::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        callOnTwoGeometryDataTypes<Point>(
-            arguments[0].type,
-            arguments[1].type,
-            [&](const auto & left_type, const auto & right_type)
-            {
-                using LeftConverterType = std::decay_t<decltype(left_type)>;
-                using RightConverterType = std::decay_t<decltype(right_type)>;
+        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
+        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
 
-                using LeftConverter = typename LeftConverterType::Type;
-                using RightConverter = typename RightConverterType::Type;
+        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
+        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
+        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-                CorrectedGeometries<LeftConverter> first(arguments[0].column);
-                CorrectedGeometries<RightConverter> second(arguments[1].column);
-
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    res_data.emplace_back(boost::geometry::intersects(first.get(i), second.get(i)));
-                }
-            });
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data.push_back(Geo::intersects<CoordinateSystem>(first.get(i), second.get(i)));
 
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 };
 
 
 template <>
-const char * FunctionGeometryIntersect<CartesianPoint>::name = "geometryIntersectCartesian";
+const char * FunctionGeometryIntersect<Geo::Cartesian>::name = "geometryIntersectCartesian";
 
 template <>
-const char * FunctionGeometryIntersect<SphericalPoint>::name = "geometryIntersectSpherical";
+const char * FunctionGeometryIntersect<Geo::Spherical>::name = "geometryIntersectSpherical";
 
 }
 
 REGISTER_FUNCTION(geometryIntersect)
 {
-    factory.registerFunction<FunctionGeometryIntersect<CartesianPoint>>(FunctionDocumentation{
+    factory.registerFunction<FunctionGeometryIntersect<Geo::Cartesian>>(FunctionDocumentation{
         .description = R"(
         Returns true if two geometries intersect (share any common point, line or area).
         Unlike [`polygonsIntersectCartesian`](#polygonsIntersectCartesian), it accepts any geometry data type
@@ -171,7 +160,7 @@ REGISTER_FUNCTION(geometryIntersect)
         .introduced_in = {26, 7},
         .category = FunctionDocumentation::Category::Geo});
 
-    factory.registerFunction<FunctionGeometryIntersect<SphericalPoint>>(FunctionDocumentation{
+    factory.registerFunction<FunctionGeometryIntersect<Geo::Spherical>>(FunctionDocumentation{
         .description = R"(
         Returns true if two geometries intersect (share any common point, line or area).
         Unlike [`polygonsIntersectSpherical`](#polygonsIntersectSpherical), it accepts any geometry data type

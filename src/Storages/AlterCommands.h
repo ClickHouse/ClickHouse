@@ -167,6 +167,9 @@ struct AlterCommand
     /// For RESET SETTING, MODIFY SETTING name = DEFAULT, or MODIFY COLUMN RESET SETTING
     std::set<String> settings_resets;
 
+    /// For `MODIFY SETTING ... ON LOCAL GROUP` / `RESET SETTING ... ON LOCAL GROUP`
+    bool on_local_group = false;
+
     /// For MODIFY_QUERY
     ASTPtr select = nullptr;
 
@@ -187,7 +190,9 @@ struct AlterCommand
     /// Is this MODIFY COLUMN MODIFY SETTING or MODIFY COLUMN column with settings declaration)
     bool append_column_setting = false;
 
-    static std::optional<AlterCommand> parse(const ASTAlterCommand * command);
+    /// `stored_definition` is set for a command that was accepted earlier, possibly by an older version, and is
+    /// replayed (an entry of the DDL log of a `Replicated` database): its types are read with `getStoredDataType`.
+    static std::optional<AlterCommand> parse(const ASTAlterCommand * command, bool stored_definition = false);
 
     /// `MODIFY SETTING name = DEFAULT` means a reset, but `parse` leaves it in a MODIFY_SETTING command.
     /// Engines key their checks on the command type, so the resets are moved out: the command itself
@@ -212,22 +217,25 @@ struct AlterCommand
 
     /// Determines whether this command requires a mutation and identifies every setting
     /// that enables a matching lazy metadata conversion.
-    MutationStageDecision getMutationStageDecision(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+    [[nodiscard]] MutationStageDecision getMutationStageDecision(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
     /// Checks that only settings changed by alter
-    bool isSettingsAlter() const;
+    [[nodiscard]] bool isSettingsAlter() const;
 
     /// Checks that only comment changed by alter
-    bool isCommentAlter() const;
+    [[nodiscard]] bool isCommentAlter() const;
 
     /// Checks that any TTL changed by alter
-    bool isTTLAlter(const StorageInMemoryMetadata & metadata) const;
+    [[nodiscard]] bool isTTLAlter(const StorageInMemoryMetadata & metadata) const;
 
     /// Command removing some property from column or table
-    bool isRemovingProperty() const;
+    [[nodiscard]] bool isRemovingProperty() const;
 
     /// Checks that command will drop something or rename column.
-    bool isDropOrRename() const;
+    [[nodiscard]] bool isDropOrRename() const;
+
+    /// `CLEAR COLUMN` of the virtual column `_block_number` or `_block_offset` stored in parts, see `DB::isClearOfBlockColumns`.
+    [[nodiscard]] bool isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const;
 
     /// If possible, convert alter command to mutation command. In other case
     /// return empty optional. Some storages may execute mutations after
@@ -267,17 +275,26 @@ public:
         bool share_nested_offsets = true,
         const MergeTreeSettings * settings_defaults = nullptr) const;
 
+    /// Indices the commands actually add: `ADD INDEX IF NOT EXISTS` of an existing name adds nothing.
+    [[nodiscard]] NameSet getAddedIndexNames(const IndicesDescription & existing) const;
+
     /// At least one command modify settings or comments.
-    bool hasNonReplicatedAlterCommand() const;
+    [[nodiscard]] bool hasNonReplicatedAlterCommand() const;
 
     /// All commands modify settings or comments.
-    bool areNonReplicatedAlterCommands() const;
+    [[nodiscard]] bool areNonReplicatedAlterCommands() const;
 
     /// All commands modify settings only.
-    bool isSettingsAlter() const;
+    [[nodiscard]] bool isSettingsAlter() const;
+
+    /// Some command has the `on_local_group` flag set.
+    [[nodiscard]] bool anyOnLocalGroup() const;
+
+    /// Applies the `MODIFY SETTING` and `RESET SETTING` commands to a list of settings changes, in command order.
+    void applySettingsCommands(SettingsChanges & changes) const;
 
     /// All commands modify comments only.
-    bool isCommentAlter() const;
+    [[nodiscard]] bool isCommentAlter() const;
 
     /// Return mutation commands which some storages may execute as part of
     /// alter. If alter can be performed as pure metadata update, than result is
@@ -286,7 +303,7 @@ public:
     /// share_nested_offsets is threaded to tryConvertToMutationCommand -> AlterCommand::apply so the
     /// intermediate metadata built while planning mutations matches the real commands.apply() for
     /// IF NOT EXISTS nested adds (see AlterCommand::apply).
-    MutationCommands getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters=false, bool share_nested_offsets = true) const;
+    [[nodiscard]] MutationCommands getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters=false, bool share_nested_offsets = true) const;
 
     /// Check if commands have a text index
     static bool hasTextIndex(const StorageInMemoryMetadata & metadata);

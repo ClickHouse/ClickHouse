@@ -20,7 +20,7 @@ class MergeTreeReaderCompact : public IMergeTreeReader
 public:
     MergeTreeReaderCompact(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-        NamesAndTypesList columns_,
+        const NamesAndTypesList & columns_,
         const VirtualFields & virtual_fields_,
         const StorageSnapshotPtr & storage_snapshot_,
         const MergeTreeSettingsPtr & storage_settings_,
@@ -28,9 +28,9 @@ public:
         ColumnsCache * columns_cache_,
         MarkCache * mark_cache_,
         DeserializationPrefixesCache * deserialization_prefixes_cache_,
-        MarkRanges mark_ranges_,
-        MergeTreeReaderSettings settings_,
-        ValueSizeMap avg_value_size_hints_,
+        const MarkRanges & mark_ranges_,
+        const MergeTreeReaderSettings & settings_,
+        const ValueSizeMap & avg_value_size_hints_,
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
         clockid_t clock_type_);
 
@@ -118,6 +118,7 @@ protected:
 
     DeserializationPrefixesCache * deserialization_prefixes_cache;
     DeserializeBinaryBulkStateMap cached_subcolumn_prefixes;
+    LoggerPtr log;
 
 private:
     /// The columns cache.
@@ -168,8 +169,8 @@ private:
     size_t readGranulesWithColumnsCache(size_t from_mark, size_t max_rows_to_read, MutableColumns & res_columns, Columns & shared_columns);
 
     /// Copy the `rows` rows of granule `mark` of the column at `pos`, which start at `offset` of
-    /// `column`, for the cache.
-    void accumulateGranuleForColumnsCache(size_t pos, size_t mark, const IColumn & column, size_t offset, size_t rows);
+    /// `column`, for the cache. The block being read ends at `block_end_mark`.
+    void accumulateGranuleForColumnsCache(size_t pos, size_t mark, size_t block_end_mark, const IColumn & column, size_t offset, size_t rows);
 
     /// Turn the accumulated run of granules of the column at `pos` into an entry.
     void finishAccumulation(size_t pos);
