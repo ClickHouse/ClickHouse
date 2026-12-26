@@ -30,3 +30,57 @@ distinct target	1
 sorted target	2
 key vs key	1
 key vs key correctness	0
+asof inner	2
+asof inner where	2
+asof left where	2
+asof in set	2
+asof inner rhs	2
+asof left, filter on rhs	1
+asof ts not copied	1
+asof prunes	1
+asof correctness inner hash >=	(200,0,96323,17541532057646324056)	1
+asof correctness inner full_sorting_merge <	(202,0,101294,8315136236381033116)	1
+asof correctness left hash >	(202,2,96323,9540092504461853554)	1
+asof correctness left full_sorting_merge <=	(202,0,101294,8315136236381033116)	1
+asof stateful input hash	1
+asof stateful input full_sorting_merge	1
+inner stateful input	1
+asof stateful join condition	1
+asof side effect input	1	2
+asof side effect read filters and join	1	1	1
+asof side effect row policy	1
+asof stateful default	1
+asof stateful prewhere	1
+asof stateful row policy	1
+asof float key	1
+asof float key rows	l_neg	r_neg9
+asof float key rows	l_pos	r_neg9
+asof float key in	1
+asof float key in rows	l_nan	r_nan_payload
+asof float key in correctness	1
+asof rhs where prunes like lhs	1	1
+asof rhs where copied	3
+asof rhs where in set prunes like lhs	1	1
+asof rhs where in set copied	3
+asof left rhs where not copied	1
+asof rhs correctness inner hash >=	(200,0,96323,17541532057646324056)	1
+asof rhs correctness inner full_sorting_merge <	(202,0,101294,8315136236381033116)	1
+asof rhs correctness inner hash > not equals	(9899,0,4914212,5333596873653875756)	1
+asof rhs correctness left hash >= not equals	(9999,99,4915047,10650369815939300764)	1
+asof rhs float key correctness	1
+asof rhs stateful filter	1
+asof stateful input rhs where	1
+asof stateful join condition rhs where	1
+asof stateful prewhere rhs where	1
+asof stateful row policy rhs where	1
+asof side effect filter not copied	1
+asof side effect input rhs where	2	3
+asof side effect read filters and join rhs where	2	2	1
+asof side effect row policy rhs where	2
+asof stateful default rhs where	1
+asof non-deterministic default rhs where	1
+asof side effect default rhs where	2	3
+asof mutation on the fly rhs where	1
+asof mutation not applicable on the fly rhs where	1	1
+asof absolute sample rhs where	1
+asof absolute sample offset rhs where	1
