@@ -35,9 +35,9 @@ PY
     echo "SELECT count(), sum(added_files_count), sum(existing_files_count) FROM file('${manifest_list}', 'Avro');"
 }
 
-# ClickHouse writes a `DateTime64` column as the Iceberg type `timestamp`. Declares the column `ts` as `timestamptz`
+# ClickHouse writes a `DateTime64` column as the Iceberg type `timestamptz`. Declares the column `ts` as `timestamp`
 # in every metadata file, as another engine would write it.
-declare_timestamptz()
+declare_timestamp()
 {
     python3 - "${USER_FILES_PATH}/$1/metadata" <<'PY'
 import glob, json, os, sys
@@ -46,8 +46,8 @@ for path in glob.glob(os.path.join(sys.argv[1], "*.metadata.json")):
     for schema in meta["schemas"]:
         for field in schema["fields"]:
             if field["name"] == "ts":
-                assert field["type"] == "timestamp", field["type"]
-                field["type"] = "timestamptz"
+                assert field["type"] == "timestamptz", field["type"]
+                field["type"] = "timestamp"
     json.dump(meta, open(path, "w"))
 PY
 }
@@ -61,7 +61,7 @@ run_case()
 
     echo "${transform}(${iceberg_type})"
     # Four inserts into four partitions: four manifests. The fifth insert merges the four manifests into one; for a
-    # `timestamptz` column it follows the rewrite of the metadata.
+    # `timestamp` column it follows the rewrite of the metadata.
     # The partition of the second row is calculated from the inserted value, which has an explicit time zone: the
     # table shows a `timestamp` column without one, so the same function of the column depends on `session_timezone`.
     local fifth_insert="
@@ -76,12 +76,12 @@ run_case()
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(2, 1);
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(3, 1);
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(4, 1);
-        $(if [ "${iceberg_type}" = "timestamptz" ]; then echo "DROP TABLE ${table};"; else echo "${fifth_insert}"; fi)
+        $(if [ "${iceberg_type}" = "timestamp" ]; then echo "DROP TABLE ${table};"; else echo "${fifth_insert}"; fi)
         SELECT ${function}(${value}) FROM numbers(2, 1)")
 
-    if [ "${iceberg_type}" = "timestamptz" ]
+    if [ "${iceberg_type}" = "timestamp" ]
     then
-        declare_timestamptz "${table}"
+        declare_timestamp "${table}"
         ${CLIENT} --query "
             CREATE TABLE ${table} ENGINE = IcebergLocal('${USER_FILES_PATH}/${table}/', 'Parquet');
             ${fifth_insert}"
