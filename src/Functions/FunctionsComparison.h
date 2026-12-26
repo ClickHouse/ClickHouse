@@ -1457,9 +1457,52 @@ private:
             return DataTypeUInt8().createColumnConst(input_rows_count, IsOperation<Op>::not_equals);
         }
 
-        Field converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        /// The type to which the string constant is converted. Usually it is the type of the other argument.
+        /// But a Date/Date32 argument can also be compared with a string containing a date and time:
+        /// then the string is converted to DateTime64, and the arguments are compared through their common type.
+        DataTypePtr string_conversion_type = type_to_compare;
+        Field converted;
 
-        DataTypePtr type_of_converted = type_to_compare;
+        if (WhichDataType(type_to_compare).isDateOrDate32())
+        {
+            converted = tryConvertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+
+            /// Only a string of the form `<date><' ' or 'T'><time>`, whose date part is a valid Date/Date32, is a date with a time.
+            /// Other strings, e.g. '11', must not be reinterpreted as a DateTime64, which would read them as a Unix timestamp.
+            auto is_date_with_time = [&]
+            {
+                const String & str = string_value.safeGet<String>();
+                size_t separator_pos = str.find_first_of(" T");
+                if (separator_pos == String::npos || str.find(':', separator_pos) == String::npos)
+                    return false;
+                Field date_part = tryConvertFieldToType(
+                    Field(str.substr(0, separator_pos)), *type_to_compare, type_string, params.format_settings);
+                return !date_part.isNull();
+            };
+
+            if (converted.isNull() && is_date_with_time())
+            {
+                /// The string cannot be parsed as Date/Date32, but it contains a date with a time: '2026-01-01 00:00:00'.
+                /// Parse it as DateTime64 with the scale 6 - it is enough for fractional seconds up to microseconds,
+                /// and extra digits are ignored by parsing. DateTime64 is used instead of DateTime because parsing
+                /// of the latter clamps values outside the [1970, 2106] years range, while DateTime64 covers
+                /// the whole range of Date32. The default time zone is used, as for a DateTime64 literal.
+                DataTypePtr datetime_type = make_intrusive<DataTypeDateTime64>(6);
+                converted = tryConvertFieldToType(string_value, *datetime_type, type_string, params.format_settings);
+                if (!converted.isNull())
+                    string_conversion_type = datetime_type;
+            }
+
+            /// The string is neither a Date/Date32 nor a date with a time. Repeat the conversion to report the original error.
+            if (converted.isNull())
+                converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        }
+        else
+        {
+            converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        }
+
+        DataTypePtr type_of_converted = string_conversion_type;
         if (converted.isNull())
         {
             converted = convertFieldToTypeWithWiderIntegers(string_value, type_of_converted, type_string, params.format_settings);
