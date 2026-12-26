@@ -21,11 +21,12 @@
 namespace DB::ArrowIPC
 {
 
-/// Where a field sits for the requested-type rules of `RecordBatchDecoder::decodeField`: its dotted column
-/// name and the number of List/Map levels above it. The requested types of the header are looked up by this
-/// name, for the field itself when its parent gives it no hint, and for the fields below it.
+/// Where a field sits for the requested-type rules of `RecordBatchDecoder::decodeField`: its top-level field, its dotted
+/// column name and the number of List/Map levels above it. That field's requested types are looked up by this name, for
+/// the field itself when its parent gives it no hint, and for the fields below it.
 struct FieldPosition
 {
+    String field;
     String path;
     size_t list_depth = 0;
     /// Below a union, `path` and `list_depth` count from the union child, and no requested type applies (see
@@ -39,8 +40,8 @@ struct FieldPosition
 /// A field encoding a dictionary, as far as decoding the dictionary's values is concerned: the field's
 /// position and the requested type hint it resolves there (null when it resolves none). The hint decides how
 /// the field itself decodes, and the position the hints looked up below it. Fields at one position can resolve
-/// different hints: a field named `t.u` takes the type requested for `t.u`, while the child `u` of a struct `t`
-/// takes the type of `u` in a requested `t Tuple(...)`.
+/// different hints: in a struct `t` with a child `u.v` and a child `u` with a child `v`, both are at `t.u.v`
+/// and each takes the type of its own element in a requested `t Tuple(...)`.
 struct DictionaryUse
 {
     FieldPosition position;
@@ -51,6 +52,12 @@ struct DictionaryUse
 };
 
 using DictionaryUses = VectorWithMemoryTracking<DictionaryUse>;
+
+/// Requested types by the top-level field a column is read from, then by the column's dotted path below it.
+using RequestedTypesByField = UnorderedMapWithMemoryTracking<String, UnorderedMapWithMemoryTracking<String, DataTypePtr>>;
+
+const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requestedTypesOf(
+    const RequestedTypesByField * types, const String & field_name);
 
 /// Decoded dictionary values (from `DictionaryBatch` messages), keyed by Arrow dictionary id and by the use
 /// they were decoded for. Referenced by `RecordBatchDecoder` when materializing dictionary-encoded
@@ -227,7 +234,7 @@ public:
     /// Decodes requested fields from a record batch, validating every root node's row count. When
     /// `keep_top_level_fields` is set, only the named fields have their values decoded; other fields are
     /// skipped; their names are normalized according to the reader's case-insensitive matching setting.
-    /// `target_types` (see `bindRequestedTypes`) maps dotted field paths to requested types.
+    /// `target_types` (see `bindRequestedTypes`) holds the requested types of each top-level field by dotted field path.
     /// These hints guide numeric `date32` decoding, raw-byte reinterpretation, and struct nullability at
     /// every nesting level, following the same rules as the Apache Arrow library reader.
     /// `reachable_buffers`, when set, is a 0/1 mask (see `reachableTopLevelBuffers`) marking the buffers the
@@ -235,7 +242,7 @@ public:
     DecodedColumns decodeBatch(
         const flatbuf::RecordBatch & batch, const PODArray<char> & body,
         const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields = nullptr,
-        const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types = nullptr,
+        const RequestedTypesByField * target_types = nullptr,
         const VectorWithMemoryTracking<char> * reachable_buffers = nullptr);
 
     /// Decodes a `DictionaryBatch` value column at the referencing field's position and requested type
@@ -243,7 +250,7 @@ public:
     /// types. The returned null map preserves entry validity independently of the resulting column type.
     DictionaryRegistry::Values decodeDictionaryValues(
         const flatbuf::RecordBatch & batch, const PODArray<char> & body, const ArrowField & value_field,
-        const DictionaryUse & use, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_);
+        const DictionaryUse & use, const RequestedTypesByField * target_types_);
 
     /// Returns a 0/1 mask of the buffers referenced by the requested top-level fields. The `advanceField`
     /// traversal follows decoding's layout so subset reads can load, validate and decompress only the
@@ -267,11 +274,11 @@ public:
     /// belong only to unrequested fields.
     UnorderedMapWithMemoryTracking<Int64, DictionaryUses> collectDictionaryUses(
         const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields,
-        const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_) const;
+        const RequestedTypesByField * target_types_) const;
 
-    /// The `target_types` of `header`: each column's type keyed by its name and, with case-insensitive matching, by the path
-    /// of the field it reads, resolved as the reader extracts the column. A field read by several case variants has none.
-    [[nodiscard]] UnorderedMapWithMemoryTracking<String, DataTypePtr> bindRequestedTypes(const Block & header) const;
+    /// The `target_types` of `header`: each column's type by the top-level field it is read from, then by its name or, with
+    /// case-insensitive matching, the path of the field it reads. A field read by several case variants has none.
+    [[nodiscard]] RequestedTypesByField bindRequestedTypes(const Block & header) const;
 
 private:
     Slice nextBuffer();
@@ -362,8 +369,8 @@ private:
     /// walked like any other's: `decodeDictionaryValues` decodes them at these same positions. Below a union
     /// (`below_union`) nothing is looked up in `lookup_types`, as in `decodeUnion`.
     void collectDictionaryUses(
-        const ArrowField & field, const DataTypePtr & target_hint, const String & path, size_t list_depth, bool below_union,
-        const UnorderedMapWithMemoryTracking<String, DataTypePtr> * lookup_types,
+        const ArrowField & field, const String & top_level_field, const DataTypePtr & target_hint, const String & path,
+        size_t list_depth, bool below_union, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * lookup_types,
         UnorderedMapWithMemoryTracking<Int64, DictionaryUses> & uses) const;
     ColumnPtr decodeUnion(const ArrowField & field, size_t rows, const std::optional<NullMapView> & invisible_rows);
     /// `invisible_rows` carries the field's own nulls too (composed by `decodeField` from the same
@@ -398,12 +405,13 @@ private:
     void prepareBuffers(const flatbuf::RecordBatch & batch, const PODArray<char> & body, const VectorWithMemoryTracking<char> * reachable);
 
     /// Initializes shared state for `decodeBatch` and `decodeDictionaryValues`, validating the batch length
-    /// and variadic buffer counts before `prepareBuffers` slices the body. `target_types_` supplies the
+    /// and variadic buffer counts before `prepareBuffers` slices the body. `requested_types_` supplies the
     /// requested types looked up by column name during decoding.
     void beginBatch(
         const flatbuf::RecordBatch & batch, const PODArray<char> & body,
         const VectorWithMemoryTracking<char> * reachable_buffers,
-        const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_);
+        const RequestedTypesByField * requested_types_);
+    void beginField(const String & top_level_field);
     /// Decodes one column of the current batch after the caller has validated its root node's row count,
     /// and reports its ClickHouse type. `target_hint`, `path`, and `list_depth` describe the requested-type
     /// position used by `decodeField`: a record batch column sits at the top level, and dictionary values
@@ -429,8 +437,11 @@ private:
     const flatbuf::FieldNode * current_nodes = nullptr;
     size_t current_num_nodes = 0;
     Int64 current_length = 0;
-    /// Requested column types by dotted field path, for the recursive `date32` numeric type hint;
-    /// null when the caller did not provide them. Points at the caller's map for the call's duration.
+    /// Requested column types by top-level field, for the recursive `date32` numeric type hint; null when the
+    /// caller did not provide them. Points at the caller's map for the call's duration.
+    const RequestedTypesByField * requested_types = nullptr;
+    /// The top-level field being decoded, and its requested types by dotted field path (null: none).
+    String decoding_field;
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types = nullptr;
     /// Set while decoding the children of a union (see `decodeUnion`), and the values of a dictionary used
     /// below one: `target_types` is not consulted there.

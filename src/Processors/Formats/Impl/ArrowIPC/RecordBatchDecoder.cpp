@@ -41,6 +41,7 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -274,10 +275,12 @@ bool DictionaryUse::operator==(const DictionaryUse & other) const
 
 String DictionaryRegistry::useKey(const DictionaryUse & use)
 {
-    /// A type name can contain any character, so its length delimits it from the path.
+    /// A type or field name can contain any character, so its length delimits it from the path.
     const String hint_name = hintName(use.hint);
+    const String & field = use.position.field;
     return fmt::format(
-        "{}/{}/{}/{}/{}", use.position.list_depth, use.position.below_union, hint_name.size(), hint_name, use.position.path);
+        "{}/{}/{}/{}/{}/{}/{}", use.position.list_depth, use.position.below_union, hint_name.size(), hint_name, field.size(), field,
+        use.position.path);
 }
 
 void DictionaryRegistry::set(Int64 id, const DictionaryUse & use, Values values, bool is_delta)
@@ -626,6 +629,15 @@ DataTypePtr resolveHint(
     for (size_t i = 0; i < list_depth && hint; ++i)
         hint = arrayElementHint(hint);
     return hint;
+}
+
+const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requestedTypesOf(
+    const RequestedTypesByField * types, const String & field_name)
+{
+    if (!types)
+        return nullptr;
+    auto it = types->find(field_name);
+    return it == types->end() ? nullptr : &it->second;
 }
 
 namespace
@@ -2528,7 +2540,7 @@ void RecordBatchDecoder::convertBuffersFromBigEndian(const ArrowField * fields, 
 RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     const flatbuf::RecordBatch & batch, const PODArray<char> & body,
     const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_,
+    const RequestedTypesByField * target_types_,
     const VectorWithMemoryTracking<char> * reachable_buffers)
 {
     beginBatch(batch, body, reachable_buffers, target_types_);
@@ -2548,6 +2560,7 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
         }
         /// The field name seeds the requested-type lookup in `target_types`.
         /// Nested fields derive their hints through `decodeField` and `decodeInner`.
+        beginField(field.name);
         result.push_back(
             decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
     }
@@ -2558,9 +2571,10 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
 
 DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
     const flatbuf::RecordBatch & batch, const PODArray<char> & body, const ArrowField & value_field, const DictionaryUse & use,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
+    const RequestedTypesByField * target_types_)
 {
     beginBatch(batch, body, /*reachable_buffers=*/nullptr, target_types_);
+    beginField(use.position.field);
     if (!schema.little_endian)
         convertBuffersFromBigEndian(&value_field, 1);
     expectNextNodeLength(static_cast<size_t>(batch.length()), fmt::format("column '{}'", value_field.name));
@@ -2581,12 +2595,14 @@ DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
 void RecordBatchDecoder::beginBatch(
     const flatbuf::RecordBatch & batch, const PODArray<char> & body,
     const VectorWithMemoryTracking<char> * reachable_buffers,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
+    const RequestedTypesByField * requested_types_)
 {
     if (batch.length() < 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has a negative length {}", batch.length());
 
-    target_types = target_types_;
+    requested_types = requested_types_;
+    decoding_field.clear();
+    target_types = nullptr;
     setBatchNodes(&batch);
     node_index = 0;
     buffer_index = 0;
@@ -2698,8 +2714,16 @@ void RecordBatchDecoder::finishBatch()
             node_index, total_nodes, buffer_index, buffer_slices.size(), variadic_index, variadic_counts.size());
 
     setBatchNodes(nullptr);
+    requested_types = nullptr;
+    decoding_field.clear();
     target_types = nullptr;
     buffer_slices.clear();
+}
+
+void RecordBatchDecoder::beginField(const String & top_level_field)
+{
+    decoding_field = top_level_field;
+    target_types = requestedTypesOf(requested_types, top_level_field);
 }
 
 String RecordBatchDecoder::normalizedName(const String & name) const
@@ -3035,12 +3059,12 @@ DataTypePtr RecordBatchDecoder::resolveTargetHint(const DataTypePtr & parent_hin
 
 DictionaryUse RecordBatchDecoder::dictionaryUse(const DataTypePtr & target_hint, const String & path, size_t list_depth) const
 {
-    return {FieldPosition{path, list_depth, decoding_below_union}, resolveTargetHint(target_hint, path, list_depth)};
+    return {FieldPosition{decoding_field, path, list_depth, decoding_below_union}, resolveTargetHint(target_hint, path, list_depth)};
 }
 
 UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collectDictionaryUses(
     const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_) const
+    const RequestedTypesByField * target_types_) const
 {
     UnorderedMapWithMemoryTracking<Int64, DictionaryUses> uses;
     for (const ArrowField & field : schema.fields)
@@ -3049,21 +3073,22 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
         if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
         collectDictionaryUses(
-            field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*below_union=*/false, target_types_, uses);
+            field, field.name, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*below_union=*/false,
+            requestedTypesOf(target_types_, field.name), uses);
     }
     return uses;
 }
 
 void RecordBatchDecoder::collectDictionaryUses(
-    const ArrowField & field, const DataTypePtr & target_hint, const String & path, size_t list_depth, bool below_union,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * lookup_types,
+    const ArrowField & field, const String & top_level_field, const DataTypePtr & target_hint, const String & path,
+    size_t list_depth, bool below_union, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * lookup_types,
     UnorderedMapWithMemoryTracking<Int64, DictionaryUses> & uses) const
 {
     const DataTypePtr effective_hint = resolveHint(target_hint, path, list_depth, below_union ? nullptr : lookup_types);
     if (field.dictionary)
     {
         /// Fields with equal uses decode the values the same way, so one decoding serves them all.
-        const DictionaryUse use{FieldPosition{path, list_depth, below_union}, effective_hint};
+        const DictionaryUse use{FieldPosition{top_level_field, path, list_depth, below_union}, effective_hint};
         DictionaryUses & id_uses = uses[field.dictionary->id];
         if (std::ranges::find(id_uses, use) == id_uses.end())
             id_uses.push_back(use);
@@ -3078,57 +3103,60 @@ void RecordBatchDecoder::collectDictionaryUses(
         case TypeKind::ListView:
         case TypeKind::LargeListView:
             collectDictionaryUses(
-                type.children.at(0), arrayElementHint(effective_hint), path, list_depth + 1, below_union, lookup_types, uses);
+                type.children.at(0), top_level_field, arrayElementHint(effective_hint), path, list_depth + 1, below_union,
+                lookup_types, uses);
             break;
         case TypeKind::Map:
             collectDictionaryUses(
-                type.children.at(0), mapEntriesHint(effective_hint), path, list_depth + 1, below_union, lookup_types, uses);
+                type.children.at(0), top_level_field, mapEntriesHint(effective_hint), path, list_depth + 1, below_union,
+                lookup_types, uses);
             break;
         case TypeKind::Struct:
         {
             const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
                 collectDictionaryUses(
-                    type.children[i], hints[i], structFieldPath(path, type, i), list_depth, below_union, lookup_types, uses);
+                    type.children[i], top_level_field, hints[i], structFieldPath(path, type, i), list_depth, below_union,
+                    lookup_types, uses);
             break;
         }
         case TypeKind::RunEndEncoded:
             /// The values are decoded with the field's own hint, path and list depth (see `decodeRunEndEncoded`);
             /// the run ends are a plain integer child.
-            collectDictionaryUses(type.children.at(1), effective_hint, path, list_depth, below_union, lookup_types, uses);
+            collectDictionaryUses(
+                type.children.at(1), top_level_field, effective_hint, path, list_depth, below_union, lookup_types, uses);
             break;
         case TypeKind::Union:
             /// `decodeUnion` decodes its children with no hint, path or list depth, and looks up no requested type.
             for (const ArrowField & child : type.children)
                 collectDictionaryUses(
-                    child, /*target_hint=*/nullptr, /*path=*/{}, /*list_depth=*/0, /*below_union=*/true, lookup_types, uses);
+                    child, top_level_field, /*target_hint=*/nullptr, /*path=*/{}, /*list_depth=*/0, /*below_union=*/true,
+                    lookup_types, uses);
             break;
         default:
             break;
     }
 }
 
-UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequestedTypes(const Block & header) const
+RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & header) const
 {
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> types;
-    for (const auto & column : header)
-        types.emplace(column.name, column.type);
-    if (!settings.arrow.case_insensitive_column_matching)
-        return types;
+    const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
 
-    /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
     struct FieldSet
     {
         UnorderedSetWithMemoryTracking<String> fields;
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
         bool indexed = false;
 
-        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-        std::optional<String> find(const String & prefix, std::string_view name)
+        /// The field `prefix` + `name` if there is one, else, with case-insensitive matching, the only one below `prefix`
+        /// that differs from it only by case.
+        std::optional<String> find(const String & prefix, std::string_view name, bool case_insensitive_)
         {
             String exact = prefix + String(name);
             if (fields.contains(exact))
                 return exact;
+            if (!case_insensitive_)
+                return {};
             if (!indexed)
             {
                 fields_by_lowercase_name.reserve(fields.size());
@@ -3153,8 +3181,15 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     };
 
     FieldSet top_level_fields;
-    FieldSet nested_fields;
-    auto collect = [&](this auto && self, const ArrowType & type, const String & path) -> void
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ArrowField *>> top_level_by_name;
+    for (const ArrowField & field : schema.fields)
+    {
+        top_level_fields.fields.insert(field.name);
+        top_level_by_name[field.name].push_back(&field);
+    }
+
+    auto collect = [](this auto && self, UnorderedSetWithMemoryTracking<String> & paths, const ArrowType & type,
+                      const String & path) -> void
     {
         switch (type.kind)
         {
@@ -3164,45 +3199,94 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
             case TypeKind::ListView:
             case TypeKind::LargeListView:
             case TypeKind::Map:
-                self(type.children.at(0).type, path);
+                self(paths, type.children.at(0).type, path);
                 break;
             case TypeKind::Struct:
                 for (size_t i = 0; i < type.children.size(); ++i)
                 {
                     String child_path = structFieldPath(path, type, i);
-                    self(type.children[i].type, child_path);
-                    nested_fields.fields.insert(std::move(child_path));
+                    self(paths, type.children[i].type, child_path);
+                    paths.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
-                self(type.children.at(1).type, path);
+                self(paths, type.children.at(1).type, path);
                 break;
             default:
                 break;
         }
     };
-    for (const ArrowField & field : schema.fields)
+    /// Per top-level field, the paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
+    UnorderedMapWithMemoryTracking<String, FieldSet> nested_fields;
+    auto paths_below = [&](const String & field_name) -> FieldSet &
     {
-        top_level_fields.fields.insert(field.name);
-        collect(field.type, field.name);
-    }
+        auto [it, inserted] = nested_fields.try_emplace(field_name);
+        if (inserted)
+            for (const ArrowField * field : top_level_by_name.at(field_name))
+                collect(it->second.fields, field->type, field_name);
+        return it->second;
+    };
 
-    /// As `ArrowIPCBlockInputFormat::buildChunk` finds a column: the whole name as a top-level field, else its first component
-    /// as a top-level field and the rest as a field below it.
-    UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
+    /// Per top-level field, the types it is decoded to, whose subcolumns `buildChunk` extracts.
+    UnorderedMapWithMemoryTracking<String, DataTypes> decoded_types;
+    auto has_subcolumn = [&](const String & field_name, const String & subcolumn)
+    {
+        auto [it, inserted] = decoded_types.try_emplace(field_name);
+        if (inserted)
+            for (const ArrowField * field : top_level_by_name.at(field_name))
+                if (field->type.kind != TypeKind::Unsupported)
+                    it->second.push_back(fieldToCHType(*field, settings, isNullableField(*field), /*allow_null_type=*/true));
+        return std::ranges::any_of(it->second, [&](const DataTypePtr & type)
+        {
+            if (type->tryGetSubcolumnType(subcolumn))
+                return true;
+            return case_insensitive
+                && std::ranges::any_of(type->getSubcolumnNames(), [&](const String & name) { return boost::iequals(name, subcolumn); });
+        });
+    };
+
+    auto find = [case_insensitive](FieldSet & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    {
+        return fields.find(prefix, name, case_insensitive);
+    };
+
+    /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else the shortest prefix of the name
+    /// that is a top-level field with the rest as a subcolumn. Returns that top-level field and the column's path, if the
+    /// decoder looks one up.
+    auto bind = [&](const String & name) -> std::optional<std::pair<String, String>>
+    {
+        if (auto field = find(top_level_fields, "", name))
+            return std::pair{*field, *field};
+        for (const auto & [table, rest] : Nested::getAllColumnAndSubcolumnPairs(name))
+        {
+            auto field = find(top_level_fields, "", table);
+            if (!field || !has_subcolumn(*field, String(rest)))
+                continue;
+            if (auto path = find(paths_below(*field), *field + ".", rest))
+                return std::pair{std::move(*field), std::move(*path)};
+            return {};
+        }
+        return {};
+    };
+
+    /// A path bound by its exact name keeps that column's type; one reached only by several case variants takes none.
+    RequestedTypesByField types;
+    RequestedTypesByField folded;
     for (const auto & column : header)
     {
-        auto path = top_level_fields.find("", column.name);
-        if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
-            if (const auto root = top_level_fields.find("", table))
-                path = nested_fields.find(*root + ".", rest);
-        if (path && !types.contains(*path))
-            if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
-                it->second = nullptr;
+        auto binding = bind(column.name);
+        if (!binding)
+            continue;
+        auto & [field, path] = *binding;
+        if (path == column.name)
+            types[field].emplace(std::move(path), column.type);
+        else if (auto [it, inserted] = folded[field].try_emplace(std::move(path), column.type); !inserted)
+            it->second = nullptr;
     }
-    for (const auto & [path, type] : folded)
-        if (type)
-            types.emplace(path, type);
+    for (const auto & [field, paths] : folded)
+        for (const auto & [path, type] : paths)
+            if (type)
+                types[field].emplace(path, type);
     return types;
 }
 

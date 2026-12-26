@@ -50,7 +50,7 @@ void checkWrittenType(const FFI_VortexColumnView & view, const DataTypePtr & typ
 struct ColumnExporter
 {
     const FormatSettings & settings;
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types;
+    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requested_types;
 
     [[nodiscard]] ColumnPtr read(
         const FFI_VortexColumnView & view,
@@ -71,7 +71,7 @@ struct ColumnExporter
         if (view.num_children != field.type.children.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of Vortex child columns for '{}'", path);
 
-        const auto hint = resolveHint(parent_hint, path, list_depth, &requested_types);
+        const auto hint = resolveHint(parent_hint, path, list_depth, requested_types);
         const bool is_array
             = field.type.kind == TypeKind::List || field.type.kind == TypeKind::FixedSizeList || field.type.kind == TypeKind::Map;
         auto null_map = field.nullable && !is_array ? ColumnUInt8::create(view.rows) : nullptr;
@@ -178,13 +178,12 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
     const FFI_VortexColumnView & root,
     const ArrowIPC::ArrowSchema & schema,
     const FormatSettings & settings,
-    const UnorderedMapWithMemoryTracking<String, DataTypePtr> & requested_types)
+    const ArrowIPC::RequestedTypesByField & requested_types)
 {
     if (root.num_children != schema.fields.size())
         throw Exception(
             ErrorCodes::INCORRECT_DATA, "Vortex scan returned {} columns, expected {}", root.num_children, schema.fields.size());
 
-    const ColumnExporter exporter{settings, requested_types};
     ArrowIPC::RecordBatchDecoder::DecodedColumns columns;
     columns.reserve(root.num_children);
     for (size_t i = 0; i < root.num_children; ++i)
@@ -193,6 +192,7 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
         const auto & field = schema.fields[i];
         if (child.rows != root.rows)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Vortex column '{}' has {} rows, expected {}", field.name, child.rows, root.rows);
+        const ColumnExporter exporter{settings, ArrowIPC::requestedTypesOf(&requested_types, field.name)};
         auto column = exporter.read(child, field, nullptr, field.name, 0, std::nullopt);
         auto type = ArrowIPC::matchColumnNullability(
             ArrowIPC::fieldToCHType(field, settings, ArrowIPC::isNullableField(field), true), column);
