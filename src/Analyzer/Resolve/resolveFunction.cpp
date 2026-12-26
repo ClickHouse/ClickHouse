@@ -2291,10 +2291,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 const auto * const_node = new_exists_argument->as<ConstantNode>();
                 res_col->getData().push_back(static_cast<UInt8>(const_node->getColumn()->isNullAt(0) ? 0 : 1));
                 ConstantValue const_value(ColumnConst::create(std::move(res_col), 1), make_intrusive<DataTypeUInt8>());
-                auto tme_const_node = std::make_shared<ConstantNode>(std::move(const_value), std::move(node));
-                auto res = tme_const_node->getValueStringRepresentation();
-                node = std::move(tme_const_node);
-                return {std::move(res)};
+                node = std::make_shared<ConstantNode>(std::move(const_value), std::move(node));
+
+                /// The same name as when `exists` is rewritten into `in` above: a name must not depend on the value.
+                return {fmt::format("in(1, {})", exists_arguments_projection_names.at(0))};
             }
         }
     }
