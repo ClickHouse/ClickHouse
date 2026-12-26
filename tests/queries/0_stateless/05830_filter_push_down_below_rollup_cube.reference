@@ -1,0 +1,61 @@
+pushed
+Condition: (id in [4, 4])
+4	0	78
+4	0	174
+4	1	38
+4	2	58
+Condition: (k in [2, 2])
+0	2	70
+0	2	610
+1	2	52
+2	2	34
+3	2	76
+4	2	58
+5	2	40
+6	2	82
+7	2	64
+8	2	46
+9	2	88
+Condition: and((id in (-Inf, 4]), (id in [3, +Inf)))
+Condition: (plus(id, 1) in [5, 5])
+Condition: or((id in [5, 5]), (id in [4, 4]))
+4	0	174
+5	0	180
+Condition: and((id in [4, 4]), (k in [2, 2]))
+4	2	58
+Condition: (id in [4, 4])
+4	0	78
+4	0	174
+4	2	58
+Condition: and((k not in [1, 1]), (id in [4, 4]))
+4	2	58
+4	0	1	174
+1	18
+2	18
+not pushed
+Condition: true
+0	0	30
+0	0	150
+0	0	1770
+0	1	50
+0	2	70
+3	2	76
+4	1	38
+5	0	60
+5	0	180
+4	0	78
+4	1	38
+4	2	58
+4	\N	174
+4	0	78
+4	0	174
+4	1	38
+4	2	58
+
+0	0	1770
+0	60
+1	1
+1	1	10
+10	1
+3	2
+1	10

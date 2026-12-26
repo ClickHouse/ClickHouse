@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -44,6 +45,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
+#include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
@@ -61,6 +63,10 @@
 #include <algorithm>
 #include <array>
 #include <string_view>
+
+#include <concepts>
+#include <iterator>
+#include <ranges>
 
 namespace DB::ErrorCodes
 {
@@ -1788,6 +1794,10 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
 
         if (dag)
         {
+            /// the filter can merge into the step, and then e.g. blockSize sees fewer rows
+            if (isSensitiveToEvaluationCount(*dag))
+                return false;
+
             NameSet inputs;
             for (const auto & name : names)
             {
@@ -1817,6 +1827,126 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
     return names.empty() || typeid_cast<const ReadFromMergeTree *>(source) || typeid_cast<const ReadFromMemoryStorageStep *>(source)
         || typeid_cast<const ReadFromStorageLogStep *>(source) || typeid_cast<const ReadFromSystemNumbersStep *>(source)
         || dynamic_cast<const ReadFromPreparedSource *>(source);
+}
+
+template <typename Step>
+concept RollupOrCubeStep = std::same_as<Step, RollupStep> || std::same_as<Step, CubeStep>;
+
+/// true if no row with the default value in the column passes the filter
+static bool rejectsDefaultOf(const ColumnWithTypeAndName & column, const FilterStep & filter)
+{
+    return filterResultForNotMatchedRows(filter.getExpression(), filter.getFilterColumnName(), Block{column}, /*allow_unknown_function_arguments=*/ true)
+        == FilterResult::FALSE;
+}
+
+/// a subtotal row has the default value in each key that its level removes
+static Names keysWithRejectedSubtotals(const RollupOrCubeStep auto & step, const FilterStep & filter)
+{
+    const auto & input_header = *step.getInputHeaders().front();
+    const auto & output_header = *step.getOutputHeader();
+
+    NameSet hint_inputs;
+    const auto read = findIdentifiersOfNode(&filter.getExpression().findInOutputs(filter.getFilterColumnName()), hint_inputs);
+
+    auto has_rejected_subtotals = [&](const String & key)
+    {
+        const auto & column = output_header.getByName(key);
+        /// group_by_use_nulls changes the type of a key
+        if (!read.contains(key) || !column.type->equals(*input_header.getByName(key).type))
+            return false;
+
+        /// the aggregation turns a float -0 into 0, and a condition like 1 / k > 0 tells them apart
+        if (anyInTypeTree(*column.type, [](const IDataType & type) { return isFloat(type); }))
+            return false;
+
+        return rejectsDefaultOf(column, filter);
+    };
+
+    return step.getParams().keys | std::views::filter(has_rejected_subtotals) | std::ranges::to<Names>();
+}
+
+/// and/or cannot throw, but canThrowIfKnown does not say it
+static bool isSafeOnOtherRows(const ActionsDAG::Node * node)
+{
+    const bool is_logical = node->type == ActionsDAG::ActionType::FUNCTION
+        && (node->function_base->getName() == "and" || node->function_base->getName() == "or");
+    return is_logical ? std::ranges::all_of(node->children, isSafeOnOtherRows) : canBeMovedToTheFrontOfAndChain(node);
+}
+
+/// a copy below the step changes the aggregates of the subtotals that the filter rejects
+static bool canThrowOnOtherSubtotals(const ActionsDAG & dag, const AggregateDescriptions & aggregates)
+{
+    auto is_aggregate = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && std::ranges::contains(aggregates, node->result_name, &AggregateDescription::column_name);
+    };
+
+    return std::ranges::any_of(dag.getOutputs(), [&](const auto * output) { return anyReachableNode({output}, is_aggregate) && !isSafeOnOtherRows(output); });
+}
+
+/// the optimizer visits a filter again, so take only the conditions without a copy
+static std::optional<ActionsDAG::ActionsForFilterPushDown> takeNewConditionsOn(const Names & keys, const FilterStep & filter, RollupOrCubeStep auto & step)
+{
+    if (keys.empty())
+        return {};
+
+    /// a copy also runs for the rows that the other conditions reject
+    auto conditions = tryToExtractPartialPredicate(
+        filter.getExpression(), filter.getFilterColumnName(), keys, /*only_conditions_safe_on_more_rows=*/ true);
+    if (!conditions)
+        return {};
+
+    ActionsDAG::NodeRawConstPtrs new_conditions;
+    std::ranges::copy_if(
+        ActionsDAG::extractConjunctionAtomsInWrittenOrder(conditions->getOutputs().front()),
+        std::back_inserter(new_conditions),
+        [&](const ActionsDAG::Node * condition)
+        {
+            /// below the aggregation a key can be a constant
+            return ActionsDAG::getInputsReadByRepresentation(*condition).empty()
+                && step.getConditionsCopiedBelow().insert(condition->result_name).second;
+        });
+
+    return ActionsDAG::createActionsForConjunction(new_conditions, step.getInputHeaders().front()->getColumnsWithTypeAndName());
+}
+
+/// a copy that went further down leaves an empty expression above the aggregation
+static const QueryPlan::Node * findAggregationInput(const QueryPlan::Node * node)
+{
+    while (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        if (!isPassthroughActions(expression->getExpression()))
+            return nullptr;
+        node = node->children.front();
+    }
+    return typeid_cast<const AggregatingStep *>(node->step.get()) ? node->children.front() : nullptr;
+}
+
+/// a row that passes the filter has these keys, so their conditions hold below the step
+template <RollupOrCubeStep Step>
+static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
+{
+    auto & step_node = *filter_node->children.front();
+    auto * step = typeid_cast<Step *>(step_node.step.get());
+    /// no copy above totals or above a merge of remote aggregates
+    const auto * aggregation_input = step ? findAggregationInput(step_node.children.front()) : nullptr;
+    if (!aggregation_input)
+        return 0;
+
+    const auto & filter = assert_cast<const FilterStep &>(*filter_node->step);
+    /// the filter stays above the step, on fewer rows and on other subtotals
+    if (isSensitiveToEvaluationCount(filter.getExpression()) || canThrowOnOtherSubtotals(filter.getExpression(), step->getParams().aggregates))
+        return 0;
+
+    /// a copy can merge with the expression of a key and go below a step that removes rows
+    auto is_safe_below = [&](const String & key) { return isColumnSafeOnMoreRows(aggregation_input, key); };
+    auto keys = keysWithRejectedSubtotals(*step, filter) | std::views::filter(is_safe_below) | std::ranges::to<Names>();
+
+    auto key_conditions = takeNewConditionsOn(keys, filter, *step);
+    if (!key_conditions)
+        return 0;
+
+    return addNewFilterStepOrThrow(filter_node, nodes, std::move(*key_conditions), 0, /*update_parent_filter=*/ false);
 }
 
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
@@ -2034,7 +2164,12 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     ///
     /// It is possible to filter columns before and after WITH FILL, but such change is not idempotent.
     /// So, appliying this to pair (Filter -> Filling) several times will create several similar filters.
-    /// The same applies to `CubeStep`.
+
+    if (auto updated_steps = tryCopyKeyConditionsBelow<RollupStep>(parent_node, nodes))
+        return updated_steps;
+
+    if (auto updated_steps = tryCopyKeyConditionsBelow<CubeStep>(parent_node, nodes))
+        return updated_steps;
 
     if (typeid_cast<SortingStep *>(child.get()))
     {
