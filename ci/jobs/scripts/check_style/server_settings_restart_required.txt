@@ -1,0 +1,17 @@
+# Server settings that require a server restart to change, with the reason why.
+# Format: name<TAB>reason   ('#' comments and blank lines are ignored)
+#
+# A setting belongs here only if changing it cannot take full effect without a restart.
+# New entries need a concrete reason (what is bound at startup / why it cannot be re-applied).
+# Checked by check_server_settings_reloadability.py (Style stage).
+
+path	Data root directory; all storages, the catalog and disks are initialized from it at startup, so changing it at runtime is equivalent to re-creating the instance.
+seccomp	The seccomp filter is installed once early at startup (TSYNC covers existing threads); the kernel does not allow removing or relaxing an installed filter afterwards.
+filesystem_isolation	The filesystem is isolated once at startup before any thread is created and cannot be changed afterwards.
+max_open_files	Process file-descriptor rlimit, applied once at startup; lowering it does not affect already-open descriptors.
+interserver_http_port	The interserver endpoint identity is registered at startup and advertised to replicas for discovery; moving the port at runtime would desync the advertised address from the actual listener.
+interserver_https_port	The interserver endpoint identity is registered at startup and advertised to replicas for discovery; moving the port at runtime would desync the advertised address from the actual listener.
+listen_backlog	Applied when listeners and their connection queues are created at startup; configuration reload does not re-create existing listeners, so the backlog of an existing listener is not updated.
+listen_reuse_port	A socket option set when the listening socket is created; it cannot be changed for an already-bound socket.
+mlock_executable	Only acts during startup (locking the executable into memory); there is nothing to apply after startup.
+remap_executable	Only acts during startup (remapping the executable to huge pages); there is nothing to apply after startup.
