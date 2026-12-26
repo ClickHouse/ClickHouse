@@ -9076,6 +9076,40 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     checkProperties(new_metadata, old_metadata, false, false, allow_nullable_key, local_context, alter_effective_settings.get());
 
+    /// Parts that do not store an array of a `Nested` structure give it the sizes of an array they store, so they are not sorted by it.
+    /// A part can store an array that the table no longer has: its mutation has not run, or the column became an `ALIAS`.
+    if (!is_secondary_replay && share_nested_offsets)
+    {
+        /// A `Map` stores its sizes as an array does.
+        auto has_array_sizes = [](const DataTypePtr & type) { return isArray(type) || isMap(type); };
+
+        auto check_no_array_in_structure = [&](const NameAndTypePair & key_column, const NamesAndTypesList & stored_columns)
+        {
+            const String key_name = key_column.getNameInStorage();
+            const String nested_name = Nested::extractTableName(key_name);
+            for (const auto & other : stored_columns)
+            {
+                if (other.name != key_name && has_array_sizes(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Column {} is added to the sorting key, but the existing parts do not store it and give it the array sizes of column {} "
+                        "of the same Nested structure {}, so they are not sorted by it",
+                        backQuoteIfNeed(key_name), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
+            }
+        };
+
+        for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
+        {
+            const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            if (!column || !has_array_sizes(column->getTypeInStorage()) || old_columns.hasPhysical(column->getNameInStorage()))
+                continue;
+
+            check_no_array_in_structure(*column, old_columns.getAllPhysical());
+
+            for (const auto & part : getDataPartsVectorForInternalUsage())
+                check_no_array_in_structure(*column, part->getColumns());
+        }
+    }
+
     /// Patch parts read their virtual columns by name, through the renames of the table's columns.
     if (!is_secondary_replay)
     {
