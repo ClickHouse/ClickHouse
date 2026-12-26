@@ -41,6 +41,7 @@
 #include <IO/WriteHelpers.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -712,6 +713,8 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     subquery_options.forceMaterializeCTE();
     auto context_copy = Context::createCopy(mutable_context);
     updateContextForSubqueryExecution(context_copy);
+
+    disableCustomKeyParallelReplicas(subquery_to_execute, mutable_context);
 
     InterpreterSelectQueryAnalyzer interpreter(subquery_to_execute, context_copy, subquery_options);
     auto & query_plan = interpreter.getQueryPlan();

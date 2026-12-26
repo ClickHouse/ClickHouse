@@ -255,6 +255,9 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     {
         if (auto * query_node = node->as<QueryNode>())
         {
+            /// The plan of a materialized CTE is built here, before the `Planner` of this query could do it.
+            disableCustomKeyParallelReplicasOutsideOfFrom(node, query_node->getContext());
+
             auto new_context = Context::createCopy(query_node->getMutableContext());
             new_context->setSetting("enable_parallel_replicas", false);
             query_node->getMutableContext() = new_context;

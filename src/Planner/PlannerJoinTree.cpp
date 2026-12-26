@@ -2044,6 +2044,59 @@ void disableParallelReplicasForSubqueries(const QueryTreeNodePtr & node)
     });
 }
 
+void resetCustomKeyParallelReplicas(const QueryTreeNodePtr & node)
+{
+    ContextMutablePtr context;
+    if (auto * query_node = node->as<QueryNode>())
+        context = query_node->getMutableContext();
+    else if (auto * union_node = node->as<UnionNode>())
+        context = union_node->getMutableContext();
+
+    if (!context)
+        return;
+
+    const auto mode = context->getSettingsRef()[Setting::parallel_replicas_mode];
+    if (mode != ParallelReplicasMode::CUSTOM_KEY_SAMPLING && mode != ParallelReplicasMode::CUSTOM_KEY_RANGE)
+        return;
+
+    /// The query of a view is analyzed later and its own `SETTINGS` can enable parallel replicas: it must not inherit the key then.
+    context->applySettingsChanges(
+        {{"enable_parallel_replicas", Field{0}}, {"parallel_replicas_mode", "read_tasks"}, {"parallel_replicas_custom_key", ""}});
+}
+
+}
+
+void disableCustomKeyParallelReplicas(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    if (!context->canUseParallelReplicasCustomKey())
+        return;
+
+    traverseQueryTree(node, Everything{}, resetCustomKeyParallelReplicas);
+}
+
+void disableCustomKeyParallelReplicasOutsideOfFrom(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    if (!context->canUseParallelReplicasCustomKey())
+        return;
+
+    traverseQueryTree(node, Everything{}, [](const QueryTreeNodePtr & current_node)
+    {
+        const auto * query_node = current_node->as<QueryNode>();
+        if (!query_node)
+            return;
+
+        const bool uses_key = query_node->getContext()->canUseParallelReplicasCustomKey();
+        const auto tables = extractTableExpressions(query_node->getJoinTreeNodeTyped());
+        auto outside_of_from = [&](const QueryTreeNodePtr &, const QueryTreeNodePtr & child)
+        {
+            return tables.size() > 1 || child != tables.front();
+        };
+        traverseQueryTree(current_node, outside_of_from, [&](const QueryTreeNodePtr & subquery)
+        {
+            if (subquery != current_node || !uses_key)
+                resetCustomKeyParallelReplicas(subquery);
+        });
+    });
 }
 
 bool canAnswerWholeTableAggregateFromMetadata(

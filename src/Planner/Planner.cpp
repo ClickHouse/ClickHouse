@@ -1173,6 +1173,7 @@ void Planner::buildPlanForQueryNode()
 
     /// Before collecting sets and materialized CTEs, whose subqueries are planned separately.
     checkParallelReplicasImplementationOfSubqueries(query_tree, query_context);
+    disableCustomKeyParallelReplicasOutsideOfFrom(query_tree, query_context);
 
     collectSets(query_tree, *planner_context);
     auto materialized_ctes = collectMaterializedCTEs(query_tree, select_query_options);
@@ -1222,6 +1223,9 @@ void Planner::buildPlanForQueryNode()
     /// Custom-key parallel replicas send the whole query to every replica, which cannot read `input()`.
     if (query_context->canUseParallelReplicasCustomKey() && readsInputTableFunction(query_tree))
     {
+        /// Must precede the context change: later calls check the same context.
+        disableCustomKeyParallelReplicas(query_tree, query_context);
+
         auto & mutable_context = planner_context->getMutableQueryContext();
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
         LOG_DEBUG(log, "Disabling parallel replicas to execute a query reading input()");
@@ -1290,6 +1294,9 @@ void Planner::buildPlanForQueryNode()
             LOG_DEBUG(log, "JOINs are not supported with parallel replicas. Query will be executed without using them.");
 
             auto & mutable_context = planner_context->getMutableQueryContext();
+            /// A view in this query can enable parallel replicas again: it must not inherit the mode without the key.
+            if (mutable_context->canUseParallelReplicasCustomKey())
+                mutable_context->setSetting("parallel_replicas_mode", String{"read_tasks"});
             mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
             mutable_context->setSetting("parallel_replicas_custom_key", String{""});
         }

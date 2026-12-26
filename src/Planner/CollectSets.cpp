@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 
 #include <unordered_set>
 
@@ -161,9 +162,11 @@ public:
             if (in_second_argument->as<TableNode>())
             {
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
+                disableCustomKeyParallelReplicas(subquery_to_execute, planner_context.getQueryContext());
             }
             else
             {
+                disableCustomKeyParallelReplicas(in_second_argument, planner_context.getQueryContext());
                 subquery_to_execute = RemoveUnusedProjectionColumnsPass::removeDeferred(in_second_argument, planner_context.getQueryContext());
 
                 /** A subquery whose unused columns are still in the query tree gives the name to the set,
