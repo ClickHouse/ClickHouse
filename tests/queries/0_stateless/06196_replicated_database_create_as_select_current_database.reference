@@ -1,0 +1,28 @@
+C1 table of the current database: 1
+C2 table in a CTE: 1
+C3 explicit columns: 1
+C4 create or replace: 101
+C5 table in a SQL function: 1
+C6 SQL function in a populated view: 1
+C7 joinGet: refused, Code: 81
+C8 joinGet in a populated view: refused, Code: 81
+C9 computed name in joinGet: refused, Code: 81
+C10 table argument of loop: refused, Code: 81
+C11 joinGet in a subquery: refused, Code: 81
+C12 joinGet in a materialized column: refused, Code: 81
+C13 joinGet in a CHECK constraint: refused, Code: 81
+C14 Join table of a materialized column of the TO table: Code: 81, view: 0, tgt14: empty
+C15 Join table of a CHECK constraint of the TO table: Code: 81, view: 0, tgt15: empty
+C16 if not exists over an existing table: 101
+C17 if not exists over an existing table, explicit columns: 101
+C18 if not exists, new table: refused, Code: 81
+C19 if not exists over a detached table: OK, attached: 0
+K1 qualified joinGet: 1
+K2 current database is the replicated one: 7
+K3 populated view: 1
+K4 qualified table: 7
+K5 joinGet, current database is the replicated one: 42
+K6 view: 1
+K7 qualified joinGet in a materialized column: 1
+K8 qualified joinGet in a CHECK constraint: 1
+K9 TO table with a plain default: OK, view: 1, tgt9: 7
