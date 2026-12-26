@@ -643,7 +643,7 @@ tryGetIngestedVersionMetadata([[maybe_unused]] const IObjectStorage & object_sto
 }
 
 void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
-    [[maybe_unused]] const String & move_connection_string, [[maybe_unused]] const String & move_container)
+    const String & move_connection_string, const String & move_container)
 {
 #if USE_AZURE_BLOB_STORAGE
     AzureBlobStorage::ConnectionParams params;
@@ -656,6 +656,8 @@ void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
             "Moving processed blobs to another Azure container requires explicit credentials in "
             "`after_processing_move_connection_string`: a connection string or a SAS token. "
             "It may not use the server's own identity.");
+#else
+    UNUSED(move_connection_string, move_container);
 #endif
 }
 

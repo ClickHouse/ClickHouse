@@ -45,9 +45,9 @@ ColumnsDescription StorageSystemIcebergMetadataLogEntries::getColumnsDescription
 }
 
 void StorageSystemIcebergMetadataLogEntries::fillData(
-    [[maybe_unused]] MutableColumns & res_columns,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] const ActionsDAG::Node * predicate,
+    MutableColumns & res_columns,
+    ContextPtr context,
+    const ActionsDAG::Node * predicate,
     std::vector<UInt8>) const
 {
 #if USE_AVRO
@@ -204,6 +204,8 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
 
         add_metadata_log_entries(database_name, table_name, storage);
     }
+#else
+    UNUSED(res_columns, context, predicate);
 #endif
 }
 
