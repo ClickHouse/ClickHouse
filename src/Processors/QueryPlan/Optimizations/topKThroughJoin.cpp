@@ -326,7 +326,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         input = findPreservedInput(preserved, description, depth);
     }
     /// no input proves the prefix unique, so the limit below the first join keeps its ties
-    const bool with_ties = !input;
+    const bool with_ties = !input && settings.top_k_through_join_with_ties;
     if (with_ties)
         std::tie(input, description, depth) = first_input;
     if (!input)

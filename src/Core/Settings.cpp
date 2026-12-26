@@ -8808,7 +8808,7 @@ Possible values:
 )", 0) \
     DECLARE(Bool, query_plan_top_k_through_join, true, R"(
 Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key only references columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows the preserved-side input must produce before joining.
-It also pushes the sort when only a leading part of the sort key references the preserved side. If the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery, it pushes `ORDER BY <prefix> LIMIT n`. Through a chain of such joins, the sort goes to the first input where the prefix is unique. If the planner cannot prove it, it pushes `ORDER BY <prefix> LIMIT n WITH TIES` below the join.
+It also pushes the sort when only a leading part of the sort key references the preserved side. If the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery, it pushes `ORDER BY <prefix> LIMIT n`. Through a chain of such joins, the sort goes to the first input where the prefix is unique. If the planner cannot prove it, it pushes `ORDER BY <prefix> LIMIT n WITH TIES` below the join. See [query_plan_top_k_through_join_with_ties](#query_plan_top_k_through_join_with_ties).
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
@@ -8817,6 +8817,10 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"26.5", false, true, "New setting to enable a query-plan-level optimization that pushes ORDER BY ... LIMIT n through a LEFT/RIGHT join when the sort key only references the preserved side."}) \
+    DECLARE(Bool, query_plan_top_k_through_join_with_ties, true, R"(
+Allows [query_plan_top_k_through_join](#query_plan_top_k_through_join) to push `ORDER BY <prefix> LIMIT n WITH TIES` below a `LEFT` or `RIGHT` join. This applies when only a leading part of the sort key references the preserved side and the planner cannot prove that this part is unique there. The pushed sort keeps all the rows that tie with the `n`-th row. If many rows have equal values in that part, the query can be slower than without this setting.
+)", 0, \
+        {"27.1", false, true, "New setting to push `ORDER BY ... LIMIT n WITH TIES` below a LEFT/RIGHT join by a leading part of the sort key that is not known to be unique."}) \
     DECLARE(Bool, query_plan_top_k_through_array_join, true, R"(
 Toggles a query-plan-level optimization which moves `ORDER BY ... LIMIT n` below an `ARRAY JOIN` when the sort key does not read a joined column. For an inner `ARRAY JOIN`, the optimization also adds a filter below the moved sort. This filter removes the rows whose arrays are all empty, because these rows give no output.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
