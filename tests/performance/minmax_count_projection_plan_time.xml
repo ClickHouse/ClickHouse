@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: the implicit `minmax_count` projection and the `_part` virtual column exist only in `MergeTree`. -->
     <!--
         Plan-time cost of analysing the implicit `minmax_count` projection, which no other
         performance test covers: every `MergeTree` table carries that projection, so an aggregating
