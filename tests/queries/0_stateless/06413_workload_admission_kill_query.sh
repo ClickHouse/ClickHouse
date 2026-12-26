@@ -82,9 +82,9 @@ function exception_code()
         WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query_id = '$1' AND type != 'QueryStart'"
 }
 
-# The holders run until they are killed: one holds the only query slot of `wl`, the other the whole memory of `wl_memory`.
-$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', priority = 2" > /dev/null 2>&1 &
-$CLICKHOUSE_CLIENT --query_id "${prefix}_memory_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl_memory}', reserve_memory = '10Mi'" > /dev/null 2>&1 &
+# The holders run until they are killed, so they have no limits: one holds the only query slot of `wl`, the other the whole memory of `wl_memory`.
+$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', priority = 2, max_rows_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query_id "${prefix}_memory_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl_memory}', reserve_memory = '10Mi', max_rows_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
 wait_for_state "${prefix}_slot_holder" Admitted
 wait_for_state "${prefix}_memory_holder" Admitted
 
