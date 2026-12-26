@@ -2285,7 +2285,10 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
 
-bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+namespace
+{
+
+bool tryGetFieldWithDecimalsAsTextImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
@@ -2297,7 +2300,7 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
     }
 
     if (isColumnConst(*column))
-        return tryGetFieldWithDecimalsAsText(
+        return tryGetFieldWithDecimalsAsTextImpl(
             assert_cast<const ColumnConst &>(*column).getDataColumnPtr(), 0, type, date_time_as_numbers, result);
 
     switch (type->getTypeId())
@@ -2315,7 +2318,7 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
                 result = Field();
                 return true;
             }
-            return tryGetFieldWithDecimalsAsText(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
+            return tryGetFieldWithDecimalsAsTextImpl(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
         }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
@@ -2341,7 +2344,7 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
             array.reserve(end - start);
             for (size_t i = start; i != end; ++i)
             {
-                if (!tryGetFieldWithDecimalsAsText(nested_column, i, nested_type, date_time_as_numbers, array.emplace_back()))
+                if (!tryGetFieldWithDecimalsAsTextImpl(nested_column, i, nested_type, date_time_as_numbers, array.emplace_back()))
                     return false;
             }
             result = Field(std::move(array));
@@ -2355,7 +2358,7 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
             tuple.reserve(element_types.size());
             for (size_t i = 0; i != element_types.size(); ++i)
             {
-                if (!tryGetFieldWithDecimalsAsText(element_columns[i], row, element_types[i], date_time_as_numbers, tuple.emplace_back()))
+                if (!tryGetFieldWithDecimalsAsTextImpl(element_columns[i], row, element_types[i], date_time_as_numbers, tuple.emplace_back()))
                     return false;
             }
             result = Field(std::move(tuple));
@@ -2363,12 +2366,23 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
         }
         case TypeIndex::Map:
             /// The literal of a `Map` is the array of its key-value tuples, as in `getFieldFromColumnForASTLiteral`.
-            return tryGetFieldWithDecimalsAsText(
+            return tryGetFieldWithDecimalsAsTextImpl(
                 assert_cast<const ColumnMap &>(*column).getNestedColumnPtr(), row, assert_cast<const DataTypeMap &>(*type).getNestedType(),
                 date_time_as_numbers, result);
         default:
             return false;
     }
+}
+
+}
+
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+{
+    /// The literal of a `Date32` or `Time` past the range of its type saturates.
+    if (hasDateOrTimeOutOfRange(*column, *type))
+        return false;
+
+    return tryGetFieldWithDecimalsAsTextImpl(column, row, type, date_time_as_numbers, result);
 }
 
 ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name)

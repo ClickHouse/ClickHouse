@@ -110,6 +110,11 @@ SELECT toInt32(materialize(CAST(toDate32('9999-12-31') + 1, 'LowCardinality(Date
 FROM remote('127.0.0.2', system.one) SETTINGS allow_suspicious_low_cardinality_types = 1;
 SELECT arrayMap(x -> toInt32(x), materialize([toDate32('9999-12-31'), toDate32('9999-12-31') + 1]))
 FROM remote('127.0.0.2', system.one) SETTINGS use_variant_as_common_type = 0;
+-- Next to a `Decimal`, where a container of in-range values is sent as one literal.
+SELECT toInt32(tupleElement(materialize((toDecimal32('1.5', 1), toDate32('9999-12-31') + 1)), 2)),
+    toInt64(tupleElement(materialize([(toDecimal32('1.5', 1), toTime('999:59:59') + 1)])[1], 2)),
+    toInt32(mapValues(materialize(map('a', (toDecimal32('1.5', 1), toDate32('0000-01-01') - 1))))[1].2)
+FROM remote('127.0.0.2', system.one);
 SELECT toInt64(materialize(toTime('999:59:59') + 1)), toDecimal64(materialize(toTime64('999:59:59.999', 3) + 1), 3),
     toDecimal64(materialize([toTime64('-999:59:59.999', 3) - 1])[1], 3)
 FROM remote('127.0.0.2', system.one);

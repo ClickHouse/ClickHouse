@@ -360,7 +360,8 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
 /// as one `Field` with each `Decimal` as its text, to be cast to `type` as a whole (`String` -> `Decimal` reads the
 /// digits exactly). The rest of the value is represented as in `getFieldFromColumnForASTLiteral`.
 /// Returns false when a type that needs the exact form is anything but a `Decimal` or `Nullable(Decimal)` under
-/// `Array`, `Tuple` or `Map`, or when a `Decimal` value has more digits than its precision, which that cast rejects.
+/// `Array`, `Tuple` or `Map`, when a `Decimal` value has more digits than its precision, which that cast rejects,
+/// or when the value holds a `Date32` or `Time` past its range, whose literal saturates.
 bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
