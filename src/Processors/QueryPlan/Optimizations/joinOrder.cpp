@@ -487,3 +487,4 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
 }
 
 }
+    query_graph.join_swap_table = optimization_settings.join_swap_table;

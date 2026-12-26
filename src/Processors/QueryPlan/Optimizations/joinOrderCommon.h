@@ -248,19 +248,6 @@ inline std::optional<UInt64> estimateJoinCardinality(
     return estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, join_kind);
 }
 
-/// Whether the estimate of a join rests on a key assumed unique for lack of NDV, by this join or below it.
-inline bool joinEstimateAssumesUniqueKey(bool assumes_unique_key, JoinKind kind, JoinStrictness strictness, bool left, bool right)
-{
-    if (assumes_unique_key && (kind == JoinKind::Left || kind == JoinKind::Right))
-    {
-        const bool exact = strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Asof;
-        return !exact || (kind == JoinKind::Left ? left : right);
-    }
-    if (assumes_unique_key && kind != JoinKind::Full)
-        return true;
-    return left || right;
-}
-
 inline double computeJoinCost(const DPJoinEntryPtr & left, const DPJoinEntryPtr & right, const SelectivityEstimate & selectivity)
 {
     return left->cost + right->cost + estimateJoinedRows(selectivity, left->estimated_rows, right->estimated_rows);
