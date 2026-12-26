@@ -111,6 +111,13 @@ SELECT '-- strategy per step with @';
 SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m] @ 20, time() - 55)', 55, 57, 1); -- { serverError NOT_IMPLEMENTED }
 SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m] @ 20, 1)', 55, 57, 1);
 
+-- The date function keeps the expression on the full grid even though the strategy is always 1.
+SELECT '-- fixed @ with a date function';
+SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m] @ 20, scalar(day_of_month(vector(0))))', 55, 57, 1);
+SELECT * FROM prometheusQueryRange(ts, 'scalar(integral(metric[1m] @ 20, scalar(day_of_month(vector(0)))))', 55, 57, 1);
+SELECT * FROM prometheusQueryRange(ts, 'absent(integral(metric[1m] @ 20, scalar(day_of_month(vector(0)))))', 55, 57, 1);
+SELECT * FROM prometheusQuery(ts, 'sum_over_time(integral(metric[1m] @ 20, scalar(day_of_month(vector(0))))[3s:1s])', 57);
+
 -- No arguments, too many arguments, a first argument that is not a range vector, a strategy that is not a scalar.
 SELECT '-- wrong arguments';
 SELECT * FROM prometheusQuery(ts, 'integral()', 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
