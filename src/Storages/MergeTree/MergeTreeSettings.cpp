@@ -1127,6 +1127,19 @@ requests to zookeeper in large-scale clusters
 The sleep time for merge selecting task is multiplied by this factor when
 there's nothing to merge and divided when a merge was assigned
 )", 0) \
+    DECLARE(UInt64, replicated_merge_selecting_partitions_batch_size, 0, R"(
+If greater than zero, the background merge selecting task of a replicated table
+considers at most this many partitions per run, chosen in round-robin order,
+instead of scanning all partitions to discover merge candidates. This reduces the
+per-run latency of merge selection for tables with a very large number of
+partitions and parts. The round-robin cursor covers every partition over
+successive runs, so no partition is starved. A value of `0` keeps the default
+behavior of scanning all partitions.
+
+This is ignored when `min_age_to_force_merge_on_partition_only` is enabled, since
+forced whole-partition merges rely on statistics gathered from all partitions.
+)", EXPERIMENTAL, \
+        {"27.1", 0, 0, "New setting to bound the number of partitions considered per background merge-selection run of a replicated table"}) \
     DECLARE(UInt64, delay_merges_after_startup_seconds, 60, R"(
 Background merges of a table that the server loads at startup do not start
 until this many seconds after the table starts up, so that the first queries
