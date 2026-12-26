@@ -1,0 +1,9 @@
+--- a named default is the definer, so it takes the grant on that user
+needs SET DEFINER
+--- with the grant it is created, and stored as the definer
+accepted
+<definer>	1
+--- an empty default names no user, and is refused where the setting is applied
+default_view_definer
+BAD_ARGUMENTS
+0
