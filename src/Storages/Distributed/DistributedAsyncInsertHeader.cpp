@@ -127,6 +127,12 @@ DistributedAsyncInsertHeader readHeader(ReadBufferFromFile & in, LoggerPtr log)
     if (header_buf.hasPendingData())
         readStringBinary(distributed_header.client_info.tls_sni, header_buf);
 
+    /// Trailing field: whether the initiating query arrived at the writing server as a secondary one.
+    /// An older server did not write it, so its batch may come from such a query.
+    distributed_header.client_info.is_received_secondary_query = true;
+    if (header_buf.hasPendingData())
+        readBinary(distributed_header.client_info.is_received_secondary_query, header_buf);
+
     /// Add handling new data here, for example:
     ///
     /// if (header_buf.hasPendingData())

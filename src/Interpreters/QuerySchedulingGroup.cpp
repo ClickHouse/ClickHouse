@@ -83,6 +83,7 @@ QuerySchedulingGroupPtr QuerySchedulingGroup::registerGroup(
 {
     auto & registry = getRegistry();
     std::lock_guard lock{registry.mutex};
+    group->registered_id = id; /// Before the insertion, so that the destructor cleans up after an exception
     auto & registered_groups = registry.groups[id];
     for (const auto & registered : registered_groups)
     {
@@ -93,7 +94,6 @@ QuerySchedulingGroupPtr QuerySchedulingGroup::registerGroup(
         }
     }
 
-    group->registered_id = id;
     registered_groups.push_back({.group = group, .user_id = user_id, .is_initial_query = is_initial_query, .remote_users = {}});
     return group;
 }
