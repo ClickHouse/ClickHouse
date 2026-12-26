@@ -54,7 +54,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
