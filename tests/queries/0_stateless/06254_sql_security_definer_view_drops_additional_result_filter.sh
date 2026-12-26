@@ -27,6 +27,7 @@ cleanup()
         DROP TABLE IF EXISTS ${db}.mv_invoker SYNC;
         DROP TABLE IF EXISTS ${db}.mv_refresh SYNC;
         DROP TABLE IF EXISTS ${db}.v_definer SYNC;
+        DROP TABLE IF EXISTS ${db}.v_definer_filter SYNC;
         DROP TABLE IF EXISTS ${db}.secret SYNC;
         DROP TABLE IF EXISTS ${db}.numbers SYNC;
         DROP TABLE IF EXISTS ${db}.src_definer SYNC;
@@ -70,6 +71,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE MATERIALIZED VIEW ${db}.mv_invoker TO ${db}.dst_invoker AS SELECT x FROM ${db}.src_invoker;
 
     CREATE VIEW ${db}.v_definer DEFINER = ${definer} SQL SECURITY DEFINER AS SELECT x FROM ${db}.numbers;
+    CREATE VIEW ${db}.v_definer_filter DEFINER = ${refresher} SQL SECURITY DEFINER AS SELECT x FROM ${db}.numbers;
 
     CREATE TABLE ${db}.src_refresh (x UInt32) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE ${db}.dst_refresh (x UInt32) ENGINE = MergeTree ORDER BY x;
@@ -91,6 +93,8 @@ ${CLICKHOUSE_CLIENT} --query "
     GRANT INSERT ON ${db}.src_refresh TO ${refresher};
     GRANT SELECT ON ${db}.v_definer TO ${refresher};
     GRANT INSERT ON ${db}.dst_read TO ${refresher};
+    GRANT SELECT ON ${db}.numbers TO ${refresher};
+    GRANT SELECT ON ${db}.v_definer_filter TO ${reader};
 
     CREATE MATERIALIZED VIEW ${db}.rmv_append REFRESH EVERY 1 YEAR APPEND TO ${db}.src_refresh EMPTY
         DEFINER = ${refresher} SQL SECURITY DEFINER AS SELECT 2 AS x;
@@ -118,6 +122,12 @@ grep -q "ON ${db}.secret" <<< "${out}" && grep -o -m1 'ACCESS_DENIED' <<< "${out
 ${CLICKHOUSE_CLIENT} --user "${reader}" --query "
     SELECT x + 10 AS y FROM ${db}.v_definer ORDER BY y SETTINGS additional_result_filter = 'y != 12'" \
     | paste -sd, | sed 's/^/v_definer\t[/; s/$/]/'
+
+# The filter in the profile of the definer is applied in the body of its SQL SECURITY DEFINER view, and the filter of the
+# reader to the result of the query that reads the view.
+${CLICKHOUSE_CLIENT} --user "${reader}" --query "
+    SELECT x + 10 AS y FROM ${db}.v_definer_filter ORDER BY y SETTINGS additional_result_filter = 'y != 13'" \
+    | paste -sd, | sed 's/^/v_definer_filter\t[/; s/$/]/'
 
 # The filter in the profile of the refresher is not applied in the query of a SQL SECURITY DEFINER materialized view on the
 # table that the refresh appends to.
