@@ -55,4 +55,10 @@ decimal fits prunes	1
 datetime saturation no pruning	1
 datetime saturation skip index	1
 datetime saturation partition	1
+fixed string no pruning	2	3
+fixed string skip index	2	3
+fixed string partition	2	3
+fixed string typed constant	2	3
+string typed constant prunes	1
+fixed string nested tuple	1	1
 typed path overflow	1

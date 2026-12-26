@@ -202,10 +202,25 @@ SELECT 'datetime saturation no pruning', count() FROM c_datetime WHERE j < tuple
 SELECT 'datetime saturation skip index', count() FROM c_datetime WHERE j < tuple('{"a": false}'::JSON, toDateTime64('2290-01-01 00:00:00', 0, 'UTC')) SETTINGS use_partition_pruning = 0;
 SELECT 'datetime saturation partition', count() FROM c_datetime WHERE j < tuple('{"a": false}'::JSON, toDateTime64('2290-01-01 00:00:00', 0, 'UTC')) SETTINGS use_skip_indexes = 0;
 
+-- A tuple comparison pads the `FixedString` element with zero bytes, while the cast to `String` drops them.
+CREATE TABLE c_fixed_string (id UInt64, j Tuple(JSON, String), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree PARTITION BY (id, length(toString(j))) ORDER BY id
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO c_fixed_string SELECT 1, tuple('{"a": false}'::JSON, 'ab\0\0');
+INSERT INTO c_fixed_string SELECT 2, tuple('{"a": false}'::JSON, 'ab');
+SELECT 'fixed string no pruning', count(), sum(id) FROM c_fixed_string WHERE j = tuple('{"a": false}'::JSON, toFixedString('ab', 4)) SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
+SELECT 'fixed string skip index', count(), sum(id) FROM c_fixed_string WHERE j = tuple('{"a": false}'::JSON, toFixedString('ab', 4)) SETTINGS use_partition_pruning = 0;
+SELECT 'fixed string partition', count(), sum(id) FROM c_fixed_string WHERE j = tuple('{"a": false}'::JSON, toFixedString('ab', 4)) SETTINGS use_skip_indexes = 0;
+SELECT 'fixed string typed constant', count(), sum(id) FROM c_fixed_string WHERE j >= tuple('{"a": false}'::JSON(a Bool), toFixedString('ab', 4));
+SELECT 'string typed constant prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT id FROM c_fixed_string WHERE j = tuple('{"a": false}'::JSON(a Bool), 'ab')) WHERE explain LIKE '%Parts: 1/2%';
+CREATE TABLE c_nested_tuple (id UInt64, j Tuple(JSON, Tuple(String, UInt8)), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO c_nested_tuple SELECT 1, tuple('{"a": false}'::JSON, tuple('ab\0\0', 1));
+SELECT 'fixed string nested tuple', count(), sum(id) FROM c_nested_tuple WHERE j = tuple('{"a": false}'::JSON, tuple(toFixedString('ab', 4), 1));
+
 -- The argument of indexHint is never evaluated, so only the index analysis can fail here.
 CREATE TABLE c_path (id UInt64, j JSON(d Decimal64(18)), INDEX i j TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
 INSERT INTO c_path SELECT 1, '{"d": 0}'::JSON(d Decimal64(18));
 SELECT 'typed path overflow', count() FROM c_path WHERE indexHint(j < '{"d": 1000000000}'::JSON(d Decimal64(0)));
 
-DROP TABLE t_bool, t_nullable, t_array, t_tuple, t_map, t_nested, t_mixed, t_array_of_json, t_tuple_of_json, t_map_of_json, t_dynamic, t_shared, t_uint8, t_int, t_low_cardinality, t_simple_aggregate, t_nullable_json, p_bool, p_dynamic, p_simple_aggregate, p_merge, w_dynamic, w_bool, c_decimal, c_datetime, c_path;
+DROP TABLE t_bool, t_nullable, t_array, t_tuple, t_map, t_nested, t_mixed, t_array_of_json, t_tuple_of_json, t_map_of_json, t_dynamic, t_shared, t_uint8, t_int, t_low_cardinality, t_simple_aggregate, t_nullable_json, p_bool, p_dynamic, p_simple_aggregate, p_merge, w_dynamic, w_bool, c_decimal, c_datetime, c_fixed_string, c_nested_tuple, c_path;
