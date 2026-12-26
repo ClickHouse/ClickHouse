@@ -382,7 +382,12 @@ static void registerWebObjectStorage(ObjectStorageFactory & factory)
                 ErrorCodes::BAD_ARGUMENTS, "Bad URI: `{}`. Error: {}", uri, e.what());
         }
 
-        return std::make_shared<WebObjectStorage>(uri, "", context);
+        /// The query of a query-local disk was checked for access to the URL of the disk, possibly by a grant
+        /// with a filter, and a redirect leads the read to another URL, so the requests of such a disk do not
+        /// follow redirects.
+        const bool follow_redirects = !DiskFromAST::isCreatingTransientDisk();
+
+        return std::make_shared<WebObjectStorage>(uri, "", context, HTTPHeaderEntries{}, /* max_directories_to_read_ */ 0, follow_redirects);
     });
 }
 

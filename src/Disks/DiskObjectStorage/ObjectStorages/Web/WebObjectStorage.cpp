@@ -74,12 +74,14 @@ WebObjectStorage::WebObjectStorage(
     const String & query_fragment_,
     ContextPtr context_,
     HTTPHeaderEntries headers_,
-    size_t max_directories_to_read_)
+    size_t max_directories_to_read_,
+    bool follow_redirects_)
     : WebObjectStorage(
         URLShards{{URL{.base_url = url_, .query_fragment = query_fragment_}}},
         context_,
         std::move(headers_),
-        max_directories_to_read_)
+        max_directories_to_read_,
+        follow_redirects_)
 {
 }
 
@@ -87,7 +89,8 @@ WebObjectStorage::WebObjectStorage(
     URLShards url_shards_,
     ContextPtr context_,
     HTTPHeaderEntries headers_,
-    size_t max_directories_to_read_)
+    size_t max_directories_to_read_,
+    bool follow_redirects_)
     /// The object storage may outlive the context it was created with (e.g. a dynamic `web` disk
     /// created inside a query stays in the disks map after the query context expires),
     /// so pin the global context here. Per-request settings are taken from the current
@@ -96,6 +99,7 @@ WebObjectStorage::WebObjectStorage(
     , url_shards(std::move(url_shards_))
     , headers(std::move(headers_))
     , max_directories_to_read(max_directories_to_read_)
+    , follow_redirects(follow_redirects_)
     , log(getLogger("WebObjectStorage"))
 {
     if (url_shards.empty())
@@ -242,7 +246,8 @@ std::unique_ptr<ReadBufferFromFileBase> WebObjectStorage::readObject( /// NOLINT
         headers,
         /// Set by a read that has to be pinned to the generation of the object that it has seen (`HEAD`),
         /// e.g. because the ETag keys the page cache.
-        object.etag);
+        object.etag,
+        follow_redirects);
 }
 
 void WebObjectStorage::throwNotAllowed()
@@ -292,7 +297,7 @@ ObjectStorageKeyGeneratorPtr WebObjectStorage::createKeyGenerator() const
 
 ObjectStoragePtr WebObjectStorage::cloneImpl() const
 {
-    return std::make_shared<WebObjectStorage>(url_shards, getContext(), headers, max_directories_to_read);
+    return std::make_shared<WebObjectStorage>(url_shards, getContext(), headers, max_directories_to_read, follow_redirects);
 }
 
 ObjectMetadata WebObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const
@@ -321,7 +326,7 @@ std::optional<ObjectMetadata> WebObjectStorage::tryGetObjectMetadata(const Relat
     const auto request_context = getRequestContext();
     const auto & settings = request_context->getSettingsRef();
     const bool enable_url_encoding = settings[Setting::enable_url_encoding];
-    const auto max_redirects = settings[Setting::max_http_get_redirects];
+    const UInt64 max_redirects = follow_redirects ? settings[Setting::max_http_get_redirects] : 0;
     auto timeouts = ConnectionTimeouts::getHTTPTimeouts(
         settings,
         request_context->getServerSettings());

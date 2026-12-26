@@ -33,18 +33,23 @@ public:
     using URLOptions = std::vector<URL>;
     using URLShards = std::vector<URLOptions>;
 
+    /// Without `follow_redirects_`, no request of the object storage follows a redirect, whatever
+    /// `max_http_get_redirects` says. It is for a disk whose user was checked for access to its URL only:
+    /// a redirect leads the read elsewhere.
     WebObjectStorage(
         const String & url_,
         const String & query_fragment_,
         ContextPtr context_,
         HTTPHeaderEntries headers_ = {},
-        size_t max_directories_to_read_ = 0);
+        size_t max_directories_to_read_ = 0,
+        bool follow_redirects_ = true);
 
     WebObjectStorage(
         URLShards url_shards_,
         ContextPtr context_,
         HTTPHeaderEntries headers_ = {},
-        size_t max_directories_to_read_ = 0);
+        size_t max_directories_to_read_ = 0,
+        bool follow_redirects_ = true);
 
     std::string getName() const override { return "Web"; }
 
@@ -62,6 +67,7 @@ public:
     const String & getQueryFragment() const { return url_shards.front().front().query_fragment; }
     const URLShards & getURLShards() const { return url_shards; }
     const HTTPHeaderEntries & getHeaders() const { return headers; }
+    [[nodiscard]] bool followsRedirects() const { return follow_redirects; }
     ContextPtr getRequestContext() const;
     ObjectStoragePtr cloneImpl() const override;
     std::vector<String> buildURLs(const std::string & path) const;
@@ -143,6 +149,7 @@ private:
     const URLShards url_shards;
     const HTTPHeaderEntries headers;
     const size_t max_directories_to_read;
+    const bool follow_redirects;
     mutable std::mutex head_support_mutex;
     using HeadSupportLRUList = std::list<std::pair<String, HeadSupport>>;
     using HeadSupportLRUIndex = std::unordered_map<String, HeadSupportLRUList::iterator>;
