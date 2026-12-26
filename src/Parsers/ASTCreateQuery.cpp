@@ -1023,16 +1023,16 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
         if (storage)
             storage->format(ostr, settings, state, frame);
 
-        if (table_overrides)
-        {
-            ostr << settings.nl_or_ws;
-            table_overrides->format(ostr, settings, state, frame);
-        }
-
         if (comment)
         {
             ostr << settings.nl_or_ws << "COMMENT ";
             comment->format(ostr, settings, state, frame);
+        }
+
+        if (table_overrides)
+        {
+            ostr << settings.nl_or_ws;
+            table_overrides->format(ostr, settings, state, frame);
         }
 
         return;
