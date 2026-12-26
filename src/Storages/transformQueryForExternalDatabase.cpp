@@ -11,7 +11,11 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -625,6 +629,57 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
 
     for (const auto & child : node->children)
         if (containsUUIDColumn(child, available_columns))
+            return true;
+
+    return false;
+}
+
+/// Returns true if `type` is a string type (`String` or `FixedString`) or contains one as a nested type
+/// (inside `Nullable`, `LowCardinality`, `Array`, `Tuple` or `Map`). An external database compares the
+/// string elements of such a value with the collation of the column as well: PostgreSQL applies the
+/// collation of a `text[]` column to the comparison of its elements.
+bool typeContainsString(const DataTypePtr & type)
+{
+    if (WhichDataType(type).isStringOrFixedString())
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return typeContainsString(nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return typeContainsString(low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return typeContainsString(array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return typeContainsString(map->getKeyType()) || typeContainsString(map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        for (const auto & element : tuple->getElements())
+            if (typeContainsString(element))
+                return true;
+    }
+    return false;
+}
+
+/// Returns true if `node` references a column of a string type (`String` or `FixedString`, also nested,
+/// see `typeContainsString`). An external database compares the values of such a column with the
+/// collation of the column, which is not known here, while ClickHouse compares them byte-wise. With a
+/// case-insensitive collation (the default of MySQL, `citext` or a nondeterministic collation in
+/// PostgreSQL) `name = 'abc'` also selects `'ABC'` there, and a linguistic collation orders the values
+/// differently, so a predicate over such a column does not provably select the same rows remotely.
+bool containsStringColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    /// The depth of the AST is user-controlled: fail with TOO_DEEP_RECURSION instead of exhausting the stack.
+    checkStackSize();
+
+    if (const auto * identifier = node->as<ASTIdentifier>())
+    {
+        for (const auto & column : available_columns)
+            if (column.name == identifier->name())
+                return typeContainsString(column.type);
+        return false;
+    }
+
+    for (const auto & child : node->children)
+        if (containsStringColumn(child, available_columns))
             return true;
 
     return false;
@@ -1356,7 +1411,8 @@ String transformQueryForExternalDatabaseImpl(
     bool require_dialect_neutral_literals,
     bool allow_limit_push_down,
     std::optional<size_t> * limit_for_caller,
-    const ExternalDatabaseLiteralConverter & literal_converter)
+    const ExternalDatabaseLiteralConverter & literal_converter,
+    bool string_comparisons_are_byte_wise)
 {
     bool strict = context->getSettingsRef()[Setting::external_table_strict_query];
     bool push_down_limit = allow_limit_push_down && context->getSettingsRef()[Setting::external_storage_push_down_limit];
@@ -1437,7 +1493,13 @@ String transformQueryForExternalDatabaseImpl(
         if (isCompatible(original_where, literal_escaping_style, pushdown_columns, RowValueContext::BooleanPredicate, unsupported_functions,
                          require_dialect_neutral_literals, literal_converter))
         {
-            if (limit_push_down_allowed && original_where->dumpTree() == dumped_original_where)
+            /// The filter is applied again locally, so the `LIMIT` can be pushed down only if the external
+            /// database selects exactly the rows the local filter keeps. A copied filter is not enough
+            /// for that when it compares strings with a collation of its own: the rows it selects in
+            /// addition (`'ABC'` for `name = 'abc'`) use up the remote `LIMIT` and are then dropped
+            /// locally, and the query returns fewer rows than it should, possibly none.
+            if (limit_push_down_allowed && original_where->dumpTree() == dumped_original_where
+                && (string_comparisons_are_byte_wise || !containsStringColumn(original_where, available_columns)))
                 where_fully_copied = true;
             select->setExpression(ASTSelectQuery::Expression::WHERE, ASTPtr(original_where));
         }
@@ -1613,7 +1675,8 @@ String transformQueryForExternalDatabase(
     bool require_dialect_neutral_literals,
     bool allow_limit_push_down,
     std::optional<size_t> * limit_for_caller,
-    const ExternalDatabaseLiteralConverter & literal_converter)
+    const ExternalDatabaseLiteralConverter & literal_converter,
+    bool string_comparisons_are_byte_wise)
 {
     allow_limit_push_down = allow_limit_push_down && !hasLocalFilterAppliedBeforeLimit(query_info, context);
 
@@ -1650,7 +1713,8 @@ String transformQueryForExternalDatabase(
             require_dialect_neutral_literals,
             allow_limit_push_down,
             limit_for_caller,
-            literal_converter);
+            literal_converter,
+            string_comparisons_are_byte_wise);
     }
 
     auto clone_query = query_info.query->clone();
@@ -1670,7 +1734,8 @@ String transformQueryForExternalDatabase(
         require_dialect_neutral_literals,
         allow_limit_push_down,
         limit_for_caller,
-        literal_converter);
+        literal_converter,
+        string_comparisons_are_byte_wise);
 }
 
 void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
