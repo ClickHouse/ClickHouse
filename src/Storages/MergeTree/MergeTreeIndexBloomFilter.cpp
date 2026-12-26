@@ -9,6 +9,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -183,6 +184,22 @@ bool setHasEmptyArray(const DataTypePtr & index_type, const ColumnPtr & set_colu
             return true;
 
     return false;
+}
+
+/// `IN` converts the stored value to the type of the set. An integer or a float of the set is equal to one float only, but a text, a `Decimal`
+/// or a `Bool` can match several: the text `nan` matches every NaN. The index stores the hash of the bits of a float.
+bool setMatchesFloatIndexByValue(DataTypePtr set_type, DataTypePtr index_type)
+{
+    /// An index over an `Array` holds its elements. The set can still have another shape: the text `[nan]` is compared with the whole array.
+    if (const auto * index_array_type = typeid_cast<const DataTypeArray *>(index_type.get()))
+        index_type = index_array_type->getNestedType();
+    if (!isFloat(removeLowCardinalityAndNullable(index_type)))
+        return true;
+
+    if (const auto * set_array_type = typeid_cast<const DataTypeArray *>(set_type.get()))
+        set_type = set_array_type->getNestedType();
+    set_type = removeLowCardinalityAndNullable(set_type);
+    return (isInteger(set_type) || isFloat(set_type)) && !isBool(set_type) && !isSimpleAggregateFunctionOfBool(*set_type);
 }
 
 ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
@@ -1027,6 +1044,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
                 return false;
         }
 
+        if (!setMatchesFloatIndexByValue(type, index_type))
+            return false;
+
         const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, index_type);
 
         /// An `Array` index holds one hash per element, so a set array is looked up by its elements
@@ -1175,6 +1195,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
             const DataTypePtr & index_type = header.getByPosition(position).type;
             const auto & array_type = assert_cast<const DataTypeArray &>(*index_type);
             const auto & array_nested_type = array_type.getNestedType();
+            if (!setMatchesFloatIndexByValue(type, array_nested_type))
+                return false;
+
             const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
             out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(array_nested_type, converted_column, 0, row_size)));
         }

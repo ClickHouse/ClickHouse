@@ -247,6 +247,7 @@ void castImpl(
     {
         InternalCastSettings internal_settings{
             .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+            .precise_float_parsing = settings.precise_float_parsing,
             .format_settings = settings.format_settings};
         if (settings.tuple_elements_by_name)
             internal_settings.tuple_elements_matching

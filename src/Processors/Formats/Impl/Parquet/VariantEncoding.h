@@ -30,6 +30,7 @@ struct VariantSettings
     bool escape_dots_in_json_keys = false;
     bool use_partial_match_to_skip_paths_by_regexp = true;
     bool check_conversion_from_numbers_to_enum = true;
+    bool precise_float_parsing = true;
 };
 
 using TypedPathCasts = UnorderedMapWithMemoryTracking<String, CastColumnToType>;

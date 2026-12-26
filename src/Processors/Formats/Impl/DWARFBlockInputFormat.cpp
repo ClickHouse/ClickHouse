@@ -1089,7 +1089,8 @@ DWARFBlockInputFormat::ChunkResult DWARFBlockInputFormat::parseChunk(UnitState &
         castColumnToRequestedType(
             column,
             header.getByName(names[pos]).type,
-            {.check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum});
+            {.check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+             .precise_float_parsing = format_settings.precise_float_parsing});
         cols[pos] = std::move(column.column);
     }
 

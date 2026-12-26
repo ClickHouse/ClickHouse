@@ -478,7 +478,8 @@ Chunk PCAPBlockInputFormat::read()
     /// with `input_format_null_as_default`, as in the other input formats.
     const RequestedTypeCastSettings cast_settings{
         .null_as_default = format_settings.null_as_default,
-        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .precise_float_parsing = format_settings.precise_float_parsing};
     /// The `DEFAULT` expression of the column replaces such a NULL only with `input_format_defaults_for_omitted_fields`;
     /// otherwise the row keeps the default of the requested type.
     BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
