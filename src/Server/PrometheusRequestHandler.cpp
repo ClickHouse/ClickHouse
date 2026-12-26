@@ -13,6 +13,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/MessageHeader.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/FailPoint.h>
@@ -50,7 +51,9 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <google/protobuf/arena.h>
+#include <prompb/io/prometheus/write/v2/types.pb.h>
 #endif
 
 
@@ -374,10 +377,7 @@ public:
     {
 #if USE_PROMETHEUS_PROTOBUFS
         /// Unsupported content types and encodings get 415 Unsupported Media Type.
-        const String content_type = request.get("Content-Type", "");
-        if (content_type != "application/x-protobuf")
-            throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
-                "HTTP header Content-Type has unsupported value '{}' (must be 'application/x-protobuf')", content_type);
+        const Version version = getVersion(request);
 
         /// The remote-write 1.0 spec mandates snappy, but some senders can also compress with zstd.
         const String content_encoding = request.get("Content-Encoding", "");
@@ -393,30 +393,18 @@ public:
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
-        google::protobuf::Arena arena;
-        prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-
-        {
-            ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
-
-            try
-            {
-                if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
-            }
-            catch (const Exception & e)
-            {
-                /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                throw;
-            }
-        }
-
+        Counts counts;
         try
         {
-            protocol.write(write_request.timeseries(), write_request.metadata());
+            switch (version)
+            {
+                case Version::V1:
+                    writeV1(protocol, std::move(decompressing_buf));
+                    break;
+                case Version::V2:
+                    counts = writeV2(protocol, std::move(decompressing_buf), response);
+                    break;
+            }
         }
         catch (const Exception & e)
         {
@@ -424,6 +412,26 @@ public:
             if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
                 throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
             throw;
+        }
+
+        /// A 204 would hide dropped exemplars or histograms from senders that check only the HTTP status.
+        /// Keep the counts from `writeV2` so the sender knows how much of the request succeeded.
+        if (counts.dropped_histograms || counts.dropped_exemplars)
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_BAD_REQUEST);
+            auto & out = getOutputStream(response);
+            if (counts.dropped_histograms)
+            {
+                writeString(
+                    fmt::format(
+                        "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}\n",
+                        counts.dropped_histograms,
+                        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS),
+                    out);
+            }
+            if (counts.dropped_exemplars)
+                writeString(fmt::format("Dropped {} exemplars: a `TimeSeries` table stores no exemplars\n", counts.dropped_exemplars), out);
+            return;
         }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
@@ -434,6 +442,117 @@ public:
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote write protocol is disabled");
 #endif
     }
+
+#if USE_PROMETHEUS_PROTOBUFS
+private:
+    using Counts = PrometheusRemoteWriteProtocol::Counts;
+
+    enum class Version
+    {
+        V1,
+        V2,
+    };
+
+    static Version getVersion(const HTTPServerRequest & request)
+    {
+        const String content_type = request.get("Content-Type", "");
+        String media_type;
+        Poco::Net::NameValueCollection parameters;
+        Poco::Net::MessageHeader::splitParameters(content_type, media_type, parameters);
+
+        if (media_type == "application/x-protobuf")
+        {
+            if (!parameters.has("proto"))
+                return Version::V1;
+            const String & proto = parameters["proto"];
+            if (proto == "prometheus.WriteRequest")
+                return Version::V1;
+            if (proto == "io.prometheus.write.v2.Request")
+                return Version::V2;
+        }
+
+        throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
+            "HTTP header Content-Type has unsupported value '{}' (must be 'application/x-protobuf', "
+            "'application/x-protobuf;proto=prometheus.WriteRequest', or "
+            "'application/x-protobuf;proto=io.prometheus.write.v2.Request')", content_type);
+    }
+
+    template <typename Message>
+    static const Message & parseRequest(std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, std::string_view message_name)
+    {
+        auto * write_request = google::protobuf::Arena::Create<Message>(&arena);
+        ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(body)};
+
+        try
+        {
+            if (!write_request->ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the request body as a message `{}`", message_name);
+        }
+        catch (const Exception & e)
+        {
+            /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
+            /// The decoders' own codes also cover reading stored files, so only this request retags them.
+            if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+            throw;
+        }
+
+        return *write_request;
+    }
+
+    /// The two messages have no field in common, so a message of the other version parses as unknown fields only.
+    [[noreturn]] static void throwNotMessage(std::string_view message_name)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The request body is not a message `{}`: it has only fields this message doesn't have. "
+            "The parameter `proto` of the HTTP header Content-Type must name the message of the request", message_name);
+    }
+
+    static void setWrittenCounts(HTTPServerResponse & response, const Counts & counts)
+    {
+        response.set("X-Prometheus-Remote-Write-Samples-Written", toString(counts.samples));
+        response.set("X-Prometheus-Remote-Write-Histograms-Written", toString(counts.histograms));
+        /// A `TimeSeries` table stores no exemplars.
+        response.set("X-Prometheus-Remote-Write-Exemplars-Written", "0");
+    }
+
+    static void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body)
+    {
+        google::protobuf::Arena arena;
+        const auto & write_request = parseRequest<prometheus::WriteRequest>(std::move(body), arena, "prometheus.WriteRequest");
+        if (write_request.timeseries().empty() && write_request.metadata().empty() && write_request.unknown_fields().field_count())
+            throwNotMessage("prometheus.WriteRequest");
+
+        protocol.write(protocol.prepare(write_request));
+    }
+
+    static Counts writeV2(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, HTTPServerResponse & response)
+    {
+        google::protobuf::Arena arena;
+        PrometheusRemoteWriteProtocol::PreparedRequest prepared;
+        try
+        {
+            const auto & write_request
+                = parseRequest<io::prometheus::write::v2::Request>(std::move(body), arena, "io.prometheus.write.v2.Request");
+            if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
+                throwNotMessage("io.prometheus.write.v2.Request");
+
+            prepared = protocol.prepare(write_request);
+        }
+        catch (...)
+        {
+            /// Nothing of the request is written, so it reports zeros.
+            setWrittenCounts(response, {});
+            throw;
+        }
+
+        /// A write which fails or times out can leave a part of the request in the table, so it reports nothing.
+        const Counts counts = prepared.counts;
+        protocol.write(std::move(prepared));
+        setWrittenCounts(response, counts);
+        return counts;
+    }
+#endif
 };
 
 /// Implementation of the remote-read protocol.
