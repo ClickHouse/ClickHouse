@@ -1,5 +1,7 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogService.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
@@ -33,6 +35,11 @@ namespace Setting
     extern const SettingsBool allow_ddl;
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 readonly;
+}
+
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_iceberg_rest_catalog;
 }
 
 namespace ErrorCodes
@@ -87,7 +94,7 @@ void validatePathProperties(const Poco::JSON::Object & metadata)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table property '{}' is not supported", property);
 }
 
-/// Tables of the namespace go under `location`. `handleExternalRequest` maps `BAD_ARGUMENTS` to a 400 response.
+/// Tables of the namespace go under `location`. `handleRequest` maps `BAD_ARGUMENTS` to a 400 response.
 void validateNamespaceLocation(const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & properties)
 {
     if (const auto it = properties.find("location"); it != properties.end())
@@ -355,17 +362,31 @@ std::vector<TableChange> parseTableChanges(const String & body)
     return changes;
 }
 
-void checkNotReadonly(const Context & user_context, const String & action)
+void checkNotReadonly(const Context * user_context, const String & action)
 {
-    if (user_context.getSettingsRef()[Setting::readonly])
+    /// An internal request has no user. ClickHouse has already checked the query that caused it.
+    if (!user_context)
+        return;
+    if (user_context->getSettingsRef()[Setting::readonly])
         throw Exception(ErrorCodes::READONLY, "Cannot {} in readonly mode", action);
 }
 
-void checkDDLAllowed(const Context & user_context, const String & action)
+void checkDDLAllowed(const Context * user_context, const String & action)
 {
+    /// An internal request has no user. ClickHouse has already checked the query that caused it.
+    if (!user_context)
+        return;
     checkNotReadonly(user_context, action);
-    if (!user_context.getSettingsRef()[Setting::allow_ddl])
+    if (!user_context->getSettingsRef()[Setting::allow_ddl])
         throw Exception(ErrorCodes::QUERY_IS_PROHIBITED, "Cannot {}. DDL queries are prohibited for the user", action);
+}
+
+void checkAccess(const Context * user_context, AccessType access_type)
+{
+    /// An internal request has no user. ClickHouse has already checked the query that caused it.
+    if (!user_context)
+        return;
+    user_context->checkAccess(access_type);
 }
 
 }
@@ -389,9 +410,19 @@ const String & IcebergRESTCatalogService::RoutedRequest::tableFromURL() const
 
 IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequest(const IcebergRESTRequest & request, const Context & user_context) const
 {
+    return handleRequest(request, &user_context);
+}
+
+IcebergRESTResponse IcebergRESTCatalogService::handleInternalRequest(const IcebergRESTRequest & request) const
+{
+    return handleRequest(request, /* user_context */ nullptr);
+}
+
+IcebergRESTResponse IcebergRESTCatalogService::handleRequest(const IcebergRESTRequest & request, const Context * user_context) const
+{
     try
     {
-        return handleExternalRequestImpl(request, user_context);
+        return handleRequestImpl(request, user_context);
     }
     catch (...)
     {
@@ -400,8 +431,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequest(const Icebe
     }
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
-    const IcebergRESTRequest & request, const Context & user_context) const
+IcebergRESTResponse IcebergRESTCatalogService::handleRequestImpl(
+    const IcebergRESTRequest & request, const Context * user_context) const
 {
     Poco::URI uri;
     std::vector<std::string> segments;
@@ -450,9 +481,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
         case IcebergRESTOperation::CreateWarehouse:
             return handleCreateWarehouse(request.body, user_context);
         case IcebergRESTOperation::ListWarehouses:
-            return handleListWarehouses();
+            return handleListWarehouses(user_context);
         case IcebergRESTOperation::GetWarehouse:
-            return handleGetWarehouse(*match);
+            return handleGetWarehouse(*match, user_context);
         case IcebergRESTOperation::ReplaceWarehouseCredential:
             return handleReplaceWarehouseCredential(*match, request.body, user_context);
         case IcebergRESTOperation::DeleteWarehouse:
@@ -949,7 +980,7 @@ std::optional<VendedCredentials> IcebergRESTCatalogService::vendCredentialsIfReq
         joinNamespace(ns),
         table,
         location,
-        request.user_context.getUserName(),
+        request.user_context ? request.user_context->getUserName() : "<internal>",
         credentials.config.at("s3.session-token-expires-at-ms"));
     return credentials;
 }
@@ -967,7 +998,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleLoadTable(const RoutedReque
 
     const auto metadata = readTableMetadata(request.warehouse, *pointer);
     /// Clients write data files with credentials from load table, so these allow writes.
-    const auto access = request.user_context.getSettingsRef()[Setting::readonly] ? VendedAccessLevel::ReadOnly : VendedAccessLevel::ReadWrite;
+    /// An internal request has no user, so it gets write access.
+    const bool readonly = request.user_context && request.user_context->getSettingsRef()[Setting::readonly];
+    const auto access = readonly ? VendedAccessLevel::ReadOnly : VendedAccessLevel::ReadWrite;
     /// Credentials are scoped to table root from Keeper, because only catalog writes it.
     const auto location = tableLocationFromMetadataLocation(pointer->metadata_location);
     const auto credentials = vendCredentialsIfRequested(request, ns, table, location, access);
@@ -1022,6 +1055,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
     Poco::JSON::Array::Ptr requirements;
     Poco::JSON::Array::Ptr updates;
     bool create_commit = false;
+    bool schema_change = false;
     try
     {
         const auto json = Poco::JSON::Parser().parse(request.body).extract<Poco::JSON::Object::Ptr>();
@@ -1029,6 +1063,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         updates = getArray(*json, "updates");
         if (!pointer)
             create_commit = isCreateCommit(*requirements);
+        else
+            schema_change = hasSchemaUpdates(*updates);
     }
     catch (const Exception & e)
     {
@@ -1048,6 +1084,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
             return makeNoSuchTableError(ns, table);
         return handleStagedCreateCommit(request, ns, table, *updates);
     }
+
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
 
     const auto prepared = prepareTableCommit(request.warehouse, ns, table, *pointer, *requirements, *updates);
     if (!prepared)
@@ -1100,7 +1139,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
     }
     catch (const Exception & e)
     {
-        /// Other errors are not caused by the client. `handleExternalRequest` reports them as internal errors.
+        /// Other errors are not caused by the client. `handleRequest` reports them as internal errors.
         if (e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::BAD_ARGUMENTS)
             throw;
         return makeCommitRequestError(e.code(), e.message());
@@ -1145,9 +1184,15 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     checkNotReadonly(request.user_context, "commit transaction");
 
     std::vector<TableChange> changes;
+    bool schema_change = false;
     try
     {
         changes = parseTableChanges(request.body);
+        for (const auto & change : changes)
+        {
+            if (hasSchemaUpdates(*change.updates))
+                schema_change = true;
+        }
     }
     catch (const Exception & e)
     {
@@ -1159,6 +1204,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     {
         return makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText());
     }
+
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
 
     /// Check every table before writing anything, so a rejected table needs no cleanup.
     std::vector<PreparedTableCommit> prepared;
@@ -1450,7 +1498,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
         if (updates.size() == 0)
             return prepared;
 
-        applyTableUpdatesToJSON(*prepared.metadata, updates, pointer.metadata_location);
+        applyTableUpdatesToJSON(prepared.metadata, updates, pointer.metadata_location);
         validatePathProperties(*prepared.metadata);
         /// A `set-properties` update may change the codec. The new file follows the updated properties.
         prepared.compression_method = getMetadataCompressionMethod(*prepared.metadata);
@@ -1460,7 +1508,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
         /// The request was based on metadata that another commit has since replaced. The client retries after reloading.
         if (e.code() == ErrorCodes::METADATA_MISMATCH)
             return std::unexpected(makeConflictError("CommitFailedException", e.message()));
-        /// Other errors are not caused by the client. `handleExternalRequest` reports them as internal errors.
+        /// Other errors are not caused by the client. `handleRequest` reports them as internal errors.
         if (e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::BAD_ARGUMENTS)
             throw;
         return std::unexpected(makeCommitRequestError(e.code(), e.message()));
@@ -1565,23 +1613,33 @@ std::optional<IcebergRESTResponse> IcebergRESTCatalogService::commitPreparedTabl
     return std::nullopt;
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleCreateWarehouse(const String & body, const Context & user_context) const
+IcebergRESTResponse IcebergRESTCatalogService::handleCreateWarehouse(const String & body, const Context * user_context) const
 {
     checkDDLAllowed(user_context, "create warehouse");
+    checkAccess(user_context, AccessType::CREATE_ICEBERG_WAREHOUSE);
 
     const auto json = parseRequestBody(body);
     const auto name = getString(*json, "name");
     IcebergRESTCatalogWarehouseDefinition::validateName(name);
     const auto definition = IcebergRESTCatalogWarehouseDefinition::fromJSON(*json);
 
-    if (!warehouses->create(name, definition))
-        return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
-
-    return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+    using Result = IcebergRESTCatalogWarehouseRegistry::CreateResult;
+    switch (warehouses->create(name, definition))
+    {
+        case Result::Created:
+            return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+        case Result::AlreadyExists:
+            return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
+        case Result::Conflict:
+            return makeConflictError("CommitFailedException", "Another warehouse was created concurrently, retry");
+    }
+    UNREACHABLE();
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses() const
+IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses(const Context * user_context) const
 {
+    checkAccess(user_context, AccessType::SHOW_ICEBERG_WAREHOUSES);
+
     Poco::JSON::Array list;
     for (const auto & [name, definition] : warehouses->list())
         list.add(definition.toJSON(name));
@@ -1591,8 +1649,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses() const
     return makeJSON(result, Poco::Net::HTTPResponse::HTTP_OK);
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleGetWarehouse(const IcebergRESTRouteMatch & match) const
+IcebergRESTResponse IcebergRESTCatalogService::handleGetWarehouse(const IcebergRESTRouteMatch & match, const Context * user_context) const
 {
+    checkAccess(user_context, AccessType::SHOW_ICEBERG_WAREHOUSES);
+
     const auto & name = match.path_params.at("warehouse");
 
     const auto definition = warehouses->tryGetDefinition(name);
@@ -1603,9 +1663,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleGetWarehouse(const IcebergR
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleReplaceWarehouseCredential(
-    const IcebergRESTRouteMatch & match, const String & body, const Context & user_context) const
+    const IcebergRESTRouteMatch & match, const String & body, const Context * user_context) const
 {
     checkDDLAllowed(user_context, "replace warehouse credential");
+    checkAccess(user_context, AccessType::ALTER_ICEBERG_WAREHOUSE);
 
     const auto & name = match.path_params.at("warehouse");
 
@@ -1624,9 +1685,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleReplaceWarehouseCredential(
     UNREACHABLE();
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleDeleteWarehouse(const IcebergRESTRouteMatch & match, const Context & user_context) const
+IcebergRESTResponse IcebergRESTCatalogService::handleDeleteWarehouse(const IcebergRESTRouteMatch & match, const Context * user_context) const
 {
     checkDDLAllowed(user_context, "drop warehouse");
+    checkAccess(user_context, AccessType::DROP_ICEBERG_WAREHOUSE);
 
     const auto & name = match.path_params.at("warehouse");
 
@@ -1641,6 +1703,17 @@ IcebergRESTResponse IcebergRESTCatalogService::handleDeleteWarehouse(const Icebe
             return makeConflictError("WarehouseNotEmptyException", fmt::format("Warehouse {} is not empty. Drop its namespaces first", name));
     }
     UNREACHABLE();
+}
+
+IcebergRESTCatalogServicePtr createIcebergRESTCatalogService(ContextPtr global_context)
+{
+    if (!global_context->getServerSettings()[ServerSetting::enable_iceberg_rest_catalog])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The Iceberg REST catalog of this server is experimental. "
+            "To allow its usage, enable the server setting `enable_iceberg_rest_catalog`");
+
+    auto warehouses = std::make_shared<IcebergRESTCatalogWarehouseRegistry>(global_context);
+    return std::make_shared<const IcebergRESTCatalogService>(global_context, std::move(warehouses));
 }
 
 }

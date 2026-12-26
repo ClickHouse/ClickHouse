@@ -57,12 +57,12 @@ SQLQueryPiece applyBinaryOperatorOr(
     {
         SelectQueryBuilder builder;
 
-        bool left_metric_name_dropped = left_argument.metric_name_dropped;
+        MetricNameCount left_metric_name_count = left_argument.metric_name_count;
         builder.select_list.push_back(transformGroupASTForBinaryOperator(
             operator_node,
             make_intrusive<ASTIdentifier>(ColumnNames::Group),
-            /*drop_metric_name=*/ true,
-            left_metric_name_dropped));
+            left_metric_name_count,
+            /*drop_metric_name=*/ true));
         builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
 
         builder.select_list.push_back(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -88,14 +88,14 @@ SQLQueryPiece applyBinaryOperatorOr(
     ///
     String step2;
     {
-        bool right_metric_name_dropped = right_argument.metric_name_dropped;
+        MetricNameCount right_metric_name_count = right_argument.metric_name_count;
         ASTPtr right_join_key = makeJoinKeyColumn(
             right,
             transformGroupASTForBinaryOperator(
                 operator_node,
                 make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                /*drop_metric_name=*/ true,
-                right_metric_name_dropped),
+                right_metric_name_count,
+                /*drop_metric_name=*/ true),
             context);
 
         SelectQueryBuilder builder;
@@ -201,8 +201,10 @@ SQLQueryPiece applyBinaryOperatorOr(
 
     SQLQueryPiece res{operator_node, ResultType::INSTANT_VECTOR, StoreMethod::VECTOR_GRID};
     res.select_query = std::move(step3);
-    res.metric_name_dropped = left_argument.metric_name_dropped && right_argument.metric_name_dropped;
-    res.single_metric_name = false;
+    /// The series of the two sides can have different metric names.
+    const bool both_without_metric_name = (left_argument.metric_name_count == MetricNameCount::ZERO)
+        && (right_argument.metric_name_count == MetricNameCount::ZERO);
+    res.metric_name_count = both_without_metric_name ? MetricNameCount::ZERO : MetricNameCount::UNKNOWN;
 
     res.start_time = left_argument.start_time;
     res.end_time = left_argument.end_time;

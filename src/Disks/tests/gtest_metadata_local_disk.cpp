@@ -22,6 +22,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/sleep.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 namespace fs = std::filesystem;
 
@@ -163,7 +164,8 @@ private:
 
         auto disk = active_disks[path] = std::make_shared<Disk>("test-metadata", local_disk_metadata_dir);
         auto key_generator = DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}");
-        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator, /*persist_removal_queue_=*/true, /*removal_log_compaction_threshold_=*/1000);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator, *config, /*config_prefix=*/"");
 
         return metadata;
     }
@@ -488,6 +490,59 @@ TEST_F(MetadataLocalDiskTest, TestValidSingleOperationsRemove)
     transaction->commit(DB::NoCommitOptions{});
 
     EXPECT_FALSE(metadata->existsFile("g.txt"));
+}
+
+TEST_F(MetadataLocalDiskTest, TestBlobsToRemoveRestoredAfterRestart)
+{
+    const std::string path = "/TestBlobsToRemoveRestoredAfterRestart";
+    auto metadata = getMetadataStorage(path);
+    metadata->startup();
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->createMetadataFile("f.txt", {DB::StoredObject("blob", "f.txt", 100)});
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->unlinkFile("f.txt", /*if_exists=*/false, /*should_remove_objects=*/true);
+        transaction->commit(DB::NoCommitOptions{});
+    }
+
+    auto disk = getMetadataDisk(path);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+    auto restarted = std::make_shared<DB::MetadataStorageFromDisk>(
+        disk, path, DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}"), *config, /*config_prefix=*/"");
+    restarted->startup();
+
+    verifyBlobsToRemove(restarted, {"blob"});
+}
+
+TEST_F(MetadataLocalDiskTest, TestSystemMetadataDirectoryIsNotListed)
+{
+    auto metadata = getMetadataStorage("/TestSystemMetadataDirectoryIsNotListed");
+    metadata->startup();
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->createMetadataFile("f.txt", {DB::StoredObject("blob", "f.txt", 100)});
+        transaction->createDirectory("dir");
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->unlinkFile("f.txt", /*if_exists=*/false, /*should_remove_objects=*/true);
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    EXPECT_TRUE(metadata->existsFile(".metadata/blobs_to_remove.log"));
+
+    for (const std::string root : {"", ".", "./"})
+    {
+        EXPECT_EQ(metadata->listDirectory(root), std::vector<std::string>{"dir"}) << root;
+
+        std::vector<std::string> names;
+        for (auto it = metadata->iterateDirectory(root); it->isValid(); it->next())
+            names.push_back(it->name());
+        EXPECT_EQ(names, std::vector<std::string>{"dir"}) << root;
+    }
 }
 
 TEST_F(MetadataLocalDiskTest, TestValidUnlinkMetadata)

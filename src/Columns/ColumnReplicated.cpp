@@ -3,10 +3,17 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
+
+namespace ProfileEvents
+{
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -311,6 +318,14 @@ ColumnPtr convertToFullColumnArray(const ColumnArray & src, const IColumn & row_
 
 }
 
+ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
+{
+    auto used = indexes.getUsedRows(start, start + length, nested_column->size());
+    if (used.is_identity)
+        return nested_column;
+    return nested_column->index(*used.rows, 0);
+}
+
 /// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
 /// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
 /// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element
@@ -395,10 +410,24 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
+            /// Rows replicated by `ARRAY JOIN` come in runs of the same source row: each run is looked up once.
             auto insert_rows = [&]<typename IndexType>(PaddedSpan<const IndexType> src_indexes_data)
             {
-                for (size_t i = src_start; i != src_start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes_data[i]));
+                const size_t end = src_start + length;
+                size_t i = src_start;
+                while (i != end)
+                {
+                    const IndexType src_row = src_indexes_data[i];
+                    size_t run_end = i + 1;
+                    while (run_end != end && src_indexes_data[run_end] == src_row)
+                        ++run_end;
+                    const size_t row = getOrInsertSourceRow(*src_replicated, src_row);
+                    if (run_end - i == 1)
+                        indexes.insertIndex(row);
+                    else
+                        indexes.insertManyIndexes(row, run_end - i);
+                    i = run_end;
+                }
             };
 
             if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(src_indexes))
@@ -570,9 +599,13 @@ struct ColumnReplicated::ComparatorBase
 
     [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
-        int res = parent.compareAt(lhs, rhs, parent, nan_direction_hint);
+        const size_t lhs_index = parent.indexes.getIndexAt(lhs);
+        const size_t rhs_index = parent.indexes.getIndexAt(rhs);
+        /// Rows that refer to the same row of the nested column are equal, whatever the cost of comparing its values is.
+        if (lhs_index == rhs_index)
+            return 0;
 
-        return res;
+        return parent.nested_column->compareAt(lhs_index, rhs_index, *parent.nested_column, nan_direction_hint);
     }
 };
 
@@ -589,15 +622,209 @@ struct ColumnReplicated::ComparatorCollationBase
 
     [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
-        int res = parent.compareAtWithCollation(lhs, rhs, parent, nan_direction_hint, *collator);
+        const size_t lhs_index = parent.indexes.getIndexAt(lhs);
+        const size_t rhs_index = parent.indexes.getIndexAt(rhs);
+        if (lhs_index == rhs_index)
+            return 0;
 
-        return res;
+        return parent.nested_column->compareAtWithCollation(lhs_index, rhs_index, *parent.nested_column, nan_direction_hint, *collator);
     }
 };
+
+bool ColumnReplicated::getPermutationByNestedRows(
+    const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
+    size_t limit, int nan_direction_hint, Permutation & res, EqualRanges * equal_ranges) const
+{
+    const size_t rows = size();
+    const size_t nested_rows = nested_column->size();
+
+    /// A stable sort needs the order of the rows of equal values that the nested column holds more than once,
+    /// and the order of the nested rows does not tell it. After a filter the nested column may be much larger than
+    /// the rows, and a pass over it would cost more than sorting them. The positions below are 32-bit to keep
+    /// the memory of the sort low.
+    if (stability == PermutationSortStability::Stable || rows == 0 || nested_rows > rows || rows > std::numeric_limits<UInt32>::max())
+        return false;
+
+    auto for_index_data = [&](auto && callback)
+    {
+        const IColumn & index_column = *indexes.getIndexes();
+        switch (indexes.getSizeOfIndexType())
+        {
+            case sizeof(UInt8): callback(assert_cast<const ColumnUInt8 &>(index_column).getData()); break;
+            case sizeof(UInt16): callback(assert_cast<const ColumnUInt16 &>(index_column).getData()); break;
+            case sizeof(UInt32): callback(assert_cast<const ColumnUInt32 &>(index_column).getData()); break;
+            case sizeof(UInt64): callback(assert_cast<const ColumnUInt64 &>(index_column).getData()); break;
+            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type: {}", indexes.getSizeOfIndexType());
+        }
+    };
+
+    /// For every row of the nested column, the number of rows that refer to it.
+    PaddedPODArray<UInt32> positions;
+    positions.resize_fill(nested_rows);
+    for_index_data([&](const auto & index_data)
+    {
+        for (const auto index : index_data)
+            ++positions[index];
+    });
+
+    /// A join leaves in the nested column the rows without a match, and they may be most of it:
+    /// sorting them as well could take longer than sorting the rows.
+    const size_t referenced_rows = nested_rows - static_cast<size_t>(std::ranges::count(positions, 0U));
+
+    /// All the rows refer to one row of the nested column, as the rows of a block that a join made of one row
+    /// with many matches: they are equal, and there is nothing to sort.
+    if (referenced_rows == 1)
+    {
+        res.resize(rows);
+        iota(res.data(), rows, Permutation::value_type(0));
+
+        if (equal_ranges)
+        {
+            equal_ranges->clear();
+            if (rows > 1)
+                equal_ranges->emplace_back(0, rows);
+        }
+
+        return true;
+    }
+
+    /// With a limit that covers the referenced rows they are sorted as a whole: this takes fewer comparisons
+    /// than a partial sort of the rows with this limit.
+    size_t nested_limit = 0;
+    if (limit && limit < referenced_rows)
+    {
+        /// The first `limit` referenced rows of the nested column in the sorted order hold the first `limit` rows
+        /// of this column, but they do not tell where the rows equal to the last of them are.
+        if (equal_ranges)
+            return false;
+
+        nested_limit = limit;
+    }
+
+    /// The referenced rows alone are sorted through a permutation of them, which also finds the equal rows and
+    /// takes about a fifth more time per row than sorting the whole nested column. So this is done when at least
+    /// a quarter of the nested column is not referred to, and with a limit, which is in the referenced rows.
+    const bool sort_referenced_rows_only = referenced_rows < nested_rows && (nested_limit || referenced_rows <= nested_rows - nested_rows / 4);
+
+    /// The rows of the nested column in the sorted order: all of them, or the referenced ones.
+    Permutation nested_permutation;
+    if (!sort_referenced_rows_only)
+    {
+        if (collator)
+            nested_column->getPermutationWithCollation(*collator, direction, stability, nested_limit, nan_direction_hint, nested_permutation);
+        else
+            nested_column->getPermutation(direction, stability, nested_limit, nan_direction_hint, nested_permutation);
+
+        if (nested_limit)
+        {
+            /// With a limit, only the first `nested_limit` rows of the permutation are defined: a sparse column leaves
+            /// the others unset, and a column with a dictionary does not return them. Put the other rows after them.
+            PaddedPODArray<UInt8> is_sorted(nested_rows, 0);
+            for (size_t i = 0; i < nested_limit; ++i)
+                is_sorted[nested_permutation[i]] = 1;
+
+            nested_permutation.resize(nested_rows);
+            size_t size = nested_limit;
+            for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
+                if (!is_sorted[nested_row])
+                    nested_permutation[size++] = nested_row;
+            chassert(size == nested_rows);
+        }
+    }
+    else
+    {
+        nested_permutation.reserve(referenced_rows);
+        for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
+            if (positions[nested_row])
+                nested_permutation.push_back(nested_row);
+
+        /// A range of a permutation is sorted in place, and here the range is all the referenced rows.
+        EqualRanges nested_ranges{{0, referenced_rows}};
+        if (collator)
+            nested_column->updatePermutationWithCollation(*collator, direction, stability, nested_limit, nan_direction_hint, nested_permutation, nested_ranges);
+        else
+            nested_column->updatePermutation(direction, stability, nested_limit, nan_direction_hint, nested_permutation, nested_ranges);
+    }
+    const size_t sorted_rows = nested_permutation.size();
+    chassert(sorted_rows == (sort_referenced_rows_only ? referenced_rows : nested_rows));
+
+    /// Turn the numbers of rows into the positions of the first of them in the result.
+    UInt32 position = 0;
+    for (const size_t nested_row : nested_permutation)
+    {
+        const UInt32 count = positions[nested_row];
+        positions[nested_row] = position;
+        position += count;
+    }
+    chassert(position == rows);
+
+    res.resize(rows);
+    for_index_data([&](const auto & index_data)
+    {
+        for (size_t row = 0; row < rows; ++row)
+            res[positions[index_data[row]]++] = row;
+    });
+
+    if (equal_ranges)
+    {
+        /// Equal rows are the rows that refer to one row of the nested column, and to the rows equal to it,
+        /// which are next to each other. `positions` has the position after the last row of every row
+        /// of the nested column by now, and for a row that is not referred to, the position after the rows before it.
+        auto nested_equal = [&](size_t lhs, size_t rhs)
+        {
+            if (collator)
+                return nested_column->compareAtWithCollation(lhs, rhs, *nested_column, nan_direction_hint, *collator) == 0;
+            return nested_column->compareAt(lhs, rhs, *nested_column, nan_direction_hint) == 0;
+        };
+
+        equal_ranges->clear();
+        size_t range_begin = 0;
+        for (size_t i = 0; i < sorted_rows;)
+        {
+            size_t j = i + 1;
+            while (j < sorted_rows && nested_equal(nested_permutation[i], nested_permutation[j]))
+                ++j;
+
+            const size_t range_end = positions[nested_permutation[j - 1]];
+            if (range_end - range_begin > 1)
+                equal_ranges->emplace_back(range_begin, range_end);
+
+            range_begin = range_end;
+            i = j;
+        }
+    }
+
+    return true;
+}
+
+bool ColumnReplicated::updatePermutationByNestedRows(
+    const Collator * collator, PermutationSortDirection direction, PermutationSortStability stability,
+    size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const
+{
+    /// One range with all the rows is what the first key of a sort by several keys gets, and a later key
+    /// if all the rows are equal by the keys before it. The order of the rows in it does not matter.
+    const size_t rows = size();
+    if (equal_ranges.size() != 1 || equal_ranges.front().from != 0 || equal_ranges.front().to != rows || res.size() != rows)
+        return false;
+
+    if (limit >= rows)
+        limit = 0;
+
+    /// The ranges after the limit are of no use to the next keys, and of no harm.
+    EqualRanges new_ranges;
+    if (!getPermutationByNestedRows(collator, direction, stability, limit, nan_direction_hint, res, &new_ranges))
+        return false;
+
+    equal_ranges = std::move(new_ranges);
+    return true;
+}
 
 void ColumnReplicated::getPermutation(PermutationSortDirection direction, PermutationSortStability stability,
                                 size_t limit, int nan_direction_hint, Permutation & res) const
 {
+    if (getPermutationByNestedRows(nullptr, direction, stability, limit < size() ? limit : 0, nan_direction_hint, res, nullptr))
+        return;
+
     if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Unstable)
         getPermutationImpl(limit, res, ComparatorAscendingUnstable(*this, nan_direction_hint), DefaultSort(), DefaultPartialSort());
     else if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Stable)
@@ -611,6 +838,9 @@ void ColumnReplicated::getPermutation(PermutationSortDirection direction, Permut
 void ColumnReplicated::updatePermutation(PermutationSortDirection direction, PermutationSortStability stability,
                                 size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const
 {
+    if (updatePermutationByNestedRows(nullptr, direction, stability, limit, nan_direction_hint, res, equal_ranges))
+        return;
+
     auto comparator_equal = ComparatorEqual(*this, nan_direction_hint);
 
     if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Unstable)
@@ -626,6 +856,9 @@ void ColumnReplicated::updatePermutation(PermutationSortDirection direction, Per
 void ColumnReplicated::getPermutationWithCollation(const Collator & collator, PermutationSortDirection direction, PermutationSortStability stability,
                                             size_t limit, int nan_direction_hint, Permutation & res) const
 {
+    if (getPermutationByNestedRows(&collator, direction, stability, limit < size() ? limit : 0, nan_direction_hint, res, nullptr))
+        return;
+
     if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Unstable)
         getPermutationImpl(limit, res, ComparatorCollationAscendingUnstable(*this, nan_direction_hint, &collator), DefaultSort(), DefaultPartialSort());
     else if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Stable)
@@ -639,6 +872,9 @@ void ColumnReplicated::getPermutationWithCollation(const Collator & collator, Pe
 void ColumnReplicated::updatePermutationWithCollation(const Collator & collator, PermutationSortDirection direction, PermutationSortStability stability,
                                             size_t limit, int nan_direction_hint, Permutation & res, EqualRanges & equal_ranges) const
 {
+    if (updatePermutationByNestedRows(&collator, direction, stability, limit, nan_direction_hint, res, equal_ranges))
+        return;
+
     auto comparator_equal = ComparatorCollationEqual(*this, nan_direction_hint, &collator);
 
     if (direction == PermutationSortDirection::Ascending && stability == PermutationSortStability::Unstable)
@@ -948,6 +1184,93 @@ void transformColumnsWithSharedIndex(
         transform,
         [&](ColumnPtr & col) { col = transform(col); },
         positions);
+}
+
+std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions)
+{
+    /// The groups are numbered with 32 bits.
+    if (num_rows == 0 || num_rows >= std::numeric_limits<UInt32>::max())
+        return {};
+
+    const ColumnReplicated * replicated = nullptr;
+    for (size_t position : key_positions)
+    {
+        const IColumn & column = *columns[position];
+        if (isColumnConst(column))
+            continue;
+
+        const auto * replicated_key = typeid_cast<const ColumnReplicated *>(&column);
+        if (!replicated_key)
+            return {};
+        if (replicated && replicated->getIndexesColumn().get() != replicated_key->getIndexesColumn().get())
+            return {};
+        replicated = replicated_key;
+    }
+
+    if (!replicated)
+        return {};
+
+    chassert(replicated->size() == num_rows);
+
+    if (!replicated->hasManyRepeatedRows(0, num_rows))
+        return {};
+
+    ReplicatedRowsGroups groups;
+    const auto used = replicated->getIndexes().getUsedRows(0, num_rows, replicated->getNestedColumn()->size(), &groups.group_of_row);
+    groups.num_groups = used.rows->size();
+    groups.rows_of_groups = used.rows->getPtr();
+    groups.rows_of_groups_are_identity = used.is_identity;
+    return groups;
+}
+
+ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups)
+{
+    if (isColumnConst(*key))
+        return key->cloneResized(groups.num_groups);
+
+    const auto & nested = assert_cast<const ColumnReplicated &>(*key).getNestedColumn();
+    if (groups.rows_of_groups_are_identity && nested->size() == groups.num_groups)
+        return nested;
+    return nested->index(*groups.rows_of_groups, 0);
+}
+
+size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group)
+{
+    const size_t num_rows = groups.group_of_row.size();
+    const UInt32 * group_of_row = groups.group_of_row.data();
+
+    IColumn::Filter filter(num_rows);
+    size_t rows_left = 0;
+
+    if (max_rows_in_group == 1)
+    {
+        /// The first row of a group is the row of the next group that was not seen yet.
+        UInt32 next_group = 0;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_first = group_of_row[i] == next_group;
+            filter[i] = is_first;
+            next_group += is_first;
+        }
+        rows_left = groups.num_groups;
+    }
+    else
+    {
+        PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_kept = rows_in_group[group_of_row[i]]++ < max_rows_in_group;
+            filter[i] = is_kept;
+            rows_left += is_kept;
+        }
+    }
+
+    if (rows_left == num_rows)
+        return num_rows;
+
+    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & column) { return column->filter(filter, rows_left); });
+    ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - rows_left);
+    return rows_left;
 }
 
 namespace

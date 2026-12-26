@@ -1725,7 +1725,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         if (!isAppend())
         {
-            refresh_context->setParentTable(view_storage_id.uuid);
+            refresh_context->setParentTable(view_storage_id.hasUUID() ? view_storage_id.uuid : UUIDHelpers::generateV4());
             refresh_context->setDDLQueryCancellation(execution.cancel_ddl_queries.get_token());
             if (root_znode_version != -1)
                 refresh_context->setDDLAdditionalChecksOnEnqueue({zkutil::makeCheckRequest(coordination.path, root_znode_version)});
@@ -1782,6 +1782,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* async_isnert */ false);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+            pipeline.setProcessListElement(process_list_entry->getQueryStatus());
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.

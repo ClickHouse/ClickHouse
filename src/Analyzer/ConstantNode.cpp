@@ -163,7 +163,7 @@ private:
 };
 
     ConstantNode::ConstantNode(ConstantValue constant_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(constant_value_))
     , is_deterministic(is_deterministic_)
 {
@@ -183,17 +183,17 @@ ConstantNode::ConstantNode(ColumnConstPtr constant_column_)
 {}
 
 ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_)))
 {}
 
 ConstantNode::ConstantNode(Field value_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(makeConstantValue(std::move(value_)))
 {}
 
 ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::CONSTANT, children_size)
     , constant_value(std::move(deferred_value_))
     , source_expression(std::move(source_expression_))
     , is_deterministic(is_deterministic_)

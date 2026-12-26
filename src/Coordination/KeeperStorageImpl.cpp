@@ -875,7 +875,7 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperL
 /// EXISTS Request ///
 template <typename Storage>
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t /*session_id*/, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & storage, int64_t session_id, bool check_acl)
 {
     ProfileEvents::increment(ProfileEvents::KeeperExistsRequest);
     auto response = std::make_shared<Coordination::ZooKeeperExistsResponse>();
@@ -888,6 +888,12 @@ processLocal(const Coordination::ZooKeeperExistsRequest & zk_request, Storage & 
     }
     else
     {
+        if (check_acl && !storage.checkACL(node->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+        {
+            response->error = Coordination::Error::ZNOAUTH;
+            return response;
+        }
+
         node->stats.setResponseStat(response->stat);
         response->error = Coordination::Error::ZOK;
     }

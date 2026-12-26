@@ -536,7 +536,9 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
     }
 
     bool inserted = insertFromColumnsImpl(columns, holder, max_keys, rows_taken);
-    if (inserted && fill_set_elements)
+    /// The block is inserted into the hash table before the size limits are checked, so even when the set
+    /// reaches a limit with `set_overflow_mode = 'break'`, the rows of this block must be added to the set elements.
+    if (fill_set_elements)
     {
         if (max_elements_to_fill && max_elements_to_fill < data->getTotalRowCount())
         {
@@ -764,7 +766,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
             values = converted_nullable.getNestedColumnPtr();
             /// The NULLs of the conversion are the values that did not fit. Even when the set can hold a
             /// NULL, a value that merely does not fit is not that NULL.
-            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.getNullMapColumnPtr());
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.tryGetNullMapColumnPtr());
         }
         else
         {

@@ -41,7 +41,6 @@ namespace Setting
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
 }
 
 namespace MergeTreeSetting
@@ -128,7 +127,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /// a subcolumn, e.g. `n.a` for `ORDER BY n.a`. It holds the value calculated before `SET`, so the subcolumn
         /// is extracted from the stored column instead.
         auto sorting_key_dag = sorting_key.expression->getActionsDAG().clone();
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, sorting_key_dag.getRequiredColumnsNames(), context);
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, sorting_key_dag.getRequiredColumnsNames(), context, &storage_columns);
         if (!extracting_subcolumns_dag.getNodes().empty())
             sorting_key_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_dag));
 
@@ -182,7 +181,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         /*stats_collecting_params_=*/{},
         settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
         /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         settings[Setting::enable_packed_string_keys_in_aggregation],
@@ -218,7 +216,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
             aggregator_header.insert({output->result_type->createColumn(), output->result_type, output->result_name});
         }
 
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, arguments_dag.getRequiredColumnsNames(), context);
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, arguments_dag.getRequiredColumnsNames(), context, &storage_columns);
         if (!extracting_subcolumns_dag.getNodes().empty())
             arguments_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(arguments_dag));
 

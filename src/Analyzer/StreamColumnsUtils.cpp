@@ -92,10 +92,11 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
         return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
     else if (table_expression->as<TableFunctionNode>())
         return tryGetStreamColumnSourceOfTableFunction(table_expression, stream_column);
+    /// A subquery that is not resolved yet comes later in FROM than the expression being resolved, so its rows are not visible there.
     else if (const auto * query_node = table_expression->as<QueryNode>())
-        return tryGetStreamColumnSourceOfQuery(*query_node, stream_column);
+        return query_node->isResolved() ? tryGetStreamColumnSourceOfQuery(*query_node, stream_column) : std::nullopt;
     else if (const auto * union_node = table_expression->as<UnionNode>())
-        return tryGetStreamColumnSourceOfFirst(union_node->getQueries().getNodes(), stream_column);
+        return union_node->isResolved() ? tryGetStreamColumnSourceOfFirst(union_node->getQueries().getNodes(), stream_column) : std::nullopt;
     else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
         return tryGetStreamColumnSource(array_join_node->getTableExpressionNodeTyped(), stream_column);
     else if (const auto * join_node = table_expression->as<JoinNode>())

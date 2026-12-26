@@ -39,6 +39,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -1390,25 +1391,24 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
-                renameColumnInStoredExpression(expression, data);
+                renameColumnInStoredExpression(expression, data, is_ttl);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_in(column_to_modify.ttl, rename_data, /*is_ttl=*/ true);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_in(metadata.table_ttl.definition_ast, rename_data, /*is_ttl=*/ true);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
@@ -1444,7 +1444,31 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+            {
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                ASTPtr expression = declaration.getExpression();
+                rename_in(expression, rename_data);
+
+                /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
+                auto index_type = declaration.getType();
+                if (index_type && index_type->arguments)
+                {
+                    for (auto argument : index_type->arguments->children)
+                    {
+                        const auto * function = argument->as<ASTFunction>();
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                        {
+                            if (const auto * key = function->arguments->children[0]->as<ASTIdentifier>())
+                            {
+                                if (key->name() != "preprocessor" && key->name() != "postprocessor")
+                                    continue;
+                                argument = function->arguments->children[1];
+                            }
+                        }
+                        rename_in(argument, rename_data);
+                    }
+                }
+            }
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
@@ -2661,7 +2685,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     }
                 }
                 if (command.clear)
-                    cleared_columns.emplace(command.column_name);
+                {
+                    /// A replayed entry may have been committed by a server that did not check the members of the group.
+                    if (all_columns.has(command.column_name) || isSecondaryDDLReplay(context))
+                        cleared_columns.insert(command.column_name);
+                    else
+                    {
+                        /// The members of a group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
+                        const String prefix = command.column_name + ".";
+                        for (const auto & column : all_columns)
+                            if (column.name.starts_with(prefix))
+                                cleared_columns.insert(column.name);
+                    }
+                }
                 if (!command.clear && !command.partition)
                     all_columns.remove(command.column_name);
             }

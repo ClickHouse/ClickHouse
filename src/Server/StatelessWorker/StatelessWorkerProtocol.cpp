@@ -28,6 +28,7 @@ namespace
 {
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
+constexpr std::string_view COLLECTOR_QUERY_CONDITION_CACHE = "query_condition_cache";
 
 constexpr std::string_view META_BEGIN_OFFSET = "begin_offset";
 constexpr std::string_view META_DROPPED_TOTAL = "dropped_total";
@@ -75,6 +76,8 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
     {
         if (name == COLLECTOR_LOGS)
             result.logs = true;
+        else if (name == COLLECTOR_QUERY_CONDITION_CACHE)
+            result.query_condition_cache = true;
         /// Any other name belongs to a collector this build does not have. A newer coordinator sent
         /// it; it learns from the missing payload that we did not collect it.
     }
@@ -83,26 +86,30 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
 
 String TaskCollectors::toString() const
 {
-    return logs ? String(COLLECTOR_LOGS) : String();
+    String result;
+    auto append = [&](std::string_view name)
+    {
+        if (!result.empty())
+            result += ',';
+        result += name;
+    };
+    if (logs)
+        append(COLLECTOR_LOGS);
+    if (query_condition_cache)
+        append(COLLECTOR_QUERY_CONDITION_CACHE);
+    return result;
 }
 
-void DistributedQueryTaskStatus::write(WriteBuffer & out, const TaskCollectors & collectors) const
+void DistributedQueryTaskStatus::write(WriteBuffer & out) const
 {
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     writeIntBinary(error_code, out);
-
-    /// A coordinator that asked for nothing may predate payloads and reads the body up to here.
-    if (!collectors.any())
-        return;
-
-    if (collectors.logs)
-    {
-        /// Present on every reply while logs are collected, also when the task has nothing to send.
-        writeTaskLogsPayloadFrame(out, logs.value_or(TaskLogsPayload{}));
-    }
-
+    if (logs)
+        writeTaskLogsPayloadFrame(out, *logs);
+    if (query_condition_cache_entries && !query_condition_cache_entries->empty())
+        writeQueryConditionCachePayloadFrame(out, *query_condition_cache_entries);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
@@ -112,11 +119,6 @@ void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
     readStringBinary(error_message, in);
     progress.read(in, version);
     readIntBinary(error_code, in);
-
-    /// A worker that appended nothing: older than payloads, or not asked to collect anything.
-    if (in.eof())
-        return;
-
     forEachTaskStatusPayload(in);
 }
 
@@ -124,6 +126,11 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
 {
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
         logs = readTaskLogsPayload(payload);
+    else if (tag == TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE)
+    {
+        query_condition_cache_entries = readQueryConditionCachePayload(payload);
+        query_condition_cache_payload_bytes = payload.count();
+    }
 }
 
 void DistributedQueryTaskStatus::forEachTaskStatusPayload(ReadBuffer & in)
@@ -187,6 +194,144 @@ TaskLogsPayload readTaskLogsPayload(ReadBuffer & in)
 
     result.rows = readNativeBlock(in);
     return result;
+}
+
+namespace
+{
+
+/// More than any query has tasks on one worker; bounds what a malformed body makes the reader allocate.
+constexpr UInt64 MAX_TASKS_IN_STATUSES_MESSAGE = 100000;
+
+constexpr std::string_view STATUSES_QUERY_KNOWN = "Ok";
+constexpr std::string_view STATUSES_QUERY_LOST = "Query lost";
+
+UInt64 readTaskCount(ReadBuffer & in)
+{
+    UInt64 count = 0;
+    readVarUInt(count, in);
+    if (count > MAX_TASKS_IN_STATUSES_MESSAGE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many tasks in a stateless worker status message: {}", count);
+    return count;
+}
+
+}
+
+void writeTaskIds(const Strings & task_ids, WriteBuffer & out)
+{
+    writeVarUInt(task_ids.size(), out);
+    for (const auto & task_id : task_ids)
+        writeStringBinary(task_id, out);
+}
+
+Strings readTaskIds(ReadBuffer & in)
+{
+    Strings task_ids(readTaskCount(in));
+    for (auto & task_id : task_ids)
+        readStringBinary(task_id, in);
+    return task_ids;
+}
+
+void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
+{
+    writeStringBinary(query_known ? STATUSES_QUERY_KNOWN : STATUSES_QUERY_LOST, out);
+    writeVarUInt(entries.size(), out);
+    for (const auto & entry : entries)
+    {
+        writeStringBinary(entry.task_id, out);
+        entry.status.write(out);
+    }
+}
+
+void DistributedQueryTaskStatuses::read(ReadBuffer & in)
+{
+    String state;
+    readStringBinary(state, in);
+    if (state != STATUSES_QUERY_KNOWN && state != STATUSES_QUERY_LOST)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown state of a stateless worker statuses reply: {}", state);
+    query_known = state == STATUSES_QUERY_KNOWN;
+    entries.resize(readTaskCount(in));
+    for (auto & entry : entries)
+    {
+        readStringBinary(entry.task_id, in);
+        entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+    }
+}
+
+
+namespace
+{
+
+void writeQueryConditionCacheEntry(const QueryConditionCacheDelta::Entry & entry, WriteBuffer & out)
+{
+    writeBinary(entry.table_id, out);
+    writeStringBinary(entry.part_name, out);
+    writeVarUInt(entry.condition_hash, out);
+    writeStringBinary(entry.condition, out);
+    /// The mark count precedes the ranges, so the reader checks each range before it keeps it.
+    writeVarUInt(entry.marks_count, out);
+    writeBinary(entry.has_final_mark, out);
+    writeVarUInt(entry.unmatched_marks.size(), out);
+    for (const auto & range : entry.unmatched_marks)
+    {
+        writeVarUInt(range.begin, out);
+        writeVarUInt(range.end, out);
+    }
+}
+
+void readQueryConditionCacheEntry(QueryConditionCacheDelta::Entry & entry, ReadBuffer & in)
+{
+    readBinary(entry.table_id, in);
+    readStringBinary(entry.part_name, in);
+    readVarUInt(entry.condition_hash, in);
+    readStringBinary(entry.condition, in);
+    readVarUInt(entry.marks_count, in);
+    readBinary(entry.has_final_mark, in);
+
+    /// `QueryConditionCache::write` indexes the marks of the entry without bounds checks.
+    if (entry.has_final_mark && entry.marks_count == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Query condition cache entry for part {} has a final mark but no marks", entry.part_name);
+
+    /// Disjoint ranges are never more than the marks.
+    size_t num_ranges = 0;
+    readVarUInt(num_ranges, in);
+    if (num_ranges > entry.marks_count)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Query condition cache entry for part {} has {} mark ranges for {} marks", entry.part_name, num_ranges, entry.marks_count);
+    for (size_t j = 0; j < num_ranges; ++j)
+    {
+        MarkRange range{};
+        readVarUInt(range.begin, in);
+        readVarUInt(range.end, in);
+        if (range.begin > range.end || range.end > entry.marks_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Query condition cache entry for part {} has mark range [{}, {}) outside of {} marks",
+                entry.part_name, range.begin, range.end, entry.marks_count);
+        entry.unmatched_marks.push_back(range);
+    }
+}
+
+}
+
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const QueryConditionCacheDelta::Entries & entries)
+{
+    WriteBufferFromOwnString payload;
+    writeVarUInt(entries.size(), payload);
+    for (const auto & entry : entries)
+        writeQueryConditionCacheEntry(entry, payload);
+    payload.finalize();
+    writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE, payload.stringView());
+}
+
+QueryConditionCacheDelta::EntriesPtr readQueryConditionCachePayload(ReadBuffer & in)
+{
+    /// The counts come from the wire, so nothing is sized from them up front: a truncated payload throws while reading.
+    size_t num_entries = 0;
+    readVarUInt(num_entries, in);
+    auto entries = std::make_shared<QueryConditionCacheDelta::Entries>();
+    for (size_t i = 0; i < num_entries; ++i)
+        readQueryConditionCacheEntry(entries->emplace_back(), in);
+    return entries;
 }
 
 }

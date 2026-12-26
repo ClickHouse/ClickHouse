@@ -41,6 +41,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Storages/HivePartitioningUtils.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Common/CurrentThread.h>
 #include <Common/DimensionalMetrics.h>
 #include <Common/FieldVisitorToString.h>
@@ -863,6 +864,7 @@ void StorageObjectStorageQueue::read(
 
     FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_direct_select);
 
+    /// NOLINT(storage-cast): `this` is the concrete engine, not a catalog pointer.
     auto this_ptr = std::static_pointer_cast<StorageObjectStorageQueue>(shared_from_this());
 
     auto read_from_format_info = prepareReadingFromFormat(
@@ -912,8 +914,10 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
             metadata,
             max_block_size,
             context,
+            storage->format_settings,
             commit_once_processed,
-            /*is_direct_select=*/true));
+            /*is_direct_select=*/true,
+            /*is_deduplication_v2=*/false));
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (pipe.empty())
@@ -934,24 +938,21 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     std::shared_ptr<ObjectStorageQueueMetadata> metadata,
     size_t max_block_size,
     ContextPtr local_context,
+    const std::optional<FormatSettings> & source_format_settings,
     bool commit_once_processed,
     bool is_direct_select,
+    bool is_deduplication_v2,
     size_t max_processed_files_override)
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
-    bool add_deduplication_info = false;
     {
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
-    /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
-    const bool is_deduplication_v2 = add_deduplication_info
-        && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     return std::make_shared<ObjectStorageQueueSource>(
         getName(),
         processor_id,
@@ -960,7 +961,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         object_storage,
         progress_,
         info,
-        format_settings,
+        source_format_settings,
         parser_shared_resources,
         commit_settings_copy,
         after_processing_settings_copy,
@@ -974,7 +975,6 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         log,
         commit_once_processed,
         is_direct_select,
-        add_deduplication_info,
         is_deduplication_v2,
         *this);
 }
@@ -1140,6 +1140,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     size_t min_insert_block_size_rows = 0;
     size_t min_insert_block_size_bytes = 0;
+    /// ALTER can change deduplication_v2 between batches. Use the same snapshot for the insert pipeline and all its sources.
     bool is_deduplication_v2 = false;
     {
         std::lock_guard lock(mutex);
@@ -1195,6 +1196,16 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+
+        /// Parse the files with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `queue_context`.
+        /// After the insert, which sets the insertion table that the input formats report errors for.
+        auto parsing_context = makeParsingContext(queue_context, *metadata_snapshot);
+        /// The format settings of the table are built at its creation and are not in `queue_context`, so attach the
+        /// definer for the schema query of `format_schema_source = 'query'` to them rather than rebuilding them.
+        const std::optional<FormatSettings> parsing_format_settings = format_settings
+            ? std::optional<FormatSettings>(makeParsingFormatSettings(*format_settings, queue_context, *metadata_snapshot))
+            : makeParsingFormatSettings(queue_context, *metadata_snapshot);
+
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
@@ -1229,9 +1240,11 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 file_iterator,
                 metadata,
                 DBMS_DEFAULT_BUFFER_SIZE,
-                queue_context,
+                parsing_context,
+                parsing_format_settings,
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
+                is_deduplication_v2,
                 effective_max_files);
 
             pipes.emplace_back(source);
@@ -1737,13 +1750,25 @@ static AlterCommands normalizeAlterCommands(const AlterCommands & alter_commands
 
 void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
+    if (StreamingSQLSecurity::isSQLSecurityAlter(commands))
+    {
+        IStreamingStorage::checkAlterIsPossible(commands, local_context);
+        return;
+    }
+
     for (const auto & command : commands)
     {
+        if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
+        {
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "MODIFY SQL SECURITY can't be combined with other alters for {}, run it as a separate ALTER", getName());
+        }
         if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
         {
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "Only MODIFY/RESET SETTING alter is allowed for {}", getName());
+                "Only MODIFY/RESET SETTING or MODIFY SQL SECURITY alter is allowed for {}", getName());
         }
     }
 
@@ -1853,10 +1878,16 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
 void StorageObjectStorageQueue::alter(
     const AlterCommands & commands,
     ContextPtr local_context,
-    AlterLockHolder &,
-    DDLGuardPtr &)
+    AlterLockHolder & table_lock_holder,
+    DDLGuardPtr & ddl_guard)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::alter");
+    if (StreamingSQLSecurity::isSQLSecurityAlter(commands))
+    {
+        IStreamingStorage::alter(commands, local_context, table_lock_holder, ddl_guard);
+        return;
+    }
+
     if (commands.isSettingsAlter())
     {
         auto table_id = getStorageID();

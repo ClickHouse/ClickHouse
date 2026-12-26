@@ -1195,9 +1195,9 @@ SELECT * FROM system.build_options LIMIT 5
 
 ```text
 ┌─name─────────────┬─value─┐
+│ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
 │ USE_BZIP2        │ 1     │
-│ USE_CAPNP        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
 └──────────────────┴───────┘
@@ -3370,6 +3370,8 @@ Contains information about parameters [graphite_rollup](/reference/settings/serv
     attach<StorageSystemMacros>(context, system_database, "macros", R"DOCS_MD(
 .description
 Contains a list of all macros defined in server configuration.
+
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
 )DOCS_MD");
     attach<StorageSystemReplicatedFetches>(context, system_database, "replicated_fetches", R"DOCS_MD(
 .description

@@ -14,8 +14,8 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
-#include <Poco/FileStream.h>
 #include <Poco/SAX/InputSource.h>
+#include <Poco/XML/FileInput.h>
 #include <Poco/XML/XMLWriter.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/NumberParser.h>
@@ -811,11 +811,12 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     return files;
 }
 
+/// The file is opened by its path as it is: if the parser opened it by the system identifier,
 /// Poco would normalize `..` in the path lexically, which differs from how the kernel resolves it after a symlink.
 static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
 {
-    Poco::FileInputStream stream(config_path);
-    Poco::XML::InputSource source(stream);
+    Poco::XML::FileInput input(config_path);
+    Poco::XML::InputSource source(input);
     source.setSystemId(toXMLString(config_path));
     return dom_parser.parse(&source);
 }
@@ -826,9 +827,8 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
     std::string extension = pathToString(p.extension());
     boost::algorithm::to_lower(extension);
 
-    /// `parseXMLFile` hands the path to `Poco::FileInputStream` as a narrow string, but that is fine
-    /// even on Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow
-    /// paths as UTF-8 and open the file through the wide API.
+    /// `parseXMLFile` hands the path to `Poco::XML::FileInput` as a narrow string, but that is fine
+    /// even on Windows: it interprets a narrow path as UTF-8 and opens the file through the wide API.
     if (extension == ".xml")
         return parseXMLFile(config_path, dom_parser);
     if (extension == ".yaml" || extension == ".yml")

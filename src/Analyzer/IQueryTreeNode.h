@@ -94,19 +94,125 @@ struct ConvertToASTOptions
     bool set_subquery_cte_name = true;
 };
 
-class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
+/** The part of a query tree node that is the same for all node types: the type, the children, the aliases and the
+  * original AST. It has no virtual functions.
+  */
+class QueryTreeNodeBase
 {
 public:
-    virtual ~IQueryTreeNode();
-
     /// Get query tree node type
-    [[nodiscard]] virtual QueryTreeNodeType getNodeType() const = 0;
+    [[nodiscard]] QueryTreeNodeType getNodeType() const
+    {
+        return node_type;
+    }
 
     /// Get query tree node type name
     [[nodiscard]] const char * getNodeTypeName() const
     {
-        return toString(getNodeType());
+        return toString(node_type);
     }
+
+    /// Returns true if node has alias, false otherwise
+    [[nodiscard]] bool hasAlias() const
+    {
+        return !alias.empty();
+    }
+
+    /// Get node alias
+    [[nodiscard]] const String & getAlias() const
+    {
+        return alias;
+    }
+
+    [[nodiscard]] const String & getOriginalAlias() const
+    {
+        return original_alias.empty() ? alias : original_alias;
+    }
+
+    /// Set node alias
+    void setAlias(String alias_value)
+    {
+        if (original_alias.empty())
+            original_alias = std::move(alias);
+
+        alias = std::move(alias_value);
+    }
+
+    /// Remove node alias
+    void removeAlias()
+    {
+        alias = {};
+    }
+
+    /// Returns true if the expression was parenthesized in the original query
+    [[nodiscard]] bool isParenthesized() const
+    {
+        return parenthesized;
+    }
+
+    /// Set parenthesized flag
+    void setParenthesized(bool value)
+    {
+        parenthesized = value;
+    }
+
+    /// Returns true if query tree node has original AST, false otherwise
+    [[nodiscard]] bool hasOriginalAST() const
+    {
+        return original_ast != nullptr;
+    }
+
+    /// Get query tree node original AST
+    [[nodiscard]] const ASTPtr & getOriginalAST() const
+    {
+        return original_ast;
+    }
+
+    /** Set query tree node original AST.
+      * This AST will not be modified later.
+      */
+    void setOriginalAST(ASTPtr original_ast_value)
+    {
+        original_ast = std::move(original_ast_value);
+    }
+
+    /// Get query tree node children
+    QueryTreeNodes & getChildren()
+    {
+        return children;
+    }
+
+    /// Get query tree node children
+    [[nodiscard]] const QueryTreeNodes & getChildren() const
+    {
+        return children;
+    }
+
+protected:
+    explicit QueryTreeNodeBase(QueryTreeNodeType node_type_)
+        : node_type(node_type_)
+    {
+    }
+
+    QueryTreeNodes children;
+
+private:
+    friend class IQueryTreeNode;
+
+    QueryTreeNodeType node_type;
+    String alias;
+    /// An alias from query. Alias can be replaced by query passes,
+    /// but we need to keep the original one to support additional_table_filters.
+    String original_alias;
+    ASTPtr original_ast;
+    /// If the expression has extra parentheses around it in the original query
+    bool parenthesized = false;
+};
+
+class IQueryTreeNode : public QueryTreeNodeBase, public TypePromotion<IQueryTreeNode>
+{
+public:
+    virtual ~IQueryTreeNode();
 
     /** Get result type of query tree node that can be used as part of expression.
       * If node does not support this method exception is thrown.
@@ -173,7 +279,9 @@ public:
 
     /** Get tree hash that is consistent with `isEqualLocal`: equal trees have equal hashes.
       *
-      * The column sources are not hashed, so it is cheaper than `getTreeHash`.
+      * The content of the column sources is not hashed, so it is cheaper than `getTreeHash`.
+      * Only the alias of a column source that is outside of the tree is hashed, so the columns with the same name
+      * of different table expressions of a query have different hashes.
       * The hash must be used only together with `isEqualLocal`.
       */
     [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
@@ -330,18 +438,6 @@ public:
       */
     virtual void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const = 0;
 
-    /// Get query tree node children
-    QueryTreeNodes & getChildren()
-    {
-        return children;
-    }
-
-    /// Get query tree node children
-    [[nodiscard]] const QueryTreeNodes & getChildren() const
-    {
-        return children;
-    }
-
     [[nodiscard]] virtual const ITableExpressionNode * asTableExpression() const { return nullptr; }
 
     const ITableExpressionNode & assertTableExpression() const /// NOLINT(modernize-use-nodiscard): often called only for its side effect
@@ -354,8 +450,8 @@ public:
     }
 
 protected:
-    /// Construct query tree node and resize children to children size
-    explicit IQueryTreeNode(size_t children_size);
+    /// Construct query tree node of type `node_type` and resize children to children size
+    IQueryTreeNode(QueryTreeNodeType node_type, size_t children_size);
 
     /** Subclass must compare its internal state with rhs node internal state and do not compare children or weak pointers to other
       * query tree nodes.
@@ -375,8 +471,6 @@ protected:
     /// Subclass must convert its internal state and its children to AST
     [[nodiscard]] virtual ASTPtr toASTImpl(const ConvertToASTOptions & options) const = 0;
 
-    QueryTreeNodes children;
-
 private:
     /// How the column sources are compared in `isEqual` / `isEqualLocal` and hashed in `getTreeHash` / `getTreeHashLocal`.
     enum class ColumnSourcesComparison : uint8_t
@@ -388,13 +482,6 @@ private:
     [[nodiscard]] bool isEqualWithColumnSources(const IQueryTreeNode & rhs, CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const;
     [[nodiscard]] Hash getTreeHashWithColumnSources(CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const;
 
-    String alias;
-    /// An alias from query. Alias can be replaced by query passes,
-    /// but we need to keep the original one to support additional_table_filters.
-    String original_alias;
-    ASTPtr original_ast;
-    /// If the expression has extra parentheses around it in the original query
-    bool parenthesized = false;
 };
 
 class ITableExpressionNode : public IQueryTreeNode

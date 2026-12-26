@@ -55,7 +55,7 @@ ActionsDAG deserializeDag(const String & data)
     tryRegisterFunctions();
     ReadBufferFromString in(data);
     DeserializedSetsRegistry registry;
-    return ActionsDAG::deserialize(in, registry, getContext().context);
+    return ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, getContext().context);
 }
 
 void expectRejected(const String & data)
@@ -128,7 +128,7 @@ TEST(ActionsDAGDeserialization, ValidStreamMatchesSerialize)
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    dag.serialize(out, registry);
+    dag.serialize(out, ActionsDAGSerializationVersion(0), registry);
     const String valid = plusStream("a", false, {1});
     EXPECT_EQ(out.str(), valid);
 

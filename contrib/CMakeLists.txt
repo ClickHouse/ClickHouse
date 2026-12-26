@@ -13,9 +13,28 @@ if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     # separately. Header-only third-party code, which is compiled as a part of our own translation
     # units and therefore is not affected by these options, is excluded in `tests/ubsan_ignorelist.txt`.
     # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other languages.
-    add_compile_options(
-        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>
-        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
+    if (ENABLE_FUZZING)
+        # Fuzzers feed arbitrary bytes into third-party parsers and decompressors, so check them for undefined behavior too.
+        # With `CONTRIB_UBSAN_RECOVER`, a UBSan report in third-party code is printed and the fuzzer continues (the runner
+        # collects such reports), so that the existing undefined behavior in third-party code can be triaged without
+        # stopping every target. Without it, a report stops the fuzzer like one in our own code does.
+        option (CONTRIB_UBSAN_RECOVER "Report UBSan errors in third-party libraries without stopping the fuzzer" ON)
+        if (CONTRIB_UBSAN_RECOVER)
+            add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize-recover=undefined>)
+        endif ()
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize-ignorelist=${ClickHouse_SOURCE_DIR}/tests/ubsan_ignorelist_contrib.txt>)
+        # Runtime libraries, the C library and LLVM are not reachable from fuzzer inputs (or are the fuzzer itself).
+        set (CONTRIB_WITHOUT_UBSAN
+            compiler-rt-cmake
+            libfuzzer-cmake
+            libllvmlibc-cmake
+            libucontext-cmake
+            llvm-project-cmake
+            musl-cmake)
+    else ()
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>)
+    endif ()
 endif()
 
 set_property(DIRECTORY PROPERTY EXCLUDE_FROM_ALL 1)
@@ -45,7 +64,15 @@ function(add_contrib cmake_folder)
     endforeach()
 
     message(STATUS "Adding contrib module ${base_folders} (configuring with ${cmake_folder})")
-    add_subdirectory (${cmake_folder})
+    if (CONTRIB_WITHOUT_UBSAN AND cmake_folder IN_LIST CONTRIB_WITHOUT_UBSAN)
+        # `add_compile_options` changes the property of this directory, which every later `add_contrib` would inherit.
+        get_directory_property (contrib_compile_options COMPILE_OPTIONS)
+        add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>)
+        add_subdirectory (${cmake_folder})
+        set_directory_properties (PROPERTIES COMPILE_OPTIONS "${contrib_compile_options}")
+    else ()
+        add_subdirectory (${cmake_folder})
+    endif ()
 endfunction()
 
 # Use the original launchers for the projects that are needed for source code generation:
@@ -90,7 +117,6 @@ add_contrib (llvm-project-cmake llvm-project)
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
-add_contrib (miniselect-cmake miniselect)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -109,7 +135,6 @@ add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
-add_contrib (capnproto-cmake capnproto)
 add_contrib (yaml-cpp-cmake yaml-cpp)
 add_contrib (re2-cmake re2)
 add_contrib (brotli-cmake brotli)
@@ -162,7 +187,6 @@ if (ENABLE_FUZZING)
     add_contrib (libprotobuf-mutator-cmake libprotobuf-mutator)
 endif()
 
-add_contrib (wyhash-cmake wyhash)
 add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
@@ -194,7 +218,6 @@ add_contrib (aws-cmake
 )
 
 add_contrib (simdjson-cmake simdjson)
-add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)
@@ -270,7 +293,6 @@ add_contrib (xxHash-cmake xxHash)
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
-add_contrib (ulid-c-cmake ulid-c)
 
 add_contrib (libssh-cmake libssh)
 

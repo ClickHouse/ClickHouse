@@ -24,7 +24,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -74,12 +74,22 @@ bool ReadFromStorageStep::isSerializable() const
     return storage && storage->getName() == "SystemOne";
 }
 
+void checkSystemOneHeader(const Block & header, std::string_view step_name)
+{
+    if (header.columns() != 1 || !isUInt8(header.getByPosition(0).type))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The output header of a deserialized {} step that reads `system.one` must be a single UInt8 column, got: {}",
+            step_name, header.dumpStructure());
+}
+
 std::unique_ptr<IQueryPlanStep> ReadFromStorageStep::deserialize(Deserialization & ctx)
 {
     String storage_name;
     readStringBinary(storage_name, ctx.in);
     if (storage_name != "SystemOne")
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ReadFromStorageStep deserialization is implemented only for StorageSystemOne, got: {}", storage_name);
+        throw Exception(ErrorCodes::INCORRECT_DATA, "ReadFromStorageStep deserialization is implemented only for StorageSystemOne, got: {}", storage_name);
+
+    checkSystemOneHeader(*ctx.output_header, "ReadFromStorage");
 
     /// "Fake" system.one represented by a chunk with single row
     auto column = DataTypeUInt8().createColumnConst(1, 0u)->convertToFullColumnIfConst();

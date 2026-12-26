@@ -112,6 +112,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageHiddenFilteredObjects;
     extern const Event ObjectStoragePredicateFilteredObjects;
     extern const Event ObjectStorageReadObjects;
+    extern const Event ObjectStorageFinishedObjectsBytes;
     extern const Event QueryConditionCacheHits;
     extern const Event QueryConditionCacheMisses;
     extern const Event ObjectStorageMetadataFetchedForRead;
@@ -629,6 +630,16 @@ static void addRequestedSubcolumns(
         dag.getOutputs().push_back(&dag.addFunction(
             FunctionFactory::instance().get("getSubcolumn", context), {source, &subcolumn_name_node}, name));
     }
+}
+
+/// The name mapping belongs to the table state the query reads, not to the schema a file was written with.
+static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo & query_filter_info)
+{
+    const auto & query_mapper = query_filter_info.current_schema_column_mapper
+        ? query_filter_info.current_schema_column_mapper
+        : query_filter_info.column_mapper;
+    if (query_mapper)
+        mapper.setIcebergNameMapping(query_mapper->getIcebergNameMapping());
 }
 
 static bool readsIdentityPartitionColumn(
@@ -1505,6 +1516,8 @@ Chunk StorageObjectStorageSource::generate()
 
     while (true)
     {
+        addScanTotalsFromIterator();
+
         if (isCancelled() || !reader)
         {
             if (reader)
@@ -1519,10 +1532,14 @@ Chunk StorageObjectStorageSource::generate()
             total_rows_in_file += num_rows;
 
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (const auto * input_format = reader.getInputFormat())
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             const auto & object_info = reader.getObjectInfo();
             const auto & filename = object_info->getFileName();
@@ -1765,6 +1782,15 @@ Chunk StorageObjectStorageSource::generate()
             }
         }
 
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (const auto * input_format = reader.getInputFormat())
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
+        }
+
         /// TopN dynamic filtering: such an entry must never land under the plain predicate key (see
         /// above), but it is sound under the TopK key (`ObjectStorageTopKQueryConditionCacheKey`), which
         /// only the same TopN over the same set of files consults: the threshold only ever tightens
@@ -1798,6 +1824,7 @@ Chunk StorageObjectStorageSource::generate()
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
+        addFinishedObjectBytes(*reader.getObjectInfo());
 
         chassert(reader_future.valid());
         {
@@ -1820,7 +1847,39 @@ Chunk StorageObjectStorageSource::generate()
         reader_future = createReaderAsync();
     }
 
+    /// The iterator knows the totals at the latest when it has returned its last object.
+    addScanTotalsFromIterator();
     return {};
+}
+
+void StorageObjectStorageSource::addScanTotalsFromIterator()
+{
+    auto totals = file_iterator->takeScanTotals();
+    if (!totals)
+        return;
+
+    if (totals->rows)
+        addTotalRowsApprox(*totals->rows);
+    addTotalBytes(totals->bytes);
+}
+
+void StorageObjectStorageSource::addFinishedObjectBytes(const ObjectInfo & object_info)
+{
+    /// As in `addTotalRowsApproxFromMetadata`: an object split between several readers, or read once more
+    /// for lazy materialization, would be counted more than once.
+    if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
+        return;
+    if (object_info.rows_to_read)
+        return;
+    /// The size in the metadata of an archive member is the size of the whole archive.
+    if (object_info.isArchive())
+        return;
+
+    /// The size in the table metadata first: it is what the totals of a scan are made of.
+    if (auto size = object_info.getFileSizeHint())
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, *size);
+    else if (auto metadata = object_info.getObjectMetadata(); metadata && metadata->is_size_known)
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, metadata->size_bytes);
 }
 
 void StorageObjectStorageSource::addTotalRowsApproxFromMetadata(const ObjectInfo & object_info)
@@ -1854,7 +1913,14 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
         object_info.getFileFormat().value_or(configuration->format),
         format_settings,
         read_context);
-    schema_cache.addNumRows(cache_key, num_rows);
+    schema_cache.addNumRows(
+        cache_key,
+        num_rows,
+        getColumnNamesHashForNumRowsCache(
+            object_info.getFileFormat().value_or(configuration->format),
+            format_settings,
+            read_from_format_info.format_header,
+            read_context));
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
@@ -1961,6 +2027,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     while (true)
     {
+        /// The previous object was skipped without reading (it is empty, it does not exist,
+        /// or the query condition cache tells that none of its rows match).
+        if (object_info)
+            addFinishedObjectBytes(*object_info);
+
         object_info = file_iterator->next(processor);
 
         if (!object_info || object_info->getPath().empty())
@@ -2155,7 +2226,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 return std::nullopt;
             return std::optional<time_t>(metadata->last_modified.epochTime());
         };
-        return schema_cache->tryGetNumRows(cache_key, get_last_mod_time);
+        return schema_cache->tryGetNumRows(
+            cache_key,
+            get_last_mod_time,
+            getColumnNamesHashForNumRowsCache(
+                object_info->getFileFormat().value_or(configuration->format),
+                format_settings,
+                read_from_format_info.format_header,
+                context_));
     };
 
     /// Row-level delete transformers need real row values: an equality-delete FilterTransform
@@ -2354,6 +2432,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             {
                 if (auto mapper = configuration->getColumnMapperForObject(object_info))
                 {
+                    setNameMappingOfQuery(*mapper, *format_filter_info);
                     /// `schema_changed` is true for real schema evolution (a schema-id
                     /// mismatch: renamed / type-changed columns) AND for current-schema
                     /// files that merely carry equality deletes. Strip the reader-side
@@ -2407,14 +2486,21 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// Parquet data files still have to be resolved by field id.
             ColumnMapperPtr column_mapper = format_filter_info->column_mapper;
             if (!column_mapper)
+            {
                 column_mapper = configuration->getColumnMapperForObject(object_info);
+                if (column_mapper)
+                    setNameMappingOfQuery(*column_mapper, *format_filter_info);
+            }
             else if (std::any_of(
                          identity_partition_columns.begin(),
                          identity_partition_columns.end(),
                          [&](const auto & column) { return column_mapper->getIcebergInitialDefault(column.first) != nullptr; }))
             {
                 if (auto per_file_mapper = configuration->getColumnMapperForObject(object_info))
+                {
+                    setNameMappingOfQuery(*per_file_mapper, *format_filter_info);
                     column_mapper = per_file_mapper;
+                }
             }
 
             if (!format_supports_prewhere)

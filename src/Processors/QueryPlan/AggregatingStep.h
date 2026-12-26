@@ -18,17 +18,17 @@ Block appendGroupingSetColumn(Block header);
 Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls);
 
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
-/// can dispatch to the single-`String` method, i.e. whether `enable_packed_string_keys_in_aggregation` can affect it
-/// at all. See `AggregatedDataVariants::chooseMethod` and `Aggregator::Params::enable_packed_string_keys`.
-/// Returns `true` when a key type cannot be resolved from `header`, so that a caller which uses this to decide whether
-/// the choice has to be communicated to a remote peer errs on the side of communicating it.
-bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
-
-/// The same for the methods of fixed-width keys and one `String` key (see
-/// `AggregatedDataVariants::isKeysAndPackedString`): whether `enable_fixed_and_packed_string_keys_in_aggregation` can
-/// affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
+/// can dispatch to the methods of fixed-width keys and one `String` key (see
+/// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
+/// can affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
+/// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
+/// key count as well, because the aggregation takes a serialized method instead of them when
+/// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
@@ -244,6 +244,8 @@ public:
 
 private:
     void updateOutputHeader() override;
+
+    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
     void buildRadixUniqExact(

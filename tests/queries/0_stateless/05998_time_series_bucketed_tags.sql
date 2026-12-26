@@ -11,7 +11,7 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
 
--- The buckets of one day start at 0 and 86400 in January 1970, and at 2678400 in February 1970.
+-- The buckets of one day end at 86400 and 172800 in January 1970, and at 2764800 in February 1970.
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('cpu', map('instance', '1'), [(toDateTime64(1000, 3), 1.), (toDateTime64(87400, 3), 2.)]),
     ('cpu', map('instance', '2'), [(toDateTime64(1000, 3), 10.)]);

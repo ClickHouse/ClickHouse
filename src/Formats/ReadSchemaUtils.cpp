@@ -1,3 +1,4 @@
+#include <Core/Block.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -11,6 +12,7 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
@@ -703,6 +705,21 @@ SchemaCache::Keys getKeysForSchemaCache(
         std::back_inserter(cache_keys),
         [&](const auto & source) { return makeSchemaCacheKey(source, format, additional_format_info, schema_inference_mode); });
     return cache_keys;
+}
+
+std::optional<UInt128> getColumnNamesHashForNumRowsCache(
+    const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context)
+{
+    if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
+        return std::nullopt;
+
+    SipHash hash;
+    for (const auto & column : header)
+    {
+        hash.update(column.name.size());
+        hash.update(column.name);
+    }
+    return hash.get128();
 }
 
 bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)

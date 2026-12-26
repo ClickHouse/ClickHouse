@@ -43,12 +43,16 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
 {
     if (auto * union_node = query_or_union_node->as<UnionNode>())
     {
-        auto union_node_mode = union_node->getUnionMode();
-        bool is_distinct = union_node_mode == SelectUnionMode::UNION_DISTINCT ||
-            union_node_mode == SelectUnionMode::INTERSECT_DISTINCT ||
-            union_node_mode == SelectUnionMode::EXCEPT_DISTINCT;
+        /// Only a `UNION ALL` can lose a column. In the other unions a column that is not read still decides
+        /// which rows the union returns, and a recursive CTE reads its own columns,
+        /// see `UnionNode::removeUnusedProjectionColumns`.
+        ///
+        /// Such a union can be one of the queries of a `UNION ALL`, and then the other queries of this `UNION ALL`
+        /// have to keep all the columns as well, because all the queries of a union have the same number of columns.
+        /// So all the columns are marked as used, instead of only skipping the union.
+        bool keeps_all_columns = union_node->getUnionMode() != SelectUnionMode::UNION_ALL || union_node->hasRecursiveCTETable();
 
-        if (is_distinct)
+        if (keeps_all_columns)
         {
             auto union_projection_columns = union_node->computeProjectionColumns();
             size_t union_projection_columns_size = union_projection_columns.size();

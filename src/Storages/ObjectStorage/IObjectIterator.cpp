@@ -98,7 +98,7 @@ ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::next(size_t id)
             }
         }
 
-        if (file_progress_callback)
+        if (file_progress_callback && !scan_totals_requested)
         {
             if (auto metadata = object->getObjectMetadata())
                 file_progress_callback(FileProgress(0, metadata->size_bytes));
@@ -109,6 +109,16 @@ ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::next(size_t id)
         return object;
     }
     return {};
+}
+
+bool ObjectIteratorWithPathAndFileFilter::requestScanTotals()
+{
+    /// A filter by `_path` or `_file` drops objects that `iterator` has counted in its totals.
+    if (filter_actions)
+        return false;
+
+    scan_totals_requested = iterator->requestScanTotals();
+    return scan_totals_requested;
 }
 
 std::string ObjectInfo::getPathOrPathToArchiveIfArchive() const

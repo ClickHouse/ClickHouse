@@ -219,8 +219,9 @@ namespace QueryPlanFormat
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
             {
                 /// `ColumnNullable::get` reads nothing of a NULL row.
-                const auto & null_map = nullable->getNullMapData();
-                return std::ranges::find(null_map, 0) != null_map.end() && hasNothingValue(nullable->getNestedColumn());
+                auto null_map = nullable->tryGetNullMapData();
+                const bool has_non_null = null_map ? std::ranges::find(*null_map, 0) != null_map->end() : !nullable->empty();
+                return has_non_null && hasNothingValue(nullable->getNestedColumn());
             }
             bool found = false;
             column.forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn) { found = found || hasNothingValue(*subcolumn); });

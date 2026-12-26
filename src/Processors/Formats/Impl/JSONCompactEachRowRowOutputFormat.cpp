@@ -21,7 +21,7 @@ JSONCompactEachRowRowOutputFormat::JSONCompactEachRowRowOutputFormat(WriteBuffer
     , with_names(with_names_)
     , with_types(with_types_)
 {
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    ostr = format_buffers.top();
 }
 
 
@@ -88,6 +88,9 @@ void JSONCompactEachRowRowOutputFormat::writeLine(std::span<const String> values
 
 void JSONCompactEachRowRowOutputFormat::writePrefix()
 {
+    if (!with_names && !with_types)
+        return;
+
     const auto & header = getPort(PortKind::Main).getHeader();
 
     if (with_names)
@@ -112,8 +115,8 @@ void JSONCompactEachRowRowOutputFormat::writeSuffix()
 
 void JSONCompactEachRowRowOutputFormat::resetFormatterImpl()
 {
-    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    format_buffers.reset();
+    ostr = format_buffers.top();
 }
 
 void registerOutputFormatJSONCompactEachRow(FormatFactory & factory);

@@ -3314,7 +3314,10 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             {
                 /// A value-checking cast (e.g. Int8 -> Enum8) must not inspect the placeholder values ORC leaves at
                 /// null-payload positions: those rows become the Variant NULL discriminator below and are never read.
-                const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+                const RequestedTypeCastSettings cast_settings{
+                    .null_as_default = null_as_default,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3581,7 +3584,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// Cast key column to target type, because it can happen
                 /// that parsed type cannot be ClickHouse Map key type.
                 const RequestedTypeCastSettings cast_settings{
-                    .null_as_default = null_as_default && key_type_requested, .case_insensitive = case_insensitive_matching};
+                    .null_as_default = null_as_default && key_type_requested,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4017,7 +4022,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                 column_mapper ? header_column.name : String{});
         }
 
-        const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+        const RequestedTypeCastSettings cast_settings{
+            .null_as_default = null_as_default,
+            .case_insensitive = case_insensitive_matching,
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

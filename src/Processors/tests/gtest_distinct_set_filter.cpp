@@ -1055,7 +1055,12 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
                 Chunk input(Columns{ColumnUInt64::create(num_rows), keys}, num_rows);
                 filter.prepareForInsert(input);
                 ASSERT_EQ(input.getColumns()[1]->getName(), value->getName());
-                for (size_t row = 0; row < num_rows; ++row)
+                /// Rows of a replicated key that refer to the same value have equal keys,
+                /// so the preparation keeps only the first of them.
+                const size_t prepared_rows = keys->isReplicated() ? 1 : num_rows;
+                ASSERT_EQ(input.getNumRows(), prepared_rows);
+                ASSERT_EQ(input.getColumns()[0]->size(), prepared_rows);
+                for (size_t row = 0; row < prepared_rows; ++row)
                     EXPECT_EQ((*input.getColumns()[1])[row], (*keys)[row]);
 
                 const size_t before = filter.getTotalByteCount();

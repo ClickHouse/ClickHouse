@@ -1,0 +1,12 @@
+--- a create of a node that is not there
+POST	201
+the node holds	first
+--- a create of a node that is already there
+POST the same path again	409
+the node holds	first
+--- a set at a version the node is not at, the node being at version 0
+PUT ?version=42	409
+the node holds	first
+--- a set at the version the node is at
+PUT ?version=0	200
+the node holds	third

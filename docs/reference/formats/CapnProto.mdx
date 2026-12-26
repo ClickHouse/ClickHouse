@@ -56,6 +56,17 @@ The table below shows supported data types and how they match ClickHouse [data t
 - For working with `Enum` in CapnProto format use the [format_capn_proto_enum_comparising_mode](/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode) setting.
 - Arrays can be nested and can have a value of the `Nullable` type as an argument. `Tuple` and `Map` types also can be nested.
 
+## Schema {#schema-capnproto}
+
+The schema is a file in the [Cap'n Proto schema language](https://capnproto.org/language.html), and `format_schema` names the file and a struct declared at the top level of it (or a `using` alias of a struct).
+ClickHouse parses the schema and calculates the layout of structs by itself, in the same way as the `capnp` compiler does, so the data is compatible with other implementations of Cap'n Proto.
+
+- Nested types, groups, unions, generic types, type aliases (`using`) and imports of other schema files are supported.
+- The path of an `import` is relative to the directory of the importing file, and a path that starts with `/` is relative to the directory of the schemas. Files outside the directory of the schemas cannot be imported.
+- A file does not need to have an ID (`@0x...;`).
+- Constants, annotations and interfaces can be present in the schema, but they are not used. A field of an interface type or of the `AnyPointer` type cannot be read or written.
+- Default values of fields are not applied: a field is read and written as if its default value were zero (an empty value for `Text`, `Data`, lists and structs).
+
 ## Example usage {#example-usage}
 
 ### Inserting and selecting data {#inserting-and-selecting-data-capnproto}

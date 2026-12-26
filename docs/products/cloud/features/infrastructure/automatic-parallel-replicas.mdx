@@ -214,12 +214,17 @@ The defaults suit most workloads.
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio) | `1.5` | How much the amount of data a query reads may change before its statistics are collected again. |
 | [`automatic_parallel_replicas_remember_boundary`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary) | `1` | Remembers queries already decided to stay on one replica, so they don't pay for the decision again. |
 
-The regular parallel replicas settings apply as well:
-[`max_parallel_replicas`](/reference/settings/session-settings/max#max_parallel_replicas),
-[`cluster_for_parallel_replicas`](/reference/settings/session-settings/cluster#cluster_for_parallel_replicas), and
-[`parallel_replicas_local_plan`](/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan),
-which must stay enabled (the default). `parallel_replicas_min_number_of_rows_per_replica` is ignored when
+The regular parallel replicas settings such as
+[`max_parallel_replicas`](/reference/settings/session-settings/max#max_parallel_replicas) and
+[`cluster_for_parallel_replicas`](/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) apply as well. 
+[`parallel_replicas_local_plan`](/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) and
+[`enable_shared_storage_snapshot_in_query`](/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) must stay enabled (the default).
+`parallel_replicas_min_number_of_rows_per_replica` is ignored when
 the automatic mode is on.
+
+<Tip>
+For optimal performance we encourage to keep all other `*parallel_replicas*` settings at their defaults, especially relevant if you use [`settings compatibility`](/reference/settings/session-settings/compatibility#compatibility).
+</Tip>
 
 ## Observability {#observability}
 

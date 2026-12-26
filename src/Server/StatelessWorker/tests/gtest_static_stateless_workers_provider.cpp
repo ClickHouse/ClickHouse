@@ -531,6 +531,56 @@ TEST(StatelessWorkersProviderRegistry, RealNameWinsOverAnotherClustersAlias)
     EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
 }
 
+TEST(StatelessWorkersProviderRegistry, LogNameIsTheConfiguredAliasElseTheName)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>b</alias><host>host-a</host></a>
+            <b><host>host-b</host></b>
+            <c><alias>C</alias><host>host-c</host></c>
+            <d><alias>C</alias><host>host-d</host></d>
+        </clusters>
+    </stateless_worker_client>
+)");
+    const auto & config = getContext().context->getConfigRef();
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "b");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "d"), "C");
+}
+
+TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <alias>S</alias>
+        <default_cluster_name>main</default_cluster_name>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "S");
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <default_cluster_name>main</default_cluster_name>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "main");
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "");
+}
+
 /// An alias configured on two clusters selects the first of them, and fails neither another selection nor a reload.
 TEST(StatelessWorkersProviderRegistry, DuplicateAliasSelectsFirstCluster)
 {
@@ -666,6 +716,50 @@ TEST(Context, ReusesOneStatelessWorkersProviderPerQuery)
     auto fresh_alloc = p2->allocate(0, PROVISIONING_TIMEOUT_MS);
     ASSERT_EQ(fresh_alloc->getAddresses().size(), 1u);
     EXPECT_EQ(fresh_alloc->getAddresses()[0].host, "host-b");
+}
+
+/// The name a query logs for its cluster is fixed when the query selects the cluster, so a reload that
+/// moves the alias to another cluster does not change it; it is empty until the query allocates workers,
+/// even after the query selected the cluster.
+TEST(Context, StatelessWorkerClusterForQueryLogIsFixedWhenTheQuerySelectsTheCluster)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>M</alias><host>host-a</host></a>
+            <b><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+
+    auto query_ctx = Context::createCopy(getContext().context);
+    query_ctx->setSetting("distributed_plan_worker_cluster", String("M"));
+    query_ctx->setQueryContext(query_ctx);
+    query_ctx->getStatelessWorkersProvider();
+    EXPECT_EQ(query_ctx->getStatelessWorkerClusterForQueryLog(), "");
+
+    query_ctx->getOrCreateStatelessWorkerAllocation();
+    EXPECT_EQ(query_ctx->getStatelessWorkerClusterForQueryLog(), "M");
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><host>host-a</host></a>
+            <b><alias>M</alias><host>host-b</host></b>
+        </clusters>
+    </stateless_worker_client>
+)");
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    EXPECT_EQ(query_ctx->getStatelessWorkerClusterForQueryLog(), "M");
+
+    auto fresh_ctx = Context::createCopy(getContext().context);
+    fresh_ctx->setSetting("distributed_plan_worker_cluster", String("a"));
+    fresh_ctx->setQueryContext(fresh_ctx);
+    fresh_ctx->getOrCreateStatelessWorkerAllocation();
+    EXPECT_EQ(fresh_ctx->getStatelessWorkerClusterForQueryLog(), "a");
 }
 
 /// A query that resolved its provider keeps allocating from it after a reload disables the client, so

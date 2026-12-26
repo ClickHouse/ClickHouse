@@ -207,13 +207,22 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
             huge->set_lower(rg.nextRandomUInt64());
             if (complex && rg.nextSmallNumber() < 9)
             {
-                il->set_integers(rg.nextBool() ? Integers::Int128 : Integers::Int256);
+                static const std::vector<Integers> huge_types = {Integers::Int128, Integers::Int256, Integers::Int512};
+
+                il->set_integers(rg.pickRandomly(huge_types));
             }
-            if (il->has_integers() && il->integers() == Integers::Int256)
+            if (il->has_integers() && il->integers() != Integers::Int128)
             {
-                /// A 256-bit cast gets the full 256-bit range
+                /// A 256-bit or 512-bit cast gets the full range of the type
                 huge->set_mid_upper(rg.nextRandomUInt64());
                 huge->set_mid_lower(rg.nextRandomUInt64());
+                if (il->integers() == Integers::Int512)
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        huge->add_high(rg.nextRandomUInt64());
+                    }
+                }
             }
         }
         break;
@@ -225,13 +234,22 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
             uhuge->set_lower(rg.nextRandomUInt64());
             if (complex && rg.nextSmallNumber() < 9)
             {
-                il->set_integers(rg.nextBool() ? Integers::UInt128 : Integers::UInt256);
+                static const std::vector<Integers> uhuge_types = {Integers::UInt128, Integers::UInt256, Integers::UInt512};
+
+                il->set_integers(rg.pickRandomly(uhuge_types));
             }
-            if (il->has_integers() && il->integers() == Integers::UInt256)
+            if (il->has_integers() && il->integers() != Integers::UInt128)
             {
-                /// A 256-bit cast gets the full 256-bit range
+                /// A 256-bit or 512-bit cast gets the full range of the type
                 uhuge->set_mid_upper(rg.nextRandomUInt64());
                 uhuge->set_mid_lower(rg.nextRandomUInt64());
+                if (il->integers() == Integers::UInt512)
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        uhuge->add_high(rg.nextRandomUInt64());
+                    }
+                }
             }
         }
         break;
@@ -244,7 +262,7 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
                 std::uniform_int_distribution<uint32_t> integers_range(
                     static_cast<uint32_t>(Integers::Int8), static_cast<uint32_t>(Integers::Int));
 
-                il->set_integers(static_cast<Integers>(integers_range(rg.generator)));
+                il->set_integers(rg.nextLargeNumber() < 8 ? Integers::Int512 : static_cast<Integers>(integers_range(rg.generator)));
             }
         }
         break;
@@ -256,7 +274,7 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
             {
                 std::uniform_int_distribution<uint32_t> integers_range(1, static_cast<uint32_t>(Integers::UInt256));
 
-                il->set_integers(static_cast<Integers>(integers_range(rg.generator)));
+                il->set_integers(rg.nextLargeNumber() < 8 ? Integers::UInt512 : static_cast<Integers>(integers_range(rg.generator)));
             }
         }
         break;
@@ -1672,10 +1690,56 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
 
             /// Full list for plain AggregateFunction / -If combinator
             static const std::vector<std::string> aggr_funcs = {
-                "any",          "anyLast",        "avg",       "count",    "entropy",       "groupBitAnd",      "groupBitOr",
-                "groupBitXor",  "kurtSamp",       "max",       "min",      "quantileExact", "quantileExactLow", "quantileExactHigh",
-                "skewSamp",     "stddevSamp",     "sum",       "sumCount", "sumKahan",      "sumWithOverflow",  "uniq",
-                "uniqCombined", "uniqCombined64", "uniqExact", "varSamp",
+                "any",
+                "anyLast",
+                "avg",
+                "count",
+                "entropy",
+                "groupBitAnd",
+                "groupBitmap",
+                "groupBitOr",
+                "groupBitXor",
+                "groupUniqArray",
+                "kurtSamp",
+                "max",
+                "min",
+                "quantileExact",
+                "quantileExactLow",
+                "quantileExactHigh",
+                "skewSamp",
+                "stddevSamp",
+                "sum",
+                "sumCount",
+                "sumKahan",
+                "sumWithOverflow",
+                "uniq",
+                "uniqCombined",
+                "uniqCombined64",
+                "uniqExact",
+                "varSamp",
+            };
+            /// Combine the state with copies of itself before finalizing it. The intersection is exact for the set-like
+            /// states (`uniqExact`, `groupUniqArray`, `groupBitmap` ...) and rejected for the others, `+` merges two states,
+            /// and `* k` merges the state with itself k times, 0 gives the empty state
+            const auto finalize_state = [&rg](const String & state)
+            {
+                static const DB::Strings multipliers = {"0", "1", "2", "3", "10"};
+                const uint32_t nopt = rg.nextSmallNumber();
+                String combined = state;
+
+                if (nopt < 3)
+                {
+                    combined = fmt::format("intersectAggregations({0}, {0}{1})", state, rg.nextSmallNumber() < 4 ? ", " + state : "");
+                }
+                else if (nopt < 5)
+                {
+                    combined = fmt::format("({0} + {0})", state);
+                }
+                else if (nopt < 7)
+                {
+                    combined = fmt::format("({} * {})", state, rg.pickRandomly(multipliers));
+                }
+                return fmt::format("finalizeAggregation({})", combined);
             };
 
             /// Dimension 2: modifier
@@ -1697,16 +1761,25 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
             if (!use_simple && !use_if && aggr == "count")
             {
                 /// count has no subtype
-                expr->mutable_lit_val()->set_no_quote_str(
-                    use_random_bytes
-                        ? fmt::format("finalizeAggregation(CAST(unhex('{}'), 'AggregateFunction(count)'))", hex_bytes)
-                        : "finalizeAggregation(CAST(unhex(hex(initializeAggregation('countState', 1))), 'AggregateFunction(count)'))");
+                expr->mutable_lit_val()->set_no_quote_str(finalize_state(
+                    use_random_bytes ? fmt::format("CAST(unhex('{}'), 'AggregateFunction(count)')", hex_bytes)
+                                     : "CAST(unhex(hex(initializeAggregation('countState', 1))), 'AggregateFunction(count)')"));
             }
             else if (use_simple && aggr == "sum")
             {
                 /// `sum` returns a wider type than its argument, and SimpleAggregateFunction needs the two to match
                 static const std::vector<String> sum_types
-                    = {"Int64", "UInt64", "Float64", "Int128", "UInt128", "Int256", "UInt256", "Nullable(Int64)", "Nullable(Float64)"};
+                    = {"Int64",
+                       "UInt64",
+                       "Float64",
+                       "Int128",
+                       "UInt128",
+                       "Int256",
+                       "UInt256",
+                       "Int512",
+                       "UInt512",
+                       "Nullable(Int64)",
+                       "Nullable(Float64)"};
                 const String & type_name = rg.pickRandomly(sum_types);
 
                 expr->mutable_lit_val()->set_no_quote_str(fmt::format(
@@ -1722,7 +1795,7 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
                 constexpr uint64_t scalar_mask = allow_unsigned_int | allow_int8 | allow_int16 | allow_int64 | allow_float32 | allow_float64
                     | allow_strings | allow_dates | allow_datetimes | allow_decimals | allow_nullable | allow_low_cardinality;
                 constexpr uint64_t non_numeric = allow_strings | allow_dates | allow_datetimes;
-                static const std::unordered_set<String> integer_funcs = {"groupBitAnd", "groupBitOr", "groupBitXor"};
+                static const std::unordered_set<String> integer_funcs = {"groupBitAnd", "groupBitmap", "groupBitOr", "groupBitXor"};
                 static const std::unordered_set<String> numeric_funcs
                     = {"kurtSamp", "skewSamp", "stddevSamp", "sum", "sumCount", "sumKahan", "sumWithOverflow", "varSamp"};
                 static const std::unordered_set<String> no_string_funcs = {"avg", "quantileExact", "quantileExactLow", "quantileExactHigh"};
@@ -1762,14 +1835,14 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
                     const String aggr_type = fmt::format(
                         "AggregateFunction({}{}, {}{})", aggr == "uniq" ? "1, " : "", func_name, type_name, use_if ? ", UInt8" : "");
 
-                    expr->mutable_lit_val()->set_no_quote_str(
-                        use_random_bytes ? fmt::format("finalizeAggregation(CAST(unhex('{}'), '{}'))", hex_bytes, aggr_type)
+                    expr->mutable_lit_val()->set_no_quote_str(finalize_state(
+                        use_random_bytes ? fmt::format("CAST(unhex('{}'), '{}')", hex_bytes, aggr_type)
                                          : fmt::format(
-                                               "finalizeAggregation(CAST(unhex(hex(initializeAggregation('{}State', {}{}))), '{}'))",
+                                               "CAST(unhex(hex(initializeAggregation('{}State', {}{}))), '{}')",
                                                func_name,
                                                value,
                                                use_if ? ", CAST(1, 'UInt8')" : "",
-                                               aggr_type));
+                                               aggr_type)));
                 }
             }
         }
@@ -1796,12 +1869,14 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
                     {"UInt64", 8},
                     {"UInt128", 16},
                     {"UInt256", 32},
+                    {"UInt512", 64},
                     {"Int8", 1},
                     {"Int16", 2},
                     {"Int32", 4},
                     {"Int64", 8},
                     {"Int128", 16},
                     {"Int256", 32},
+                    {"Int512", 64},
                     {"Float32", 4},
                     {"Float64", 8},
                     {"Date", 2},
@@ -1851,7 +1926,7 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
             };
             static const DB::Strings specials
                 = {"0", "-1", "-2", "-100", "0.5", "-0.5", "255.5", "-0.0", "nan", "-nan", "1e20", "-1e20", "1e-40"};
-            static const std::vector<uint32_t> int_widths = {8, 16, 32, 64, 128, 256};
+            static const std::vector<uint32_t> int_widths = {8, 16, 32, 64, 128, 256, 512};
             const AccurateTarget & target = rg.pickRandomly(targets);
             const uint32_t nopt = rg.nextSmallNumber();
             String value;

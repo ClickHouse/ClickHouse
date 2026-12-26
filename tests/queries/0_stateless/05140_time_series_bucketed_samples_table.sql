@@ -47,7 +47,7 @@ OPTIMIZE TABLE ts FINAL;
 SELECT count() FROM timeSeriesSamples(ts);
 SELECT t.tags['env'] AS env, s.bucket, s.samples, s.min_time, s.max_time
 FROM timeSeriesSamples(ts) AS s JOIN timeSeriesTags(ts) AS t ON s.id = t.id
-WHERE s.bucket = toDateTime64(0, 3)
+WHERE s.bucket = toDateTime64(600, 3)
 ORDER BY env;
 
 SELECT '-- timeSeriesSelector returns the buckets cut to the requested interval, the rows of a series can be merged with timeSeriesGroupArray';
@@ -57,7 +57,7 @@ SELECT samples FROM timeSeriesSelector(ts, 'm{env="prod"}', 120, 1200, 'samples'
 SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', 120, 1200, 'samples') GROUP BY id;
 SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 200, 600, 'samples');
 SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 1300, 2000, 'samples');
--- The bucket 600 has samples at 700 and 1199.999, so its row matches the interval [800, 1000] by `min_time` and `max_time`
+-- The bucket 1200 has samples at 700 and 1199.999, so its row matches the interval [800, 1000] by `min_time` and `max_time`
 -- but has no samples in it; such rows are filtered out.
 SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 800, 1000, 'samples');
 
@@ -78,11 +78,11 @@ INSERT INTO ts_recent (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i
 
 -- Every sample of a row belongs to its bucket, and `min_time` and `max_time` are the bounds of the row.
 SELECT sum(length(samples)), count() BETWEEN 1 AND 2, countIf(toUInt32(bucket) % 3600 != 0),
-       countIf(arrayExists(x -> (x.1 < bucket) OR (x.1 >= bucket + INTERVAL 3600 SECOND), samples)),
+       countIf(arrayExists(x -> (x.1 > bucket) OR (x.1 <= bucket - INTERVAL 3600 SECOND), samples)),
        countIf((min_time != samples[1].1) OR (max_time != samples[-1].1))
 FROM timeSeriesSamples(ts_recent);
 SELECT sum(length(samples)), count() BETWEEN 4 AND 5, countIf(toUInt32(bucket) % 300 != 0),
-       countIf(arrayExists(x -> (x.1 < bucket) OR (x.1 >= bucket + INTERVAL 300 SECOND), samples)),
+       countIf(arrayExists(x -> (x.1 > bucket) OR (x.1 <= bucket - INTERVAL 300 SECOND), samples)),
        countIf((min_time != samples[1].1) OR (max_time != samples[-1].1))
 FROM merge(currentDatabase(), '^\\.inner_id\\.recentsamples\\.');
 

@@ -716,6 +716,17 @@ inline void writeDoubleQuotedString(std::string_view s, WriteBuffer & buf)
     writeAnyQuotedString<'"'>(s, buf);
 }
 
+/// Text inside a Graphviz DOT quoted string: `"` and `\` are escaped with a backslash, every other byte is literal.
+inline void writeGraphvizEscapedString(std::string_view s, WriteBuffer & buf)
+{
+    for (char c : s)
+    {
+        if (c == '"' || c == '\\')
+            writeChar('\\', buf);
+        writeChar(c, buf);
+    }
+}
+
 /// Outputs a string in backquotes.
 inline void writeBackQuotedString(std::string_view s, WriteBuffer & buf)
 {
@@ -1109,6 +1120,12 @@ inline void writeDateTimeUnixTimestamp(DateTime64 datetime64, UInt32 scale, Writ
     scale = scale > MaxScale ? MaxScale : scale;
 
     auto components = DecimalUtils::split(datetime64, scale);
+    /// With a zero whole part, the sign of a negative value is in the fractional part.
+    if (components.whole == 0 && components.fractional < 0)
+    {
+        buf.write('-');
+        components.fractional = -components.fractional;
+    }
     writeIntText(components.whole, buf);
 
     if (scale > 0)

@@ -93,13 +93,6 @@ public:
     void setConnectionRegistration(HTTPConnectionRegistration * connection_registration_) { connection_registration = connection_registration_; }
 
 private:
-    /// Limits for basic sanity checks when reading a header
-    enum Limits
-    {
-        MAX_METHOD_LENGTH = 32,
-        MAX_VERSION_LENGTH = 8,
-    };
-
     const size_t max_uri_size;
     const size_t max_fields_number;
     const size_t max_field_name_size;

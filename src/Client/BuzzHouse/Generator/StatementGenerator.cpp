@@ -1631,7 +1631,9 @@ void StatementGenerator::generateInsertToTable(
 
 void StatementGenerator::generateNextInsert(RandomGenerator & rg, const bool in_parallel, Insert * ins)
 {
-    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(attached_tables));
+    /// A few times pick any table, to keep the failing paths covered
+    const bool insertable = rg.nextMediumNumber() > 5 && collectionHas<SQLTable>(insertable_tables);
+    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(insertable ? insertable_tables : attached_tables));
 
     generateInsertToTable(rg, t, in_parallel, std::nullopt, ins);
     if (ins->tof().has_tfunc() && rg.nextSmallNumber() < 4)
@@ -2701,12 +2703,11 @@ std::optional<String> StatementGenerator::pickAttachOrDetachObject(RandomGenerat
 
 void StatementGenerator::generateAttach(RandomGenerator & rg, Attach * att)
 {
-    const std::optional<String> cluster = pickAttachOrDetachObject(rg, true, att);
+    /// Sometimes target an attached object, `IF NOT EXISTS` makes it a no-op
+    const bool pick_attached = SQLMask[static_cast<size_t>(SQLOp::Detach)] && rg.nextSmallNumber() < 2;
+    const std::optional<String> cluster = pickAttachOrDetachObject(rg, !pick_attached, att);
 
-    if (rg.nextSmallNumber() < 2)
-    {
-        att->set_uuid(rg.nextUUID());
-    }
+    att->set_if_not_exists(pick_attached || rg.nextSmallNumber() < 3);
     setClusterClause(rg, cluster, att->mutable_cluster());
     /* Not generating AS REPLICATED because it's not well supported
     if (att->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 3)
@@ -2724,6 +2725,7 @@ void StatementGenerator::generateDetach(RandomGenerator & rg, Detach * det)
     setClusterClause(rg, pickAttachOrDetachObject(rg, false, det), det->mutable_cluster());
     det->set_permanently(det->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 4);
     det->set_sync(rg.nextSmallNumber() < 4);
+    det->set_if_exists(rg.nextSmallNumber() < 3);
     if (rg.nextMediumNumber() < 6)
     {
         generateSettingValues(rg, formatSettings, det->mutable_setting_values());
@@ -2926,7 +2928,17 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_drop_index_uncompressed_cache(true); }},
         {3, [&] { sc->set_drop_mmap_cache(true); }},
         {3, [&] { sc->set_drop_page_cache(true); }},
-        {3, [&] { sc->set_drop_schema_cache(true); }},
+        {3,
+         [&]
+         {
+             sc->set_drop_schema_cache(true);
+             if (rg.nextBool())
+             {
+                 std::uniform_int_distribution<uint32_t> storage_range(1, static_cast<uint32_t>(SystemCommand::SchemaCacheStorage_MAX));
+
+                 sc->set_schema_cache_storage(static_cast<SystemCommand_SchemaCacheStorage>(storage_range(rg.generator)));
+             }
+         }},
         {3, [&] { sc->set_drop_s3_client_cache(true); }},
         {3, [&] { sc->set_flush_async_insert_queue(true); }},
         {3, [&] { sc->set_sync_filesystem_cache(true); }},
@@ -4085,6 +4097,11 @@ void StatementGenerator::attachOrDetachObject(const String & tkey, const DetachS
 
         if constexpr (std::is_same_v<T, std::shared_ptr<SQLDatabase>>)
         {
+            if (status == DetachStatus::ATTACHED && obj->isAttached())
+            {
+                /// A no-op `ATTACH DATABASE IF NOT EXISTS`, it must not reattach the tables detached inside
+                return;
+            }
             obj->attached = status;
             for (auto & [_, table] : this->tables)
             {

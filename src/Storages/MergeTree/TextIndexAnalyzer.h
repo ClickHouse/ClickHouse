@@ -112,6 +112,8 @@ public:
     void matchTokensByLiterals(const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
     /// Marks all pattern queries as bypassed (e.g. dictionary scan budget exhausted).
     void bypassPatternQueries();
+    /// The number of queries with patterns, which `bypassPatternQueries` leaves to be evaluated on the rows.
+    [[nodiscard]] size_t getNumPatternQueries() const;
 
     /// Discards `Hint`-mode queries whose estimated cardinality (read postings + `cardinality`
     /// estimates for unread multi-block tokens) exceeds `selectivity_threshold * total_rows`.

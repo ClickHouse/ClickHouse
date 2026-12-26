@@ -13,8 +13,8 @@ struct TimeSeriesColumnNames
 
     /// A row of the "samples" table of a table of version MIN_WITH_BUCKETED_SAMPLES or later contains the samples of one time series
     /// within one time bucket as a sorted array of tuples (timestamp, value) in the column `samples` (the same name as the outer column,
-    /// see below); `bucket` is the start of the bucket. The tables of earlier versions store one sample per row
-    /// in the columns `timestamp` and `value`.
+    /// see below); `bucket` is the end of the bucket (its start in tables of versions before MIN_WITH_END_INCLUSIVE_BUCKETS).
+    /// The tables of earlier versions store one sample per row in the columns `timestamp` and `value`.
     static constexpr const char * Bucket = "bucket";
 
     /// The columns `timestamp` and `value` of the "samples" table of a table of an earlier version,

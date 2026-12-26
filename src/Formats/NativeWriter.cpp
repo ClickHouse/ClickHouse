@@ -20,6 +20,8 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -29,6 +31,15 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+
+/// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
+/// `DateTime` time zone. A new check there goes into this list.
+static constexpr UInt64 min_revision_with_type_cache = std::max<UInt64>({
+    DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE,
+    DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_SPARSE_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_REPLICATED_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION});
 
 NativeWriter::NativeWriter(WriteBuffer & ostr_, UInt64 client_revision_, SharedHeader header_)
     : NativeWriter(ostr_, client_revision_, std::move(header_), std::nullopt)
@@ -53,11 +64,18 @@ NativeWriter::NativeWriter(
     , format_settings(format_settings_ ? std::make_shared<const FormatSettings>(std::move(*format_settings_)) : nullptr)
     , type_cache(type_cache_)
 {
-    /// The map keeps what the current protocol writes. Old revisions and these settings change the type name or the serialization.
-    if (type_cache
-        && (remove_low_cardinality || client_revision < DBMS_TCP_PROTOCOL_VERSION
-            || (format_settings && format_settings->native.encode_types_in_binary_format)))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "NativeWriter got a type cache with revision {} or with settings that change the types it writes", client_revision);
+    /// The map keeps what one revision writes. These settings change the type name or the serialization.
+    if (type_cache)
+    {
+        if (remove_low_cardinality || client_revision < min_revision_with_type_cache
+            || (format_settings && format_settings->native.encode_types_in_binary_format)
+            || (type_cache->revision != 0 && type_cache->revision != client_revision))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "NativeWriter got a type cache with revision {} or with settings that change the types it writes (the map was made at "
+                "revision {})",
+                client_revision, type_cache->revision);
+        type_cache->revision = client_revision;
+    }
 
     if (index)
     {
