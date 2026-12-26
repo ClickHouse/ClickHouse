@@ -1,7 +1,6 @@
 #include <Columns/IColumn.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
-#include <Formats/ParseError.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -15,6 +14,33 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
+}
+
+namespace
+{
+
+/// Whether the exception thrown while parsing a record was caused by the state of the server or of the query
+/// rather than by the record. Such a record is read again, every other one that fails is skipped as broken:
+/// a record rejected with an error code outside of `isParseError` would otherwise be read again forever.
+bool isNotCausedByRecord(const Exception & e)
+{
+    if (isMemoryAllocationError(e))
+        return true;
+
+    const int code = e.code();
+    return code == ErrorCodes::TIMEOUT_EXCEEDED
+        || code == ErrorCodes::QUERY_WAS_CANCELLED
+        || code == ErrorCodes::LOGICAL_ERROR;
+}
+
+}
+
 static constexpr auto MAX_FAILED_POLL_ATTEMPTS = 10;
 
 FileLogSource::FileLogSource(
@@ -174,7 +200,7 @@ Chunk FileLogSource::generateImpl()
             return 1;
         }
 
-        if (skip_broken_records && isParseError(e.code()))
+        if (skip_broken_records && !isNotCausedByRecord(e))
         {
             exception_message = e.message();
             for (size_t i = 0; i < result_columns.size(); ++i)
