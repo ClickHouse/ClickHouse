@@ -16,3 +16,7 @@ random bytes
 10000	0
 valid text
 10000	0	0	0
+long text, half of the rows end with a broken byte
+10000	0	0
+long runs of continuation bytes, some with a cut sequence after them
+3000	299	0

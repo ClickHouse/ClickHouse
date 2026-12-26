@@ -43,4 +43,20 @@ SELECT
     countIf(r != arrayStringConcat(arrayReverse(arrayMap(i -> substringUTF8(s, i, 1), range(1, lengthUTF8(s) + 1)))))
 FROM reversed;
 
+SELECT 'long text, half of the rows end with a broken byte';
+TRUNCATE TABLE reversed;
+INSERT INTO reversed SELECT s, reverseUTF8(s) FROM (SELECT randomStringUTF8(number % 200) AS s FROM numbers(10000));
+SELECT count(), countIf(reverseUTF8(concat(s, tail)) != concat(tail, r)), countIf(reverseUTF8(concat(tail, r)) != concat(s, tail))
+FROM (SELECT s, r, if(cityHash64(s) % 2 = 0, '\xFF', '') AS tail FROM reversed);
+
+SELECT 'long runs of continuation bytes, some with a cut sequence after them';
+SELECT count(), max(length(run)), countIf(reverseUTF8(concat(before, run, 'я')) != concat('я', run, before))
+FROM
+(
+    SELECT
+        repeat('é', number % 40) AS before,
+        concat(arrayStringConcat(arrayMap(i -> char(128 + cityHash64(number, i) % 64), range(number % 300))), if(number % 3 = 0, '\xE2\x82', '')) AS run
+    FROM numbers(3000)
+);
+
 DROP TABLE reversed;

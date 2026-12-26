@@ -1,11 +1,12 @@
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
-#include <base/unaligned.h>
+#include <base/simd.h>
 #include <Common/StringUtils.h>
-#include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
+#include <Common/memcpySmall.h>
 #include <Functions/reverse.h>
 
 
@@ -26,81 +27,144 @@ namespace
   */
 struct ReverseUTF8Impl
 {
-    /// The sequence at `pos` must be complete.
-    static ALWAYS_INLINE void moveSequence(const UInt8 *& pos, UInt8 *& dst_end)
-    {
-        if (*pos < 0x80)
-        {
-            --dst_end;
-            *dst_end = *pos;
-            ++pos;
-        }
-        else if (*pos < 0xE0)
-        {
-            dst_end -= 2;
-            memcpy(dst_end, pos, 2);
-            pos += 2;
-        }
-        else if (*pos < 0xF0)
-        {
-            dst_end -= 3;
-            memcpy(dst_end, pos, 3);
-            pos += 3;
-        }
-        else
-        {
-            dst_end -= 4;
-            memcpy(dst_end, pos, 4);
-            pos += 4;
-        }
-    }
-
     static void reverseValid(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
-        while (pos < end)
-            moveSequence(pos, dst_end);
+        /// With the default alignment of 32 bytes, this loop is up to 1.5 times slower in some code layouts.
+        [[clang::code_align(64)]] while (pos < end)
+        {
+            if (*pos < 0x80)
+            {
+                --dst_end;
+                *dst_end = *pos;
+                ++pos;
+            }
+            else if (*pos < 0xE0)
+            {
+                dst_end -= 2;
+                memcpy(dst_end, pos, 2);
+                pos += 2;
+            }
+            else if (*pos < 0xF0)
+            {
+                dst_end -= 3;
+                memcpy(dst_end, pos, 3);
+                pos += 3;
+            }
+            else
+            {
+                dst_end -= 4;
+                memcpy(dst_end, pos, 4);
+                pos += 4;
+            }
+        }
     }
 
-    /// Returns 0 if there is no complete sequence at `pos`.
-    static size_t sequenceLength(const UInt8 * pos, const UInt8 * end)
+    /// The units of a block of 64 bytes. The bits are in the order of the result: bit `i` is for the byte `63 - i` of the block.
+    struct ReversedBlock
     {
-        const size_t length = UTF8::seqLength(*pos);
-        if (length == 1)
-            return *pos < 0x80;
-        if (length > static_cast<size_t>(end - pos))
-            return 0;
-        for (size_t i = 1; i < length; ++i)
-            if (!UTF8::isContinuationOctet(pos[i]))
-                return 0;
-        return length;
+        UInt8x64 bytes;
+        UInt64 starts;
+        UInt64 invalid;
+
+        /// Only the first `size` bytes belong to the string.
+        ALWAYS_INLINE ReversedBlock(const UInt8 * pos, size_t size)
+        {
+            UInt8x64 block;
+            SIMD::load(block, pos);
+            [&]<size_t... i>(std::index_sequence<i...>)
+            {
+                bytes = __builtin_shufflevector(block, block, (63 - i)...);
+            }(std::make_index_sequence<64>{});
+
+            const UInt64 in_string = ~0ULL << (64 - size);
+            /// The bytes that begin with at least that many one bits.
+            const UInt64 ones1 = in_string & bytesWithBit(0x80);
+            const UInt64 ones2 = ones1 & bytesWithBit(0x40);
+            const UInt64 ones3 = ones2 & bytesWithBit(0x20);
+            const UInt64 ones4 = ones3 & bytesWithBit(0x10);
+            const UInt64 ones5 = ones4 & bytesWithBit(0x08);
+
+            /// The bytes before at least that many continuation bytes.
+            const UInt64 before1 = (ones1 & ~ones2) << 1;
+            const UInt64 before2 = before1 & (before1 << 1);
+            const UInt64 before3 = before2 & (before1 << 2);
+
+            /// The first bytes of the complete sequences of at least that many bytes.
+            const UInt64 sequence4 = ones4 & ~ones5 & before3;
+            const UInt64 sequence3 = sequence4 | (ones3 & ~ones4 & before2);
+            const UInt64 sequence2 = sequence3 | (ones2 & ~ones3 & before1);
+
+            invalid = ones1 & ~(sequence2 | (sequence2 >> 1) | (sequence3 >> 2) | (sequence4 >> 3));
+            starts = (in_string & ~ones1) | sequence2 | (invalid & ~(invalid >> 1));
+        }
+
+        ALWAYS_INLINE UInt64 bytesWithBit(uint8_t bit) const
+        {
+            const UInt8x64 masked = bytes & bit;
+            return bytes64MaskToBits64Mask(reinterpret_cast<const UInt8 *>(&masked));
+        }
+    };
+
+    static size_t runSize(const UInt8 * pos, const UInt8 * end)
+    {
+        const UInt8 * run_end = pos;
+        while (true)
+        {
+            const size_t size = std::countl_one(ReversedBlock(run_end, std::min<size_t>(64, end - run_end)).invalid);
+            if (size < 64)
+                return run_end + size - pos;
+            /// A sequence can start in the last 3 bytes of the block.
+            run_end += 61;
+        }
     }
 
     static void reverseUnits(const UInt8 * pos, const UInt8 * end, UInt8 * dst_end)
     {
-        while (true)
+        while (pos != end)
         {
-            while (end - pos >= 8 && !(unalignedLoad<UInt64>(pos) & 0x8080808080808080ULL))
+            size_t size = std::min<size_t>(64, end - pos);
+            const ReversedBlock block(pos, size);
+            UInt64 starts = block.starts;
+
+            if (pos + size != end)
             {
-                dst_end -= 8;
-                ReverseImpl::reverseBytes8(pos, dst_end);
-                pos += 8;
+                /// The last unit may continue after the block.
+                size = 63 - std::countr_zero(starts);
+                starts &= starts - 1;
+                if (size == 0)
+                {
+                    size = runSize(pos, end);
+                    dst_end -= size;
+                    memcpy(dst_end, pos, size);
+                    pos += size;
+                    continue;
+                }
             }
 
-            const UInt8 * run_end = pos;
-            while (run_end < end && !sequenceLength(run_end, end))
-                ++run_end;
+            /// Units of one byte are the same in the reversed block, so adjacent ones are copied from there together.
+            UInt8 reversed[64 + 15];
+            SIMD::store(reversed, block.bytes);
+            size_t from = 64 - size;
+            const UInt64 one_byte = starts & ((starts << 1) | (1ULL << from));
+            UInt64 ends = starts & ~(one_byte & (one_byte >> 1));
 
-            if (run_end != pos)
+            /// The copies below write up to 15 bytes after `dst_end`, where the previous block of the row can be.
+            UInt8x16 after;
+            SIMD::load(after, dst_end);
+            UInt8 * dst = dst_end - size;
+            while (ends)
             {
-                const size_t size = run_end - pos;
-                dst_end -= size;
-                memcpy(dst_end, pos, size);
-                pos = run_end;
+                const size_t to = std::countr_zero(ends) + 1;
+                ends &= ends - 1;
+                const UInt8 * src = (one_byte >> from) & 1 ? reversed + from : pos + (64 - to);
+                memcpySmallAllowReadWriteOverflow15(dst, src, to - from);
+                dst += to - from;
+                from = to;
             }
+            SIMD::store(dst_end, after);
 
-            if (pos == end)
-                break;
-            moveSequence(pos, dst_end);
+            dst_end -= size;
+            pos += size;
         }
     }
 
@@ -124,6 +188,7 @@ struct ReverseUTF8Impl
         /// The bytes of a block stay in the cache between the validation and the reversal.
         static constexpr size_t max_block_rows = 1024;
         UInt8 valid[max_block_rows];
+        bool validate = true;
 
         const UInt8 * src = data.data();
         UInt8 * dst = res_data.data();
@@ -131,7 +196,12 @@ struct ReverseUTF8Impl
         for (size_t block = 0; block < input_rows_count; block += max_block_rows)
         {
             const size_t block_rows = std::min(max_block_rows, input_rows_count - block);
-            UTF8::isValidUTF8Rows(src, offsets.data() + block, 0, block_rows, valid);
+            /// After a block with many invalid rows the validation does not pay off, so only a few rows of the next one are checked.
+            const size_t checked_rows = validate ? block_rows : std::min<size_t>(32, block_rows);
+            UTF8::isValidUTF8Rows(src, offsets.data() + block, 0, checked_rows, valid);
+            validate = checked_rows - countBytesInFilter(valid, 0, checked_rows) <= checked_rows / 8;
+            /// `reverseUnits` works for valid rows too.
+            memset(valid + checked_rows, 0, block_rows - checked_rows);
             for (size_t i = 0; i < block_rows; ++i)
             {
                 const ColumnString::Offset offset = offsets[block + i];
