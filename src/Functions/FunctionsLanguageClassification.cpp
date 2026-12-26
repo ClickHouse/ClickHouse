@@ -120,7 +120,7 @@ public:
         if (!context->getSettingsRef()[Setting::allow_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                             "Natural language processing function '{}' is experimental. "
-                            "Set `allow_experimental_nlp_functions` setting to enable it", name);
+                            "Set `allow_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionDetectLanguageMixed>();
     }
@@ -229,7 +229,7 @@ REGISTER_FUNCTION(DetectLanguage)
 
 <Warning>
 This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
-Set `allow_experimental_nlp_functions = 1` to enable it.
+Set `allow_nlp_functions = 1` to enable it.
 </Warning>
 
 Detects the language of the UTF8-encoded input string.
@@ -243,7 +243,7 @@ The longer the input, the more precise the language detection will be.
     };
     FunctionDocumentation::ReturnedValue returned_value_detect = {"Returns the 2-letter ISO code of the detected language. Other possible results: `un` = unknown, can not detect any language, `other` = the detected language does not have 2 letter code.", {"String"}};
     FunctionDocumentation::Examples examples_detect = {
-        {"Basic usage", "SET allow_experimental_nlp_functions = 1;\nSELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.')", "fr"}
+        {"Basic usage", "SET allow_nlp_functions = 1;\nSELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.')", "fr"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_detect = {22, 2};
     FunctionDocumentation::Category category_detect = FunctionDocumentation::Category::NLP;
@@ -257,7 +257,7 @@ The longer the input, the more precise the language detection will be.
 
 <Warning>
 This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
-Set `allow_experimental_nlp_functions = 1` to enable it.
+Set `allow_nlp_functions = 1` to enable it.
 </Warning>
 
 Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguageMixed` returns a `Map` of 2-letter language codes that are mapped to the percentage of the certain language in the text.
@@ -268,7 +268,7 @@ Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguage
     };
     FunctionDocumentation::ReturnedValue returned_value_mixed = {"Returns a map with keys which are 2-letter ISO codes and corresponding values which are a percentage of the text found for that language", {"Map(String, Float32)"}};
     FunctionDocumentation::Examples examples_mixed = {
-        {"Mixed languages", "SET allow_experimental_nlp_functions = 1;\nSELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追う者は一兎をも得ず A vaincre sans peril, on triomphe sans gloire.')", "{'ja':0.62,'fr':0.36}"}
+        {"Mixed languages", "SET allow_nlp_functions = 1;\nSELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追う者は一兎をも得ず A vaincre sans peril, on triomphe sans gloire.')", "{'ja':0.62,'fr':0.36}"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_mixed = {22, 2};
     FunctionDocumentation::Category category_mixed = FunctionDocumentation::Category::NLP;
