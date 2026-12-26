@@ -642,6 +642,42 @@ std::pair<String, String> IdentifierResolver::tryGetTableNameHint(const Identifi
     return hints.getHintForTable(table_name);
 }
 
+void IdentifierResolver::throwIfDatabaseCanExplainMissingTable(const Identifier & table_identifier, const ContextPtr & context)
+{
+    size_t parts_size = table_identifier.getPartsSize();
+    if (parts_size < 1)
+        return;
+
+    /// The identifier is read as in `tryResolveTableIdentifier`: with table namespaces, all the parts after
+    /// the database are the name of the table, so `db.dir.file` and ``db.`dir.file` `` name the same table.
+    /// Without them, an identifier of more than two parts is not a table identifier.
+    if (parts_size > 2 && !context->getSettingsRef()[Setting::enable_table_namespaces])
+        return;
+
+    String database_name;
+    String table_name;
+    if (table_identifier.isCompound())
+    {
+        IdentifierView table_name_view = table_identifier;
+        table_name_view.popFirst();
+        database_name = table_identifier[0];
+        table_name = table_name_view.getFullName();
+    }
+    else
+    {
+        database_name = context->getCurrentDatabase();
+        table_name = table_identifier[0];
+    }
+
+    if (database_name.empty())
+        return;
+
+    /// The database throws the exception that explains why the table is missing. If it does not,
+    /// there is nothing to explain, and the caller reports the table as unknown.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
+        database->throwIfCanExplainMissingTable(table_name, context);
+}
+
 /// Resolve identifier from compound expression
 /// If identifier cannot be resolved throw exception or return nullptr if can_be_not_found is true
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const Identifier & expression_identifier,

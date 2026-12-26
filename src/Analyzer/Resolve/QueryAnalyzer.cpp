@@ -4358,6 +4358,23 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
     return result_projection_names;
 }
 
+/// Whether the expression that is being resolved (the top of the stack of the scope) is the right argument
+/// of the `IN` function: the only place of an expression where the name of a table is expected.
+static bool isRightArgumentOfInFunction(const IdentifierResolveScope & scope)
+{
+    const auto & expressions_stack = scope.expressions_in_resolve_process_stack;
+    if (expressions_stack.size() < 2)
+        return false;
+
+    const auto & parent_expression = expressions_stack[static_cast<int32_t>(expressions_stack.size()) - 2];
+    const auto * function_node = parent_expression->as<FunctionNode>();
+    if (!function_node || !isNameOfInFunction(function_node->getFunctionName()))
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    return arguments.size() == 2 && arguments[1] == expressions_stack.getTop();
+}
+
 /** Resolve expression node.
   * Argument node can be replaced with different node, or even with list node in case of matcher resolution.
   * Example: SELECT * FROM test_table;
@@ -4650,6 +4667,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         }
                     }
                 }
+
+                /// The right argument of `IN` can be a table, and it was looked up as one. As for a table in `FROM`,
+                /// its database may know why it is missing, see `initializeQueryJoinTreeNode`. The left argument
+                /// was looked up as a table as well, but it has to be a value, so it stays an unknown identifier.
+                if (allow_table_expression && isRightArgumentOfInFunction(scope))
+                    IdentifierResolver::throwIfDatabaseCanExplainMissingTable(unresolved_identifier, scope.context);
 
                 std::string message_clarification;
                 if (allow_lambda_expression)
@@ -6134,6 +6157,12 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
 
                 if (!resolved_identifier)
                 {
+                    /// The database may know why the table is missing, for example a `URL` database knows
+                    /// that the file named by `FROM 'data.json'` does not exist. The file is not checked here:
+                    /// the database probes the filesystem only after its own access checks (for `URL`, the read
+                    /// source grant), so asking it does not disclose to a user without access whether a file exists.
+                    IdentifierResolver::throwIfDatabaseCanExplainMissingTable(from_table_identifier.getIdentifier(), scope.context);
+
                     /// Suggest a similar table name, possibly from another database (e.g.
                     /// `system.functions` for a bare `functions`), matching the old analyzer's hint.
                     auto [hint_database_name, hint_table_name]

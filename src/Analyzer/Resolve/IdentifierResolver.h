@@ -180,6 +180,14 @@ public:
         const Identifier & table_identifier,
         const ContextPtr & context);
 
+    /// Called for a table identifier that could not be resolved. If its database can tell why the table
+    /// is missing (see `IDatabase::throwIfCanExplainMissingTable`), the exception of the database reaches
+    /// the user. For example, in clickhouse-local `SELECT * FROM 'data.json'` reports that the file
+    /// does not exist, with its resolved path.
+    static void throwIfDatabaseCanExplainMissingTable(
+        const Identifier & table_identifier,
+        const ContextPtr & context);
+
     /// E.g. "table with name item (an alias of store_sales)".
     static String describeTableExpressionForErrorMessage(
         const TableExpressionNodePtr & table_expression_node,
