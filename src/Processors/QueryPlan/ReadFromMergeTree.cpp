@@ -500,6 +500,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
+    extern const SettingsBool optimize_skip_always_true_conditions;
     extern const SettingsBool parallel_replicas_evaluate_skip_indexes_per_task;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
@@ -4089,7 +4090,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     ReadFromMergeTree::Indexes & indexes,
     const IndexAnalysisFilter & filter,
     const StorageMetadataPtr & metadata_snapshot,
-    const MergeTreeSettings & data_settings,
+    const MergeTreeSettingsPtr & data_settings,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
     [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
@@ -4150,7 +4151,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (ignored_index_names.contains(index.name))
             continue;
 
-        auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, data_settings);
+        auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, *data_settings);
 
         /// Inert indices (a removed index type kept only for attach compatibility) hold no data and
         /// cannot answer queries. Skip them so a filtered query does not throw building the condition.
@@ -4196,6 +4197,24 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             if (settings[Setting::use_skip_indexes_on_data_read])
                 skip_indexes.threshold_tracker = top_k_filter_info->threshold_tracker;
         }
+    }
+
+    /// A `minmax` index drops nothing in a part where every conjunct on its columns is true for all rows.
+    if (settings[Setting::optimize_skip_always_true_conditions] && filter.dag && filter.dag->predicate
+        && std::ranges::any_of(skip_indexes.useful_indices, [](const auto & index) { return index.index->index.type == "minmax"; }))
+    {
+        auto analyzer = std::make_shared<const AlwaysTrueConditionsAnalyzer>(
+            *filter.dag->predicate, metadata_snapshot, data_settings, query_context, /*use_statistics=*/ true);
+        bool any_index_can_be_skipped = false;
+        for (auto & index : skip_indexes.useful_indices)
+        {
+            if (index.index->index.type != "minmax")
+                continue;
+            index.always_true_conjuncts_on_index_columns = analyzer->getConjunctsReadingColumns(index.index->getColumnsRequiredForIndexCalc());
+            any_index_can_be_skipped |= index.always_true_conjuncts_on_index_columns.has_value();
+        }
+        if (any_index_can_be_skipped)
+            skip_indexes.always_true_conditions = std::move(analyzer);
     }
 
     indexes.use_skip_indexes_for_disjunctions = settings[Setting::use_skip_indexes_for_disjunctions]
@@ -4250,7 +4269,7 @@ void ReadFromMergeTree::buildIndexes(
             metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
-        *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
+        *indexes, filter, metadata_snapshot, data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
         query_info_.isFinal());
 }
 

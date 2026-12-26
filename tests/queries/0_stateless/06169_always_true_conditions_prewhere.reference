@@ -1,0 +1,33 @@
+some conjuncts proven
+718	1226936
+718	1226936
+all conjuncts proven
+2500	4250000
+2500	4250000
+single condition
+2500	4250000
+2500	4250000
+columns needed after PREWHERE
+1	833	1415337	2025-03-24
+1	833	1415337	2025-03-24
+disjunction
+2500	4250000
+2500	4250000
+move to PREWHERE
+0
+1
+0
+2500	2025-03-24
+events
+atc_prewhere_all_off	1
+atc_prewhere_all_on	1
+atc_prewhere_disjunction_on	1
+atc_prewhere_moved_on	1
+atc_prewhere_partial_off	1
+atc_prewhere_partial_on	1
+atc_prewhere_single_off	1
+atc_prewhere_single_on	1
+bytes read
+atc_prewhere_all	1	1
+atc_prewhere_partial	1	1
+atc_prewhere_single	1	1

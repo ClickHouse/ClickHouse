@@ -66,11 +66,6 @@ std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_
     return std::nullopt;
 }
 
-namespace
-{
-
-/// Returns true when a column's statistics description can produce a numeric min/max range for
-/// part pruning: an explicit `MinMax` statistic, or `Basic` on a numeric/temporal column.
 /// Nullable non-numeric `Basic` statistics (NULL count only) are not sufficient on their own:
 /// `LIKE '%x%'` on `Nullable(String)` cannot use that count, and treating it as prunable would
 /// load per-part statistics with no chance to prune.
@@ -82,6 +77,9 @@ bool statisticsHasMinMaxForPartPruning(const ColumnStatisticsDescription & stats
         return removeLowCardinalityAndNullable(stats_desc.data_type)->isValueRepresentedByNumber();
     return false;
 }
+
+namespace
+{
 
 /// If `name` is the virtual `<parent>.null` null-map (from `IS NULL` rewritten by
 /// `optimize_functions_to_subcolumns`), return the parent column. A physical column
