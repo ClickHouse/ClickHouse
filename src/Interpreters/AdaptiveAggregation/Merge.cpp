@@ -1239,8 +1239,8 @@ void Aggregator::executeStagedArgumentRecords(
     /// The arguments are rebuilt into dense columns while the records are hot, so the
     /// ordinary batch executor, and the compiled functions, apply to them as to a block.
     Columns arguments(argument_layout.num_positions);
-    /// Only a single numeric key, a fixed-width one, is an argument too (see `AdaptiveArgumentLayout::key_field`). Its
-    /// records store all of its bytes, from which the argument is read.
+    /// The argument of `AdaptiveArgumentLayout::key_field` is the key itself, whose bytes the records of a
+    /// fixed-width key store whole.
     if constexpr (Record::fixed_width_key)
     {
         if (const auto & field = argument_layout.key_field)

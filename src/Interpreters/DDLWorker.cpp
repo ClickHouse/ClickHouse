@@ -1732,6 +1732,10 @@ void DDLWorker::runCleanupThread()
 
             cleanupQueue(current_time_seconds, zookeeper);
             cleanupStaleReplicas(current_time_seconds, zookeeper);
+            /// A lost session can leave an entry half-deleted, and a host that starts from it is stuck until it is deleted.
+            if (zookeeper->expired())
+                continue;
+
             last_cleanup_time_seconds = current_time_seconds;
         }
         catch (...)

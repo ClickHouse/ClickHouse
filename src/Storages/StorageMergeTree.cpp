@@ -523,7 +523,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -541,6 +541,17 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -2649,7 +2660,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
+                deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
     }
 }
 

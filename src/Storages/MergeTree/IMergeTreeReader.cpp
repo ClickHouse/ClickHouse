@@ -36,6 +36,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Databases/enableAllExperimentalSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -479,7 +481,45 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const
+{
+    WriteBufferFromOwnString structure;
+    auto write_column = [&](const auto & column)
+    {
+        writeStringBinary(column.name, structure);
+        writeStringBinary(column.type->getName(), structure);
+    };
+
+    writeVarUInt(input.columns(), structure);
+    std::ranges::for_each(input, write_column);
+    std::ranges::for_each(requested_columns, write_column);
+
+    const String & key = structure.str();
+    auto it = missing_defaults_actions.find(key);
+    if (it != missing_defaults_actions.end())
+        return it->second;
+
+    /// The values are not passed, because constants among them would be folded into the expressions.
+    Block header = input.cloneWithoutColumns();
+    /// The analysis does not accept an empty list of columns. It drops the unused ones, so the expressions do not require the dummy.
+    if (header.empty())
+        addDummyColumnWithRowCount(header, 0);
+
+    auto context_copy = createContextForDefaultExpressions();
+    auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
+
+    ExpressionActionsPtr actions;
+    if (dag)
+    {
+        dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+        actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
+    }
+
+    missing_defaults_actions.emplace(key, actions);
+    return actions;
+}
+
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
 {
     try
     {
@@ -516,23 +556,10 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             }
         }
 
-        auto context_copy = createContextForDefaultExpressions();
-        auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+        /// The block may have no columns to take the number of rows from, so it is passed separately.
+        if (auto actions = getMissingDefaultsActions(additional_columns, full_requested_columns))
+            actions->execute(additional_columns, num_rows);
 
-        auto dag = DB::evaluateMissingDefaults(
-            additional_columns,
-            full_requested_columns,
-            combined_columns,
-            context_copy);
-
-        if (dag)
-        {
-            dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-            auto actions = std::make_shared<ExpressionActions>(
-                std::move(*dag),
-                ExpressionActionsSettings(context_copy->getSettingsRef()));
-            actions->execute(additional_columns);
-        }
         /// Move columns from block.
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)

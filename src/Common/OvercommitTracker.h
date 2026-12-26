@@ -116,10 +116,6 @@ private:
         picked_tracker = nullptr;
         cancellation_state = QueryCancellationState::NONE;
         freed_memory = 0;
-
-        next_id = 0;
-        id_to_release = 0;
-
         allow_release = true;
     }
 
@@ -130,6 +126,7 @@ private:
     Int64 freed_memory;
     Int64 required_memory;
 
+    // Both only grow, also over reset(): a released thread may compare its id after the picked query has stopped.
     size_t next_id; // Id provided to the next thread to come in OvercommitTracker
     size_t id_to_release; // We can release all threads with id smaller than this
 

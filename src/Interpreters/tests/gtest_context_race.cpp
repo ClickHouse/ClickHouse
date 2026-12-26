@@ -332,9 +332,9 @@ TEST(Context, GetReadSettingsRace)
 /// threads target `max_read_buffer_size` and three siblings, all read by
 /// `doSettingsSanityCheckClamp`, and stay below its clamp ceilings so the values survive.
 ///
-/// `makeBackgroundContext` asserts on the process-wide static `background_context_instance`, so
-/// `setDefaultProfiles` can succeed at most once per binary: this is the only test that calls it,
-/// and it must not be repeated within one process.
+/// `makeBackgroundContext` asserts that the `ContextSharedPart` has no background context yet, and every
+/// test shares the fixture's one, so `setDefaultProfiles` can succeed at most once per binary: this is
+/// the only test that calls it, and it must not be repeated within one process.
 ///
 /// This test only carries signal on a ThreadSanitizer build. On every other build it passes either
 /// way.

@@ -2093,7 +2093,8 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 
     ++nodes_read;
     readVarUInt(out_path_size, *in);
-    chassert(out_path_size != 0);
+    if (out_path_size == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains an empty node path");
     return true;
 }
 
@@ -2176,6 +2177,11 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     readBinary(out_stats.mzxid, *in);
     int64_t ctime = 0;
     readBinary(ctime, *in);
+    if (!KeeperNodeStats::isValidCTime(ctime))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Node {} of the snapshot has ctime {}, which does not fit in {} bits",
+            path, ctime, 64 - KeeperNodeStats::NUM_FLAGS);
     out_stats.setCTime(ctime);
     readBinary(out_stats.mtime, *in);
     readBinary(out_stats.version, *in);
@@ -2228,12 +2234,27 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
         {
             int64_t ttl_ms = 0;
             readBinary(ttl_ms, *in);
+            if (ephemeral_owner != 0)
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA,
+                    "Node {} of the snapshot has both a TTL and an ephemeral owner ({})",
+                    path, ephemeral_owner);
             out_stats.makeTTL(ttl_ms);
         }
     }
 
+    /// A snapshot written by a release build can have a wrong, even negative, number of children.
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
-        out_stats.setNumChildren(num_children);
+        out_stats.num_children = num_children;
+
+    /// `//b` is accepted: a client can create it, as a child of the root.
+    if (!path.starts_with('/') || (path.size() > 1 && path.ends_with('/')))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot does not start with '/' or ends with '/'", path);
+    if (path == "/" && (out_stats.isEphemeral() || out_stats.isTTL()))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Root node {} of the snapshot has an ephemeral owner ({}) or a TTL ({})",
+            path, out_stats.getEphemeralOwner(), out_stats.getTTL());
 
     /// Refuse to load system nodes from snapshot.
     auto match_result = Coordination::matchPath(path, keeper_system_path);

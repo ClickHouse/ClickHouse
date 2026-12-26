@@ -6081,6 +6081,16 @@ bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
     return false;
 }
 
+bool ReadFromMergeTree::computesColumnsNonDeterministically() const
+{
+    if (recomputesColumnsNonDeterministically())
+        return true;
+
+    const auto is_filled_from_default = [&](const String & column) { return fillsColumnFromDefaultInSomePart(column); };
+    return !getNonDeterministicDefaults(
+        all_column_names, storage_snapshot->metadata->getColumns(), is_filled_from_default, context).empty();
+}
+
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const
 {
     NameSet columns_to_keep;
