@@ -1,7 +1,6 @@
 ---
 title: 'How to monitor ClickHouse for broken and lost data parts'
 sidebarTitle: 'Monitor broken and lost parts'
-slug: /resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts
 description: 'Watch the reason column of system.detached_parts for parts that the server set aside as broken, and lost_part_count in system.replicas for parts that no replica has.'
 doc_type: 'guide'
 date: 2026-12-01
@@ -72,7 +71,7 @@ WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetc
 ORDER BY modification_time DESC;
 ```
 
-Two asynchronous metrics give a rougher number without a query: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is not the same as the result of the alert query: it includes the directories of operations in progress, and it leaves out directories whose name is not a valid part name.
+Two asynchronous metrics give a rougher number without a query: [`NumberOfDetachedParts`](/reference/system-tables/asynchronous_metrics#numberofdetachedparts) is the total number of detached parts and `NumberOfDetachedByUserParts` is the number detached by users. Their difference is not the same as the result of the alert query: it includes the directories of operations in progress.
 
 ## What the reasons mean {#what-the-reasons-mean}
 
