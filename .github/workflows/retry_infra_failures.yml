@@ -148,15 +148,9 @@ jobs:
             # - the "Run" step failed almost immediately (under 2 minutes), indicating
             #   a setup/download issue (e.g. missing S3 credentials) rather than a real
             #   test failure
-            # "Code Review" is a real failure whatever its timing: a red review is the
-            # unresolved-review-threads gate blocking the PR (a threads-only re-run fails
-            # in well under 2 minutes), and even its own infrastructure failures fail open
-            # and run the rest of the pipeline, so a whole-run retry would change nothing.
-            # rerun_on_review_threads.yml re-runs the pipeline once the threads resolve.
             verdicts=$(echo "$jobs_raw" | jq -r '
               .jobs[] | select(.conclusion == "failure") |
               if .name == "Config Workflow" or .name == "Finish Workflow" then true
-              elif .name == "Code Review" then false
               else
                 [.steps[] | select(.name == "Run")] |
                 if length == 0 then true
@@ -191,44 +185,22 @@ jobs:
             fi
 
             # Fetch run metadata once for all checks below
-            run_data=$(gh api "repos/$GH_REPO/actions/runs/$run_id")
-            run_sha=$(echo "$run_data" | jq -r '.head_sha')
-            run_head_branch=$(echo "$run_data" | jq -r '.head_branch // ""')
-            run_head_repo=$(echo "$run_data" | jq -r '.head_repository.full_name // ""')
-            run_head_repo_id=$(echo "$run_data" | jq -r '.head_repository.id // ""')
+            run_data=$(gh api "repos/$GH_REPO/actions/runs/$run_id" \
+              --jq '{pr: .pull_requests[0].number, sha: .head_sha,
+                     head_owner: .head_repository.owner.login, head_branch: .head_branch}')
+            pr_number=$(echo "$run_data" | jq -r '.pr // empty')
+            run_sha=$(echo "$run_data" | jq -r '.sha')
 
-            # Resolve the PR of the run the same way as rerun_on_review_threads.yml.
-            # Several open PRs can share the head commit of a run, so `.pull_requests[0]`
-            # may name another PR; match the candidates against the run's own head branch
-            # and repository instead. `.pull_requests` is empty for fork PRs, so then look
-            # the PRs up through the head branch (`commits/<sha>/pulls` is empty for fork
-            # commits). An ambiguous or unresolved run gets no PR
-            # number and is skipped below, so no PR-scoped artifact or marker is read for it.
-            pr_candidates=$(echo "$run_data" | jq -c \
-              --arg ref "$run_head_branch" --arg repo_id "$run_head_repo_id" '
-              [(.pull_requests // [])[] |
-               select(.head.ref == $ref and (.head.repo.id | tostring) == $repo_id) |
-               .number] | unique
-            ')
-            if [ "$(echo "$pr_candidates" | jq 'length')" -eq 0 ]; then
-              # Failing closed: without the PR lookup the run cannot be attributed, so
-              # do not rerun it on this tick; the next one re-examines it.
-              if ! commit_pulls=$(gh api "repos/$GH_REPO/pulls?state=open&head=${run_head_repo%%/*}:$run_head_branch&per_page=100"); then
-                echo "::warning::Skipping run $run_id: the PRs of branch $run_head_repo:$run_head_branch could not be listed."
-                continue
+            # ".pull_requests" is populated only for a head branch that lives in this
+            # repository, so a pull request from a fork is found by its head reference.
+            if [ -z "$pr_number" ]; then
+              head_owner=$(echo "$run_data" | jq -r '.head_owner // empty')
+              head_branch=$(echo "$run_data" | jq -r '.head_branch // empty')
+              if [ -n "$head_owner" ] && [ -n "$head_branch" ]; then
+                pr_number=$(gh api --method GET "repos/$GH_REPO/pulls" \
+                  -f "head=$head_owner:$head_branch" -f state=all -f per_page=1 \
+                  --jq '.[0].number // empty' 2>/dev/null || true)
               fi
-              pr_candidates=$(echo "$commit_pulls" | jq -c \
-                --arg ref "$run_head_branch" --arg repo "$run_head_repo" '
-                [.[] |
-                 select(.state == "open" and .head.ref == $ref and .head.repo.full_name == $repo) |
-                 .number] | unique
-              ')
-            fi
-            pr_number=""
-            if [ "$(echo "$pr_candidates" | jq 'length')" -eq 1 ]; then
-              pr_number=$(echo "$pr_candidates" | jq -r '.[0]')
-            elif [ "$(echo "$pr_candidates" | jq 'length')" -gt 1 ]; then
-              echo "  Run belongs to several PRs ($pr_candidates) - not using a PR number."
             fi
 
             if [ -z "$pr_number" ]; then
@@ -237,52 +209,15 @@ jobs:
             fi
 
             pr_data=$(gh api "repos/$GH_REPO/pulls/$pr_number" \
-              --jq '{sha: .head.sha, updated: .updated_at, state: .state, labels: [.labels[].name]}' 2>/dev/null || true)
+              --jq '{sha: .head.sha, updated: .updated_at}' 2>/dev/null || true)
             pr_sha=$(echo "$pr_data" | jq -r '.sha // empty')
             pr_updated=$(echo "$pr_data" | jq -r '.updated // empty')
-            pr_state=$(echo "$pr_data" | jq -r '.state // empty')
-
-            # Only open PRs: a merged (or otherwise closed) PR needs no rerun, and a
-            # merged PR keeps its head commit, so the check below would not catch it.
-            if [ "$pr_state" != "open" ]; then
-              echo "  PR #$pr_number is '$pr_state', not open - skipping."
-              continue
-            fi
 
             # "Mergeable Check" is a commit status and a rerun keeps the original head
             # commit, so a run whose commit is no longer the head of the pull request
             # cannot unblock it however it is rerun.
             if [ -z "$pr_sha" ] || [ "$run_sha" != "$pr_sha" ]; then
               echo "  Run commit is not the head of PR #$pr_number, skipping."
-              continue
-            fi
-
-            # A head commit can have two `PR` runs: a draft pull request gets one when it is
-            # opened and another one from `ready_for_review`. Both are in one concurrency group
-            # of pull_request.yml (workflow, pull request, head commit) with `cancel-in-progress`,
-            # so a rerun of the older run cancels the newer one. Retry only the newest run of the
-            # commit, and not while another run of it is active.
-            if ! commit_runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$run_sha&event=pull_request&per_page=100" \
-                | jq -c --argjson pr "$pr_number" --arg ref "$run_head_branch" --arg repo "$run_head_repo" '
-                  [.workflow_runs[] | select(.name == "PR") |
-                   select(.head_branch == $ref and .head_repository.full_name == $repo) |
-                   select((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr)) |
-                   {id, status, created_at}]
-                '); then
-              # Failing closed, as for the PR lookup above: the next tick re-examines the run.
-              echo "::warning::Skipping run $run_id: the PR workflow runs of commit $run_sha could not be listed."
-              continue
-            fi
-            # `created_at` stays pinned to the first attempt of a run; the id breaks a tie.
-            other_run=$(echo "$commit_runs" | jq -r --argjson id "$run_id" '
-              (map(select(.id == $id)) | first // {} | .created_at // "") as $created |
-              [.[] | select(.id != $id) |
-               select(.status != "completed" or .created_at > $created
-                      or (.created_at == $created and .id > $id))] |
-              first // {} | .id // empty
-            ')
-            if [ -n "$other_run" ]; then
-              echo "  Skipping: PR workflow run $other_run of the same commit is newer or active, and a rerun of this run would cancel it."
               continue
             fi
 
@@ -360,25 +295,6 @@ jobs:
               if [ -n "$config_failed_at" ] && [[ "$pr_updated" > "$config_failed_at" ]]; then
                 should_rerun=true
                 echo "  Config Workflow failed but PR #$pr_number was updated after, rerunning."
-              fi
-            fi
-
-            # `can_be_tested` in ci/jobs/scripts/workflow_hooks/trusted.py refuses a PR without the
-            # `can be tested` label (keep the text in sync); adding the label reruns the run itself,
-            # and a rerun here fails the same way and races with that rerun.
-            if [ "$should_rerun" = "true" ] && \
-               ! echo "$pr_data" | jq -e '.labels // [] | index("can be tested")' > /dev/null; then
-              config_job_id=$(echo "$jobs_raw" | jq -s -r '
-                [.[].jobs[] | select(.name == "Config Workflow" and .conclusion == "failure")] |
-                first // {} | .id // empty
-              ')
-              if [ -n "$config_job_id" ]; then
-                config_log=$(curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
-                  "https://api.github.com/repos/$GH_REPO/actions/jobs/$config_job_id/logs" || true)
-                if grep -qF "'can be tested' label is required" <<< "$config_log"; then
-                  should_rerun=false
-                  echo "  Skipping: Config Workflow refused the PR for the missing 'can be tested' label, which reruns it once added."
-                fi
               fi
             fi
 

@@ -1,5 +1,4 @@
 #include <Databases/DatabasesCommon.h>
-#include <Storages/StorageTableProxy.h>
 #include <Databases/DatabaseOnDisk.h>
 
 #include <Backups/BackupEntriesCollector.h>
@@ -8,7 +7,6 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TreeRewriter.h>
@@ -27,7 +25,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -37,7 +34,6 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/ReadHelpers.h>
 #include <base/sleep.h>
 
 #if CLICKHOUSE_CLOUD
@@ -104,15 +100,10 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     /// Do some basic sanity checks. We cannot do the same strict checks as on create, because context might not have the same settings if it is not called directly from an alter query.
     /// SECONDARY_CREATE should check most of the important things.
     const auto columns_desc
-        = InterpreterCreateQuery::getColumnsDescription(columns, context, LoadingStrictnessLevel::SECONDARY_CREATE, /* is_restore_from_backup = */ false);
+        = InterpreterCreateQuery::getColumnsDescription(*columns.columns, context, LoadingStrictnessLevel::SECONDARY_CREATE, false);
 
     if (columns_desc.getInsertable().empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Cannot CREATE table without insertable columns");
-
-    /// The whole resulting metadata is analysed again, not only what the query defines, so the aggregates in it are not checked
-    /// against the codec settings of the query (`IAggregateFunction::checkAllowedBySettings`). What the query defines is checked
-    /// by `AlterCommands::validate`.
-    auto stored_context = createContextForStoredDefinition(context);
 
     /// Default expressions are only validated in level CREATE, so let's check them now
     DefaultExpressionsInfo default_expr_info;
@@ -137,28 +128,23 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     /// virtual-column rule here: a legacy table may already have such a default and an unrelated ALTER
     /// must not fail on it. New/modified defaults are checked by AlterCommands::validate.
     if (default_expr_info.expr_list)
-        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), stored_context);
+        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), context);
 
     constexpr bool escape_index_filenames = true; /// We don't care, we are only doing validation and discarding the result
     bool is_implicitly_created = false; /// Same
     if (columns.indices)
     {
         for (const auto & child : columns.indices->children)
-            /// Validation of the whole resulting metadata, including for ordinary `ALTER`s, so the
-            /// fresh-definition-only checks are not enforced here - the same reasoning as for defaults above.
-            IndexDescription::getIndexFromAST(
-                child, columns_desc, is_implicitly_created, escape_index_filenames, stored_context, /* validate_expressions = */ false);
+            IndexDescription::getIndexFromAST(child, columns_desc, is_implicitly_created, escape_index_filenames, context);
     }
     if (columns.constraints)
     {
-        /// Re-resolve the existing constraints against the resulting columns, so that e.g. dropping a column
-        /// referenced by a constraint is rejected. Grandfathered constraints with a subquery are skipped.
-        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, stored_context, /* validate_expressions = */ true);
+        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, context);
     }
     if (columns.projections)
     {
         for (const auto & child : columns.projections->children)
-            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, stored_context);
+            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, context);
     }
     if (!new_query.storage)
         return;
@@ -167,15 +153,15 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     std::optional<KeyDescription> primary_key;
     /// First get the key description from order by, so if there is no primary key we will use that
     if (storage.order_by)
-        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, context);
     if (storage.primary_key)
-        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, context);
     if (storage.partition_by)
-        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, context);
     if (storage.sample_by)
-        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, context);
     if (storage.ttl_table && primary_key.has_value())
-        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
+        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, context, *primary_key, TTLValidationMode::Attach);
 }
 }
 
@@ -220,13 +206,11 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
     if (!ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
     {
         ASTPtr new_columns = InterpreterCreateQuery::formatColumns(metadata.columns);
-        ASTPtr new_codec_declarations = InterpreterCreateQuery::formatCodecDeclarations(metadata.columns);
         ASTPtr new_indices = InterpreterCreateQuery::formatIndices(metadata.secondary_indices);
         ASTPtr new_constraints = InterpreterCreateQuery::formatConstraints(metadata.constraints);
         ASTPtr new_projections = InterpreterCreateQuery::formatProjections(metadata.projections);
 
         ast_create_query.columns_list->replace(ast_create_query.columns_list->columns, new_columns);
-        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->codec_declarations, new_codec_declarations);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->indices, new_indices);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->constraints, new_constraints);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->projections, new_projections);
@@ -269,10 +253,6 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
             if (metadata.primary_key.definition_ast)
                 storage_ast.set(storage_ast.primary_key, metadata.primary_key.definition_ast);
 
-            /// A partition key cannot change in `MergeTree`, but in a data lake (`Iceberg`) its source column can be renamed.
-            if (metadata.partition_key.definition_ast)
-                storage_ast.set(storage_ast.partition_by, metadata.partition_key.definition_ast);
-
             if (metadata.sampling_key.definition_ast)
                 storage_ast.set(storage_ast.sample_by, metadata.sampling_key.definition_ast);
             else if (storage_ast.sample_by != nullptr) /// SAMPLE BY was removed
@@ -288,21 +268,14 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
             else if (storage_ast.ttl_table != nullptr) /// TTL was removed
                 storage_ast.reset(storage_ast.ttl_table);
 
-            if (metadata.hasSettingsChanges())
-            {
-                auto settings_changes_ast = metadata.getSettingsChanges();
-                if (settings_changes_ast->as<ASTSetQuery &>().changes.empty())
-                    storage_ast.reset(storage_ast.settings);
-                else
-                    storage_ast.set(storage_ast.settings, settings_changes_ast);
-            }
+            if (metadata.settings_changes)
+                storage_ast.set(storage_ast.settings, metadata.settings_changes);
         }
-        else if (metadata.hasSettingsChanges())
+        else if (metadata.settings_changes)
         {
-            auto settings_changes_ast = metadata.getSettingsChanges();
-            auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>().changes;
+            auto & settings_changes = metadata.settings_changes->as<ASTSetQuery &>().changes;
             if (!settings_changes.empty())
-                storage_ast.set(storage_ast.settings, settings_changes_ast);
+                storage_ast.set(storage_ast.settings, metadata.settings_changes);
         }
     }
 
@@ -385,12 +358,6 @@ ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_
         create_table_query->set(create_table_query->columns_list, ast_columns_list);
     }
     return create_table_query;
-}
-
-ASTPtr parseDatabaseEngineDefinition(std::string_view definition)
-{
-    ParserStorage parser{ParserStorage::DATABASE_ENGINE};
-    return parseQueryFromText(parser, definition);
 }
 
 
@@ -573,8 +540,6 @@ void DatabaseWithOwnTablesBase::ensurePopulated() const TSA_NO_THREAD_SAFETY_ANA
 
     try
     {
-        /// The tables live as long as the database, not the query that first needs them.
-        ServerOwnedMemoryScope not_charged_to_the_query;
         populate(const_cast<DatabaseWithOwnTablesBase &>(*this));
     }
     catch (...)
@@ -583,12 +548,6 @@ void DatabaseWithOwnTablesBase::ensurePopulated() const TSA_NO_THREAD_SAFETY_ANA
         throw;
     }
     finish(nullptr);
-}
-
-Tables DatabaseWithOwnTablesBase::getAttachedTables() const
-{
-    std::lock_guard lock(mutex);
-    return tables;
 }
 
 bool DatabaseWithOwnTablesBase::isTableExist(const String & table_name, ContextPtr) const
@@ -605,54 +564,6 @@ bool DatabaseWithOwnTablesBase::isTableExist(const String & table_name, ContextP
     return tables.contains(table_name);
 }
 
-StoragePtr DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked(Tables::iterator it) const
-{
-    const auto * proxy = dynamic_cast<const StorageTableProxy *>(it->second.get());
-    if (!proxy)
-        return it->second;
-    StoragePtr loaded = proxy->getLoadedTable();
-    if (!loaded)
-        return it->second;
-
-    /// The proxy is not counted like the loaded storage, e.g. `AttachedReplicatedTable` is only counted
-    /// for `StorageReplicatedMergeTree`. Computed in advance, because nothing may throw once the UUID
-    /// mapping has been replaced, or the two maps would disagree from then on.
-    std::vector<CurrentMetrics::Metric> proxy_counters;
-    std::vector<CurrentMetrics::Metric> loaded_counters;
-    if (!loaded->isSystemStorage() && !DatabaseCatalog::isPredefinedDatabase(database_name))
-    {
-        proxy_counters = getAttachedCountersForStorage(it->second);
-        loaded_counters = getAttachedCountersForStorage(loaded);
-    }
-
-    /// Replace the proxy only if nobody holds it, so that no query can be using the proxy and its own
-    /// table locks while other queries use the loaded storage and its locks. Under the mutexes of the
-    /// database and of the UUID mapping, nobody can obtain the proxy anew. Otherwise, keep the proxy for
-    /// now and try again on the next lookup.
-    ///
-    /// The UUID mapping has to be updated as well: `DatabaseCatalog::getTableImpl` answers a `StorageID`
-    /// that already carries a UUID straight from it, without asking the database.
-    const auto uuid = it->second->getStorageID().uuid;
-    if (uuid != UUIDHelpers::Nil)
-    {
-        if (!DatabaseCatalog::instance().replaceUnusedTableInUUIDMapping(uuid, it->second, loaded))
-            return it->second;
-    }
-    else if (it->second.use_count() != 1)
-        return it->second;
-
-    it->second = loaded;
-    for (auto metric : proxy_counters)
-        CurrentMetrics::sub(metric);
-    for (auto metric : loaded_counters)
-        CurrentMetrics::add(metric);
-
-    LOG_TRACE(log, "Replaced the proxy of lazily loaded table {} with the loaded {}",
-              loaded->getStorageID().getNameForLogs(), loaded->getName());
-
-    return loaded;
-}
-
 StoragePtr DatabaseWithOwnTablesBase::tryGetTable(const String & table_name, ContextPtr) const
 {
     waitTableStarted(table_name);
@@ -663,19 +574,16 @@ DatabaseTablesIteratorPtr DatabaseWithOwnTablesBase::getTablesIterator(ContextPt
 {
     ensurePopulated();
     std::lock_guard lock(mutex);
-
     if (!filter_by_table_name)
     {
-        for (auto it = tables.begin(); it != tables.end(); ++it)
-            replaceLoadedLazyTableUnlocked(it);
         ProfileEvents::increment(ProfileEvents::DatabaseTablesEnumerated, tables.size());
         return std::make_unique<DatabaseTablesSnapshotIterator>(tables, database_name);
     }
 
     Tables filtered_tables;
-    for (auto it = tables.begin(); it != tables.end(); ++it)
-        if (filter_by_table_name(it->first))
-            filtered_tables.emplace(it->first, replaceLoadedLazyTableUnlocked(it));
+    for (const auto & [table_name, storage] : tables)
+        if (filter_by_table_name(table_name))
+            filtered_tables.emplace(table_name, storage);
 
     ProfileEvents::increment(ProfileEvents::DatabaseTablesEnumerated, filtered_tables.size());
     return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(filtered_tables), database_name);
@@ -985,7 +893,7 @@ StoragePtr DatabaseWithOwnTablesBase::getTableUnlocked(const String & table_name
 {
     auto it = tables.find(table_name);
     if (it != tables.end())
-        return replaceLoadedLazyTableUnlocked(it);
+        return it->second;
     throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist",
                     backQuote(database_name), backQuote(table_name));
 }
@@ -1042,14 +950,14 @@ StoragePtr DatabaseWithOwnTablesBase::tryGetTableNoWait(const String & table_nam
         std::lock_guard lock(mutex);
         auto it = tables.find(table_name);
         if (it != tables.end())
-            return replaceLoadedLazyTableUnlocked(it);
+            return it->second;
     }
 
     ensurePopulated();
     std::lock_guard lock(mutex);
     auto it = tables.find(table_name);
     if (it != tables.end())
-        return replaceLoadedLazyTableUnlocked(it);
+        return it->second;
     return {};
 }
 

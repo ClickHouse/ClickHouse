@@ -6,7 +6,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
-#include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/UUID.h>
@@ -332,13 +331,6 @@ public:
 
     virtual Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const = 0;
 
-    /// The header that the step reading the dictionary declares. `read` returns at least its columns.
-    /// A layout whose `read` does not return the requested columns gives the header of its own rows.
-    virtual Block getReadHeader(Block requested_header) const { return requested_header; }
-
-    /// False if the rows returned by `read` are not keys with their attributes, so `dictGetKeys` cannot scan them.
-    virtual bool supportsReverseLookup() const { return true; }
-
     bool supportUpdates() const override { return true; }
 
     bool isModified() const override
@@ -348,9 +340,6 @@ public:
     }
 
     virtual std::exception_ptr getLastException() const { return {}; }
-
-    /// Stops and joins the dictionary's background threads. Called on server shutdown.
-    virtual void shutdown() const {}
 
     std::shared_ptr<IDictionary> shared_from_this()
     {
@@ -398,13 +387,11 @@ public:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(full_column.get()))
             {
-                if (auto row_null_map = nullable->tryGetNullMapData())
-                {
-                    if (key_row_is_null.empty())
-                        key_row_is_null.resize_fill(row_null_map->size(), 0);
-                    for (size_t row = 0; row < row_null_map->size(); ++row)
-                        key_row_is_null[row] |= (*row_null_map)[row];
-                }
+                const auto & row_null_map = nullable->getNullMapData();
+                if (key_row_is_null.empty())
+                    key_row_is_null.resize_fill(row_null_map.size(), 0);
+                for (size_t row = 0; row < row_null_map.size(); ++row)
+                    key_row_is_null[row] |= row_null_map[row];
 
                 key_columns[i] = nullable->getNestedColumnPtr();
                 key_types[i] = removeNullable(full_type);

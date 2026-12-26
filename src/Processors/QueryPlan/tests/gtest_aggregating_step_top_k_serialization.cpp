@@ -29,7 +29,8 @@ namespace ErrorCodes
 using namespace DB;
 
 /// Pins the wire format of the `GROUP BY` top-K parameters carried by `Aggregating` step version 1:
-/// every field survives `serialize -> deserialize -> serialize`.
+/// every field survives `serialize -> deserialize -> serialize`, and a stream written for a peer
+/// below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K` omits them entirely.
 
 namespace
 {
@@ -53,29 +54,24 @@ QueryPlanStepRegistry & stepRegistry()
 
 SharedHeader makeHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({
         ColumnWithTypeAndName(type->createColumn(), type, "a"),
         ColumnWithTypeAndName(type->createColumn(), type, "b")}));
 }
 
-std::unique_ptr<AggregatingStep> makeStep(
-    std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false, GroupingSetsParamsList grouping_sets_params = {})
+std::unique_ptr<AggregatingStep> makeStep(std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false)
 {
     /// Merge-only constructor.
-    Aggregator::Params merge_only_params(
+    Aggregator::Params params(
         Names{"a", "b"},
         AggregateDescriptions{},
         /*overflow_row=*/false,
         /*max_threads=*/1,
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
-    Aggregator::Params params = grouping_sets_params.empty()
-        ? std::move(merge_only_params)
-        : merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
+        /*serialize_string_with_zero_byte=*/false,
+        /*enable_packed_string_keys=*/true);
     params.top_k = std::move(top_k);
 
     /// Input sorted by `a`, aggregated in order over `GROUP BY a, b`.
@@ -91,7 +87,7 @@ std::unique_ptr<AggregatingStep> makeStep(
     return std::make_unique<AggregatingStep>(
         makeHeader(),
         std::move(params),
-        std::move(grouping_sets_params),
+        GroupingSetsParamsList{},
         /*final=*/false,
         /*max_block_size=*/65536,
         /*aggregation_in_order_max_block_bytes=*/0,
@@ -106,7 +102,7 @@ std::unique_ptr<AggregatingStep> makeStep(
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
 }
 
-Aggregator::Params::TopKParams makeTopK(size_t key_columns, VectorWithMemoryTracking<int> directions, VectorWithMemoryTracking<int> nulls_directions)
+Aggregator::Params::TopKParams makeTopK(size_t key_columns, std::vector<int> directions, std::vector<int> nulls_directions)
 {
     Aggregator::Params::TopKParams top_k;
     top_k.k = 7;
@@ -122,8 +118,9 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx(
-        out, registry, QueryPlanSerializationVersion(version), stepRegistry().versionToWrite(step_name, version));
+    IQueryPlanStep::Serialization ctx{out, registry};
+    ctx.version = version;
+    ctx.step_version = stepRegistry().versionToWrite(step_name, version);
     step.serialize(ctx);
     return out.str();
 }
@@ -138,8 +135,8 @@ std::unique_ptr<AggregatingStep> deserializeStep(const String & bytes, UInt64 ve
 
     const UInt64 step_version = stepRegistry().versionToWrite(step_name, version);
     stepRegistry().checkVersionReadable(step_name, step_version);
-    IQueryPlanStep::Deserialization ctx(
-        in, registry, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version), step_version);
+    IQueryPlanStep::Deserialization ctx{
+        in, registry, {}, getContext().context, input_headers, header, settings, 0, version, step_version, false};
 
     auto step = AggregatingStep::deserialize(ctx);
     EXPECT_TRUE(in.eof()) << "the step left unread bytes in the stream";
@@ -205,6 +202,25 @@ TEST(AggregatingStepTopKSerialization, AbsentTopKRoundTrip)
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
+/// Towards an older peer the parameters are omitted rather than rejected: the stream must be byte for
+/// byte the one written for a step without top-K, which is what a version 0 reader expects.
+TEST(AggregatingStepTopKSerialization, OlderPeerOmitsTopK)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K - 1;
+    ASSERT_EQ(stepRegistry().versionToWrite(step_name, version), 0u);
+    ASSERT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K), 1u);
+
+    const String with_top_k = serializeStep(*makeStep(makeTopK(2, {-1, 1}, {-1, 1})), version);
+    const String without_top_k = serializeStep(*makeStep(std::nullopt), version);
+    EXPECT_EQ(with_top_k, without_top_k);
+
+    auto restored = deserializeStep(with_top_k, version);
+    EXPECT_FALSE(restored->getParams().top_k.has_value());
+}
+
 /// The reader validates the payload instead of trusting it: more ranked columns than `GROUP BY` keys
 /// would index past the key columns in the heap.
 TEST(AggregatingStepTopKSerialization, MoreRankedColumnsThanKeysIsRejected)
@@ -214,32 +230,6 @@ TEST(AggregatingStepTopKSerialization, MoreRankedColumnsThanKeysIsRejected)
 
     const UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
     const String bytes = serializeStep(*makeStep(makeTopK(3, {1, 1, 1}, {1, 1, 1})), version);
-
-    try
-    {
-        deserializeStep(bytes, version);
-        FAIL() << "expected INCORRECT_DATA";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
-    }
-}
-
-/// The aggregation of each grouping set has only that set's keys, fewer than the heap would rank.
-TEST(AggregatingStepTopKSerialization, TopKOnGroupingSetsIsRejected)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    const UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    const GroupingSetsParamsList grouping_sets{GroupingSetsParams({"a"}, {"b"}), GroupingSetsParams({"a", "b"}, {})};
-
-    /// The same step without top-K reads back, so the rejection below is the top-K one.
-    auto restored = deserializeStep(serializeStep(*makeStep(std::nullopt, /*in_order=*/false, grouping_sets), version), version);
-    EXPECT_TRUE(restored->isGroupingSets());
-
-    const String bytes = serializeStep(*makeStep(makeTopK(2, {1, 1}, {1, 1}), /*in_order=*/false, grouping_sets), version);
 
     try
     {

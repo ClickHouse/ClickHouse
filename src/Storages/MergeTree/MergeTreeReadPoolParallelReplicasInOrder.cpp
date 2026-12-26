@@ -68,8 +68,7 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Chosen number of marks to read is zero (likely because of weird interference of settings)");
 
-    if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
-        min_marks_per_request = std::numeric_limits<size_t>::max();
+    min_marks_per_request = min_marks_per_task * pool_settings.threads;
 
     /// A request takes that many marks from every part of the pool at once, so the parts share the bound of a request.
     if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())

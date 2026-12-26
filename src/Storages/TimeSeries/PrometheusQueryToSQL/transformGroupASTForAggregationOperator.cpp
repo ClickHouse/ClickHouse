@@ -12,14 +12,14 @@ namespace DB::PrometheusQueryToSQL
 ASTPtr transformGroupASTForAggregationOperator(
     const PrometheusQueryTree::AggregationOperator * operator_node,
     ASTPtr && group,
-    MetricNameCount & metric_name_count,
-    bool drop_metric_name)
+    bool drop_metric_name,
+    bool & metric_name_dropped)
 {
     if ((!operator_node->by && !operator_node->without)
         || (operator_node->by && operator_node->labels.empty()))
     {
         /// No grouping labels: aggregate all series into one with no tags (group 0).
-        metric_name_count = MetricNameCount::ZERO;
+        metric_name_dropped = true;
         return timeSeriesNoTagsGroupToAST();
     }
 
@@ -30,9 +30,9 @@ ASTPtr transformGroupASTForAggregationOperator(
         std::sort(tags_to_keep.begin(), tags_to_keep.end());
         tags_to_keep.erase(std::unique(tags_to_keep.begin(), tags_to_keep.end()), tags_to_keep.end());
 
-        /// The metric name is preserved only if it is explicitly listed in by().
-        if (!std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
-            metric_name_count = MetricNameCount::ZERO;
+        /// The metric name is preserved only if it is explicitly listed in by() and wasn't already dropped.
+        if (!metric_name_dropped && !std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
+            metric_name_dropped = true;
 
         return makeASTFunction(
             "timeSeriesRemoveAllTagsExcept",
@@ -45,17 +45,17 @@ ASTPtr transformGroupASTForAggregationOperator(
     /// without(labels): remove the specified labels and optionally __name__.
     std::vector<std::string_view> tags_to_remove{operator_node->labels.begin(), operator_node->labels.end()};
 
-    if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
+    if (!metric_name_dropped && drop_metric_name)
     {
         tags_to_remove.push_back(kMetricName);
-        metric_name_count = MetricNameCount::ZERO;
+        metric_name_dropped = true;
     }
 
     std::sort(tags_to_remove.begin(), tags_to_remove.end());
     tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
 
-    if (std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
-        metric_name_count = MetricNameCount::ZERO;
+    if (!metric_name_dropped && std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
+        metric_name_dropped = true;
 
     return makeASTFunction(
         "timeSeriesRemoveTags",

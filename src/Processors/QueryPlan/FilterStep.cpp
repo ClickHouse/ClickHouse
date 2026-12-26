@@ -1,9 +1,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
-#include <algorithm>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -14,11 +12,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/IDataType.h>
-#include <Functions/FunctionsLogical.h>
 #include <Functions/IFunction.h>
-#include <Functions/logical.h>
-#include <Interpreters/ActionsDAGTraversal.h>
 #include <IO/Operators.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -36,10 +30,6 @@
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <fmt/ranges.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <IO/ReadHelpers.h>
 
 namespace DB
 {
@@ -76,7 +66,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     const String & filter_column_name,
     bool remove_filter_column,
     const Block & input_header,
-    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
+    const std::vector<size_t> & unneeded_output_positions)
 {
     UnneededColumnsPlan plan;
     plan.remove_filter_column = remove_filter_column;
@@ -110,7 +100,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// Map positions from the final (post-erase) header to the pre-erase header. The mapping depends on
     /// the incoming value of the flag, not on the value the pruning settles on. An erased filter column is not
     /// in the final header, so no position maps to it.
-    VectorWithMemoryTracking<size_t> pre_erase_positions;
+    std::vector<size_t> pre_erase_positions;
     pre_erase_positions.reserve(unneeded_output_positions.size());
     for (size_t pos : unneeded_output_positions)
         pre_erase_positions.push_back(remove_filter_column && pos >= filter_col_pre_erase_pos ? pos + 1 : pos);
@@ -118,7 +108,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// The positions ascend, so the unneeded DAG outputs are a prefix of them, and the rest are pass-through columns.
     const size_t first_unneeded_passthrough
         = std::ranges::lower_bound(pre_erase_positions, old_dag_outputs_size) - pre_erase_positions.begin();
-    VectorWithMemoryTracking<size_t> unneeded_dag_indices(pre_erase_positions.begin(), pre_erase_positions.begin() + first_unneeded_passthrough);
+    std::vector<size_t> unneeded_dag_indices(pre_erase_positions.begin(), pre_erase_positions.begin() + first_unneeded_passthrough);
 
     /// Nobody reads the filter column any more, so it can be removed from the header.
     if (!plan.remove_filter_column && std::ranges::binary_search(unneeded_dag_indices, filter_col_pre_erase_pos))
@@ -152,8 +142,8 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
 
     /// A dropped column the child keeps is consumed by a new input, and inputs are paired with header columns by name,
     /// in order. So a pass-through column after a needed one of the same name cannot be consumed, and is kept.
-    UnorderedSetWithMemoryTracking<std::string_view> needed_passthrough_names;
-    VectorWithMemoryTracking<size_t> kept_unneeded_positions;
+    std::unordered_set<std::string_view> needed_passthrough_names;
+    std::vector<size_t> kept_unneeded_positions;
     for (size_t position = 0; position < header_columns.size(); ++position)
     {
         if (!header_columns.passesThrough(position))
@@ -213,9 +203,9 @@ ActionsDAG::NodeRawConstPtrs FilterStep::UnneededColumnsPlan::neededDAGOutputs(c
     return needed;
 }
 
-VectorWithMemoryTracking<size_t> FilterStep::UnneededColumnsPlan::unneededInputPositions() const
+std::vector<size_t> FilterStep::UnneededColumnsPlan::unneededInputPositions() const
 {
-    VectorWithMemoryTracking<size_t> positions;
+    std::vector<size_t> positions;
     for (size_t position = 0; position < input_columns.size(); ++position)
         if (input_columns[position] == InputColumnUsage::ReadDropped || input_columns[position] == InputColumnUsage::PassesThroughDropped)
             positions.push_back(position);
@@ -242,7 +232,7 @@ FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
     const String & filter_column_name,
     bool & remove_filter_column,
     const Block & input_header,
-    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
+    const std::vector<size_t> & unneeded_output_positions)
 {
     const auto plan = analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions);
 
@@ -251,31 +241,31 @@ FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
     return plan.toResult(removed_any_action);
 }
 
-VectorWithMemoryTracking<size_t> FilterStep::getUnneededInputPositions(
+std::vector<size_t> FilterStep::getUnneededInputPositions(
     const ActionsDAG & dag,
     const String & filter_column_name,
     bool remove_filter_column,
     const Block & input_header,
-    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
+    const std::vector<size_t> & unneeded_output_positions)
 {
     return analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions)
         .unneededInputPositions();
 }
 
-VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs(
+std::vector<std::optional<size_t>> FilterStep::mapOutputsToInputs(
     const ActionsDAG & dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header)
 {
     const auto & inputs = dag.getInputs();
     const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
 
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> header_position_of_input;
+    std::unordered_map<const ActionsDAG::Node *, size_t> header_position_of_input;
     for (size_t position = 0; position < header_columns.size(); ++position)
         if (!header_columns.passesThrough(position))
             header_position_of_input.emplace(inputs[header_columns.read_by[position]], position);
 
     /// The output header is the outputs of the DAG, without the first filter column if it is removed, then the columns
     /// the filter passes through, in their order.
-    VectorWithMemoryTracking<std::optional<size_t>> result;
+    std::vector<std::optional<size_t>> result;
     bool filter_column_erased = !remove_filter_column;
     for (const auto * output : dag.getOutputs())
     {
@@ -400,12 +390,30 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     while (filter->type == ActionsDAG::ActionType::ALIAS)
         filter = filter->children.at(0);
 
-    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
+    if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != "and")
         return {};
 
     /// Non-trivial atoms from left to right.
-    auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
-    std::erase_if(atoms, isTrivialSubtree);
+    std::vector<const ActionsDAG::Node *> atoms;
+    std::stack<const ActionsDAG::Node *> nodes;
+    nodes.push(filter);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
+        {
+            /// The order is important. We should take the left-most atom, so put conditions on stack in reverse order.
+            for (const auto * child : node->children | std::ranges::views::reverse)
+                nodes.push(child);
+
+            continue;
+        }
+
+        if (!isTrivialSubtree(node))
+            atoms.push_back(node);
+    }
 
     /// Do not split subtree if it's the last non-trivial one.
     if (atoms.size() < 2)
@@ -430,281 +438,12 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
-/// A separate filter discards `NULL`, but `and` must keep evaluating after `NULL` in case a later argument is false.
-static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
+static std::vector<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
-    return std::ranges::all_of(arguments, [](const auto * argument) { return isNativeNumber(argument->result_type); });
-}
+    std::vector<ActionsAndName> res;
 
-/// Can the node be evaluated on rows that an earlier filter would discard?
-/// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
-static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node, bool force_lazy)
-{
-    if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
-        return false;
-    if (node.result_type && WhichDataType(node.result_type).isFunction())
-        return false;
-    if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
-        return true;
-
-    const auto & function = *node.function_base;
-    if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
-        return false;
-
-    if (function.getName() == FunctionAnd::name)
-        return canGroupAndArguments(node.children);
-
-    DataTypesWithConstInfo arguments;
-    arguments.reserve(node.children.size());
-    for (const auto * child : node.children)
-        arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-    if (function.canThrow(arguments))
-        return false;
-
-    if (force_lazy || function.isSuitableForShortCircuitArgumentsExecution(arguments))
-        return true;
-
-    /// Eager functions run even on rows an earlier condition rejects. A map lookup or a comparison of strings
-    /// or arrays can scan the entire value, so only allow scalar numeric work on these rows.
-    auto is_numeric = [](const ActionsDAG::Node * n) { return removeNullable(*n->result_type).isValueRepresentedByNumber(); };
-    return !function.isExpensive() && is_numeric(&node) && std::ranges::all_of(node.children, is_numeric);
-}
-
-/// Combine the remaining `AND` conditions into the final filter only if every node of the DAG can safely run
-/// on rows an earlier condition would discard. The final DAG also computes the other outputs of the step,
-/// so all its nodes are checked, not only the conditions.
-static bool canCombineRemainingAndFilters(const ActionsDAG & dag, bool force_lazy)
-{
-    for (const auto & node : dag.getNodes())
-        if (!canEvaluateOnDiscardedRows(node, force_lazy))
-            return false;
-    return true;
-}
-
-static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & atoms, bool force_lazy)
-{
-    return canGroupAndArguments(atoms)
-        && allReachableNodes(atoms, [force_lazy](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node, force_lazy); });
-}
-
-/// Split on the conjunction so its arguments can stay lazy unless another output needs them.
-static ActionsAndName splitAndFilterGroup(
-    ActionsDAG & dag, const ActionsDAG::Node & output, ActionsDAG::NodeRawConstPtrs arguments, const ActionsDAG::NodeRawConstPtrs & atoms)
-{
-    const auto resolver = createInternalFunctionAndOverloadResolver();
-    const auto & group = dag.addFunction(resolver, atoms, {});
-
-    /// Replace only the selected occurrences, keeping inputs from earlier splits and constants in order.
-    size_t next = 0;
-    for (auto & argument : arguments)
-    {
-        if (next == atoms.size())
-            break;
-        if (argument == atoms[next])
-        {
-            argument = next == 0 ? &group : nullptr;
-            ++next;
-        }
-    }
-    chassert(next == atoms.size());
-    std::erase(arguments, nullptr);
-
-    const auto & filter = dag.addFunction(resolver, std::move(arguments), output.result_name);
-    /// Regrouping `Bool` with a nullable argument can change the declared result type.
-    const bool same_type = filter.result_type->getName() == output.result_type->getName();
-    if (same_type)
-        std::ranges::replace(dag.getOutputs(), &output, &filter);
-
-    /// `split` visits even unreachable nodes. Drop the obsolete conjunction before splitting.
-    dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
-    return splitSingleAndFilter(dag, same_type ? &group : atoms.front());
-}
-
-/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
-/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
-static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
-{
-    ActionsDAG::NodeRawConstPtrs other_outputs;
-    for (const auto * output : dag.getOutputs())
-        if (output != &filter_output)
-            other_outputs.push_back(output);
-    return findReachableNodes(other_outputs);
-}
-
-/// Is the node computed by an expression, rather than being an input or a constant?
-static bool isComputedNode(const ActionsDAG::Node * node)
-{
-    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
-}
-
-/// For every computed node, the index of the last atom that needs it, or `SIZE_MAX` if another output of the step needs it.
-/// A group of atoms evaluates such a node for every row it receives if it is needed outside the group: the node becomes
-/// an output of the group's expression and is evaluated eagerly, even if a condition of the group rejects the row.
-static std::unordered_map<const ActionsDAG::Node *, size_t> findLastUsersOfComputedNodes( /// STYLE_CHECK_ALLOW_STD_CONTAINERS
-    const ActionsDAG::NodeRawConstPtrs & atoms,
-    const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
-{
-    std::unordered_map<const ActionsDAG::Node *, size_t> last_user; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
-    for (const auto * node : used_by_other_outputs)
-        if (isComputedNode(node))
-            last_user[node] = std::numeric_limits<size_t>::max();
-
-    for (size_t i = 0; i < atoms.size(); ++i)
-    {
-        visitReachableNodes({atoms[i]}, [&](const ActionsDAG::Node * node)
-        {
-            if (isComputedNode(node))
-            {
-                auto & last = last_user[node];
-                last = std::max(last, i);
-            }
-            return VisitResult::Continue;
-        });
-    }
-    return last_user;
-}
-
-/// The largest `size` not greater than `candidate` such that the atoms after the first one in the group `atoms[0, size)`
-/// compute nothing that is needed outside the group. The first atom is evaluated on every row the filter receives anyway.
-static size_t limitGroupToLazyAtoms(
-    const ActionsDAG::NodeRawConstPtrs & atoms,
-    size_t candidate,
-    const std::unordered_map<const ActionsDAG::Node *, size_t> & last_user) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
-{
-    /// For each atom, the index of the last atom that shares a computed node with it.
-    VectorWithMemoryTracking<size_t> last_sharing(candidate, 0);
-    for (size_t i = 1; i < candidate; ++i)
-    {
-        visitReachableNodes({atoms[i]}, [&](const ActionsDAG::Node * node)
-        {
-            if (isComputedNode(node))
-                last_sharing[i] = std::max(last_sharing[i], last_user.at(node));
-            return VisitResult::Continue;
-        });
-    }
-
-    for (size_t size = candidate; size > 1; --size)
-    {
-        bool valid = true;
-        for (size_t i = 1; i < size && valid; ++i)
-            valid = last_sharing[i] < size;
-        if (valid)
-            return size;
-    }
-    return std::min<size_t>(candidate, 1);
-}
-
-/// With `reorder`, `trySplitSingleAndFilter` may split an atom before the heavy atoms in front of it.
-/// Returns how many leading atoms, at most `limit`, it would split one by one in the written order,
-/// so that grouping them does not change the order of evaluation.
-static size_t countAtomsSplitInWrittenOrder(const ActionsDAG::NodeRawConstPtrs & atoms, size_t limit)
-{
-    /// The scan in `trySplitSingleAndFilter` passes over such atoms looking for an atom to move in front of them.
-    auto is_passed_over = [](const ActionsDAG::Node * atom)
-    {
-        return !canBeMovedToTheFrontOfAndChain(atom) && isHeavyAndChainAtom(atom) && !hasOrderSensitiveFunctions(atom);
-    };
-
-    size_t i = 0;
-    while (i < limit && i < atoms.size())
-    {
-        if (!is_passed_over(atoms[i]))
-        {
-            ++i;
-            continue;
-        }
-
-        size_t next = i + 1;
-        while (next < atoms.size() && is_passed_over(atoms[next]))
-            ++next;
-
-        /// The atom after the heavy ones would be split before them.
-        if (next < atoms.size() && canBeMovedToTheFrontOfAndChain(atoms[next]))
-            return i;
-
-        i = next;
-    }
-
-    return std::min(i, limit);
-}
-
-/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
-struct AndChainSplitMode
-{
-    /// Whether the atoms are reordered like the arguments of `and`.
-    bool reorder = false;
-    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
-};
-
-static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
-{
-    const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
-    return {.reorder = lazy && reorder_arguments, .short_circuit = short_circuit_function_evaluation};
-}
-
-static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, AndChainSplitMode mode)
-{
-    /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
-    /// The first conditions get a filter each to discard rows early. Then the conditions that can run
-    /// on rows an earlier condition would discard are split in groups: a group is evaluated in one expression,
-    /// so its size bounds the number of intermediate columns that are alive at once.
-    /// Without short-circuit evaluation, every condition gets its own filter, so that each one discards rows
-    /// before the next condition is evaluated.
-    const bool reorder = mode.reorder;
-    const bool force_lazy = mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
-    constexpr size_t max_single_atom_filters = 8;
-    constexpr size_t max_atoms_per_filter = 16;
-    VectorWithMemoryTracking<ActionsAndName> res;
-
-    while (true)
-    {
-        if (mode.short_circuit != ShortCircuitFunctionEvaluation::DISABLE && res.size() >= max_single_atom_filters)
-        {
-            const auto & output = dag.findInOutputs(filter_name);
-            const auto * filter = &output;
-            while (filter->type == ActionsDAG::ActionType::ALIAS)
-                filter = filter->children.at(0);
-
-            if (filter->type != ActionsDAG::ActionType::FUNCTION || filter->function_base->getName() != FunctionAnd::name)
-                break;
-
-            auto arguments = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
-            auto atoms = arguments;
-            std::erase_if(atoms, isTrivialSubtree);
-
-            const auto used_by_other_outputs = findNodesUsedByOtherOutputs(dag, output);
-
-            size_t limit = max_atoms_per_filter;
-            if (atoms.size() <= max_atoms_per_filter)
-            {
-                /// The final filter computes the other outputs for every row it receives. Before combining, make sure
-                /// they compute nothing, so that no expression runs on rows a later condition would have discarded.
-                if (canCombineRemainingAndFilters(dag, force_lazy) && std::ranges::none_of(used_by_other_outputs, isComputedNode))
-                    break;
-                /// Keep the last condition for the final filter.
-                limit = atoms.empty() ? 0 : atoms.size() - 1;
-            }
-
-            size_t group_size = reorder ? countAtomsSplitInWrittenOrder(atoms, limit) : std::min(limit, atoms.size());
-
-            /// A condition after the first one in a group may run on rows the first one rejects. Its arguments
-            /// are evaluated lazily, unless another output or a condition outside the group needs them: then end the group before it.
-            if (group_size > 1)
-                group_size = limitGroupToLazyAtoms(atoms, group_size, findLastUsersOfComputedNodes(atoms, used_by_other_outputs));
-            atoms.resize(group_size);
-
-            if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms, force_lazy))
-            {
-                res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
-                continue;
-            }
-        }
-
-        auto condition = trySplitSingleAndFilter(dag, filter_name, reorder);
-        if (!condition)
-            break;
+    while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
         res.push_back(std::move(*condition));
-    }
 
     return res;
 }
@@ -743,12 +482,7 @@ FilterStep::FilterStep(
 
 void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    VectorWithMemoryTracking<ActionsAndName> and_atoms;
-
-    /// A key from a serialized plan could name another query's condition, so without a per-query sink, which the
-    /// initiator requested and merges itself, the filter records nothing rather than write it to the shared cache.
-    const std::optional<std::pair<UInt64, String>> no_condition;
-    const auto & cache_condition = condition_from_plan && !settings.query_condition_cache_sink ? no_condition : condition;
+    std::vector<ActionsAndName> and_atoms;
 
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
@@ -756,11 +490,9 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     if (settings.enable_multiple_filters_transforms_for_and_chain && !actions_dag.hasStatefulFunctions())
     {
         const auto & actions_settings = settings.getActionsSettings();
-        and_atoms = splitAndChainIntoMultipleFilters(
-            actions_dag,
-            filter_column_name,
-            getAndChainSplitMode(
-                actions_settings.short_circuit_function_evaluation, actions_settings.short_circuit_function_evaluation_reorder_arguments));
+        bool reorder = actions_settings.short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE
+            && actions_settings.short_circuit_function_evaluation_reorder_arguments;
+        and_atoms = splitAndChainIntoMultipleFilters(actions_dag, filter_column_name, reorder);
     }
 
     /// All streams of the pipe have the same header, so compute the transformed header once
@@ -775,12 +507,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
 
             /// Each split atom gets the same query condition cache key.
-            auto transform = std::make_shared<FilterTransform>(
-                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, cache_condition,
-                /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
-            if (settings.query_condition_cache_sink)
-                transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
-            return transform;
+            return std::make_shared<FilterTransform>(header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, condition);
         });
     }
 
@@ -790,12 +517,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
-        auto transform = std::make_shared<FilterTransform>(
-            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, cache_condition,
-            /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
-        if (settings.query_condition_cache_sink)
-            transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
-        return transform;
+        return std::make_shared<FilterTransform>(header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, condition);
     });
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
@@ -821,20 +543,19 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     }
 }
 
-/// How the AND chain is split (depends on the short-circuit evaluation settings), to show the AND chain split as it is executed.
-/// The pipeline is not built for `EXPLAIN`, so the settings are taken from the query context. Without a query context
-/// (the plan is described outside of a query), the default values of the settings are used.
-static AndChainSplitMode andChainSplitModeForDescription()
+/// Whether the AND chain atoms are reordered (`short_circuit_function_evaluation_reorder_arguments` with short-circuit evaluation enabled), to show the AND chain split as it is executed.
+/// The pipeline is not built for `EXPLAIN`, so the setting is taken from the query context. Without a query context
+/// (the plan is described outside of a query), the default value of the setting is used.
+static bool reorderAndChainForDescription()
 {
-    auto mode = [](const Settings & query_settings)
+    auto reorder = [](const Settings & query_settings)
     {
-        return getAndChainSplitMode(
-            query_settings[Setting::short_circuit_function_evaluation],
-            query_settings[Setting::short_circuit_function_evaluation_reorder_arguments]);
+        return query_settings[Setting::short_circuit_function_evaluation] != ShortCircuitFunctionEvaluation::DISABLE
+            && query_settings[Setting::short_circuit_function_evaluation_reorder_arguments];
     };
     if (auto query_context = CurrentThread::tryGetQueryContext())
-        return mode(query_context->getSettingsRef());
-    return mode(Settings());
+        return reorder(query_context->getSettingsRef());
+    return reorder(Settings());
 }
 
 void FilterStep::describeActions(FormatSettings & settings) const
@@ -843,9 +564,9 @@ void FilterStep::describeActions(FormatSettings & settings) const
 
     auto cloned_dag = actions_dag.clone();
 
-    VectorWithMemoryTracking<ActionsAndName> and_atoms;
+    std::vector<ActionsAndName> and_atoms;
     if (!settings.pretty && !actions_dag.hasStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
+        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
     for (auto & and_atom : and_atoms)
     {
@@ -885,9 +606,9 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto cloned_dag = actions_dag.clone();
 
-    VectorWithMemoryTracking<ActionsAndName> and_atoms;
+    std::vector<ActionsAndName> and_atoms;
     if (!actions_dag.hasStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
+        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
     for (auto & and_atom : and_atoms)
     {
@@ -914,7 +635,6 @@ void FilterStep::updateOutputHeader()
 void FilterStep::setConditionForQueryConditionCache(UInt64 condition_hash_, const String & condition_)
 {
     condition = {condition_hash_, condition_};
-    condition_from_plan = false;
 }
 
 void FilterStep::saltConditionForQueryConditionCache(UInt64 salt)
@@ -939,20 +659,6 @@ void FilterStep::serialize(Serialization & ctx) const
     UInt8 flags = 0;
     if (remove_filter_column)
         flags |= 1;
-    /// The value of `optimize_constant_columns_after_filter` from the context the filter was planned in:
-    /// bit 2 is set if the value is known, bit 3 holds the value.
-    if (optimize_constant_columns_after_filter)
-    {
-        flags |= 2;
-        if (*optimize_constant_columns_after_filter)
-            flags |= 4;
-    }
-    /// Version 1: bit 4 is set if the query condition cache key follows the actions, so a stateless worker records
-    /// the marks without matches under the coordinator's key. Not part of a cache key: `updateQueryConditionCache`
-    /// sets it on one of the two plans whose hashes automatic parallel replicas compare.
-    const bool serialize_condition = condition.has_value() && ctx.step_version >= 1 && !ctx.for_cache_key;
-    if (serialize_condition)
-        flags |= 8;
     writeIntBinary(flags, ctx.out);
 
     /// A cache key must not depend on the name this plan build composed for the filter column
@@ -967,13 +673,7 @@ void FilterStep::serialize(Serialization & ctx) const
     else
         writeStringBinary(filter_column_name, ctx.out);
 
-    actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
-
-    if (serialize_condition)
-    {
-        writeVarUInt(condition->first, ctx.out);
-        writeStringBinary(condition->second, ctx.out);
-    }
+    actions_dag.serialize(ctx.out, ctx.registry, ctx.input_header);
 }
 
 QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
@@ -989,21 +689,9 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
     String filter_column_name;
     readStringBinary(filter_column_name, ctx.in);
 
-    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
+    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
 
-    auto step = std::make_unique<FilterStep>(ctx.input_headers.front(), std::move(actions_dag), std::move(filter_column_name), remove_filter_column);
-    if (flags & 2)
-        step->setOptimizeConstantColumnsAfterFilter(bool(flags & 4));
-    if (flags & 8)
-    {
-        UInt64 condition_hash = 0;
-        readVarUInt(condition_hash, ctx.in);
-        String condition;
-        readStringBinary(condition, ctx.in);
-        step->setConditionForQueryConditionCache(condition_hash, condition);
-        step->condition_from_plan = true;
-    }
-    return step;
+    return std::make_unique<FilterStep>(ctx.input_headers.front(), std::move(actions_dag), std::move(filter_column_name), remove_filter_column);
 }
 
 bool FilterStep::canRemoveUnusedColumns() const
@@ -1011,7 +699,7 @@ bool FilterStep::canRemoveUnusedColumns() const
     return true;
 }
 
-FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     if (output_header == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Output header is not set in FilterStep");
@@ -1023,54 +711,13 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const VectorW
     return analyzeUnneededColumns(actions_dag, filter_column_name, remove_filter_column, *input_headers.front(), unneeded_output_positions);
 }
 
-FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
-/// the dag header still has the filter column, so positions after it are off by one when the step removes it
-
-static size_t getFilterColumnPosition(const ActionsDAG & dag, const String & filter_column_name)
-{
-    const auto & outputs = dag.getOutputs();
-    return std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
-}
-
-/// needed in dag header positions, minus the filter column since the filter reads it whole
-static IQueryPlanStep::ColumnsToSubcolumns
-getSubcolumnsNeededOfExpression(const IQueryPlanStep::ColumnsToSubcolumns & needed, size_t filter_column, bool remove_filter_column)
-{
-    IQueryPlanStep::ColumnsToSubcolumns result;
-    for (const auto & [position, subcolumns] : needed)
-        if (const size_t position_in_expression = position + (remove_filter_column && position >= filter_column); position_in_expression != filter_column)
-            result.emplace(position_in_expression, subcolumns);
-
-    return result;
-}
-
-VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
-{
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
-    return {getSubcolumnsNeededOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column))};
-}
-
-IQueryPlanStep::ReplacedColumns FilterStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
-{
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
-    auto replaced_in_expression = readSubcolumnsOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced.front());
-
-    ReplacedColumns result;
-    for (auto & [position, columns] : replaced_in_expression)
-        result.emplace(position - (remove_filter_column && position > filter_column), std::move(columns));
-
-    return result;
-}
-
 FilterStep::RemoveUnusedColumnsResult
-FilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
+FilterStep::removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & inputs)
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
     const auto & pruned = inputs.at(0);
@@ -1092,15 +739,6 @@ FilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneede
 }
 
 
-std::optional<bool> FilterStep::combineOptimizeConstantColumnsAfterFilter(std::optional<bool> lhs, std::optional<bool> rhs)
-{
-    if (!lhs)
-        return rhs;
-    if (!rhs)
-        return lhs;
-    return *lhs && *rhs;
-}
-
 QueryPlanStepPtr FilterStep::clone() const
 {
     return std::make_unique<FilterStep>(*this);
@@ -1109,9 +747,7 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
-    /// 26.12 is at 22 and knows only version 0.
-    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
+    registry.registerStep("Filter", FilterStep::deserialize);
 }
 
 }

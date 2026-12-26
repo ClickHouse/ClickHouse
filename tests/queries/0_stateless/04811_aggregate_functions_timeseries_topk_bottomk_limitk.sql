@@ -61,6 +61,7 @@ SELECT '-- timeSeries*Masks: invalid arguments';
 SELECT timeSeriesTopKMasks(1, g, arraySlice(v, 1, g)) FROM topk_input; -- { serverError BAD_ARGUMENTS }
 SELECT timeSeriesTopKMasks(g, g, v) FROM topk_input; -- { serverError BAD_ARGUMENTS }
 SELECT timeSeriesTopKMasks([1, 2]::Array(UInt64), g, v) FROM topk_input; -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesTopKMasks(1, g::UInt32, v) FROM topk_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesTopKMasks(-1::Int64, g, v) FROM topk_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesTopKMasks(1, g, [1]::Array(UInt64)) FROM topk_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesLimitKMasks(1, g, v) FROM topk_input; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

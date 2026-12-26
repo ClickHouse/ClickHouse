@@ -81,33 +81,6 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-An expression is evaluated with the access rights of the user who runs the query,
-the same way as if it were written in the query itself. For example, a subquery in
-the data can read only the tables which that user can read.
-
-When the server reads the data, it interprets the expressions only where the access
-rights of a user apply to them. Where none apply, only literals are accepted, regardless
-of the settings. A value that is not a literal is then a parsing error.
-
-No user's access rights apply, for example, to the data read by:
-
-- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
-  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
-  [NATS](/reference/engines/table-engines/integrations/nats),
-  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
-  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
-  feeds materialized views;
-- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
-  response of an HTTP server, the output of a command);
-- a mutation;
-- a distributed DDL query that does not run as its initiator (see the server setting
-  `distributed_ddl_use_initial_user_and_roles`);
-- a startup script without a user;
-- a view or another object with `SQL SECURITY NONE`.
-
-`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
-parse themselves, e.g. in an inline `INSERT ... VALUES`.
-
 ### Selecting data {#selecting-data}
 
 The `Values` format can also be used to format query results. Numbers are

@@ -6,10 +6,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 
-namespace DB
-{
-class ColumnsDescription;
-}
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -24,6 +20,7 @@ struct ConverterContext
 
     /// Data type of the column `timestamp` returned by the query built by the converter.
     /// All timestamps and durations in the converter (see TimestampType and DurationType) use `result_timestamp_scale`.
+    /// The samples read from the TimeSeries table keep the types of the table, see the comment for StoreMethod::RAW_DATA.
     DataTypePtr result_timestamp_type;
     UInt32 result_timestamp_scale;
 
@@ -31,15 +28,8 @@ struct ConverterContext
     const NodeEvaluationRangeGetter node_range_getter;
     SQLSubqueries subqueries;
 
-    /// Data types of the result columns `value`, `histogram` and `histograms`, see getResultColumns.
-    /// Null if the result doesn't have the column.
-    const DataTypePtr result_value_type;
-    const DataTypePtr result_histogram_type;
-    const DataTypePtr result_histograms_type;
-
     ConverterContext(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
-                     const PrometheusQueryEvaluationSettings & settings_,
-                     const ColumnsDescription & result_columns_description);
+                     const PrometheusQueryEvaluationSettings & settings_);
 };
 
 }

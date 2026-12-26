@@ -2,13 +2,9 @@
 
 import argparse
 import json
-import os
 import re
-import subprocess
-import tempfile
+import shlex
 import unittest
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,7 +14,6 @@ from ci.jobs.scripts.coverage_selection import (
     build_bracket_owners_query,
     build_bracket_spans_query,
     build_candidate_query,
-    build_covered_tests_queries,
     canonical_coverage_paths,
     find_brackets,
     load_snapshots,
@@ -26,8 +21,7 @@ from ci.jobs.scripts.coverage_selection import (
     rank_candidates,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
-from ci.jobs.scripts.test_selection_manifest import selection_manifest
+from ci.jobs.scripts.find_tests import Targeting
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
     SELECTION_CONFIG,
@@ -42,13 +36,6 @@ FIXTURE_DIFF = """--- a/src/Interpreters/Fixture.cpp
  context
  context
 """
-
-FIXTURE_CHANGE_DIFF = {
-    "head_sha": "head",
-    "base_sha": "base",
-    "merge_base_sha": "merge-base",
-    "diff": FIXTURE_DIFF,
-}
 
 
 def fixture_snapshots():
@@ -121,46 +108,24 @@ class SelectionSmoke(unittest.TestCase):
             {"src/old.cpp": [(10, 10)], "src/deleted.cpp": [(20, 20)]},
         )
 
-    def test_ci_diff_is_the_stored_change_diff(self):
-        # The merge queue reads it too: there the Config Workflow stores the diff of
-        # the linked PR, because the merge group commit is not the PR head.
-        for event in (
-            {"pr_number": 1, "is_merge_queue_event": False, "sha": "head"},
-            {
-                "pr_number": 0,
-                "linked_pr_number": 1,
-                "is_merge_queue_event": True,
-                "sha": "merge-group",
-            },
-        ):
-            with self.subTest(event=event):
-                target = Targeting(
-                    SimpleNamespace(
-                        job_name="Stateless tests",
-                        is_local_run=False,
-                        get_change_diff=lambda: FIXTURE_CHANGE_DIFF,
-                        **event,
-                    )
-                )
-                self.assertEqual(target.pr_number, 1)
-                with patch("requests.get") as get:
-                    self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
-                get.assert_not_called()
-                self.assertEqual(target.selection_diagnostics["diff_base_sha"], "base")
-
-    def test_missing_change_diff_is_github_unavailable(self):
+    def test_ci_diff_is_pinned_to_manifest_sha(self):
         target = Targeting(
             SimpleNamespace(
                 job_name="Stateless tests",
                 pr_number=1,
+                repo_name="ClickHouse/ClickHouse",
                 is_local_run=False,
-                is_merge_queue_event=False,
                 sha="head",
-                get_change_diff=lambda: None,
             )
         )
-        with self.assertRaises(GitHubUnavailableError):
-            target.get_diff_text()
+        metadata = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"head": {"sha": "head"}, "base": {"sha": "base"}},
+        )
+        diff = SimpleNamespace(raise_for_status=lambda: None, text=FIXTURE_DIFF)
+        with patch("requests.get", side_effect=[metadata, diff]) as get:
+            self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
+        self.assertTrue(get.call_args.args[0].endswith("/compare/base...head"))
 
     def test_cutoff_is_pinned_per_attempt(self):
         def target(**kwargs):
@@ -201,43 +166,11 @@ class SelectionSmoke(unittest.TestCase):
         self.assertIn("toDateTime('2026-09-04 23:00:00', 'UTC')", times_query)
         self.assertIn(f"toDateTime('{FIXTURE_TIME}', 'UTC')", health_query)
 
-    def test_merge_queue_manifest_without_coverage_lines(self):
-        # A CI-only diff in the merge queue runs neither the failed-tests query
-        # nor the coverage snapshots, yet the manifest still needs the cutoff.
-        info = SimpleNamespace(
-            job_name="Stateless tests",
-            pr_number=1,
-            repo_name="ClickHouse/ClickHouse",
-            is_local_run=False,
-            is_merge_queue_event=True,
-            run_attempt=1,
-            run_id=7,
-            workflow_start_time=1788566400.0,
-            sha="merge-group",
-            get_kv_data=lambda: {
-                "merge_queue_master_tests": {"tests": {}, "commits": [], "base": "", "lookback_bound": False}
-            },
-            get_change_diff=lambda: {
-                **FIXTURE_CHANGE_DIFF,
-                "diff": "--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
-            },
-        )
-        target = Targeting(info)
-        tests, _ = target.get_all_relevant_tests_with_info(include_changed_tests=False)
-        self.assertEqual(tests, [])
-        manifest = selection_manifest(target.selection_diagnostics, info)
-        self.assertEqual(manifest["cutoff"], "2026-09-05 00:00:00")
-
     def test_production_path_contract(self):
         for path in canonical_coverage_paths("src/Interpreters/Fixture.cpp"):
             with self.subTest(path=path):
                 target = Targeting(
-                    SimpleNamespace(
-                        job_name="Stateless tests",
-                        pr_number=1,
-                        is_merge_queue_event=False,
-                        is_local_run=True,
-                    )
+                    SimpleNamespace(job_name="Stateless tests", pr_number=1)
                 )
                 target._cidb = FixtureCIDB(path)
                 target._coverage_snapshots = fixture_snapshots()
@@ -398,222 +331,6 @@ class SelectionSmoke(unittest.TestCase):
         self.assertEqual(result["mandatory_overflow"], 1)
         self.assertEqual(result["selected_count"], 3)
 
-    def test_master_uncovered_tests_are_mandatory(self):
-        candidates = [
-            {
-                "test": "coverage",
-                "score": 1,
-                "features": [],
-                "source": "primary_coverage",
-            }
-        ]
-        config = replace(SELECTION_CONFIG, max_selected_tests_temporary=2)
-        result = protect_selection(
-            ["changed"], [], candidates, str, config, master_uncovered=["new", "changed"]
-        )
-        self.assertEqual([r["test"] for r in result["selected"]], ["changed", "new"])
-        self.assertEqual(result["selected"][0]["sources"], ["changed", "master_uncovered"])
-        self.assertEqual(result["selected"][1]["sources"], ["master_uncovered"])
-        self.assertTrue(result["ceiling_truncated"])
-
-    def test_master_tests_with_coverage_of_current_version_are_left_to_coverage_selection(self):
-        # Shard 1 ran on `c2`, shard 2 on `c4`; commits are newest first.
-        def c(n):
-            return f"c{n}".ljust(Targeting.MERGE_QUEUE_COMMIT_PREFIX, "0")
-
-        shard = "Stateless tests (amd_llvm_coverage_per_test, per_test_coverage, {}/8)"
-        snapshots = [
-            {"check_start_time": "2026-12-04 04:00:00", "check_name": shard.format(1), "exported_tests": 200},
-            {"check_start_time": "2026-12-03 04:00:00", "check_name": shard.format(2), "exported_tests": 200},
-        ]
-        revisions = {
-            snapshots[0]["check_start_time"]: c(2) + "0" * 28,
-            snapshots[1]["check_start_time"]: c(4) + "0" * 28,
-        }
-        recorded = {
-            # Recorded by the shard that ran on `c2`, and it changed in `c3`: covered.
-            "00001_covered.sql": snapshots[0],
-            # Recorded by the shard that ran on `c4`, but it changed in `c3`: the
-            # coverage is of its previous version.
-            "00002_changed.sql": snapshots[1],
-            # Coverage records a rendered `.sql.j2` test as `<name>.gen.sql`.
-            "00003_template.gen.sql": snapshots[0],
-        }
-
-        class CoveredCIDB:
-            def __init__(self):
-                self.queries = []
-
-            def query(self, query, **kwargs):
-                self.queries.append(query)
-                if "FROM checks\n" in query:
-                    return "\n".join(
-                        json.dumps(
-                            {
-                                "observed_at": s["check_start_time"],
-                                "snapshot_check_name": s["check_name"],
-                                "commit_sha": revisions[s["check_start_time"]],
-                            }
-                        )
-                        for s in snapshots
-                    )
-                return "\n".join(
-                    json.dumps(
-                        {
-                            "observed_at": snapshot["check_start_time"],
-                            "check_name": snapshot["check_name"],
-                            "test_name": name,
-                        }
-                    )
-                    for name, snapshot in recorded.items()
-                    if repr(name) in query
-                )
-
-        def target(tests, lookback_bound=False):
-            result = Targeting(
-                SimpleNamespace(
-                    job_name="Stateless tests (amd_release, targeted)",
-                    get_kv_data=lambda: {
-                        "merge_queue_master_tests": {
-                            "tests": tests,
-                            "commits": [c(1), c(2), c(3), c(4)],
-                            "base": c(5),
-                            "lookback_bound": lookback_bound,
-                        }
-                    },
-                )
-            )
-            result._cidb = CoveredCIDB()
-            result._coverage_snapshots = snapshots
-            return result
-
-        master_tests = {
-            "00001_covered.": c(3),
-            "00002_changed.": c(3),
-            "00003_template.": c(2),
-            "00004_new.": c(1),
-        }
-        selector = target(master_tests)
-        tests, _ = selector.get_master_uncovered_tests_with_info()
-        self.assertEqual(tests, ["00002_changed.", "00004_new."])
-        revisions_query, covered_query = selector._cidb.queries
-        self.assertIn("'00004_new.sh'", covered_query)
-        self.assertIn("pull_request_number = 0", revisions_query)
-        self.assertIn("test_name = ''", revisions_query)
-        # The alias must not replace the column in `WHERE`.
-        self.assertNotIn("AS check_name", revisions_query)
-
-        # When the lookback bounds the window, the newest export of every shard
-        # must have run inside it, or older tests may be missing from coverage.
-        revisions[snapshots[1]["check_start_time"]] = c(9) + "0" * 28
-        with self.assertRaises(ValueError):
-            target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
-        # Bounded by the PR CI instead, older revisions are fine.
-        tests, _ = target(master_tests).get_master_uncovered_tests_with_info()
-        self.assertEqual(tests, ["00002_changed.", "00004_new."])
-        # The check holds even when no test changed inside the window: the export
-        # must still account for the history before it.
-        with self.assertRaises(ValueError):
-            target({}, lookback_bound=True).get_master_uncovered_tests_with_info()
-        # An export of the commit the window starts after accounts for it.
-        revisions[snapshots[1]["check_start_time"]] = c(5) + "0" * 28
-        tests, _ = target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
-        self.assertEqual(tests, ["00002_changed.", "00004_new."])
-        # An export whose job is unknown accounts for nothing.
-        revisions[snapshots[1]["check_start_time"]] = ""
-        with self.assertRaises(ValueError):
-            target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
-
-        # Nothing changed on master: no queries.
-        selector = target({})
-        self.assertEqual(selector.get_master_uncovered_tests_with_info()[0], [])
-        self.assertEqual(selector._cidb.queries, [])
-
-    def test_covered_tests_queries_are_split(self):
-        names = [f"{n:05}_{'x' * 40}" for n in range(1000)]
-        config = replace(SELECTION_CONFIG, coverage_query_max_bytes=8 * 1024)
-        queries = build_covered_tests_queries(names, fixture_snapshots(), config)
-        self.assertGreater(len(queries), 1)
-        for query in queries:
-            self.assertLessEqual(len(query.encode()), config.coverage_query_max_bytes)
-        for name in names:
-            self.assertEqual(sum(f"'{name}.sql'" in q for q in queries), 1)
-
-    def test_merge_queue_master_tests_window(self):
-        # `master` adds tests before the PR head, after it but long enough ago
-        # for coverage to know them, and after it recently; only the last ones count.
-        now = datetime(2026, 12, 4, 13, 0, tzinfo=timezone.utc)
-        cwd = os.getcwd()
-        with tempfile.TemporaryDirectory(dir="ci/tmp" if Path("ci/tmp").is_dir() else None) as repo:
-
-            def git(*args, hours_ago=0):
-                date = (now - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                env = {
-                    **os.environ,
-                    "GIT_AUTHOR_DATE": date,
-                    "GIT_COMMITTER_DATE": date,
-                    "GIT_AUTHOR_NAME": "t",
-                    "GIT_AUTHOR_EMAIL": "t@t",
-                    "GIT_COMMITTER_NAME": "t",
-                    "GIT_COMMITTER_EMAIL": "t@t",
-                    "GIT_CONFIG_GLOBAL": os.devnull,
-                    "GIT_CONFIG_NOSYSTEM": "1",
-                }
-                return subprocess.run(
-                    ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
-                ).stdout.strip()
-
-            def commit(files, hours_ago):
-                for name in files:
-                    path = Path(repo) / "tests/queries/0_stateless" / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(f"{name} {hours_ago}\n")
-                git("add", "-A")
-                git("commit", "-q", "-m", f"{files}", hours_ago=hours_ago)
-
-            git("init", "-q", "-b", "master")
-            commit(["00001_old.sql", "00001_old.reference"], 300)
-            git("checkout", "-q", "-b", "pr")
-            commit(["00002_pr.sql", "00002_pr.reference"], 200)
-            git("checkout", "-q", "master")
-            commit(["00001_old.reference"], 250)
-            commit(["00003_covered.sql", "00003_covered.reference"], 100)
-            commit(["00005_fixture.sh", "00005_fixture.reference", "00005_fixture.tsv"], 99)
-            commit(["00004_new.sql", "00004_new.reference", "00001_old.reference"], 3)
-            # Deleting a fixture changes the test that reads it.
-            (Path(repo) / "tests/queries/0_stateless/00005_fixture.tsv").unlink()
-            git("add", "-A")
-            git("commit", "-q", "-m", "delete fixture", hours_ago=2)
-            previous = git("rev-parse", "HEAD~1")[: Targeting.MERGE_QUEUE_COMMIT_PREFIX]
-            last = git("rev-parse", "HEAD")[: Targeting.MERGE_QUEUE_COMMIT_PREFIX]
-            git("checkout", "-q", "-b", "queue")
-            git("merge", "-q", "--no-ff", "-m", "queue", "pr", hours_ago=1)
-            os.chdir(repo)
-            try:
-                tests = Targeting.get_merge_queue_master_tests(now=now)
-            finally:
-                os.chdir(cwd)
-        self.assertEqual(
-            tests["tests"],
-            {"00001_old.": previous, "00004_new.": previous, "00005_fixture.": last},
-        )
-        # The queue base is the newest commit of `master`; the merge-queue commit is not in the range.
-        self.assertEqual(tests["commits"], [last, previous])
-        self.assertTrue(tests["lookback_bound"])
-
-    def test_owning_test_modules(self):
-        # A change to a package-local fixture selects the package's modules.
-        self.assertEqual(
-            Targeting.owning_test_modules(
-                ["tests/integration/test_database_disk/configs/database_disk.xml"]
-            ),
-            ["test_database_disk/test.py"],
-        )
-        self.assertEqual(
-            Targeting.owning_test_modules(["tests/integration/test_database_disk/test.py"]),
-            [],
-        )
-
     def test_selection_pattern_selects_only_its_own_test(self):
         """A selected test's selector must select that test's file and no other.
 
@@ -661,6 +378,13 @@ class SelectionSmoke(unittest.TestCase):
             with self.subTest(test=test):
                 pattern = Targeting.selection_pattern(test)
                 self.assertEqual(selected(pattern), {expected})
+
+    def test_selection_args_survive_the_shell(self):
+        """`run_tests` hands its command line to bash, which parses the selectors."""
+        selectors = [Targeting.selection_pattern("01655_plan_optimizations.")]
+        self.assertEqual(shlex.split(Targeting.selection_args(selectors)), selectors)
+        # Control: the plain join this replaces does not survive quote removal.
+        self.assertNotEqual(shlex.split(" ".join(selectors)), selectors)
 
     def test_brackets_pair_nearest_regions_around_uncovered_hunks(self):
         config = INTEGRATION_SELECTION_CONFIG

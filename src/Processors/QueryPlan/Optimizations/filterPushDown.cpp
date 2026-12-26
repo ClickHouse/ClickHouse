@@ -1,8 +1,5 @@
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnConst.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/QueueWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
@@ -31,7 +28,6 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -40,27 +36,18 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
-#include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
-#include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
-#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 
-#include <Storages/StorageLog.h>
 #include <Storages/StorageMerge.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ArrayJoinAction.h>
-#include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <fmt/format.h>
-#include <algorithm>
-#include <array>
-#include <string_view>
 
 namespace DB::ErrorCodes
 {
@@ -74,15 +61,6 @@ namespace DB::Setting
 
 namespace DB::QueryPlanOptimizations
 {
-
-/// The branch input column this DAG output carries through, renamed through alias nodes only, or null
-/// if the output is a computed value rather than an input.
-static const ActionsDAG::Node * resolvePassThroughInput(const ActionsDAG::Node * node)
-{
-    while (node && node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.empty() ? nullptr : node->children.front();
-    return node && node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
-}
 
 /// Assert that `node->children` has at least `child_num` elements
 static void checkChildrenSize(QueryPlan::Node * node, size_t child_num)
@@ -138,7 +116,7 @@ static NameSet findIdentifiersOfNode(const ActionsDAG::Node * node, NameSet & im
 namespace
 {
 /// Returns true if the filter column is present in the output and it is a constant.
-/// Returns false if the filter column is removed from the output or it is not a constant.
+/// Returns false if the the filter column removed from the output or it is not a constant.
 bool isFilterColumnConst(const FilterStep & filter)
 {
     if (filter.removesFilterColumn())
@@ -149,8 +127,7 @@ bool isFilterColumnConst(const FilterStep & filter)
 
 void materializeFilterColumnIfNeededAfterPushDown(FilterStep & filter, const bool was_filter_const_before, const bool is_filter_const_after)
 {
-    /// A removed filter column leaves only result columns of that name, which keep their own expression.
-    if (was_filter_const_before || !is_filter_const_after || filter.removesFilterColumn())
+    if (was_filter_const_before || !is_filter_const_after)
         return;
 
     auto & expression = filter.getExpression();
@@ -275,10 +252,8 @@ static size_t addNewFilterStepOrThrow(
 
     /// New filter column is the first one.
     String split_filter_column_name = split_filter.dag.getOutputs()[split_filter.filter_pos]->result_name;
-    auto new_filter = std::make_unique<FilterStep>(
+    node.step = std::make_unique<FilterStep>(
         node.children.at(0)->step->getOutputHeader(), std::move(split_filter.dag), std::move(split_filter_column_name), split_filter.remove_filter);
-    new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
-    node.step = std::move(new_filter);
     node.step->setStepDescription(*filter);
 
     child->updateInputHeader(node.step->getOutputHeader(), child_idx);
@@ -379,17 +354,17 @@ public:
         return findOrAdd(a) == findOrAdd(b);
     }
 
-    UnorderedMapWithMemoryTracking<JoinActionRef, VectorWithMemoryTracking<JoinActionRef>> getClasses()
+    std::unordered_map<JoinActionRef, std::vector<JoinActionRef>> getClasses()
     {
-        UnorderedMapWithMemoryTracking<JoinActionRef, VectorWithMemoryTracking<JoinActionRef>> classes;
+        std::unordered_map<JoinActionRef, std::vector<JoinActionRef>> classes;
         for (auto & [ref, _] : parent)
             classes[findOrAdd(ref)].push_back(ref);
         return classes;
     }
 
-    VectorWithMemoryTracking<JoinActionRef> getClass(JoinActionRef ref)
+    std::vector<JoinActionRef> getClass(JoinActionRef ref)
     {
-        VectorWithMemoryTracking<JoinActionRef> res;
+        std::vector<JoinActionRef> res;
         JoinActionRef root = findOrAdd(ref);
         for (auto & [other_ref, _] : parent)
         {
@@ -400,8 +375,8 @@ public:
     }
 
 private:
-    UnorderedMapWithMemoryTracking<JoinActionRef, JoinActionRef> parent;
-    UnorderedMapWithMemoryTracking<JoinActionRef, size_t> rank;
+    std::unordered_map<JoinActionRef, JoinActionRef> parent;
+    std::unordered_map<JoinActionRef, size_t> rank;
 };
 
 using JoinActionRefPair = std::pair<JoinActionRef, JoinActionRef>;
@@ -438,9 +413,9 @@ static void forEachEquiJoinKey(const JoinOperator & join_operator, Callback && c
     }
 }
 
-static VectorWithMemoryTracking<JoinActionRefPair> getJoiningKeysForJoinStep(const JoinOperator & join_operator)
+static std::vector<JoinActionRefPair> getJoiningKeysForJoinStep(const JoinOperator & join_operator)
 {
-    VectorWithMemoryTracking<JoinActionRefPair> joining_keys;
+    std::vector<JoinActionRefPair> joining_keys;
     forEachEquiJoinKey(join_operator, [&](const JoinActionRef & lhs, const JoinActionRef & rhs)
     {
         if (!areTypesIdentical(*lhs.getColumn().type, *rhs.getColumn().type))
@@ -450,10 +425,10 @@ static VectorWithMemoryTracking<JoinActionRefPair> getJoiningKeysForJoinStep(con
     return joining_keys;
 }
 
-static VectorWithMemoryTracking<JoinActionRefPair> buildEquialentSetsForJoinStepLogical(
+static std::vector<JoinActionRefPair> buildEquialentSetsForJoinStepLogical(
     EquivalentJoinKeySet & equivalent_sets,
     const JoinStepLogical * join_step,
-    const VectorWithMemoryTracking<QueryPlan::Node *> & child_nodes,
+    const std::vector<QueryPlan::Node *> & child_nodes,
     int lookup_depth = 0)
 {
     auto join_inputs = join_step->getInputActions();
@@ -516,13 +491,21 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
     return true;
 }
 
+/// An alias has the value of its child.
+static const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node;
+}
+
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
 /// the filter computes it again, so no input has the key's name. Returns the nodes of `filter_dag` that
 /// compute such a key from `key_names`, with the name of that key.
 static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoinKeyExpressionsInFilter(
     const ActionsDAG & filter_dag,
     const JoinStepLogical & join_step,
-    const VectorWithMemoryTracking<JoinActionRefPair> & equivalent_expressions,
+    const std::vector<JoinActionRefPair> & equivalent_expressions,
     const NameSet & key_names)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> key_nodes;
@@ -619,7 +602,10 @@ static bool isToNullableConversion(const DataTypePtr & argument_type, const Data
 
     /// `CAST` to `Bool` changes the bytes other than 0 and 1 to 1.
     const auto nested_type = removeLowCardinality(argument_type);
-    return !is_cast || !(isBool(nested_type) || isSimpleAggregateFunctionOfBool(*nested_type));
+    const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested_type->getCustomName());
+    const bool is_simple_aggregate_function_of_bool
+        = simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
+    return !is_cast || !(isBool(nested_type) || is_simple_aggregate_function_of_bool);
 }
 
 /// The function under the aliases of `node` if it is `toNullable(x)` or `CAST(x, 'Nullable(T)')` with `x` of type `T`,
@@ -780,8 +766,7 @@ static void removeToNullableCasts(ActionsDAG & dag, RewrittenNodes & rewritten_n
 std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
-    const Names & available_columns,
-    bool only_conditions_safe_on_more_rows = false);
+    const Names & available_columns);
 
 void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
 
@@ -839,11 +824,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         || (logical_join && logical_join->getJoinOperator().kind == JoinKind::Paste))
         return 0;
 
-    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
-    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_right_stream_column_to_left_stream_column;
-    VectorWithMemoryTracking<JoinActionRefPair> equivalent_expressions;
-    /// a null key of a plain equality matches nothing, same for a key equivalent to it
-    NameSet null_rejecting_equivalent_columns;
+    std::unordered_map<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
+    std::unordered_map<std::string, ColumnWithTypeAndName> equivalent_right_stream_column_to_left_stream_column;
+    std::vector<JoinActionRefPair> equivalent_expressions;
 
     bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
     if (has_single_clause && !filled_join)
@@ -869,8 +852,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     {
         EquivalentJoinKeySet equivalent_sets;
         equivalent_expressions = buildEquialentSetsForJoinStepLogical(equivalent_sets, logical_join, child_node->children);
-        UnorderedSetWithMemoryTracking<JoinActionRefPair, JoinActionRefPairHash> equivalent_expressions_set(equivalent_expressions.begin(), equivalent_expressions.end());
-        VectorWithMemoryTracking<JoinActionRefPair> extra_equivalent_expressions;
+        std::unordered_set<JoinActionRefPair, JoinActionRefPairHash> equivalent_expressions_set(equivalent_expressions.begin(), equivalent_expressions.end());
+        std::vector<JoinActionRefPair> extra_equivalent_expressions;
         for (const auto & [lhs, rhs] : equivalent_expressions)
         {
             for (const auto & eq_expr : equivalent_sets.getClass(lhs))
@@ -893,19 +876,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             }
         }
         equivalent_expressions.append_range(std::move(extra_equivalent_expressions));
-
-        for (const auto & predicate : logical_join->getJoinOperator().expression)
-        {
-            auto [predicate_op, lhs, rhs] = predicate.asBinaryPredicate();
-            if (predicate_op == JoinConditionOperator::Equals)
-                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
-        }
-        for (const auto & [lhs, rhs] : equivalent_expressions)
-        {
-            if (null_rejecting_equivalent_columns.contains(lhs.getColumnName())
-                || null_rejecting_equivalent_columns.contains(rhs.getColumnName()))
-                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
-        }
     }
 
     auto get_available_columns_for_filter = [&](bool push_to_left_stream, bool filter_push_down_input_columns_available, bool require_stable_types = false)
@@ -970,7 +940,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     Names equivalent_columns_to_push_down;
 
-    UnorderedMapWithMemoryTracking<JoinActionRef, String> equivalent_expressions_alias;
+    std::unordered_map<JoinActionRef, String> equivalent_expressions_alias;
     for (auto & [lhs, rhs] : equivalent_expressions)
     {
         const auto & lhs_original_name = lhs.getColumnName();
@@ -1055,8 +1025,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         DataTypePtr target_type;
         String name;
     };
-    VectorWithMemoryTracking<CrossTypeReplacement> cross_type_replacements_for_left_stream;
-    VectorWithMemoryTracking<CrossTypeReplacement> cross_type_replacements_for_right_stream;
+    std::vector<CrossTypeReplacement> cross_type_replacements_for_left_stream;
+    std::vector<CrossTypeReplacement> cross_type_replacements_for_right_stream;
     /// Names substituted by a cast of the opposite side's key, as opposed to the equal-typed renames above.
     NameSet cross_type_equivalent_columns;
 
@@ -1077,8 +1047,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
         /// Makes `replaced_name` substitutable by the opposite side's key, cast to `supertype`.
         auto add_replacement = [&](
-            UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_columns,
-            VectorWithMemoryTracking<CrossTypeReplacement> & replacements,
+            std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_columns,
+            std::vector<CrossTypeReplacement> & replacements,
             const String & replaced_name,
             const JoinActionRef & source,
             const DataTypePtr & supertype)
@@ -1143,11 +1113,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             /// Equal types are already covered by the equivalent sets above, or not substituted if they are not identical.
             if (lhs.getType()->equals(*rhs.getType()))
-                return;
-
-            /// The replacement must be the value of the replaced key in the matched row. For `FixedString` x and `String` y
-            /// it is not: `CAST(x, 'String')` is `'a'` while the matched y may be `'a\0\0'`.
-            if (!JoinCommon::isExactJoinKeyEquality(lhs.getType(), rhs.getType()))
                 return;
 
             auto supertype = tryGetLeastSupertype(DataTypes{lhs.getType(), rhs.getType()});
@@ -1224,11 +1189,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         && !isSensitiveToEvaluationCount(filter->getExpression())
         && filterResultForNotMatchedRows(filter->getExpression(), filter->getFilterColumnName(), Block{}) == FilterResult::FALSE;
 
-    const JoinKind join_kind = logical_join ? logical_join->getJoinOperator().kind : table_join_ptr->kind();
-    const JoinStrictness join_strictness = logical_join ? logical_join->getJoinOperator().strictness : table_join_ptr->strictness();
-    const bool left_stream_only_matched = join_kind == JoinKind::Right && join_strictness != JoinStrictness::Semi;
-    const bool right_stream_only_matched = join_kind == JoinKind::Left && join_strictness != JoinStrictness::Semi;
-
     auto join_filter_push_down_actions = filter->getExpression().splitActionsForJOINFilterPushDown(
         filter->getFilterColumnName(),
         filter->removesFilterColumn(),
@@ -1240,10 +1200,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         equivalent_left_stream_column_to_right_stream_column,
         equivalent_right_stream_column_to_left_stream_column,
         cross_type_equivalent_columns,
-        null_rejecting_equivalent_columns,
         equivalent_expression_nodes,
-        left_stream_only_matched,
-        right_stream_only_matched,
         filter_is_always_false);
 
     if (is_filter_column_const_before && !join_filter_push_down_actions.is_filter_const_after_all_push_downs)
@@ -1266,7 +1223,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     /// 3. push filter/expression out of JOIN (from pre-filter)
     auto fix_predicate_for_join_logical_step = [&](
         ActionsDAG filter_dag,
-        const VectorWithMemoryTracking<JoinActionRef> & required_actions,
+        const std::vector<JoinActionRef> & required_actions,
         const VectorWithMemoryTracking<const ActionsDAG::Node *> & join_to_nullable_casts)
     {
         ActionsDAG::NodeMapping pre_filter_nodes;
@@ -1281,7 +1238,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         /// row-changing carve-out, but they are re-evaluated by `JoinStepLogical`'s
         /// per-side Pre Join Actions above, causing duplicate row expansion.
         /// `mergeInplace` uses `list::splice`, so pointer identity stays valid.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> array_joins_from_pre_filter;
+        std::unordered_set<const ActionsDAG::Node *> array_joins_from_pre_filter;
         for (const auto & node : pre_filter_dag.getNodes())
         {
             if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
@@ -1322,11 +1279,11 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         VectorWithMemoryTracking<const ActionsDAG::Node *> & join_to_nullable_casts)
     {
         /// In case of duplicate names resolve them in corresponding order
-        UnorderedMapWithMemoryTracking<std::string_view, size_t> filter_dag_inputs_map;
+        std::unordered_map<std::string_view, size_t> filter_dag_inputs_map;
         for (const auto * node : filter_dag_inputs)
             filter_dag_inputs_map[node->result_name]++;
 
-        VectorWithMemoryTracking<JoinActionRef> required_actions;
+        std::vector<JoinActionRef> required_actions;
         for (const auto & join_action : join_actions)
         {
             auto it = filter_dag_inputs_map.find(join_action.getColumnName());
@@ -1347,9 +1304,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     /// `fix_predicate_for_join_logical_step` can compute them from the stream's own input columns.
     /// Also collects the `Nullable` casts it builds.
     auto add_cross_type_replacement_actions = [&](
-        const VectorWithMemoryTracking<CrossTypeReplacement> & replacements,
+        const std::vector<CrossTypeReplacement> & replacements,
         const auto & filter_dag_inputs,
-        VectorWithMemoryTracking<JoinActionRef> & required_actions,
+        std::vector<JoinActionRef> & required_actions,
         VectorWithMemoryTracking<const ActionsDAG::Node *> & join_to_nullable_casts)
     {
         for (const auto & replacement : replacements)
@@ -1388,7 +1345,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             const auto & filter_dag_inputs = join_filter_push_down_actions.left_stream_filter_to_push_down->getInputs();
             VectorWithMemoryTracking<const ActionsDAG::Node *> join_to_nullable_casts;
-            VectorWithMemoryTracking<JoinActionRef> required_actions_from_join
+            std::vector<JoinActionRef> required_actions_from_join
                 = get_required_pre_actions(logical_join->getOutputActions(), filter_dag_inputs, join_to_nullable_casts);
             for (auto [lhs, _] : equivalent_expressions)
             {
@@ -1426,7 +1383,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             const auto & filter_dag_inputs = join_filter_push_down_actions.right_stream_filter_to_push_down->getInputs();
             VectorWithMemoryTracking<const ActionsDAG::Node *> join_to_nullable_casts;
-            VectorWithMemoryTracking<JoinActionRef> required_actions_from_join
+            std::vector<JoinActionRef> required_actions_from_join
                 = get_required_pre_actions(logical_join->getOutputActions(), filter_dag_inputs, join_to_nullable_casts);
             for (auto [_, rhs] : equivalent_expressions)
             {
@@ -1475,9 +1432,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
-            expression_step->setStepDescription(*filter);
-            parent = std::move(expression_step);
+            parent = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
             filter = nullptr;
         }
         else
@@ -1565,144 +1520,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     return updated_steps;
 }
 
-/// Whether the filter calls a function reporting where `Dynamic` or `JSON` keeps a value (a dedicated
-/// variant or path versus the shared data). These keep `isDeterministic`, so `getInputsReadByRepresentation`
-/// does not see them, but a set operation matches values stored differently in its branches as equal.
-static bool readsDynamicStorageLayout(const ActionsDAG & dag)
-{
-    static constexpr std::array<std::string_view, 5> layout_readers{
-        "isDynamicElementInSharedData",
-        "JSONDynamicPaths",
-        "JSONDynamicPathsWithTypes",
-        "JSONSharedDataPaths",
-        "JSONSharedDataPathsWithTypes",
-    };
-    auto is_layout_reader = [](const IFunctionBase & function) { return std::ranges::find(layout_readers, function.getName()) != layout_readers.end(); };
-
-    for (const auto & node : dag.getNodes())
-    {
-        if (node.type == ActionsDAG::ActionType::FUNCTION && is_layout_reader(*node.function_base))
-            return true;
-        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, is_layout_reader))
-            return true;
-    }
-    return false;
-}
-
-static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
-{
-    auto & parent = parent_node->step;
-    QueryPlanStepPtr & child = child_node->step;
-    auto * filter = assert_cast<FilterStep *>(parent.get());
-
-    auto * intersect_or_except = typeid_cast<IntersectOrExceptStep *>(child.get());
-    if (!intersect_or_except)
-        return 0;
-
-    /// IntersectOrExcept does not change the header and its branches are positionally aligned,
-    /// so a filter above it can be cloned into every branch, exactly as for UnionStep.
-    ///
-    /// TODO(#117559): a pushed-down filter also runs on branch rows the set operation removes,
-    /// so a predicate that throws on some values raises there instead of returning rows.
-    if (isSensitiveToEvaluationCount(filter->getExpression()))
-        return 0;
-
-    /// The set operation returns full columns while a branch may emit constant ones, so a filter reading the
-    /// representation (e.g. `isConstant`) would see a different one there.
-    if (!ActionsDAG::getInputsReadByRepresentation(filter->getExpression().getOutputs()).empty())
-        return 0;
-    if (readsDynamicStorageLayout(filter->getExpression()))
-        return 0;
-
-    /// A set operation matches NULL keys whatever lies under the null map, so the cloned filter must not read it.
-    if (dagReadsUnspecifiedValueUnderNull(filter->getExpression()))
-        return 0;
-
-    /// In a branch that produces totals the filter could sink below TotalsHaving and change the totals.
-    for (auto * branch : child_node->children)
-        if (canProduceTotals(*branch))
-            return 0;
-
-    /// Forcing the filter's output header onto a branch whose input header is not the output one
-    /// would reinstate a constness that branch does not emit, as for UnionStep.
-    const auto & set_key_header = *intersect_or_except->getOutputHeader();
-    for (const auto & input_header : child->getInputHeaders())
-        if (!blocksHaveEqualStructure(*input_header, set_key_header))
-            return 0;
-
-    /// IntersectOrExcept compares whole rows positionally: its entire header is the set key, and
-    /// the pushed filter's output header becomes the new one. Dropping a set-key column coarsens
-    /// the comparison; projecting them all away (e.g. a count() parent) computes the set over zero
-    /// columns and aborts on num_srcs > 0. Consistent renaming or reordering is harmless, so only
-    /// the column count and positional types must be preserved.
-    auto expected_output = filter->getOutputHeader();
-    if (expected_output->columns() != set_key_header.columns())
-        return 0;
-    for (size_t i = 0; i < set_key_header.columns(); ++i)
-    {
-        if (!expected_output->getByPosition(i).type->equals(*set_key_header.getByPosition(i).type))
-            return 0;
-    }
-
-    /// The same width and types are not enough: the new set key must be a permutation of the
-    /// original, so every column resolves to a branch input and each input is used exactly once.
-    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> output_by_name;
-    for (const auto * out : filter->getExpression().getOutputs())
-        output_by_name.emplace(out->result_name, out);
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> used_inputs;
-    for (const auto & col : *expected_output)
-    {
-        auto it = output_by_name.find(col.name);
-        if (it == output_by_name.end())
-            return 0;
-        const auto * input = resolvePassThroughInput(it->second);
-        if (!input || !used_inputs.emplace(input).second)
-            return 0;
-    }
-
-    auto input_headers = child->getInputHeaders();
-
-    for (auto & input_header : input_headers)
-        input_header = expected_output;
-
-    ///                          - Something
-    /// Filter - IntersectExcept - Something
-    ///                          - Something
-
-    child = std::make_unique<IntersectOrExceptStep>(
-        input_headers, intersect_or_except->getOperator(), intersect_or_except->getMaxThreads());
-
-    std::swap(parent, child);
-    std::swap(parent_node->children, child_node->children);
-    std::swap(parent_node->children.front(), child_node->children.front());
-
-    ///                - Filter - Something
-    /// IntersectExcept - Something
-    ///                - Something
-
-    for (size_t i = 1; i < parent_node->children.size(); ++i)
-    {
-        auto & filter_node = nodes.emplace_back();
-        filter_node.children.push_back(parent_node->children[i]);
-        parent_node->children[i] = &filter_node;
-
-        auto new_filter = std::make_unique<FilterStep>(
-            filter_node.children.front()->step->getOutputHeader(),
-            filter->getExpression().clone(),
-            filter->getFilterColumnName(),
-            filter->removesFilterColumn());
-        new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
-        filter_node.step = std::move(new_filter);
-    }
-
-    ///                - Filter - Something
-    /// IntersectExcept - Filter - Something
-    ///                - Filter - Something
-
-    return 3;
-}
-
 /// Whether a conjunct might fix a column to a single value, and so let a read go in order:
 /// `tenant = 42` can, `tenant > 42` or a join runtime filter cannot. Any column counts, in the sorting
 /// key or not: the read is inside the fragment and its key is not looked up here. A superset of what
@@ -1711,14 +1528,11 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
 /// `and`. Such an input is a column of the fragment, which may compute it as an equality.
 static bool mayFixColumn(const ActionsDAG::Node * conjunct)
 {
-    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{conjunct};
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack{conjunct};
     while (!stack.empty())
     {
         const auto * node = stack.back();
         stack.pop_back();
-        if (!visited.insert(node).second)
-            continue;
         if (node->type == ActionsDAG::ActionType::INPUT)
             return true;
         if (node->type == ActionsDAG::ActionType::ALIAS
@@ -1736,62 +1550,6 @@ static bool mayFixColumn(const ActionsDAG::Node * conjunct)
         }
         return false;
     });
-}
-
-/// a filter on the column can merge with the expressions below and go below a step that removes rows (e.g. a JOIN),
-/// so the steps below must make the column from a source step or an ARRAY JOIN with only functions that cannot throw
-static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & column_name)
-{
-    NameSet names{column_name};
-    while (!names.empty() && !node->children.empty())
-    {
-        if (node->children.size() != 1)
-            return false;
-
-        const ActionsDAG * dag = nullptr;
-        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
-            dag = &expression->getExpression();
-        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
-            dag = &filter->getExpression();
-        else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(node->step.get()))
-        {
-            for (const auto & column : array_join->getColumns())
-                names.erase(column);
-        }
-        else
-            return false;
-
-        if (dag)
-        {
-            NameSet inputs;
-            for (const auto & name : names)
-            {
-                const auto * output = dag->tryFindInOutputs(name);
-                if (!output)
-                {
-                    /// the step passes through a column that its actions do not read
-                    if (std::ranges::any_of(dag->getInputs(), [&](const auto * input) { return input->result_name == name; }))
-                        return false;
-                    inputs.insert(name);
-                    continue;
-                }
-                if (!canBeMovedToTheFrontOfAndChain(output))
-                    return false;
-                for (const auto * reachable : findReachableNodes({output}))
-                    if (reachable->type == ActionsDAG::ActionType::INPUT)
-                        inputs.insert(reachable->result_name);
-            }
-            names = std::move(inputs);
-        }
-
-        node = node->children.front();
-    }
-
-    /// other sources (e.g. `Merge` or remote tables) can give a filter to a plan that this walk does not see, where it can go below a JOIN
-    const auto * source = node->step.get();
-    return names.empty() || typeid_cast<const ReadFromMergeTree *>(source) || typeid_cast<const ReadFromMemoryStorageStep *>(source)
-        || typeid_cast<const ReadFromStorageLogStep *>(source) || typeid_cast<const ReadFromSystemNumbersStep *>(source)
-        || dynamic_cast<const ReadFromPreparedSource *>(source);
 }
 
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
@@ -1835,9 +1593,6 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             auto identifiers_in_predicate = findIdentifiersOfNode(&filter_node, index_hint_inputs);
 
             const auto & grouping_sets = aggregating ? aggregating->getGroupingSetsParamsList() : merging_aggregated->getGroupingSetsParamsList();
-            /// A grouping set without keys returns a row for an empty input, like an aggregation without keys.
-            if (std::ranges::any_of(grouping_sets, [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }))
-                return 0;
             if (!identifiersIsAmongAllGroupingSets(grouping_sets, identifiers_in_predicate))
                 return 0;
 
@@ -1931,12 +1686,6 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (totals_having->getActions())
             return 0;
 
-        /// A join runtime filter must not change the totals.
-        for (const auto & dag_node : filter->getExpression().getNodes())
-            if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
-                && dag_node.function_base->getName() == "__applyFilter")
-                return 0;
-
         Names keys;
         const auto & header = totals_having->getInputHeaders().front();
         for (const auto & column : *header)
@@ -1956,7 +1705,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     if (auto * array_join = typeid_cast<ArrayJoinStep *>(child.get()))
     {
         const auto & keys = array_join->getColumns();
-        UnorderedSetWithMemoryTracking<std::string_view> keys_set(keys.begin(), keys.end());
+        std::unordered_set<std::string_view> keys_set(keys.begin(), keys.end());
 
         const auto & array_join_header = array_join->getInputHeaders().front();
 
@@ -1967,24 +1716,6 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, allowed_inputs))
             return updated_steps;
-
-        /// e.g. an OR over the elements of several arrays: add the part that the input can compute below, keep the filter above
-        if (!array_join->hasRelaxedFilterBelow())
-        {
-            Names safe_inputs;
-            for (const auto * input : filter->getExpression().getInputs())
-                if (!keys_set.contains(input->result_name) && isColumnSafeOnMoreRows(child_node->children.front(), input->result_name))
-                    safe_inputs.push_back(input->result_name);
-
-            auto relaxed_filter = tryToExtractPartialPredicate(
-                filter->getExpression(), filter->getFilterColumnName(), safe_inputs, /*only_conditions_safe_on_more_rows=*/ true);
-            if (relaxed_filter)
-            {
-                array_join->setHasRelaxedFilterBelow();
-                addFilterOnTop(*child_node, 0, nodes, std::move(*relaxed_filter));
-                return 3;
-            }
-        }
     }
 
     if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
@@ -2002,7 +1733,14 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     ///
     /// It is possible to filter columns before and after WITH FILL, but such change is not idempotent.
     /// So, appliying this to pair (Filter -> Filling) several times will create several similar filters.
-    /// The same applies to `CubeStep`.
+    // if (auto * filling = typeid_cast<FillingStep *>(child.get()))
+    // {
+    // }
+
+    /// Same reason for Cube
+    // if (auto * cube = typeid_cast<CubeStep *>(child.get()))
+    // {
+    // }
 
     if (typeid_cast<SortingStep *>(child.get()))
     {
@@ -2058,13 +1796,11 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             filter_node.children.push_back(parent_node->children[i]);
             parent_node->children[i] = &filter_node;
 
-            auto new_filter = std::make_unique<FilterStep>(
+            filter_node.step = std::make_unique<FilterStep>(
                 filter_node.children.front()->step->getOutputHeader(),
                 filter->getExpression().clone(),
                 filter->getFilterColumnName(),
                 filter->removesFilterColumn());
-            new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
-            filter_node.step = std::move(new_filter);
         }
 
         ///       - Filter - Something
@@ -2073,9 +1809,6 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         return 3;
     }
-
-    if (auto updated_steps = tryPushDownOverIntersectOrExceptStep(parent_node, nodes, child_node))
-        return updated_steps;
 
     /// A filter left above the local fragment (see below) would keep this one from reaching it, while the
     /// remote step gathers every filter in the chain above it. So join the two, and split them together.

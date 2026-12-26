@@ -60,7 +60,6 @@ void ASTAlterCommand::updateTreeHashImpl(SipHash & hash_state, bool ignore_alias
     hash_state.update(if_not_exists);
     hash_state.update(if_exists);
     hash_state.update(first);
-    hash_state.update(on_local_group);
     hash_state.update(static_cast<UInt8>(move_destination_type));
     update_string(move_destination_name);
     update_string(from);
@@ -150,7 +149,6 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
     w.writeBool("if_not_exists", if_not_exists);
     w.writeBool("if_exists", if_exists);
     w.writeBool("first", first);
-    w.writeBool("on_local_group", on_local_group);
     w.writeBool("replace", replace);
 
     if (type == ASTAlterCommand::MOVE_PARTITION)
@@ -233,7 +231,6 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     if_not_exists = r.getBool("if_not_exists");
     if_exists = r.getBool("if_exists");
     first = r.getBool("first");
-    on_local_group = r.getBool("on_local_group") && (type == MODIFY_SETTING || type == RESET_SETTING);
     replace = r.getBool("replace");
 
     if (r.has("move_destination_type"))
@@ -1157,15 +1154,11 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     {
         ostr << "MODIFY SETTING ";
         settings_changes->format(ostr, settings, state, frame);
-        if (on_local_group)
-            ostr << " ON LOCAL GROUP";
     }
     else if (type == ASTAlterCommand::RESET_SETTING)
     {
         ostr << "RESET SETTING ";
         settings_resets->format(ostr, settings, state, frame);
-        if (on_local_group)
-            ostr << " ON LOCAL GROUP";
     }
     else if (type == ASTAlterCommand::MODIFY_DATABASE_SETTING)
     {
@@ -1237,8 +1230,7 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     }
     else if (type == ASTAlterCommand::EXECUTE_COMMAND)
     {
-        /// The parser reads the command name as one identifier.
-        ostr << "EXECUTE " << backQuoteIfNeed(execute_command_name) << "(";
+        ostr << "EXECUTE " << execute_command_name << "(";
         if (execute_args)
             execute_args->format(ostr, settings, state, frame);
         ostr << ")";

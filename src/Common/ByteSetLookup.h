@@ -1,12 +1,18 @@
 #pragma once
 
 #include <base/defines.h>
-#include <base/simd.h>
-#include <base/simd_intrinsics.h>
 #include <base/types.h>
 
 #include <bit>
 #include <cstddef>
+#include <cstring>
+
+#if defined(__SSSE3__)
+#    include <tmmintrin.h>
+#endif
+#if defined(__aarch64__)
+#    include <arm_neon.h>
+#endif
 
 namespace DB
 {
@@ -76,7 +82,7 @@ public:
         high_nibble_table[high] = high_nibble_bit[high];
     }
 
-    [[nodiscard]] ALWAYS_INLINE constexpr bool contains(char c) const
+    ALWAYS_INLINE constexpr bool contains(char c) const
     {
         return table[static_cast<UInt8>(c)];
     }
@@ -100,7 +106,7 @@ public:
 
             pos += SCALAR_PREFIX;
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || defined(__aarch64__)
             if (vectorized)
                 pos = findVectorized<positive>(pos, end);
 #endif
@@ -120,12 +126,12 @@ public:
     /// All `BLOCK_SIZE` bytes must be readable.
     ALWAYS_INLINE UInt32 matchBlock(const char * pos) const
     {
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || defined(__aarch64__)
         if (vectorized)
         {
             UInt8x16 bytes;
-            SIMD::load(bytes, pos);
-            return SIMD::bitMask16(containsVector(bytes));
+            memcpy(&bytes, pos, BLOCK_SIZE);
+            return blockMask(containsVector(bytes));
         }
 #endif
         UInt32 mask = 0;
@@ -137,18 +143,49 @@ public:
 private:
     static constexpr ptrdiff_t SCALAR_PREFIX = 16;
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
-    /// Tests the membership of 16 bytes at once: 0xFF in the lanes of the bytes that are in the set, 0x00 in the others.
-    [[nodiscard]] ALWAYS_INLINE UInt8x16 containsVector(const UInt8x16 & bytes) const
-    {
-        const auto low_table = __builtin_bit_cast(UInt8x16, low_nibble_table);
-        const auto high_table = __builtin_bit_cast(UInt8x16, high_nibble_table);
+#if defined(__SSSE3__) || defined(__aarch64__)
+    /// GCC/Clang vector extensions lower each lane operation to one SSE/NEON instruction.
+    /// Only the byte permutation has no portable spelling.
+    using UInt8x16 = UInt8 __attribute__((vector_size(16)));
+    using Int8x16 = Int8 __attribute__((vector_size(16)));
+    using UInt64x2 = UInt64 __attribute__((vector_size(16)));
 
-        const UInt8x16 low = SIMD::shuffleBytes(low_table, bytes & 0x0F);
-        const UInt8x16 high = SIMD::shuffleBytes(high_table, bytes >> 4);
-        UInt8x16 res;
-        SIMD::maskToLanes(SIMD::nonZero(UInt8x16(low & high)), res);
-        return res;
+    /// Returns a vector with `table[indexes[i]]` in lane `i`; every index must be less than 16.
+    static ALWAYS_INLINE UInt8x16 lookupBytes(UInt8x16 table, UInt8x16 indexes)
+    {
+#if defined(__SSSE3__)
+        return std::bit_cast<UInt8x16>(_mm_shuffle_epi8(std::bit_cast<__m128i>(table), std::bit_cast<__m128i>(indexes)));
+#else
+        return std::bit_cast<UInt8x16>(vqtbl1q_u8(std::bit_cast<uint8x16_t>(table), std::bit_cast<uint8x16_t>(indexes)));
+#endif
+    }
+
+    /// Compresses a 0x00/0xFF lane vector into a bit per lane.
+    static ALWAYS_INLINE UInt32 blockMask(Int8x16 lanes)
+    {
+#if defined(__SSSE3__)
+        return static_cast<UInt32>(_mm_movemask_epi8(std::bit_cast<__m128i>(lanes)));
+#else
+        /// Keep one distinct bit per lane within each 8-lane half, so that summing a half ORs its bits.
+        /// Three rounds of `addp` of the vector with itself leave the sums of the halves in lanes 0 and 1, the two bytes of the mask.
+        const uint8x16_t bit_per_lane = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+        uint8x16_t sums = vandq_u8(std::bit_cast<uint8x16_t>(lanes), bit_per_lane);
+        sums = vpaddq_u8(sums, sums);
+        sums = vpaddq_u8(sums, sums);
+        sums = vpaddq_u8(sums, sums);
+        return vgetq_lane_u16(vreinterpretq_u16_u8(sums), 0);
+#endif
+    }
+
+    /// Tests the membership of 16 bytes at once: 0xFF in the lanes of the bytes that are in the set, 0x00 in the others.
+    ALWAYS_INLINE Int8x16 containsVector(UInt8x16 bytes) const
+    {
+        const auto low_table = std::bit_cast<UInt8x16>(low_nibble_table);
+        const auto high_table = std::bit_cast<UInt8x16>(high_nibble_table);
+
+        UInt8x16 low = lookupBytes(low_table, bytes & 0x0F);
+        UInt8x16 high = lookupBytes(high_table, bytes >> 4);
+        return (low & high) != UInt8x16{};
     }
 
     /// Scans whole blocks. Returns the position of the first byte matching the search,
@@ -159,14 +196,14 @@ private:
         for (; end - pos >= static_cast<ptrdiff_t>(BLOCK_SIZE); pos += BLOCK_SIZE)
         {
             UInt8x16 bytes;
-            SIMD::load(bytes, pos);
+            memcpy(&bytes, pos, BLOCK_SIZE);
 
             auto match = containsVector(bytes);
             if constexpr (!positive)
                 match = ~match;
 
             /// The first matching byte is the lowest non-zero byte, little-endian.
-            const auto halves = __builtin_bit_cast(UInt64x2, match);
+            const auto halves = std::bit_cast<UInt64x2>(match);
             if (halves[0])
                 return pos + std::countr_zero(halves[0]) / 8;
             if (halves[1])
