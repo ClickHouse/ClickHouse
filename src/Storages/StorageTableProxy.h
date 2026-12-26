@@ -26,6 +26,8 @@ public:
         StorageInMemoryMetadata cached_metadata;
         cached_metadata.setColumns(std::move(cached_columns));
         setInMemoryMetadata(cached_metadata);
+        const auto own_metadata = IStorage::getInMemoryMetadataPtr(nullptr, false);
+        metadata_before_load = own_metadata;
     }
 
     std::string getName() const override
@@ -171,10 +173,43 @@ public:
         }
     }
 
+    /// A table that is not loaded yet reads its external metadata when it is loaded.
+    void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override
+    {
+        if (auto loaded = tryGetNested())
+            loaded->updateExternalDynamicMetadataIfExists(query_context);
+    }
+
+    /// The snapshot carries the metadata and the data of the loaded table, and `read` passes both back to it:
+    /// a query must read with what it was analyzed with, whatever is altered or inserted in between.
+    StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto snapshot = storage->getStorageSnapshot(resolveMetadata(*storage, base_metadata, query_context), query_context);
+        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
+    }
+
+    StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto snapshot = storage->getStorageSnapshotWithoutData(resolveMetadata(*storage, base_metadata, query_context), query_context);
+        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
+    }
+
+    QueryProcessingStage::Enum getQueryProcessingStage(
+        ContextPtr context,
+        QueryProcessingStage::Enum to_stage,
+        const StorageSnapshotPtr & storage_snapshot,
+        SelectQueryInfo & info) const override
+    {
+        auto storage = getNested();
+        return storage->getQueryProcessingStage(context, to_stage, getNestedSnapshot(*storage, storage_snapshot), info);
+    }
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
-        const StorageSnapshotPtr & /*storage_snapshot*/,
+        const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr context,
         QueryProcessingStage::Enum processed_stage,
@@ -182,9 +217,7 @@ public:
         size_t num_streams) override
     {
         auto storage = getNested();
-        const auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
-        auto nested_snapshot = storage->getStorageSnapshot(nested_metadata, context);
-        storage->read(query_plan, column_names, nested_snapshot, query_info, context,
+        storage->read(query_plan, column_names, getNestedSnapshot(*storage, storage_snapshot), query_info, context,
                       processed_stage, max_block_size, num_streams);
     }
 
@@ -281,6 +314,22 @@ public:
     }
 
 private:
+    /// The same metadata and data, with the loaded table as `storage`, as the methods of that table expect.
+    static StorageSnapshotPtr getNestedSnapshot(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot)
+    {
+        return std::make_shared<StorageSnapshot>(storage, storage_snapshot->metadata, storage_snapshot->data);
+    }
+
+    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes.
+    StorageMetadataPtr resolveMetadata(const IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
+    {
+        if (base_metadata != metadata_before_load)
+            return base_metadata;
+        const auto loaded_metadata = storage.getInMemoryMetadataPtr(query_context, false);
+        return StorageMetadataPtr(loaded_metadata);
+    }
+
+    StorageMetadataPtr metadata_before_load; /// Reported by `getInMemoryMetadataPtr` until the table is loaded.
     mutable std::recursive_mutex nested_mutex; /// Guards both `get_nested` and `nested`.
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.

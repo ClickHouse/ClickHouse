@@ -6021,7 +6021,7 @@ void QueryAnalyzer::replaceTableStorageForParallelReplicasReadIfNeeded(const Tab
     StorageSnapshotPtr storage_snapshot = table_node->getStorageSnapshot();
     if (auto nested = resolveStorageProxy(storage); nested != storage)
     {
-        /// A lazy stand-in forwards neither the metadata refresh nor, before loading, the metadata of the table.
+        /// Before the table is loaded, a lazy stand-in forwards neither its metadata nor the refresh of it.
         if (!nested->isObjectStorage())
             return;
         storage = nested;
