@@ -43,11 +43,13 @@ class AggregateFunctionTTest final:
     public IAggregateFunctionDataHelper<Data, AggregateFunctionTTest<Data>>
 {
 private:
+    SampleIndexReader sample_index;
     bool need_confidence_interval = false;
     Float64 confidence_level;
 public:
     AggregateFunctionTTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionTTest<Data>>({arguments}, params, createResultType(!params.empty()))
+        , sample_index(arguments[1])
     {
         if (!params.empty())
         {
@@ -115,7 +117,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        bool is_second = columns[1]->getUInt(row_num);
+        const bool is_second = sample_index.isSecondSample(*columns[1], row_num);
 
         if (is_second)
             this->data(place).addY(value);
