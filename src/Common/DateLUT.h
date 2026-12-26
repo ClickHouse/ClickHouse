@@ -29,19 +29,8 @@ public:
             return instance();
 
         const auto & date_lut = getInstance();
-        /// Without the lock of `getImplementation`: many callers ask for UTC once per row.
-        if (time_zone == "UTC")
-            return *date_lut.utc_impl;
         return date_lut.getImplementation(time_zone);
     }
-
-    /// Return DateLUTImpl instance for a time zone whose name is read from, or written to, the metadata
-    /// of a file, where a program other than ClickHouse reads or writes it too. Only a canonical name
-    /// is accepted there, see `DateLUTImpl::isCanonicalTimeZoneName`. The abbreviations and offsets that
-    /// `instance` takes as aliases are a convention of ClickHouse, and another program can mean another
-    /// time zone by the same text: for Java, which writes most ORC files, `PST` is the zone of Los
-    /// Angeles with its daylight saving time, and `AST` is the zone of Alaska.
-    static const DateLUTImpl & instanceByCanonicalName(std::string_view time_zone);
 
     /// Return singleton DateLUTImpl for the server time zone.
     /// It may be set using 'timezone' server setting.
@@ -73,7 +62,6 @@ private:
     mutable std::mutex mutex;
 
     std::atomic<const DateLUTImpl *> default_impl;
-    const DateLUTImpl * utc_impl;
 };
 
 inline UInt64 timeInMilliseconds(std::chrono::time_point<std::chrono::system_clock> timepoint)
@@ -104,7 +92,6 @@ std::optional<ExtendedDayNum> tryToMakeDayNum(const DateLUTImpl & date_lut, Int1
 Int64 makeDate(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month);
 Int64 makeDateTime(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month, UInt8 hour, UInt8 minute, UInt8 second);
 std::optional<Int64> tryToMakeDateTime(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month, UInt8 hour, UInt8 minute, UInt8 second);
-Int64 makeTime(const DateLUTImpl & date_lut, Int64 hour, UInt8 minute, UInt8 second);
 
 const std::string & getDateLUTTimeZone(const DateLUTImpl & date_lut);
 UInt32 getDayNumOffsetEpoch();

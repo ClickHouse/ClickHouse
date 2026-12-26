@@ -1,8 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
@@ -33,9 +30,7 @@ private:
         bool is_finished = false;
     };
 
-    VectorWithMemoryTracking<PortsData> ports_data;
-    UnorderedMapWithMemoryTracking<const InputPort *, PortsData *> input_port_to_data;
-    UnorderedMapWithMemoryTracking<const OutputPort *, PortsData *> output_port_to_data;
+    std::vector<PortsData> ports_data;
     size_t num_finished_port_pairs = 0;
 
 public:
@@ -43,15 +38,13 @@ public:
 
     String getName() const override { return "Offset"; }
 
-    Status prepare(const UpdatedInputPorts & /*updated_input_ports*/, const UpdatedOutputPorts & /*updated_output_ports*/) override;
+    Status prepare(const PortNumbers & /*updated_input_ports*/, const PortNumbers & /*updated_output_ports*/) override;
     Status prepare() override; /// Compatibility for TreeExecutor.
     Status preparePair(PortsData & data);
     void splitChunk(PortsData & data) const;
 
     InputPort & getInputPort() { return inputs.front(); }
     OutputPort & getOutputPort() { return outputs.front(); }
-    InputPort & getPairedInputPort(const OutputPort & output) { return *output_port_to_data.at(&output)->input_port; }
-    UInt64 getOffset() const { return offset; }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
 };

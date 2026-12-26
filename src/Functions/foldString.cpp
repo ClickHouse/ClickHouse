@@ -10,8 +10,6 @@
 #include <unicode/ustring.h>
 #include <unicode/utypes.h>
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 
 namespace DB
 {
@@ -91,7 +89,7 @@ struct RemoveDiacriticsImpl
         int32_t read_pos = 0;
         while (read_pos < len)
         {
-            UChar32 code_point = 0;
+            UChar32 code_point;
             int32_t prev = read_pos;
             U16_NEXT(buf_in.data(), read_pos, len, code_point); /// advances read_pos to next code point boundary
 
@@ -128,8 +126,8 @@ template <typename Impl>
 struct FoldUTF8Impl
 {
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -197,7 +195,7 @@ struct FoldUTF8Impl
         res_data.resize(current_to_offset);
     }
 
-    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function {} to fixed string.", Impl::name);
     }
@@ -231,8 +229,8 @@ Applies standard Unicode case folding. Preserves compatibility characters that a
         "SELECT caseFoldUTF8('Straße')",
         R"(
 ┌─caseFoldUTF8('Straße')─┐
-│ strasse                │
-└────────────────────────┘
+│ strasse                 │
+└─────────────────────────┘
 )"
     }};
     factory.registerFunction<FunctionCaseFoldUTF8>({case_desc, case_syntax, case_args, {}, case_ret, case_examples, intro, cat});
@@ -252,15 +250,13 @@ stripping combining marks (Unicode category Mn), then recomposing via NFC.
         "SELECT removeDiacriticsUTF8('café résumé naïve')",
         R"(
 ┌─removeDiacriticsUTF8('café résumé naïve')─┐
-│ cafe resume naive                         │
-└───────────────────────────────────────────┘
+│ cafe resume naive                          │
+└────────────────────────────────────────────┘
 )"
     }};
     factory.registerFunction<FunctionRemoveDiacriticsUTF8>({accent_desc, accent_syntax, accent_args, {}, accent_ret, accent_examples, intro, cat});
     factory.registerAlias("removeAccentsUTF8", "removeDiacriticsUTF8");
 }
-
-#pragma clang diagnostic pop
 
 }
 

@@ -90,7 +90,7 @@ void intervalBinaryPartition(UInt64 first, UInt64 last, F && callback)
     /// The current interval represents a whole range with fixed prefix.
     if ((first & mask) == 0 && (last & mask) == mask)
     {
-        chassert(impl::toMask(last - first) == last - first); /// The interval length is one less than a power of two.
+        chassert(((last - first + 1) & (last - first)) == 0); /// The interval length is one less than a power of two.
         callback(first, last);
         return;
     }
@@ -195,7 +195,7 @@ void hyperrectangleToPossibleMortonIntervals(
             {
                 if (source_bit_idx < suffix_size)
                 {
-                    last |= (UInt64(1) << result_bit_idx);
+                    last |= (1 << result_bit_idx);
                 }
                 else
                 {

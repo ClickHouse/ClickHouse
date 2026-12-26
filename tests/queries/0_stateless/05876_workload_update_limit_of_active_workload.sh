@@ -45,7 +45,7 @@ done
 
 for _ in {1..300}
 do
-    waiting=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.scheduler WHERE resource = '$RESOURCE' AND type = 'request_queue' AND queue_length > 0")
+    waiting=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.scheduler WHERE resource = '$RESOURCE' AND type = 'fifo' AND queue_length > 0")
     [ "$waiting" -eq 2 ] && break
     sleep 0.1
 done

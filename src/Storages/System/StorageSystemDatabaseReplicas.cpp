@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemDatabaseReplicas.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <future>
 #include <memory>
@@ -8,7 +7,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/logger_useful.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicated.h>
@@ -18,6 +16,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/Kusto/KustoFunctions/KQLDataTypeFunctions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Sources/NullSource.h>
@@ -42,7 +41,7 @@ using TStatus = typename StorageSystemDatabaseReplicas::TPools::StatusPool::TSta
 namespace
 {
 
-class SystemDatabaseReplicasSource final : public ISource
+class SystemDatabaseReplicasSource : public ISource
 {
 public:
     SystemDatabaseReplicasSource(
@@ -104,7 +103,7 @@ Chunk SystemDatabaseReplicasSource::generate()
             }
         }
 
-        const TStatus * status = nullptr;
+        const TStatus * status;
         try
         {
             status = &futures[index].get();
@@ -113,8 +112,10 @@ Chunk SystemDatabaseReplicasSource::generate()
         {
             if (e.code() == ErrorCodes::ABORTED)
             {
-                /// The database has been shut down or dropped, so its row is skipped instead of being reported as an error.
-                LOG_DEBUG(getLogger("StorageSystemDatabaseReplicas"), "Cannot get the status of a database: {}", e.displayText());
+                tryLogCurrentException(
+                    getLogger("table logger"),
+                    "Received the ABORTED error while trying to get the status of a database, this is likely because it has been shut "
+                    "down");
                 continue;
             }
             throw;
@@ -164,7 +165,7 @@ public:
     {
     }
 
-    [[nodiscard]] std::string getName() const override { return "ReadFromSystemDatabaseReplicas"; }
+    std::string getName() const override { return "ReadFromSystemDatabaseReplicas"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -184,7 +185,7 @@ void ReadFromSystemDatabaseReplicas::applyFilters(ActionDAGNodes added_filter_no
     if (filter_actions_dag)
     {
         Block block_to_filter{
-            {ColumnString::create(), make_intrusive<DataTypeString>(), "database"},
+            {ColumnString::create(), std::make_shared<DataTypeString>(), "database"},
         };
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -208,7 +209,7 @@ void ReadFromSystemDatabaseReplicas::initializePipeline(QueryPipelineBuilder & p
 
     {
         Block filtered_block{
-            {col_database, make_intrusive<DataTypeString>(), "database"},
+            {col_database, std::make_shared<DataTypeString>(), "database"},
         };
 
         if (virtual_columns_filter)
@@ -253,37 +254,28 @@ void ReadFromSystemDatabaseReplicas::initializePipeline(QueryPipelineBuilder & p
 } // anonymous namespace
 
 StorageSystemDatabaseReplicas::StorageSystemDatabaseReplicas(const StorageID & table_id_)
-    : StorageWithCommonVirtualColumns(table_id_)
+    : IStorage(table_id_)
     , pools(std::make_shared<TPools>(DEFAULT_THREAD_COUNT))
 {
     ColumnsDescription description
-        = {{"database", make_intrusive<DataTypeString>(), "The name of the Replicated database is in."},
-           {"is_readonly", make_intrusive<DataTypeUInt8>(), "Whether the database replica is in read-only mode."},
-           {"max_log_ptr", make_intrusive<DataTypeInt32>(), "Maximum entry number in the log of general activity."},
-           {"replica_name", make_intrusive<DataTypeString>(), "Replica name in ClickHouse Keeper."},
-           {"replica_path", make_intrusive<DataTypeString>(), "Path to replica data in ClickHouse Keeper."},
-           {"zookeeper_path", make_intrusive<DataTypeString>(), "Path to database data in ClickHouse Keeper."},
-           {"shard_name", make_intrusive<DataTypeString>(), "The name of the shard in the cluster."},
-           {"log_ptr", make_intrusive<DataTypeInt32>(), "Maximum entry number in the log of general activity that the replica copied to its execution queue, plus one."},
-           {"total_replicas", make_intrusive<DataTypeUInt32>(), "The total number of known replicas of this database."},
-           {"zookeeper_exception", make_intrusive<DataTypeString>(), "The last exception message, got if the error happened when fetching the info from ClickHouse Keeper."},
-           {"is_session_expired", make_intrusive<DataTypeUInt8>(), "The session with ClickHouse Keeper has expired. Basically the same as `is_readonly`."}};
+        = {{"database", std::make_shared<DataTypeString>(), "The name of the Replicated database is in."},
+           {"is_readonly", std::make_shared<DataTypeUInt8>(), "Whether the database replica is in read-only mode."},
+           {"max_log_ptr", std::make_shared<DataTypeInt32>(), "Maximum entry number in the log of general activity."},
+           {"replica_name", std::make_shared<DataTypeString>(), "Replica name in ClickHouse Keeper."},
+           {"replica_path", std::make_shared<DataTypeString>(), "Path to replica data in ClickHouse Keeper."},
+           {"zookeeper_path", std::make_shared<DataTypeString>(), "Path to database data in ClickHouse Keeper."},
+           {"shard_name", std::make_shared<DataTypeString>(), "The name of the shard in the cluster."},
+           {"log_ptr", std::make_shared<DataTypeInt32>(), "Maximum entry number in the log of general activity that the replica copied to its execution queue, plus one."},
+           {"total_replicas", std::make_shared<DataTypeUInt32>(), "The total number of known replicas of this database."},
+           {"zookeeper_exception", std::make_shared<DataTypeString>(), "The last exception message, got if the error happened when fetching the info from ClickHouse Keeper."},
+           {"is_session_expired", std::make_shared<DataTypeUInt8>(), "The session with ClickHouse Keeper has expired. Basically the same as `is_readonly`."}};
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(description);
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
 
-VirtualColumnsDescription StorageSystemDatabaseReplicas::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
-}
-
-void StorageSystemDatabaseReplicas::readImpl(
+void StorageSystemDatabaseReplicas::read(
     QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
@@ -313,10 +305,7 @@ void StorageSystemDatabaseReplicas::readImpl(
     bool with_zk_fields = false;
     for (const auto & column_name : column_names)
     {
-        if (   column_name == "max_log_ptr"
-            || column_name == "log_ptr"
-            || column_name == "total_replicas"
-            || column_name == "zookeeper_exception")
+        if (column_name == "max_log_ptr" || column_name == "log_ptr" || column_name == "total_replicas")
         {
             with_zk_fields = true;
             break;
@@ -339,6 +328,3 @@ void StorageSystemDatabaseReplicas::readImpl(
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemDatabaseReplicas) }

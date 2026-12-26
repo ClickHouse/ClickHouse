@@ -4,7 +4,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLGuard.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
@@ -68,15 +68,13 @@ struct TemporaryTableHolder : boost::noncopyable, WithContext
 
     ~TemporaryTableHolder();
 
-    [[nodiscard]] StorageID getGlobalTableID() const;
+    StorageID getGlobalTableID() const;
 
-    [[nodiscard]] StoragePtr getTable() const;
-
-    [[nodiscard]] std::shared_ptr<IDatabase> getDatabase() const;
+    StoragePtr getTable() const;
 
     operator bool () const { return id != UUIDHelpers::Nil; } /// NOLINT
 
-    std::weak_ptr<IDatabase> temporary_tables;
+    IDatabase * temporary_tables = nullptr;
     UUID id = UUIDHelpers::Nil;
     FutureSetFromSubqueryPtr future_set;
 };
@@ -131,17 +129,6 @@ public:
 
     /// Get an object that protects the table from concurrently executing multiple DDL operations.
     DDLGuardPtr getDDLGuard(const String & database, const String & table, const IDatabase * expected_database);
-
-    /// Guards the storage under its current name, following a concurrent RENAME. Waits without
-    /// polling sleeps. Returns nullptr on timeout, when `is_alive()` turns false, or right away
-    /// when an exclusive database DDL holds the database lock.
-    DDLGuardPtr tryGetDDLGuardForStorage(
-        const StoragePtr & storage,
-        const Poco::Timespan & timeout,
-        std::function<bool()> is_alive = [] { return true; });
-
-    /// Same, but throws TIMEOUT_EXCEEDED instead of returning nullptr.
-    DDLGuardPtr getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout);
     /// Get an object that protects the database from concurrent DDL queries all tables in the database
     std::unique_lock<SharedMutex> getExclusiveDDLGuardForDatabase(const String & database);
 
@@ -209,12 +196,6 @@ public:
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
 
-    /// Detach all source-side view-dependency edges of a source table (the table is the source of one
-    /// or more materialized views) and return the list of dependent views. Used by `RENAME TABLE`
-    /// to re-key these edges under the new storage id via `addSourceViewDependencies`.
-    std::vector<StorageID> takeSourceViewDependencies(const StorageID & source_table_id);
-    void addSourceViewDependencies(const StorageID & source_table_id, const std::vector<StorageID> & view_ids);
-
     /// Check that all dependent views of a streaming source table are ready.
     /// Returns the list of ready views, or empty if not all are ready yet.
     /// During server startup, returns empty to prevent streaming engines from
@@ -230,11 +211,6 @@ public:
     void removeUUIDMappingFinally(const UUID & uuid);
     /// For moving table between databases
     void updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table);
-    /// Replaces `old_table` with `new_table` in the mapping of `uuid`, but only if the mapping holds
-    /// `old_table` and nobody holds it apart from the mapping and the caller, who holds one reference.
-    /// Returns whether the mapping was replaced. For a lazily loaded table, see
-    /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
-    bool replaceUnusedTableInUUIDMapping(const UUID & uuid, const StoragePtr & old_table, StoragePtr new_table);
     /// This method adds empty mapping (with database and storage equal to nullptr).
     /// It's required to "lock" some UUIDs and protect us from collision.
     /// Collisions of random 122-bit integers are very unlikely to happen,
@@ -253,11 +229,9 @@ public:
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
         StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
-    void undropTable(StorageID table_id, std::function<void()> throw_if_cancelled = {});
+    void undropTable(StorageID table_id);
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
-
-    bool isShuttingDown() const { return is_shutting_down.load(); }
 
     /// Referential dependencies between tables: table "A" depends on table "B"
     /// if "B" is referenced in the definition of "A".
@@ -278,7 +252,6 @@ public:
     void checkTableCanBeAddedWithNoCyclicDependencies(const QualifiedTableName & table_name, const TableNamesSet & new_referential_dependencies, const TableNamesSet & new_loading_dependencies);
     void checkTableCanBeRenamedWithNoCyclicDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     void checkTablesCanBeExchangedWithNoCyclicDependencies(const StorageID & table_id_1, const StorageID & table_id_2);
-    void checkDatabaseCanBeRenamedWithNoCyclicDependencies(const String & old_database_name, const String & new_database_name, const Strings & tables_in_database);
 
     struct TableMarkedAsDropped
     {
@@ -287,12 +260,6 @@ public:
         DiskPtr db_disk;
         String metadata_path;
         time_t drop_time{};
-        /// Set when the storage object could not be materialized but the metadata
-        /// signals that table data lives on shared object storage (for example,
-        /// `MergeTree` with `leader_election = 1`). In that case `dropTableFinally`
-        /// must fail close: it must not run `removeRecursive` against disks because
-        /// the data is shared with another node that still owns the lease.
-        bool skip_disk_cleanup = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 
@@ -321,16 +288,7 @@ private:
     static std::unique_ptr<DatabaseCatalog> database_catalog;
 
     explicit DatabaseCatalog(ContextMutablePtr global_context_);
-    /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
-    void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
-    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-        const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
-
-    /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
-    /// Always returns a guard, check `ownsTableLock` for the outcome.
-    DDLGuardPtr tryGetDDLGuard(
-        const String & database, const String & table, const IDatabase * expected_database, std::chrono::milliseconds table_lock_timeout);
 
     void shutdownImpl(std::function<void()> shutdown_system_logs);
 
@@ -355,8 +313,8 @@ private:
 
     time_t getMinDropTime() TSA_REQUIRES(tables_marked_dropped_mutex);
     std::tuple<size_t, size_t> getDroppedTablesCountAndInuseCount();
-    TablesMarkedAsDropped getTablesToDrop();
-    void dropTablesParallel(TablesMarkedAsDropped tables);
+    std::vector<TablesMarkedAsDropped::iterator> getTablesToDrop();
+    void dropTablesParallel(std::vector<TablesMarkedAsDropped::iterator> tables);
     void rescheduleDropTableTask();
 
     void reloadDisksTask();
@@ -378,21 +336,7 @@ private:
     TablesDependencyGraph loading_dependencies TSA_GUARDED_BY(databases_mutex);
 
     /// View dependencies between a source table and its view.
-    ///
-    /// Both tables of an edge are identified by name only, never by UUID. The edges come from the names in the
-    /// definitions of the views (they are added while the metadata is loaded, before the tables exist), and they
-    /// follow the names on `RENAME` and `EXCHANGE`.
-    ///
-    /// `getDependentViews` returns the id of a view as it is stored here, and the insert pipeline uses this id as
-    /// the identity of the view: it is a part of the insert deduplication token, see `DeduplicationInfo::setViewID`.
-    /// So the id of a view must not depend on which query has added the edge: a node of `TablesDependencyGraph`
-    /// remembers a UUID once any query mentions it, and then the same view would be `db.view` after `CREATE` or
-    /// a server restart, but a UUID after `ALTER`, and a retried `INSERT` would not be deduplicated in the view.
-    ///
-    /// Add edges only with `addViewDependencyUnlocked`, which maintains this.
     TablesDependencyGraph view_dependencies TSA_GUARDED_BY(databases_mutex);
-
-    void addViewDependencyUnlocked(const StorageID & source_table_id, const StorageID & view_id) TSA_REQUIRES(databases_mutex);
 
     LoggerPtr log;
 
@@ -420,9 +364,7 @@ private:
 
     TablesMarkedAsDropped tables_marked_dropped TSA_GUARDED_BY(tables_marked_dropped_mutex);
     TablesMarkedAsDropped::iterator first_async_drop_in_queue TSA_GUARDED_BY(tables_marked_dropped_mutex);
-    /// A multiset: the same UUID may appear more than once when a fixed explicit UUID is reused across
-    /// CREATE OR REPLACE TABLE, which enqueues several intermediate tables sharing that UUID for drop.
-    std::unordered_multiset<UUID> tables_marked_dropped_ids TSA_GUARDED_BY(tables_marked_dropped_mutex);
+    std::unordered_set<UUID> tables_marked_dropped_ids TSA_GUARDED_BY(tables_marked_dropped_mutex);
     mutable std::mutex tables_marked_dropped_mutex;
 
     std::unique_ptr<BackgroundSchedulePoolTaskHolder> drop_task;
