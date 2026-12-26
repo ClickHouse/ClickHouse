@@ -9032,7 +9032,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String parallel_replicas_read_suffix;
     if (enable_parallel_reading)
     {
-        if (const size_t pos = findParallelReplicasReadSuffix(table_name); pos != std::string_view::npos)
+        /// An initiator without the suffix ships the name of a table which only looks suffixed as is.
+        if (const size_t pos = findParallelReplicasReadSuffix(table_name);
+            pos != std::string_view::npos && !DatabaseCatalog::instance().isTableExist(StorageID(database_name, table_name), ctx.context))
         {
             parallel_replicas_read_suffix = table_name.substr(pos);
             table_name.resize(pos);
