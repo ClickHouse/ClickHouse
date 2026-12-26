@@ -1589,12 +1589,13 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         return make_intrusive<DataTypeDate32>();
     if (type_name == f_time)
         return make_intrusive<DataTypeInt64>();
+    /// `timestamp` and `timestamp_ns` store a wall-clock reading; in UTC the stored value and its rendering coincide.
     if (type_name == f_timestamp)
-        return make_intrusive<DataTypeDateTime64>(6);
+        return make_intrusive<DataTypeDateTime64>(6, "UTC");
     if (type_name == f_timestamptz)
         return make_intrusive<DataTypeDateTime64>(6, timezone_for_timestamptz);
     if (type_name == f_timestamp_ns)
-        return make_intrusive<DataTypeDateTime64>(9);
+        return make_intrusive<DataTypeDateTime64>(9, "UTC");
     if (type_name == f_timestamptz_ns)
         return make_intrusive<DataTypeDateTime64>(9, timezone_for_timestamptz);
     if (type_name == f_string || type_name == f_binary)

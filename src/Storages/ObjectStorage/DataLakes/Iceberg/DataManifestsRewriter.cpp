@@ -118,7 +118,7 @@ std::optional<std::pair<UInt32, UInt32>> tryParseIcebergDecimal(const String & s
 /// The Avro primitive type `getAvroType` declares for `type`.
 String getDeclaredAvroPartitionType(const DataTypePtr & type)
 {
-    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0);
+    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0, /* adjust_to_utc */ false);
     if (avro_type.type() == typeid(Poco::JSON::Object::Ptr))
         return avro_type.extract<Poco::JSON::Object::Ptr>()->getValue<String>("type");
     return avro_type.convert<String>();
