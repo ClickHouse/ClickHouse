@@ -38,6 +38,7 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/InlinedVectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -1220,8 +1221,8 @@ static void validateRegexpPatterns(const Array & patterns, const Settings & sett
 /// How a function treats the trailing zero bytes of a `FixedString` needle.
 enum class FixedStringPaddingSemantics
 {
-    NeedleAsTyped,   /// `has`, `mapContainsKey`, `mapContainsValue`
-    NeedleStripped,  /// `hasAny`, `hasAll`: the needle is cast to `String`
+    NeedleAsTyped,   /// Element lookup without a dictionary cast
+    NeedleStripped,  /// The needle is cast to `String`
     BothStripped,    /// `equals`, `IN`: the value loses its trailing zero bytes as well
 };
 
@@ -1233,14 +1234,30 @@ struct FixedStringNeedleContext
     bool padding_never_in_terms;
 };
 
-static std::optional<FixedStringPaddingSemantics> fixedStringPaddingSemantics(const String & function_name)
+static std::optional<FixedStringPaddingSemantics> fixedStringPaddingSemantics(const String & function_name, const RPNBuilderTreeNode & argument)
 {
     if (function_name == "equals")
         return FixedStringPaddingSemantics::BothStripped;
     if (function_name == "hasAny" || function_name == "hasAll")
         return FixedStringPaddingSemantics::NeedleStripped;
     if (function_name == "has" || function_name == "mapContainsKey" || function_name == "mapContainsValue")
+    {
+        /// Dictionary lookup casts the constant to the element type, stripping FixedString padding for String.
+        /// `has(map, key)` instead removes LowCardinality before comparing the keys.
+        if (const auto * node = argument.getDAGNode())
+        {
+            const auto * type = node->result_type.get();
+            if (const auto * array = typeid_cast<const DataTypeArray *>(type); array && array->getNestedType()->lowCardinality())
+                return FixedStringPaddingSemantics::NeedleStripped;
+            if (const auto * map = typeid_cast<const DataTypeMap *>(type); map && function_name != "has")
+            {
+                const auto & element = function_name == "mapContainsKey" ? map->getKeyType() : map->getValueType();
+                if (element->lowCardinality())
+                    return FixedStringPaddingSemantics::NeedleStripped;
+            }
+        }
         return FixedStringPaddingSemantics::NeedleAsTyped;
+    }
     return std::nullopt;
 }
 
@@ -1531,7 +1548,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         return false;
 
     /// A `FixedString` on either side drops trailing zero bytes in the comparison.
-    if (auto semantics = fixedStringPaddingSemantics(function_name);
+    if (auto semantics = fixedStringPaddingSemantics(function_name, argument_node);
         semantics && (indexed_fixed_string_size || isFixedString(removeArrayNullableLowCardinality(value_type))))
     {
         const FixedStringNeedleContext context{
