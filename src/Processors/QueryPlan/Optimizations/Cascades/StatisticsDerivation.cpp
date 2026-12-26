@@ -49,7 +49,7 @@ namespace Setting
 static ExpressionStatistics deriveAggregatingStatistics(
     const Names & keys, const GroupingSetsParamsList & grouping_sets, const Block & output_header, const ExpressionStatistics & input_statistics);
 
-/// Sets the sizes of the `uniqExact` state columns that a non-final aggregation without keys emits.
+/// Sets the sizes of the `uniqExact` state columns that a non-final aggregation emits.
 static void setSizesOfStateColumns(
     const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics, ExpressionStatistics & statistics);
 
@@ -151,7 +151,7 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
         group->statistics = deriveAggregatingStatistics(
             aggregating_step->getParams().keys, aggregating_step->getGroupingSetsParamsList(),
             *aggregating_step->getOutputHeader(), input_statistics(0));
-        if (!aggregating_step->getFinal() && aggregating_step->getParams().keys.empty())
+        if (!aggregating_step->getFinal() && !aggregating_step->isGroupingSets())
             setSizesOfStateColumns(*aggregating_step, input_statistics(0), *group->statistics);
     }
     else if (const auto * merging_step = typeid_cast<const MergingAggregatedStep *>(plan_step))
@@ -791,14 +791,18 @@ static std::pair<Float64, Float64> estimateGroupCount(const Names & columns, con
             std::min(ndv_product, input_statistics.max_row_count)};
 }
 
-/// The distinct values that the state of the aggregate holds in an aggregation without keys. Zero if the
+/// The distinct values that the states of the aggregate hold in all the groups together. A value is stored one
+/// time in each group that has it, so this is the group count of the keys with the arguments. Zero if the
 /// function is not `uniqExact`. A function with a combinator (`uniqExactIf`) is not counted: the estimate does
 /// not know which values its condition accepts.
-static Float64 estimateDistinctValuesOfState(const AggregateDescription & aggregate, const ExpressionStatistics & input_statistics)
+static Float64 estimateDistinctValuesOfAggregate(
+    const Names & keys, const AggregateDescription & aggregate, const ExpressionStatistics & input_statistics)
 {
     if (aggregate.function->getName() != "uniqExact")
         return 0;
-    return estimateGroupCount(aggregate.argument_names, input_statistics).first;
+    Names keys_and_arguments = keys;
+    keys_and_arguments.insert(keys_and_arguments.end(), aggregate.argument_names.begin(), aggregate.argument_names.end());
+    return estimateGroupCount(keys_and_arguments, input_statistics).first;
 }
 
 std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics)
@@ -807,24 +811,26 @@ std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep
     Float64 bytes = 0;
     for (const auto & aggregate : aggregating_step.getParams().aggregates)
     {
-        const Float64 values_of_state = estimateDistinctValuesOfState(aggregate, input_statistics);
-        values += values_of_state;
-        bytes += values_of_state * Float64(aggregate.function->getStateBytesPerDistinctInput());
+        const Float64 values_of_aggregate
+            = estimateDistinctValuesOfAggregate(aggregating_step.getParams().keys, aggregate, input_statistics);
+        values += values_of_aggregate;
+        bytes += values_of_aggregate * Float64(aggregate.function->getStateBytesPerDistinctInput());
     }
     return {values, bytes};
 }
 
-/// The aggregation emits one row of states, and its `uniqExact` states hold all the distinct values. The size
-/// of such a state is the size of its column, so the row width has it, and the steps above pass or drop it
-/// with the column.
+/// The `uniqExact` states of the emitted groups hold all the distinct values. The average size of such a state
+/// is the size of its column, so the row width has it, and the steps above pass or drop it with the column.
 static void setSizesOfStateColumns(
     const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics, ExpressionStatistics & statistics)
 {
     for (const auto & aggregate : aggregating_step.getParams().aggregates)
     {
-        const Float64 values_of_state = estimateDistinctValuesOfState(aggregate, input_statistics);
-        if (values_of_state > 0)
-            statistics.column_statistics[aggregate.column_name].avg_bytes = estimateAggregateStateBytes(*aggregate.function, values_of_state);
+        const Float64 values_of_aggregate
+            = estimateDistinctValuesOfAggregate(aggregating_step.getParams().keys, aggregate, input_statistics);
+        if (values_of_aggregate > 0)
+            statistics.column_statistics[aggregate.column_name].avg_bytes
+                = estimateAggregateStateBytes(*aggregate.function, values_of_aggregate / std::max(statistics.estimated_row_count, 1.0));
     }
     statistics.estimated_bytes_per_row = estimateRowWidth(*aggregating_step.getOutputHeader(), statistics.column_statistics);
 }
