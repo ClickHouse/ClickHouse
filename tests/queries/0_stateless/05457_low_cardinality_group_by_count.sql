@@ -163,13 +163,14 @@ SELECT 'no_aggregates_prefetch',
         SETTINGS max_block_size = 1000, max_threads = 1, enable_software_prefetch_in_aggregation = 1)
     = (SELECT count(), sum(cityHash64(k)) FROM (SELECT toString(intDiv(number, 2) % 50000) AS k FROM numbers(200000) GROUP BY k));
 
--- With one thread and no spill, both sides read the same blocks, so they keep the same keys.
+-- The keys kept depend on where the blocks end. With one thread, no spill and no columns cache, which may read a
+-- whole stripe as one block, both sides read the same blocks, so they keep the same keys.
 SELECT 'no_aggregates_overflow_any',
     (SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM t_lc_count GROUP BY s
         SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', max_threads = 1,
-            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0))
+            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0, use_columns_cache = 0))
     = (SELECT count(), sum(cityHash64(s)) FROM (SELECT CAST(s AS String) AS s FROM t_lc_count GROUP BY s
         SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', max_threads = 1,
-            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0));
+            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0, use_columns_cache = 0));
 
 DROP TABLE t_lc_count;

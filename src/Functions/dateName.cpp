@@ -22,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -74,6 +75,25 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         return "(const String, DateOrDateTime, [const String]) -> String";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto result = IFunction::getReturnTypeImpl(arguments);
+        if (!isDateOrDate32(arguments[1].type))
+            return result;
+        const auto * date_part_column = checkAndGetColumnConst<ColumnString>(arguments[0].column.get());
+        if (!date_part_column)
+            return result;
+        const String date_part = date_part_column->getValue<String>();
+        if (date_part == "hour" || date_part == "minute" || date_part == "second")
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of 2nd argument of function {}: date part '{}' needs a DateTime or DateTime64",
+                arguments[1].type->getName(),
+                getName(),
+                date_part);
+        return result;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -349,7 +369,7 @@ dateName(date_part, date[, timezone])
     )";
     FunctionDocumentation::Arguments arguments = {
         {"date_part", "The part of the date that you want to extract.", {"String"}},
-        {"datetime", "A date or date with time value.", {"Date", "Date32", "DateTime", "DateTime64"}},
+        {"datetime", "A date or date with time value. The date parts 'hour', 'minute' and 'second' need a `DateTime` or `DateTime64`.", {"Date", "Date32", "DateTime", "DateTime64"}},
         {"timezone", "Optional. Timezone.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the specified part of date.", {"String"}};

@@ -9,4 +9,5 @@
 (-1,1,2.5,NULL)	1	0
 -- a range of a 256-bit type
 1000	0	0	0
+0	0	0
 -- a range of a 512-bit type

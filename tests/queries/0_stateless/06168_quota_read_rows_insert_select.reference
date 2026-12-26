@@ -1,0 +1,26 @@
+direct SELECT	1
+INSERT SELECT	1	1
+CREATE TABLE AS SELECT	1	1
+POPULATE	1	1
+RETURNING	1	1
+RETURNING reads a table, VALUES	1	1
+RETURNING reads a table, exempt SELECT	1	1
+system.one with a subquery	1	1
+refresh	1	1
+refresh over Distributed	1
+exempt system.one	1	1
+VALUES	1	1
+exempt RETURNING	1	1
+VALUES RETURNING	1	1
+input()	1	1
+-- exhausted quota
+14
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+QUOTA_EXCEEDED
+-- KEYED BY normalized_query_hash
+POPULATE allowed
+2	0
+QUOTA_EXCEEDED

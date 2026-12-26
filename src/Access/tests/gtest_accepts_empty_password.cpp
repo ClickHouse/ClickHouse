@@ -255,6 +255,15 @@ TEST(AcceptsEmptyPassword, Users)
     EXPECT_TRUE(IAccessStorage::acceptsEmptyPassword(user_with({plaintext}), true, true, now, &valid_until));
     EXPECT_EQ(valid_until, 0);
     EXPECT_TRUE(IAccessStorage::acceptsEmptyPassword(user_with({withValidUntil(plaintext, now)}), true, true, now));
+
+#if USE_SSL
+    /// With `skip_bcrypt`, a `bcrypt_password` does not count, even if the login accepts the empty password.
+    const auto accepts_skipping_bcrypt = [](const User & user)
+    { return IAccessStorage::acceptsEmptyPassword(user, true, true, now, nullptr, /* skip_bcrypt = */ true); };
+    EXPECT_TRUE(accepts(user_with({bcrypt("")})));
+    EXPECT_FALSE(accepts_skipping_bcrypt(user_with({bcrypt("")})));
+    EXPECT_TRUE(accepts_skipping_bcrypt(user_with({bcrypt(""), plaintext})));
+#endif
 }
 
 /// `IAccessStorage::acceptsEmptyPassword` must agree with the real authentication, which it re-implements without the
