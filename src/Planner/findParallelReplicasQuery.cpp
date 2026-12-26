@@ -224,8 +224,10 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
-                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
-                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join. The planner of this (sub)query
+                /// decides it with its own context (see `disableParallelReplicasForMultipleTablesQueryIfNeeded`).
+                if ((!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                     || !query_node_to_process.getContext()->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables])
                     && mayEvaluateInWithJoin(query_node_to_process))
                     return {};
 
@@ -259,7 +261,8 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             }
             case QueryTreeNodeType::JOIN:
             {
-                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables])
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    || !current_context->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables])
                     return {};
 
                 const auto & join_node = query_tree_node->as<JoinNode &>();
@@ -608,6 +611,11 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     if (stack.back() == query_tree_node.get())
         return nullptr;
 
+    /// The replicas plan the shipped (sub)query and those below it with their own contexts (see `Planner`).
+    for (const auto * node : stack)
+        if (!node->getContext()->canUseTaskBasedParallelReplicas())
+            return nullptr;
+
     /// This is needed to avoid infinite recursion.
     auto mutable_context = Context::createCopy(context);
     mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
@@ -697,8 +705,10 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
-                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
-                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join. The planner of this (sub)query
+                /// decides it with its own context (see `disableParallelReplicasForMultipleTablesQueryIfNeeded`).
+                if ((!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                     || !query_node_to_process.getContext()->getSettingsRef()[Setting::parallel_replicas_for_queries_with_multiple_tables])
                     && mayEvaluateInWithJoin(query_node_to_process))
                     return nullptr;
 
