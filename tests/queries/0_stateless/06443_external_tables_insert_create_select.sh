@@ -14,6 +14,12 @@ $CLICKHOUSE_CLIENT --query "CREATE TABLE external_data_dst ENGINE = MergeTree OR
 $CLICKHOUSE_CLIENT --query "INSERT INTO external_data_dst SELECT id FROM src" \
     --external --name=src --file=- --structure='id UInt32' <<< 2
 
+# The destination can be bound entirely by the statement or its enclosing `EXPLAIN`.
+$CLICKHOUSE_CLIENT --query "CREATE TEMPORARY TABLE {dst:Identifier} AS (SELECT id FROM src) SETTINGS param_dst='tmp_dst'" \
+    --external --name=src --file=- --structure='id UInt32' <<< 3
+$CLICKHOUSE_CLIENT --query "EXPLAIN AST (INSERT INTO {dst:Identifier} SELECT id FROM src) SETTINGS param_dst='external_data_dst'" \
+    --external --name=src --file=- --structure='id UInt32' <<< 3 | grep -oF 'Identifier external_data_dst'
+
 # The query's `SETTINGS` overrides the command-line parameter and makes the destination collide.
 $CLICKHOUSE_CLIENT --param_dst=other --query "INSERT INTO {dst:Identifier} SETTINGS param_dst='external_data_dst' SELECT toUInt32(4)" \
     --external --name=external_data_dst --file=- --structure='id UInt32' <<< 3 2>&1 | grep -oF BAD_ARGUMENTS

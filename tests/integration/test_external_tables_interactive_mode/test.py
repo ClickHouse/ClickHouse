@@ -78,7 +78,7 @@ def test_external_tables_interactive_mode(started_cluster, external_users_file):
 
 
 def test_external_tables_do_not_shadow_tables_in_other_queries(started_cluster, external_users_file):
-    command = get_client_command(started_cluster, external_users_file)
+    command = get_client_command(started_cluster, external_users_file) + " --param_dst=users"
     node.query("DROP TABLE IF EXISTS default.users SYNC")
 
     with client(command=command) as interactive_client:
@@ -91,13 +91,24 @@ def test_external_tables_do_not_shadow_tables_in_other_queries(started_cluster, 
         interactive_client.send("INSERT INTO users VALUES (42);")
         interactive_client.expect(prompt)
 
-        # Both `EXPLAIN` and `INSERT` must resolve the one-column destination.
+        # The query overrides `--param_dst=users`, so `users` is the external source.
+        interactive_client.send(
+            "CREATE TEMPORARY TABLE {dst:Identifier} AS (SELECT id FROM users) "
+            "SETTINGS param_dst='copied_users';"
+        )
+        interactive_client.expect(prompt)
+        assert "Exception" not in interactive_client.before
+        interactive_client.send("SELECT arraySort(groupArray(id)) FROM copied_users FORMAT TSV;")
+        interactive_client.expect(prompt)
+        assert "[1,2,3]" in interactive_client.before
+
+        # The override has expired. Both `EXPLAIN` and `INSERT` must target the ordinary `users`.
         interactive_client.send("EXPLAIN PIPELINE INSERT INTO users SELECT toUInt32(7);")
         interactive_client.expect(prompt)
         assert "Exception" not in interactive_client.before
         assert "ExpressionTransform" in interactive_client.before
 
-        interactive_client.send("INSERT INTO users SELECT toUInt32(7);")
+        interactive_client.send("INSERT INTO {dst:Identifier} SELECT toUInt32(7);")
         interactive_client.expect(prompt)
 
         # A qualified destination leaves `users` available as an external source.

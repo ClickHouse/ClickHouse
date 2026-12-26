@@ -997,31 +997,48 @@ void ClientBase::adjustQueryEnd(
 }
 
 
+/// `EXPLAIN` must resolve the same sources and destination as the statement it explains.
+static const IAST * unwrapExplain(const IAST * query)
+{
+    while (const auto * explain = query->as<ASTExplainQuery>())
+    {
+        if (!explain->getExplainedQuery())
+            break;
+        query = explain->getExplainedQuery().get();
+    }
+    return query;
+}
+
+
 /// An uploaded table takes precedence over an unqualified destination on the server.
 /// `CREATE TABLE` qualifies its destination with the current database, except for temporary tables.
-static String getUnqualifiedWriteTarget(const ASTInsertQuery * insert, const ASTCreateQuery * create, const NameToNameMap & parameters)
+static String getUnqualifiedWriteTarget(const IAST & query, const NameToNameMap & parameters)
 {
+    const auto * statement = unwrapExplain(&query);
     ASTPtr target;
-    if (insert)
+    if (const auto * insert = statement->as<ASTInsertQuery>())
     {
         if (insert->table_id)
             return insert->table_id.hasDatabase() ? String{} : insert->table_id.table_name;
         if (!insert->database)
             target = insert->table;
     }
-    else if (create && create->isTemporary())
+    else if (const auto * create = statement->as<ASTCreateQuery>(); create && create->isTemporary())
         target = create->table;
 
     if (!target)
         return {};
+    if (!target->as<ASTIdentifier &>().isParam())
+        return getIdentifierName(target);
 
-    /// The server normally substitutes identifiers, e.g. `INSERT INTO {dest:Identifier} SELECT ...`.
-    if (target->as<ASTIdentifier &>().isParam())
-    {
-        target = target->clone();
-        ReplaceQueryParameterVisitor(parameters).visit(target);
-    }
-    return getIdentifierName(target);
+    /// Substitute on a copy of the whole query, as on the server. `SETTINGS param_*` on the
+    /// statement or an enclosing `EXPLAIN` can override the destination for this query only.
+    auto resolved = query.clone();
+    ReplaceQueryParameterVisitor(parameters).visit(resolved);
+    const auto * resolved_statement = unwrapExplain(resolved.get());
+    if (const auto * insert = resolved_statement->as<ASTInsertQuery>())
+        return insert->getTable();
+    return resolved_statement->as<const ASTCreateQuery &>().getTable();
 }
 
 
@@ -1038,18 +1055,11 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
     if (isEmbeeddedClient())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded mode");
 
-    /// `EXPLAIN` must resolve the same sources and destination as the statement it explains.
-    while (const auto * explain = parsed_query->as<ASTExplainQuery>())
-    {
-        if (!explain->getExplainedQuery())
-            break;
-        parsed_query = explain->getExplainedQuery();
-    }
-
-    const auto * insert = parsed_query->as<ASTInsertQuery>();
-    const auto * create = parsed_query->as<ASTCreateQuery>();
-    const bool can_use_external_data = parsed_query->as<ASTSelectWithUnionQuery>()
-        || parsed_query->as<ASTDescribeQuery>()
+    const auto * statement = unwrapExplain(parsed_query.get());
+    const auto * insert = statement->as<ASTInsertQuery>();
+    const auto * create = statement->as<ASTCreateQuery>();
+    const bool can_use_external_data = statement->as<ASTSelectWithUnionQuery>()
+        || statement->as<ASTDescribeQuery>()
         || (insert && insert->select)
         || (create && create->select && !create->attach && !create->isView());
 
@@ -1064,8 +1074,7 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
         return;
     }
 
-    /// Use the effective parameters, including overrides from `INSERT ... SETTINGS param_*`.
-    const auto target = getUnqualifiedWriteTarget(insert, create, client_context->getQueryParameters());
+    const auto target = external_tables.empty() ? String{} : getUnqualifiedWriteTarget(*parsed_query, query_parameters);
     for (auto & table : external_tables)
     {
         if (!target.empty() && table.name == target)
