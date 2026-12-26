@@ -3022,7 +3022,8 @@ Background merge and mutation reads use the filesystem cache as a temporary buff
         {"26.11", false, false, "New experimental setting."}) \
     DECLARE(Bool, force_read_through_cache_for_merges, false, R"(
 Controls how background merge and mutation reads handle cache misses. When disabled, existing cached ranges are used, but missing ranges are read directly from the underlying storage without populating the cache. When enabled, missing ranges are read through and stored in the filesystem cache, and in the distributed cache when enabled. This can warm data for later reads, but also consumes cache capacity.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is production-ready. The default is unchanged."}) \
     DECLARE(Bool, cache_populated_by_fetch, false, R"(
 <Note>
 This setting applies only to ClickHouse Cloud.
