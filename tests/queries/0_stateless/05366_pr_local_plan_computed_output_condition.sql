@@ -1,6 +1,9 @@
 -- Tags: no-parallel, no-fasttest
 -- A fail point armed here fires for every query on the server, so this test must run alone.
 
+-- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
+SET force_primary_key_reverse_order = 0;
+
 -- Where the replicas do not get a condition that could fix a sort key column, it must stay above the
 -- initiator's copy of the fragment, or that copy reads in order while the replicas do not: "Got read
 -- request from replica N for unknown stream". Two conditions whose effect only shows inside the fragment:
@@ -19,7 +22,6 @@ INSERT INTO t_pr_computed_output SELECT number % 100, number FROM numbers(200000
 CREATE VIEW v_pr_computed_output AS SELECT tenant, ts, tenant = 5 AS is_five FROM t_pr_computed_output ORDER BY ts;
 CREATE VIEW v_odd_pr_computed_output AS SELECT tenant, ts FROM t_pr_computed_output WHERE tenant % 2 = 1 ORDER BY ts;
 
-SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET automatic_parallel_replicas_mode = 0;
 SET max_parallel_replicas = 3;

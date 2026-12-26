@@ -134,7 +134,7 @@ DictionaryStructure widenAttributesToUInt64(const DictionaryStructure & dict_str
     DictionaryStructure widened = dict_struct;
     widened.attributes.clear();
 
-    const auto wide_type = std::make_shared<DataTypeUInt64>();
+    const auto wide_type = make_intrusive<DataTypeUInt64>();
     for (const auto & attribute : dict_struct.attributes)
         widened.attributes.emplace_back(DictionaryAttribute{
             .name = attribute.name,
@@ -317,7 +317,7 @@ void NaiveBayesDictionary::loadData()
                     /// (every row of the block was validated above to fit) so the retained rows keep the
                     /// declared schema for `read` without accumulating the widened columns.
                     const auto ngram_full = ngram_col->convertToFullColumnIfSparse();
-                    const auto wide_type = std::make_shared<DataTypeUInt64>();
+                    const auto wide_type = make_intrusive<DataTypeUInt64>();
                     const auto class_id_declared
                         = castColumn({class_id_col->convertToFullColumnIfSparse(), wide_type, ""}, class_attribute.type);
                     const auto count_declared = castColumn({count_col->convertToFullColumnIfSparse(), wide_type, ""}, count_attribute.type);
@@ -378,6 +378,7 @@ ColumnPtr NaiveBayesDictionary::getColumn(
             class_attribute_name,
             attribute_name);
 
+    const auto & class_attribute = dict_struct.getAttribute(attribute_name, attribute_type);
     dict_struct.validateKeyTypes(key_types);
 
     const auto * string_col = typeid_cast<const ColumnString *>(key_columns.front().get());
@@ -407,7 +408,7 @@ ColumnPtr NaiveBayesDictionary::getColumn(
 
     query_count.fetch_add(rows, std::memory_order_relaxed);
 
-    const WhichDataType which(attribute_type);
+    const WhichDataType which(class_attribute.type);
     if (which.isUInt8())
         return classify_as.operator()<UInt8>();
     if (which.isUInt16())

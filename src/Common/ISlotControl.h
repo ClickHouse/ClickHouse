@@ -71,10 +71,6 @@ public:
     /// Returns false if the slot is released and holder should stop using it (e.g. thread should be stopped).
     virtual bool renew() = 0;
 
-    /// `renew` from inside a task of the slot holder (a nested pipeline runs on this lease). A preempted thread
-    /// keeps its task: the holder is not notified and the thread is not stopped. A lost slot is reported by `renew`.
-    virtual void renewInTask() {}
-
     /// Park the slot during a non-CPU wait, so it does not count against the CPU concurrency limit.
     /// Never blocks. Returns true if parked; then `unpark` must be called once.
     [[nodiscard]] virtual bool park() { return false; }
@@ -101,7 +97,7 @@ public:
     /// Take one already granted slot if available.
     [[nodiscard]] virtual AcquiredSlotPtr tryAcquire() = 0;
 
-    /// Take one granted slot or wait until it is available.
+    /// Take the first slot (of the master thread). Never waits: the slot is granted at once or borrowed.
     [[nodiscard]] virtual AcquiredSlotPtr acquire() = 0;
 
     /// Adjust the maximum number of slots the allocation wants.

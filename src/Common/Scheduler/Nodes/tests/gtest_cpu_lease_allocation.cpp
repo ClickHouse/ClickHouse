@@ -13,6 +13,11 @@
 
 using namespace DB;
 
+namespace DB::ErrorCodes
+{
+    extern const int RESOURCE_ACCESS_DENIED;
+}
+
 namespace CurrentMetrics
 {
     extern const Metric ConcurrencyControlPreempted;
@@ -27,6 +32,15 @@ void burnCPU(ResourceCost cpu_ns)
     while (clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID) - start < static_cast<UInt64>(cpu_ns))
     {
     }
+}
+
+/// Checks that the scheduler thread still processes events
+bool schedulerIsAlive(TimeSharedScheduler & scheduler)
+{
+    auto processed = std::make_shared<std::promise<void>>();
+    auto future = processed->get_future();
+    scheduler.event_queue.enqueue([processed] { processed->set_value(); });
+    return future.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
 }
 
 /// Waits until `predicate` holds, or gives up after a while, so a broken invariant fails the test instead of hanging it
@@ -91,6 +105,46 @@ TEST(SchedulerCPULeaseAllocation, FullPreemptionReturnsConsumedSlots)
     scheduler.stop();
 }
 
+/// Master and worker slots are requested from different queues, and the worker queue is purged (as if its workload got a child).
+/// Granting the master slot in the scheduler thread fails to enqueue the next (worker) request.
+/// The allocation must fail and the scheduler thread must keep running.
+TEST(SchedulerCPULeaseAllocation, GrantFailsAllocationIfNextQueueIsPurged)
+{
+    TimeSharedScheduler scheduler;
+    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    master_queue->basename = "master";
+    scheduler.attachChild(master_queue);
+    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
+    worker_queue.purgeQueue();
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    ResourceLink master_link;
+    master_link.queue = master_queue.get();
+    ResourceLink worker_link;
+    worker_link.queue = &worker_queue;
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, master_link, worker_link, CPULeaseSettings{});
+
+    bool failed = false;
+    for (auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30); !failed && std::chrono::steady_clock::now() < deadline;)
+    {
+        try
+        {
+            EXPECT_EQ(allocation->tryAcquire(), nullptr);
+            std::this_thread::yield();
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::RESOURCE_ACCESS_DENIED);
+            failed = true;
+        }
+    }
+    EXPECT_TRUE(failed);
+    EXPECT_TRUE(schedulerIsAlive(scheduler));
+
+    allocation->free();
+    scheduler.stop();
+}
+
 /// Master and worker threads share one resource, which is the mode with parking. The worker parks and gives its
 /// slot back, another query takes it, and the master runs out of its quantum and is preempted. The next grant
 /// brings the query back to one allocated slot, held by the parked worker but unused. It must resume the master.
@@ -138,13 +192,14 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     auto master_thread = std::async(std::launch::async, [&]
     {
         master->startConsumption();
-        while (!other_freed)
+        bool renewed = true;
+        while (renewed && !other_freed)
         {
             burnCPU(settings.report_ns);
-            if (!master->renew()) // Blocks once the master is preempted
-                return false;
+            renewed = master->renew(); // Blocks once the master is preempted
         }
-        return true;
+        master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
+        return renewed;
     });
 
     // The master consumes its last quantum, waits for the next one and is preempted
@@ -162,7 +217,6 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     EXPECT_EQ(master_thread.get(), resumed);
 
     worker->unpark();
-    master_slot.reset();
     worker_slot.reset();
     allocation->free();
     scheduler.stop();
@@ -204,6 +258,84 @@ TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
 
     worker->unpark();
     master_slot.reset();
+    worker_slot.reset();
+    other->free();
+    allocation->free();
+    scheduler.stop();
+}
+
+/// Master and worker threads share one resource, which is the mode with parking. The worker parks and unparks many
+/// times without consuming CPU: each park gives a slot back, each unpark asks for one again. The query must still give a
+/// slot to another query after about one quantum of CPU, not after a quantum per park. Then a park cancels the pending
+/// renewal, and the cancelled request must not count as CPU time granted to the query.
+TEST(SchedulerCPULeaseAllocation, ParkingDoesNotExtendSlotLease)
+{
+    TimeSharedScheduler scheduler;
+    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 2);
+    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    queue->basename = "queue";
+    semaphore->attachChild(queue);
+    scheduler.attachChild(semaphore);
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    constexpr ResourceCost quantum_ns = 10'000'000;
+    CPULeaseSettings settings;
+    settings.quantum_ns = quantum_ns;
+    settings.report_ns = quantum_ns / 10;
+    settings.parking_enabled = true;
+    ResourceLink link;
+    link.queue = queue.get();
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
+
+    // Both requests of the query are granted
+    while (semaphore->getInflights().first != 2)
+        std::this_thread::yield();
+    auto master_slot = allocation->acquire();
+    auto worker_slot = allocation->acquire();
+    auto * master = dynamic_cast<ISlotLease *>(master_slot.get());
+    auto * worker = dynamic_cast<ISlotLease *>(worker_slot.get());
+
+    const UInt64 requests_before = queue->dequeued_requests;
+    const ResourceCost cost_before = queue->dequeued_cost;
+    for (size_t i = 0; i < 20; ++i)
+    {
+        ASSERT_TRUE(worker->park());
+        worker->unpark();
+        ASSERT_TRUE(waitUntil([&] { return !allocation->isRequesting(); }));
+    }
+    // Nothing was consumed, so the unparks reuse the budget instead of asking for a quantum each
+    EXPECT_EQ(queue->dequeued_requests - requests_before, 20u);
+    EXPECT_LT(queue->dequeued_cost - cost_before, quantum_ns) << "each unpark asks for a new quantum";
+
+    // Another query waits for a slot, while the master consumes CPU
+    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, settings);
+    ASSERT_TRUE(waitUntil([&] { return queue->getQueueLengthAndCost().first == 1; }));
+    auto master_thread = std::async(std::launch::async, [&]
+    {
+        master->startConsumption();
+        ResourceCost burned_ns = 0;
+        while (other->isRequesting() && burned_ns < 15 * quantum_ns)
+        {
+            burnCPU(settings.report_ns);
+            burned_ns += settings.report_ns;
+            master->renew();
+        }
+        master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
+        return burned_ns;
+    });
+    bool finished = master_thread.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+    if (!finished)
+        allocation->free(); // Wakes the master thread, so the test fails instead of hanging
+    ASSERT_TRUE(finished);
+    EXPECT_LT(master_thread.get(), 5 * quantum_ns) << "the query keeps its slot for a quantum per park";
+
+    // The renewal of the master waits behind the other query. A park cancels it, the unpark asks for the same CPU time.
+    const auto [queued, queued_cost] = queue->getQueueLengthAndCost();
+    EXPECT_EQ(queued, 1u);
+    ASSERT_TRUE(worker->park());
+    worker->unpark();
+    EXPECT_EQ(queue->getQueueLengthAndCost().second, queued_cost) << "the cancelled request is counted as granted CPU time";
+
     worker_slot.reset();
     other->free();
     allocation->free();
@@ -254,65 +386,5 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
     master_slot.reset();
     worker1_slot.reset();
     worker2_slot.reset();
-    scheduler.stop();
-}
-
-/// A worker thread that renews the lease inside a task (a nested pipeline) cannot stop, so after the preemption
-/// timeout it must keep waiting for a grant instead of running without one. Another query holds every slot here.
-TEST(SchedulerCPULeaseAllocation, WorkerPreemptedInsideTaskWaitsForGrant)
-{
-    TimeSharedScheduler scheduler;
-    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 2);
-    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
-    queue->basename = "queue";
-    semaphore->attachChild(queue);
-    scheduler.attachChild(semaphore);
-    scheduler.start(ThreadName::TEST_SCHEDULER);
-
-    CPULeaseSettings settings;
-    settings.preemption_timeout = std::chrono::milliseconds(1);
-    ResourceLink link;
-    link.queue = queue.get();
-
-    // Another query takes both slots, so the request of the query waits in the queue
-    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
-    while (semaphore->getInflights().first != 2)
-        std::this_thread::yield();
-    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
-    while (queue->getQueueLengthAndCost().first != 1)
-        std::this_thread::yield();
-
-    // Both threads run before any slot is granted, so the worker is preempted at its first report
-    auto master_slot = allocation->acquire();
-    auto worker_slot = allocation->acquire();
-    ASSERT_EQ(worker_slot->slot_id, 1u);
-    const auto preempted_before = CurrentMetrics::get(CurrentMetrics::ConcurrencyControlPreempted);
-    auto worker_thread = std::async(std::launch::async, [&, slot = std::move(worker_slot)]() mutable
-    {
-        auto * worker = dynamic_cast<ISlotLease *>(slot.get());
-        worker->startConsumption();
-        burnCPU(settings.report_ns);
-        worker->renewInTask();
-        slot.reset();
-    });
-
-    EXPECT_TRUE(waitUntil([&]
-    {
-        return CurrentMetrics::get(CurrentMetrics::ConcurrencyControlPreempted) > preempted_before
-            || worker_thread.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-    }));
-    EXPECT_EQ(worker_thread.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
-        << "a worker preempted inside a task stopped waiting for a grant after the preemption timeout";
-
-    // The other query frees its slots, and the grants resume the worker
-    other->free();
-    bool resumed = worker_thread.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
-    if (!resumed)
-        allocation->free(); // Wakes the worker thread, so the test fails instead of hanging
-    EXPECT_TRUE(resumed) << "the worker preempted inside a task is not resumed by a grant";
-
-    worker_thread.get();
-    master_slot.reset();
-    allocation->free();
     scheduler.stop();
 }
