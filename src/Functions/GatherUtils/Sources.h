@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstddef>
+
+#include <base/unaligned.h>
+
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnArray.h>
@@ -173,7 +177,7 @@ struct ConstSource : public Base
     }
 
     template <typename ColumnType>
-    ConstSource(const ColumnType & col_, NullMapView null_map_, size_t total_rows_)
+    ConstSource(const ColumnType & col_, const UInt8 * null_map_, size_t total_rows_)
         : Base(col_, null_map_)
         , total_rows(total_rows_)
     {
@@ -273,7 +277,7 @@ struct ReplicatedSource : public Base
     }
 
     template <typename ColumnType>
-    ReplicatedSource(const ColumnType & col_, NullMapView null_map_, const ColumnIndex & replication_indexes_)
+    ReplicatedSource(const ColumnType & col_, const UInt8 * null_map_, const ColumnIndex & replication_indexes_)
         : Base(col_, null_map_)
         , replication_indexes(replication_indexes_)
         , total_rows(replication_indexes_.size())
@@ -518,8 +522,46 @@ struct UTF8StringSource : public StringSource
 {
     using StringSource::StringSource;
 
+private:
+    static constexpr size_t ascii_word_size = sizeof(UInt64);
+    static constexpr size_t ascii_chunk_size = 4 * ascii_word_size;
+
+    /// The caller must ensure that the whole word is within the source bounds.
+    static bool isAllASCIIWord(const ColumnString::Char * data)
+    {
+        return (unalignedLoad<UInt64>(data) & 0x8080808080808080ULL) == 0;
+    }
+
+    /// Check four words at once without alignment requirements or architecture-specific code.
+    /// The caller must ensure that the whole chunk is within the source bounds.
+    static bool isAllASCIIChunk(const ColumnString::Char * data)
+    {
+        UInt64 bytes = 0;
+        for (size_t offset = 0; offset < ascii_chunk_size; offset += ascii_word_size)
+            bytes |= unalignedLoad<UInt64>(data + offset);
+        return (bytes & 0x8080808080808080ULL) == 0;
+    }
+
+public:
     static const ColumnString::Char * skipCodePointsForward(const ColumnString::Char * pos, size_t size, const ColumnString::Char * end)
     {
+        /// Use the wide probe only for a full requested chunk. Short requests stay on the
+        /// word path, so bytes outside the requested prefix cannot make the fast path fail.
+        while (size >= ascii_chunk_size && end - pos >= static_cast<std::ptrdiff_t>(ascii_chunk_size)
+               && isAllASCIIChunk(pos))
+        {
+            pos += ascii_chunk_size;
+            size -= ascii_chunk_size;
+        }
+
+        /// Skip complete ASCII words in a mixed chunk, a short request, or near the end of the string.
+        while (size >= ascii_word_size && end - pos >= static_cast<std::ptrdiff_t>(ascii_word_size)
+               && isAllASCIIWord(pos))
+        {
+            pos += ascii_word_size;
+            size -= ascii_word_size;
+        }
+
         for (size_t i = 0; i < size && pos < end; ++i)
             pos += UTF8::seqLength(*pos);   /// NOTE pos may become greater than end. It is Ok due to padding in PaddedPODArray.
         return pos;
@@ -528,15 +570,29 @@ struct UTF8StringSource : public StringSource
     static const ColumnString::Char * skipCodePointsBackward(
         const ColumnString::Char * pos, size_t size, const ColumnString::Char * begin, size_t * skipped = nullptr)
     {
-        size_t i = 0;
-        for (; i < size && pos > begin; ++i)
+        const size_t requested = size;
+        while (size >= ascii_chunk_size && pos - begin >= static_cast<std::ptrdiff_t>(ascii_chunk_size)
+               && isAllASCIIChunk(pos - ascii_chunk_size))
+        {
+            pos -= ascii_chunk_size;
+            size -= ascii_chunk_size;
+        }
+
+        while (size >= ascii_word_size && pos - begin >= static_cast<std::ptrdiff_t>(ascii_word_size)
+               && isAllASCIIWord(pos - ascii_word_size))
+        {
+            pos -= ascii_word_size;
+            size -= ascii_word_size;
+        }
+
+        for (; size && pos > begin; --size)
         {
             --pos;
             if (pos != begin)
                 UTF8::syncBackward(pos, begin);
         }
         if (skipped)
-            *skipped = i;
+            *skipped = requested - size;
         return pos;
     }
 
@@ -545,7 +601,105 @@ struct UTF8StringSource : public StringSource
         return UTF8::countCodePoints(&elements[prev_offset], StringSource::getElementSize());
     }
 
-    [[nodiscard]] Slice getSliceFromLeft(size_t offset) const
+    /// Short requests are walked inline; longer ones call out of line, so these stay small enough to inline into the row loops.
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromLeft(size_t offset) const
+    {
+        if (offset >= ascii_word_size)
+            return getSliceFromLeftNoInline(offset);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsForwardScalar(begin, offset, end);
+
+        if (res_begin >= end)
+            return {begin, 0};
+
+        return {res_begin, size_t(end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromLeft(size_t offset, size_t length) const
+    {
+        if (offset >= ascii_word_size || length >= ascii_word_size)
+            return getSliceFromLeftNoInline(offset, length);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsForwardScalar(begin, offset, end);
+
+        if (res_begin >= end)
+            return {begin, 0};
+
+        const auto * res_end = skipCodePointsForwardScalar(res_begin, length, end);
+
+        if (res_end >= end)
+            return {res_begin, size_t(end - res_begin)};
+
+        return {res_begin, size_t(res_end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromRight(size_t offset) const
+    {
+        if (offset >= ascii_word_size)
+            return getSliceFromRightNoInline(offset);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsBackwardScalar(end, offset, begin);
+
+        return {res_begin, size_t(end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromRight(size_t offset, size_t length) const
+    {
+        /// At most offset code points are traversed in total.
+        if (offset >= ascii_word_size)
+            return getSliceFromRightNoInline(offset, length);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+
+        if (length >= offset)
+        {
+            const auto * res_begin = skipCodePointsBackwardScalar(end, offset, begin);
+            return {res_begin, size_t(end - res_begin)};
+        }
+
+        /// See getSliceFromRightNoInline.
+        size_t skipped = 0;
+        const auto * res_end = skipCodePointsBackwardScalar(end, offset - length, begin, &skipped);
+        if (skipped < offset - length)
+            return {begin, 0};
+
+        const auto * res_begin = skipCodePointsBackwardScalar(res_end, length, begin);
+        return {res_begin, size_t(res_end - res_begin)};
+    }
+
+private:
+    /// The scalar part of skipCodePointsForward/Backward, for requests too short for the ASCII skips.
+    ALWAYS_INLINE static const ColumnString::Char * skipCodePointsForwardScalar(
+        const ColumnString::Char * pos, size_t size, const ColumnString::Char * end)
+    {
+        for (size_t i = 0; i < size && pos < end; ++i)
+            pos += UTF8::seqLength(*pos);   /// NOTE pos may become greater than end. It is Ok due to padding in PaddedPODArray.
+        return pos;
+    }
+
+    ALWAYS_INLINE static const ColumnString::Char * skipCodePointsBackwardScalar(
+        const ColumnString::Char * pos, size_t size, const ColumnString::Char * begin, size_t * skipped = nullptr)
+    {
+        const size_t requested = size;
+        for (; size && pos > begin; --size)
+        {
+            --pos;
+            if (pos != begin)
+                UTF8::syncBackward(pos, begin);
+        }
+        if (skipped)
+            *skipped = requested - size;
+        return pos;
+    }
+
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -557,7 +711,7 @@ struct UTF8StringSource : public StringSource
         return {res_begin, size_t(end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromLeft(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -574,7 +728,7 @@ struct UTF8StringSource : public StringSource
         return {res_begin, size_t(res_end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromRight(size_t offset) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -583,13 +737,13 @@ struct UTF8StringSource : public StringSource
         return {res_begin, size_t(end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromRight(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
 
         if (length >= offset)
-            return getSliceFromRight(offset);
+            return getSliceFromRightNoInline(offset);
 
         /// Both boundaries are found walking backward, `offset` code points in total. A forward walk of `length`
         /// code points from the start would count a lone continuation byte as its own code point, while the
@@ -847,9 +1001,9 @@ struct NullableArraySource : public ArraySource
 
     using SinkType = NullableArraySink<typename ArraySource::SinkType>;
 
-    NullMapView null_map;
+    const UInt8 * null_map;
 
-    NullableArraySource(const ColumnArray & arr, NullMapView null_map_)
+    NullableArraySource(const ColumnArray & arr, const UInt8 * null_map_)
             : ArraySource(arr), null_map(null_map_)
     {
     }
@@ -1015,10 +1169,10 @@ struct NullableValueSource : public ValueSource
     using Slice = NullableSlice<typename ValueSource::Slice>;
     using ValueSource::row_num;
 
-    NullMapView null_map;
+    const UInt8 * null_map;
 
     template <typename Column>
-    NullableValueSource(const Column & col, NullMapView null_map_)
+    NullableValueSource(const Column & col, const UInt8 * null_map_)
         : ValueSource(col)
         , null_map(null_map_)
     {}
@@ -1028,7 +1182,7 @@ struct NullableValueSource : public ValueSource
     [[nodiscard]] Slice getWhole() const
     {
         Slice slice = ValueSource::getWhole();
-        slice.null_map = null_map.data() + row_num;
+        slice.null_map = null_map + row_num;
         return slice;
     }
 };

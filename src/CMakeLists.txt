@@ -118,6 +118,7 @@ if (ENABLE_GPU)
     add_subdirectory (GPU)
 
     add_headers_and_sources(dbms GPU)
+    add_headers_and_sources(dbms GPU/QueryPlan)
 endif ()
 
 if (ENABLE_EXAMPLES)
@@ -231,6 +232,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage)
 add_headers_and_sources(dbms Storages/ObjectStorage/Azure)
 add_headers_and_sources(dbms Storages/ObjectStorage/S3)
 add_headers_and_sources(dbms Storages/ObjectStorage/HDFS)
+add_headers_and_sources(dbms Storages/ObjectStorage/SFTP)
 add_headers_and_sources(dbms Storages/ObjectStorage/Local)
 add_headers_and_sources(dbms Storages/ObjectStorage/Web)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes)
@@ -255,10 +257,13 @@ add_headers_and_sources(dbms Core/MSSQL)
 add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots/Local)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound/Plan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
@@ -297,6 +302,10 @@ endif()
 if (USE_HDFS)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/HDFS)
     add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
+endif()
+
+if (TARGET ch_contrib::ssh)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/SFTP)
 endif()
 
 add_headers_and_sources(dbms Databases/DataLake)
@@ -338,6 +347,12 @@ if (NOT ENABLE_SSL)
 endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
+
+# `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
+# that links only `clickhouse_common_io` would not take `FiberLocal.cpp` from the archive.
+if (OS_LINUX OR OS_FREEBSD)
+    target_link_options(clickhouse_common_io INTERFACE "LINKER:-u,FiberLocalStorageThreadStorage")
+endif ()
 
 if (ENABLE_CLICKHOUSE_DISTRIBUTED_CACHE)
     target_compile_definitions(clickhouse_common_io PUBLIC ENABLE_DISTRIBUTED_CACHE=1)
@@ -413,6 +428,7 @@ endif()
 add_subdirectory(Access/Common)
 add_subdirectory(Common/ZooKeeper)
 add_subdirectory(Common/Config)
+add_subdirectory(Common/XML)
 
 macro(add_object_library name common_path)
     add_headers_and_sources(dbms ${common_path})
@@ -428,6 +444,7 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
+add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -439,6 +456,7 @@ add_object_library(clickhouse_analyzer Analyzer)
 add_object_library(clickhouse_analyzer_passes Analyzer/Passes)
 add_object_library(clickhouse_analyzer_passes Analyzer/Resolve)
 add_object_library(clickhouse_planner Planner)
+add_object_library(clickhouse_planner_streaming Planner/Streaming)
 add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
@@ -563,6 +581,11 @@ add_object_library(clickhouse_processors_merges Processors/Merges)
 add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
+add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
+add_object_library(clickhouse_processors_streaming_aggregation Processors/Streaming/Aggregation)
+add_object_library(clickhouse_processors_streaming_aggregation_states Processors/Streaming/Aggregation/States)
+add_object_library(clickhouse_processors_streaming_aggregation_window Processors/Streaming/Aggregation/Window)
+add_object_library(clickhouse_processors_streaming_aggregation_window_panes Processors/Streaming/Aggregation/Window/Panes)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -573,8 +596,12 @@ add_object_library(clickhouse_processors_queryplan_profiling_analysis Processors
 add_object_library(clickhouse_processors_queryplan_profiling_render Processors/QueryPlan/Profiling/Render)
 add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/QueryPlan/Profiling/Capture)
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
+add_object_library(clickhouse_processors_queryplan_streaming_aggregation Processors/QueryPlan/Streaming/Aggregation)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
+if (TARGET ch_contrib::substrait)
+    add_object_library(clickhouse_processors_queryplan_substrait Processors/QueryPlan/Substrait)
+endif()
 
 # Work around LLVM x86 backend bug https://github.com/llvm/llvm-project/issues/191800
 # At -Og with AVX2+ targets, the compiler miscompiles functions that combine
@@ -743,10 +770,6 @@ if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
 endif()
 
-if (TARGET ch_contrib::crc32-vpmsum)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::crc32-vpmsum)
- endif()
-
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
@@ -786,6 +809,7 @@ target_link_libraries(
         clickhouse_common_zookeeper
         clickhouse_dictionaries_embedded
         clickhouse_parsers
+        clickhouse_parsers_dialects
         ch_contrib::lz4
         Poco::JSON
     PUBLIC
@@ -806,16 +830,13 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap
-        boost::iostreams)
+        boost::heap)
 
 target_link_libraries(clickhouse_common_io PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
@@ -830,6 +851,7 @@ endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
 target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_bzip2)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -845,10 +867,6 @@ endif ()
 
 if (TARGET ch_contrib::mecab)
     target_link_libraries(dbms PRIVATE ch_contrib::mecab)
-endif ()
-
-if (TARGET ch_contrib::capnp)
-    target_link_libraries(dbms PRIVATE ch_contrib::capnp)
 endif ()
 
 if (TARGET ch_contrib::parquet_format)
@@ -895,13 +913,12 @@ if (TARGET ch_contrib::protobuf)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::protobuf)
 endif ()
 
-if (TARGET clickhouse_grpc_protos)
-    target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
+if (TARGET ch_contrib::substrait)
+    target_link_libraries(dbms PRIVATE ch_contrib::substrait)
 endif()
 
-if (USE_HDFS)
-    # For the checksums of the HDFS data transfer protocol.
-    target_link_libraries(dbms PRIVATE ch_contrib::crc32c)
+if (TARGET clickhouse_grpc_protos)
+    target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
 endif()
 
 if (TARGET ch_contrib::hivemetastore)
@@ -914,7 +931,7 @@ if (TARGET ch_contrib::aws_s3)
 endif()
 
 if (TARGET ch_contrib::azure_sdk)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk PRIVATE clickhouse_xml Poco::XML)
     target_link_libraries(dbms PRIVATE ch_contrib::azure_sdk)
 endif()
 
@@ -933,10 +950,6 @@ endif()
 if (TARGET ch_contrib::brotli)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::brotli)
 endif()
-
-# `crc32c` is always built (see contrib/CMakeLists.txt); the snappy framing format and
-# the Kafka protocol client (Storages/Kafka/Clients) depend on it.
-target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::crc32c)
 
 if (TARGET ch_contrib::snappy)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy)
@@ -959,6 +972,10 @@ target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
+    # The UNIQUE KEY SST writer uses RocksDB's internal filter headers; `-I` finds them before vectorscan's `util/hash.h`.
+    set_source_files_properties(Storages/MergeTree/UniqueKey/SSTIndexWriter.cpp PROPERTIES
+        COMPILE_OPTIONS "-I${ClickHouse_SOURCE_DIR}/contrib/rocksdb"
+        COMPILE_DEFINITIONS "ROCKSDB_PLATFORM_POSIX;$<$<BOOL:${OS_DARWIN}>:OS_MACOSX>")
 endif()
 
 if (TARGET ch_contrib::libpqxx)
@@ -976,18 +993,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::ulid)
-    target_link_libraries(dbms PUBLIC ch_contrib::ulid)
-endif()
-
-if (TARGET ch_contrib::bzip2)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
-endif()
-
-if (TARGET ch_contrib::simdutf)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::simdutf)
 endif()
 
 if (TARGET ch_contrib::libarchive)
@@ -1064,6 +1069,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1088,7 +1094,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1101,6 +1106,10 @@ if (ENABLE_TESTS)
         ch_contrib::lz4)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
+
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
 
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
@@ -1153,15 +1162,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    # attach all wyrd gtest sources. They are a subset of `dbms_gtest_sources`, so it saves another recursive glob
-    # over `src`, here and in the check of globs that runs at every build.
-    set(wyrd_gtest_sources ${dbms_gtest_sources})
-    list(FILTER wyrd_gtest_sources INCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

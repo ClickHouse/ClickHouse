@@ -35,6 +35,8 @@ template <typename Traits, typename Name>
 struct BaseXXEncode
 {
     static constexpr auto name = Name::name;
+    /// Traits that convert a whole column in one call, which is dispatched once instead of per row.
+    static constexpr bool has_rows_kernel = requires { &Traits::performRows; };
     static constexpr bool has_size_optimization = false;
     static constexpr bool can_be_executed_on_default_arguments = true;
     /// Compile-time default input-size limit (0 means "no limit"). Only base58 sets a non-zero value;
@@ -71,6 +73,13 @@ struct BaseXXEncode
 
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
+
+        if constexpr (has_rows_kernel)
+        {
+            Traits::performRows(src_column.getChars().data(), src_offsets.data(), 0, input_rows_count, dst_data.data(), dst_offsets.data());
+            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
+            return;
+        }
 
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
@@ -111,6 +120,13 @@ struct BaseXXEncode
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
 
+        if constexpr (has_rows_kernel)
+        {
+            Traits::performRows(src_column.getChars().data(), nullptr, N, input_rows_count, dst_data.data(), dst_offsets.data());
+            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
+            return;
+        }
+
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
 
@@ -137,6 +153,9 @@ template <typename Traits, typename Name, BaseXXDecodeErrorHandling ErrorHandlin
 struct BaseXXDecode
 {
     static constexpr auto name = Name::name;
+    /// Traits that convert a whole column in one call, which is dispatched once instead of per row.
+    static constexpr bool has_rows_kernel = requires { &Traits::performRows; };
+    static constexpr bool empty_on_invalid = ErrorHandling == BaseXXDecodeErrorHandling::ReturnEmptyString;
     static constexpr bool has_size_optimization = Traits::has_size_optimization;
     /// The zero bytes of a default `FixedString`, and an empty string when an expected size is given, do not decode.
     static constexpr bool can_be_executed_on_default_arguments = ErrorHandling != BaseXXDecodeErrorHandling::ThrowException;
@@ -189,6 +208,16 @@ struct BaseXXDecode
 
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
+
+        if constexpr (has_rows_kernel)
+        {
+            const size_t invalid_row = Traits::performRows(
+                src_column.getChars().data(), src_offsets.data(), 0, input_rows_count, dst_data.data(), dst_offsets.data(), empty_on_invalid);
+            if (invalid_row != input_rows_count)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} value ({}), cannot be decoded", name, src_column.getDataAt(invalid_row));
+            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
+            return;
+        }
 
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();
@@ -267,6 +296,16 @@ struct BaseXXDecode
 
         dst_data.resize(max_result_size);
         dst_offsets.resize(input_rows_count);
+
+        if constexpr (has_rows_kernel)
+        {
+            const size_t invalid_row = Traits::performRows(
+                src_column.getChars().data(), nullptr, N, input_rows_count, dst_data.data(), dst_offsets.data(), empty_on_invalid);
+            if (invalid_row != input_rows_count)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} value ({}), cannot be decoded", name, src_column.getDataAt(invalid_row));
+            dst_data.resize(input_rows_count ? dst_offsets[input_rows_count - 1] : 0);
+            return;
+        }
 
         const auto * src = reinterpret_cast<const char *>(src_column.getChars().data());
         auto * dst = dst_data.data();

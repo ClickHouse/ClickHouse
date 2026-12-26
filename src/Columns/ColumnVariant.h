@@ -184,7 +184,7 @@ public:
 
     size_t size() const override
     {
-        return offsets->size();
+        return getOffsets().size();
     }
 
     Field operator[](size_t n) const override;
@@ -229,6 +229,26 @@ public:
 
     void insertDefault() override;
     void insertManyDefaults(size_t length) override;
+
+    /// Insert a default value (NULL) if the column has exactly `expected_size` rows.
+    void ALWAYS_INLINE insertDefaultIfSizeIs(size_t expected_size)
+    {
+        auto & offsets_data = getOffsets();
+        if (offsets_data.size() != expected_size)
+            return;
+
+        auto & local_discriminators_data = getLocalDiscriminators();
+        local_discriminators_data.push_back(NULL_DISCRIMINATOR);
+        try
+        {
+            offsets_data.emplace_back();
+        }
+        catch (...)
+        {
+            local_discriminators_data.pop_back();
+            throw;
+        }
+    }
 
     void popBack(size_t n) override;
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
@@ -373,7 +393,7 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override;
     bool hasStatistics() const override;
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
 
     void validateState(bool allow_logical_error = true) const;
 

@@ -17,25 +17,31 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="524288" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "JOIN 运行时过滤器成为 Production 层级功能。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "新设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "JOIN 运行时过滤器成为 Production 服务层级功能。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "新增设置"}]}]} />
 
 用作 JOIN 运行时过滤器的布隆过滤器大小 (以字节为单位)  (参见 enable&#95;join&#95;runtime&#95;filters 设置) 。
+
+对于不在服务器之间传输的运行时过滤器，其大小会向下取整为 32 字节的倍数，但最小不低于 32 字节。
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "JOIN 运行时过滤器成为 Production 层级功能。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "新设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "JOIN 运行时过滤器成为 Production 服务层级功能。"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "新增设置"}]}]} />
 
 用作 JOIN 运行时过滤器的布隆过滤器中的哈希函数数量 (参见 enable&#95;join&#95;runtime&#95;filters 设置) 。
+
+该设置仅适用于在服务器之间传输的运行时过滤器 (参见 `distributed_plan_join_runtime_filters`) 。其他运行时过滤器则会在 32 字节块的 8 个字中各设置一个比特。
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "JOIN 运行时过滤器成为 Production 层级功能。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "新设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "JOIN 运行时过滤器成为 Production 服务层级功能。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "新增设置"}]}]} />
 
 如果运行时布隆过滤器中的置位比例超过该比率，则会完全禁用该过滤器，以降低开销。
+
+不在服务器之间传输的运行时过滤器会为每个键置 8 个位，因此它会在大致相同的假阳性率下被禁用：即当其置位比例超过该比率的 (`join_runtime_bloom_filter_hash_functions` / 8) 次幂时 (默认设置下为 0.875) 。
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

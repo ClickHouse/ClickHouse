@@ -1,5 +1,6 @@
 #include <Interpreters/SystemLog.h>
 #include <Interpreters/SystemLogSettingsFromConfig.h>
+#include <Common/AllocationTrace.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Daemon/BaseDaemon.h>
@@ -642,6 +643,9 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
         aggregated_zookeeper_log->startCollect(ThreadName::AGGREGATED_ZOOKEEPER_LOG, collect_interval_milliseconds);
     }
 
+    if (query_metric_log)
+        query_metric_log->setCollectIntervalMilliseconds(QueryMetricLog::parseCollectIntervalMilliseconds(config));
+
     if (background_schedule_pool_log)
     {
         size_t duration_threshold_milliseconds = config.getUInt64("background_schedule_pool_log.duration_threshold_milliseconds", 30);
@@ -899,7 +903,7 @@ SystemLogImpl::SystemLogImpl(
     , union_table_cluster(settings_.union_table_cluster)
     , flush_overcommit_wait_time_microseconds(settings_.flush_overcommit_wait_time_microseconds)
     , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
-    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRef())))
+    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRefSlow())))
 {
     /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
     /// the second iteration of a loop that creates an object with a vtable in every iteration,
@@ -934,6 +938,8 @@ void SystemLogImpl::shutdown()
 
 void SystemLogImpl::savingThreadFunction()
 {
+    MemorySamplingBlockerInThread block_memory_samples(log_element.is_trace_log);
+
     DB::setThreadName(ThreadName::SYSTEM_LOG_FLUSH);
 
     while (true)
@@ -967,7 +973,7 @@ void SystemLogImpl::savingThreadFunction()
 }
 
 
-void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end)
+void SystemLogImpl::flushImpl(SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end)
 {
     auto component_guard = Coordination::setCurrentComponent("SystemLog::flushImpl");
     Stopwatch stopwatch;
@@ -1024,9 +1030,9 @@ void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64
         MutableColumns columns = block.mutateColumns();
 
         for (auto & column : columns)
-            column->reserve(to_flush.size());
+            column->reserve(flush_size);
 
-        to_flush.appendToBlock(columns);
+        to_flush.moveToBlock(columns);
 
         block.setColumns(std::move(columns));
         prepare_insert_data_to_block = stopwatch.elapsedMilliseconds();
@@ -1082,7 +1088,7 @@ void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64
         ProfileEvents::increment(ProfileEvents::SystemLogErrorOnFlush);
         SystemLogMetrics::onFlushFailure(table_id.getDatabaseName(), table_id.getTableName(), flush_size);
         tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Failed to flush system log {} with {} entries up to offset {}",
-            table_id.getNameForLogs(), to_flush.size(), to_flush_end));
+            table_id.getNameForLogs(), flush_size, to_flush_end));
     }
 
     queue->confirm(to_flush_end);
@@ -1757,6 +1763,7 @@ static SystemLogElementInfo getSystemLogElementInfo()
     if constexpr (requires { LogElement::alias_columns_are_required; })
         info.alias_columns_are_required = LogElement::alias_columns_are_required;
     info.is_bucketed_metric_log = std::is_same_v<LogElement, BucketedMetricLogElement>;
+    info.is_trace_log = std::is_same_v<LogElement, TraceLogElement>;
     return info;
 }
 
