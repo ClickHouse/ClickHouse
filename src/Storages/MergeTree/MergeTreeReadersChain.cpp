@@ -66,6 +66,20 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         }
     }
 
+    /// The steps before `last_reader_evaluating_defaults` keep the columns they project out in `ReadResult::additional_columns`.
+    for (size_t i = 1; i <= last_reader_evaluating_defaults; ++i)
+    {
+        previous_steps_columns[i].insert(previous_steps_columns[i - 1].begin(), previous_steps_columns[i - 1].end());
+        for (const auto & column : range_readers[i - 1].getReadSampleBlock())
+            previous_steps_columns[i].insert(column.name);
+    }
+
+    for (const auto & range_reader : range_readers)
+    {
+        const auto & names = range_reader.getReader()->getColumnsExtractedFromSource();
+        columns_extracted_from_source.insert(names.begin(), names.end());
+    }
+
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
     /// an on-fly mutation filter, none of which is PREWHERE; `is_query_prewhere` marks the real one. A chain
@@ -716,6 +730,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// `UPDATE a = materialize(a)`), that action expects it in the post-`MODIFY` type, so it
     /// must still be converted. `columns_consumed_by_chain_actions` holds exactly those
     /// columns; keep them out of the skip set so the conversion still runs.
+    NameSet unconverted_columns;
     if (!prewhere_info || prewhere_info->perform_alter_conversions)
     {
         merge_tree_reader->performRequiredConversions(read_columns);
@@ -737,6 +752,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             {
                 saved[pos] = read_columns[pos];
                 read_columns[pos] = nullptr;
+                unconverted_columns.insert(name_in_storage);
             }
             ++pos;
         }
@@ -757,7 +773,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
-        evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
+        evaluateMissingDefaults(range_reader, result, previous_header, read_columns, unconverted_columns, derived_from_mutation_result);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
 
@@ -777,7 +793,9 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     MergeTreeRangeReader & range_reader,
     const ReadResult & result,
     const Block & previous_header,
-    Columns & columns) const
+    Columns & columns,
+    const NameSet & unconverted_columns,
+    const NameSet & subcolumns_of_computed_columns) const
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
 
@@ -788,7 +806,8 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
+    range_reader.getReader()->evaluateMissingDefaults(
+        additional_columns, columns, result.num_rows, unconverted_columns, subcolumns_of_computed_columns);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -893,8 +912,12 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
+            NameSet unconverted_columns;
+            for (const auto & column : range_readers.front().getReader()->getColumns())
+                unconverted_columns.insert(column.getNameInStorage());
+
             auto columns_with_defaults = read_result.columns;
-            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
+            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
 
             /// The block keeps the keys that patches are matched by. Evaluated after patches are applied,
             /// they could get other values, and the rows would not be sorted by them.
@@ -996,7 +1019,8 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
 
         for (const auto & column : block)
         {
-            if (isPatchPartSystemColumn(column.name))
+            /// The patches update the source of such a subcolumn, which it is extracted from afterwards.
+            if (isPatchPartSystemColumn(column.name) || columns_extracted_from_source.contains(column.name))
                 continue;
 
             String column_name_in_patch = column.name;
@@ -1083,6 +1107,35 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
         columns_for_patches,
         suitable_orders,
         result.columns_for_patches);
+
+    /// The columns that earlier steps projected out are kept for the defaults and subcolumns of a later step, which must see them
+    /// patched as well.
+    Block additional_header;
+    Columns additional_columns;
+    for (const auto & column : result.additional_columns)
+    {
+        if (isPatchPartSystemColumn(column.name))
+            continue;
+        additional_header.insert({nullptr, column.type, column.name});
+        additional_columns.push_back(column.column);
+    }
+
+    if (additional_columns.empty())
+        return;
+
+    auto additional_columns_for_patches = getColumnsForPatches(additional_header, additional_columns);
+    applyPatches(
+        additional_header,
+        additional_columns,
+        result.patch_versions_block,
+        min_version,
+        max_version,
+        additional_columns_for_patches,
+        suitable_orders,
+        result.columns_for_patches);
+
+    for (size_t i = 0; i < additional_columns.size(); ++i)
+        result.additional_columns.getByName(additional_header.getByPosition(i).name).column = std::move(additional_columns[i]);
 }
 
 void MergeTreeReadersChain::applyPatches(

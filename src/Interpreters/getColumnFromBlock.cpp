@@ -12,6 +12,7 @@
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getColumnFromBlock.h>
+#include <Interpreters/inplaceBlockConversions.h>
 
 namespace DB
 {
@@ -171,37 +172,53 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
         element_column && elem->type->equals(*requested_column_type))
         return castColumn({element_column, element_type, ""}, requested_subcolumn.type);
 
-    bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
+    auto prefix = getConvertibleSubcolumnPrefix(elem->type, requested_column_type, subcolumn_name);
 
-    /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
-    /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
-    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic (its data
-    /// can change after cast). Otherwise extract it from the block directly, without casting the whole parent.
-    bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
-    if (!block_type_has_subcolumn || (is_dynamic && !elem->type->equals(*requested_column_type)))
+    /// The subcolumn is read from the block as it is and cast on its own. A type without the serialization of the column's codec
+    /// lacks the subcolumns of the codec: they are extracted from the column cast to the requested type.
+    if (prefix.isWholeSubcolumn(subcolumn_name))
     {
-        auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
-        auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);
-        auto elem_column = requested_column_type->tryGetSubcolumn(subcolumn_name, cast_column);
-        auto elem_type = requested_column_type->tryGetSubcolumnType(subcolumn_name);
+        if (auto elem_type = elem->type->tryGetSubcolumnType(prefix.in_part))
+        {
+            auto elem_column = tryDecompressSubcolumn(*elem->type, *elem->column, prefix.in_part);
+            if (!elem_column)
+                elem_column = elem->type->tryGetSubcolumn(prefix.in_part, elem->column->decompress()->convertToFullColumnIfConst());
 
-        if (!elem_type || !elem_column)
-            return nullptr;
+            if (!elem_column)
+                return nullptr;
 
-        /// Dynamic subcolumn data already matches after the cast; an extra cast could alter it.
-        if (is_dynamic)
-            return elem_column;
+            return castColumn({elem_column, elem_type, ""}, requested_subcolumn.type);
+        }
 
-        return castColumn({elem_column, elem_type, ""}, requested_subcolumn.type);
+        prefix = {.in_table = {}, .in_part = {}, .rest = subcolumn_name};
     }
 
-    auto elem_column = tryDecompressSubcolumn(*elem->type, *elem->column, subcolumn_name);
-    if (!elem_column)
-        elem_column = elem->type->tryGetSubcolumn(subcolumn_name, elem->column->decompress()->convertToFullColumnIfConst());
-    auto elem_type = elem->type->tryGetSubcolumnType(subcolumn_name);
+    /// Otherwise its prefix, or the whole column, is cast and the rest of the subcolumn is extracted from it.
+    ColumnPtr source_column = elem->column->decompress()->convertToFullColumnIfConst();
+    DataTypePtr source_type = elem->type;
+    DataTypePtr target_type = requested_column_type;
+    if (!prefix.in_table.empty())
+    {
+        source_column = source_type->tryGetSubcolumn(prefix.in_part, source_column);
+        source_type = source_type->tryGetSubcolumnType(prefix.in_part);
+        target_type = requested_column_type->tryGetSubcolumnType(prefix.in_table);
+        if (!source_column || !source_type || !target_type)
+            return nullptr;
+    }
+
+    auto cast_column = castColumn({source_column, source_type, ""}, target_type);
+    if (prefix.rest.empty())
+        return castColumn({cast_column, target_type, ""}, requested_subcolumn.type);
+
+    auto elem_column = target_type->tryGetSubcolumn(prefix.rest, cast_column);
+    auto elem_type = target_type->tryGetSubcolumnType(prefix.rest);
 
     if (!elem_type || !elem_column)
         return nullptr;
+
+    /// Dynamic subcolumn data already matches after the cast; an extra cast could alter it.
+    if (elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure())
+        return elem_column;
 
     return castColumn({elem_column, elem_type, ""}, requested_subcolumn.type);
 }

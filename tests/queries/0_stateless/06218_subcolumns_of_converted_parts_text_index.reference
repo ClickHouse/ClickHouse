@@ -1,0 +1,22 @@
+text index stale parts	t_text_index_hint	1
+text index stale parts	t_text_index_whole	1
+text index hint	101	5950
+text index hint	101	5950
+text index whole	101	5950
+text index whole	101	5950
+text index hint fallback	1
+text index whole fallback	1
+text index killed like	101	5950
+text index killed like scan	101	5950
+text index killed equals	51	4725
+text index killed equals default	50	1225
+text index killed like no index	101	5950
+text index killed equals no index	51	4725
+text index killed equals default no index	50	1225
+text index merged like	101	5950
+text index merged like scan	101	5950
+text index merged equals	51	4725
+text index merged equals default	50	1225
+text index merged like no index	101	5950
+text index merged equals no index	51	4725
+text index merged equals default no index	50	1225
