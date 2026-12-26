@@ -77,6 +77,7 @@ public:
     VectorWithMemoryTracking<String> readHeaderRow() { return readRowImpl<true>(); }
 
     void skipRow() override;
+    size_t skipRows(size_t max_rows) override;
 
     template <bool read_string>
     String readFieldIntoString();

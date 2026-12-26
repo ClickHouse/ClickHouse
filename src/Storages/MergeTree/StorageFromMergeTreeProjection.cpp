@@ -27,7 +27,7 @@ namespace ErrorCodes
 
 StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
     StorageID storage_id_, StoragePtr parent_storage_, StorageMetadataPtr parent_metadata_, ProjectionDescriptionRawPtr projection_)
-    : IStorage(storage_id_)
+    : IStorage(std::move(storage_id_))
     , parent_storage(std::move(parent_storage_))
     /// NOLINT(storage-cast): the table function resolves the source table before building this.
     , merge_tree(dynamic_cast<const MergeTreeData &>(*parent_storage))
@@ -188,7 +188,7 @@ void StorageFromMergeTreeProjection::read(
     }
     else
     {
-        auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(projection->sample_block));
+        auto read_nothing = ReadNothingStep::create(std::make_shared<const Block>(projection->sample_block));
         read_nothing->setStepDescription("Read from NullSource (Projection)");
         query_plan.addStep(std::move(read_nothing));
     }
