@@ -62,3 +62,33 @@ INSERT INTO t_partition_float_decimal512 SELECT toDecimal512('4e-90', 90), 2;
 ALTER TABLE t_partition_float_decimal512 DROP PARTITION 3e-90;
 SELECT id FROM t_partition_float_decimal512 ORDER BY id;
 DROP TABLE t_partition_float_decimal512;
+
+-- The active float width determines whether neighboring decimal ticks are distinguishable.
+DROP TABLE IF EXISTS t_partition_wrapped_float;
+CREATE TABLE t_partition_wrapped_float (d Decimal(38, 2), n UInt8) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();
+INSERT INTO t_partition_wrapped_float VALUES ('1000000.00', 1), ('1000000.01', 2), ('0.10', 3);
+ALTER TABLE t_partition_wrapped_float UPDATE n = 0 IN PARTITION CAST(CAST(1000000.01 AS Float32) AS Variant(Float32, String)) WHERE 1 SETTINGS mutations_sync = 2; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_float DROP PARTITION CAST(CAST(1000000.01 AS Float32) AS Dynamic); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_float DROP PARTITION CAST(tuple(CAST(1000000.01 AS Float32)) AS Tuple(Dynamic)); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_float DROP PARTITION CAST(CAST(0.1 AS Float32) AS Dynamic);
+SELECT n FROM t_partition_wrapped_float ORDER BY n;
+ALTER TABLE t_partition_wrapped_float DROP PARTITION CAST(CAST(1000000.01 AS Float64) AS Dynamic);
+SELECT n FROM t_partition_wrapped_float;
+DROP TABLE t_partition_wrapped_float;
+
+-- Keep the active type of each element when the whole array or just its elements are wrapped.
+DROP TABLE IF EXISTS t_partition_wrapped_array;
+CREATE TABLE t_partition_wrapped_array (d Array(Decimal(38, 2))) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();
+INSERT INTO t_partition_wrapped_array VALUES (['1.00', '1000000.00']), (['1.00', '1000000.01']);
+ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Float32), CAST(1000000.01 AS Float32)] AS Dynamic)); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Float32), CAST(1000000.01 AS Float32)] AS Array(Variant(Float32, String)))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_wrapped_array DROP PARTITION tuple(CAST([CAST(1 AS Dynamic), CAST(CAST(1000000.01 AS Float32) AS Dynamic)] AS Array(Dynamic))); -- { serverError INVALID_PARTITION_VALUE }
+SELECT count() FROM t_partition_wrapped_array;
+DROP TABLE t_partition_wrapped_array;
+
+DROP TABLE IF EXISTS t_partition_wrapped_tuple;
+CREATE TABLE t_partition_wrapped_tuple (d Decimal(38, 2), b UInt8) ENGINE = MergeTree PARTITION BY (d, b) ORDER BY tuple();
+INSERT INTO t_partition_wrapped_tuple VALUES ('1000000.00', 1), ('1000000.01', 1);
+ALTER TABLE t_partition_wrapped_tuple DROP PARTITION CAST(tuple(CAST(1000000.01 AS Float32), 1) AS Dynamic); -- { serverError INVALID_PARTITION_VALUE }
+SELECT count() FROM t_partition_wrapped_tuple;
+DROP TABLE t_partition_wrapped_tuple;

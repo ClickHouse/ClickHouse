@@ -45,7 +45,11 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <Compression/CompressionFactory.h>
@@ -13226,9 +13230,24 @@ static Field convertFloatingPartitionNumber(Float value, const IDataType & type,
 }
 
 static void normalizePartitionNumbers(
-    Field & value, const IDataType * type, const IDataType * source_type = nullptr, bool validate_float_fallback = false)
+    Field & value, const IDataType * type, const IDataType * source_type = nullptr, bool validate_float_fallback = false,
+    const IColumn * source_column = nullptr, size_t source_row = 0)
 {
     checkStackSize();
+    if (source_column && !value.isNull() && source_type && (isDynamic(*source_type) || isVariant(*source_type)))
+    {
+        /// Each element can have a different active type. A `Field` alone cannot distinguish a
+        /// widened `Float32` or `BFloat16` from a genuine `Float64` when checking adjacent ticks.
+        const auto active = resolveActiveAlternative(
+            ConstantValue{ConstantValue::wrapToColumnConst(source_column->cut(source_row, 1)), source_type->getPtr()});
+        if (active.getType().get() == source_type)
+            throw Exception(ErrorCodes::INVALID_PARTITION_VALUE, "Cannot determine the active type of the partition value");
+        normalizePartitionNumbers(value, type, active.getType().get(), validate_float_fallback, &active.getColumn()->getDataColumn());
+        return;
+    }
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(source_column))
+        source_column = &nullable->getNestedColumn();
+
     const auto nested_type = type ? removeLowCardinalityAndNullable(type->getPtr()) : nullptr;
     const auto nested_source = source_type ? removeLowCardinalityAndNullable(source_type->getPtr()) : nullptr;
 
@@ -13267,10 +13286,12 @@ static void normalizePartitionNumbers(
     {
         const auto * array = typeid_cast<const DataTypeArray *>(nested_type.get());
         const auto * source_array = typeid_cast<const DataTypeArray *>(nested_source.get());
+        const auto * column = typeid_cast<const ColumnArray *>(source_column);
+        size_t offset = column ? column->getOffset(source_row) : 0;
         for (auto & element : value.safeGet<Array>())
             normalizePartitionNumbers(element,
                 array ? array->getNestedType().get() : nullptr, source_array ? source_array->getNestedType().get() : nullptr,
-                validate_float_fallback);
+                validate_float_fallback, column ? &column->getData() : nullptr, offset++);
     }
     else if (value.getType() == Field::Types::Tuple)
     {
@@ -13279,10 +13300,11 @@ static void normalizePartitionNumbers(
         auto & elements = value.safeGet<Tuple>();
         const bool matching_tuple = tuple && elements.size() == tuple->getElements().size();
         const bool matching_source = source_tuple && elements.size() == source_tuple->getElements().size();
+        const auto * column = typeid_cast<const ColumnTuple *>(source_column);
         for (size_t i = 0; i < elements.size(); ++i)
             normalizePartitionNumbers(elements[i],
                 matching_tuple ? tuple->getElement(i).get() : nullptr, matching_source ? source_tuple->getElement(i).get() : nullptr,
-                validate_float_fallback);
+                validate_float_fallback, column ? &column->getColumn(i) : nullptr, source_row);
     }
     else if (value.getType() == Field::Types::Map)
     {
@@ -13294,8 +13316,11 @@ static void normalizePartitionNumbers(
         };
         const auto * entry_type = map_entry_type(nested_type.get());
         const auto * source_entry_type = map_entry_type(nested_source.get());
+        const auto * column = typeid_cast<const ColumnMap *>(source_column);
+        size_t offset = column ? column->getNestedColumn().getOffset(source_row) : 0;
         for (auto & entry : value.safeGet<Map>())
-            normalizePartitionNumbers(entry, entry_type, source_entry_type, validate_float_fallback);
+            normalizePartitionNumbers(entry, entry_type, source_entry_type, validate_float_fallback,
+                column ? &column->getNestedData() : nullptr, offset++);
     }
 }
 
@@ -13308,14 +13333,15 @@ static void normalizePartitionNumbers(
 /// `date_time_overflow_behavior = 'throw'`, and the date and time it spells must be the ones of the parsed value.
 /// This also rejects a local time that does not exist in the time zone of a `DateTime` key because of a daylight
 /// saving time shift (`'2024-03-31 02:30:00'` in `Europe/Berlin` is read as `01:30:00`): no row can have that value.
-static Field convertPartitionFieldToType(const Field & value, const DataTypePtr & value_type, const DataTypePtr & type)
+static Field convertPartitionFieldToType(
+    const Field & value, const DataTypePtr & value_type, const DataTypePtr & type, const IColumn * source_column)
 {
     const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
     const WhichDataType which(nested_type);
     if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
     {
         Field normalized = value;
-        normalizePartitionNumbers(normalized, type.get(), value_type.get());
+        normalizePartitionNumbers(normalized, type.get(), value_type.get(), /*validate_float_fallback=*/ false, source_column);
         Field converted = convertFieldToTypeOrThrow(normalized, *type);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
@@ -13474,6 +13500,17 @@ struct EvaluatedPartitionValue
     DataTypePtr type;
     /// For a constructor, this is the ordinary expression type before key conversion.
     DataTypePtr expression_type;
+    /// Keep the column for nested `Dynamic` and `Variant` alternatives until the numeric checks are done.
+    ColumnPtr source_column = {};
+
+    const IColumn * tupleElementColumn(size_t i) const
+    {
+        const IColumn * column = source_column.get();
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
+            column = &nullable->getNestedColumn();
+        const auto * tuple = typeid_cast<const ColumnTuple *>(column);
+        return tuple ? &tuple->getColumn(i) : nullptr;
+    }
 };
 
 /// Check constructor source types with the normal function resolver, while converting
@@ -13510,9 +13547,9 @@ static EvaluatedPartitionValue evaluatePartitionValue(
                 values.reserve(arguments.size());
                 for (size_t i = 0; i < arguments.size(); ++i)
                 {
-                    auto [value, value_type, expression_type] = evaluatePartitionValue(arguments[i], types[i], context);
+                    auto [value, value_type, expression_type, source_column] = evaluatePartitionValue(arguments[i], types[i], context);
                     source_arguments.emplace_back(nullptr, expression_type, arguments[i]->tryGetAlias());
-                    values.push_back(convertPartitionFieldToType(value, value_type, types[i]));
+                    values.push_back(convertPartitionFieldToType(value, value_type, types[i], source_column.get()));
                 }
 
                 auto expression_type = FunctionFactory::instance().get(function->name, context)->getReturnType(source_arguments);
@@ -13529,6 +13566,11 @@ static EvaluatedPartitionValue evaluatePartitionValue(
                 return {std::move(entries), key_type, expression_type};
             }
         }
+
+        ASTPartition::resolveNumberLiterals(*ast);
+        const auto expression = evaluateConstantExpressionAsColumn(ast, context);
+        const auto active = resolveActiveAlternative(expression);
+        return {active.getField(), active.getType(), expression.getType(), active.getColumn()->getDataColumnPtr()};
     }
 
     ASTPartition::resolveNumberLiterals(*ast);
@@ -13693,6 +13735,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
         auto partition_value = evaluatePartitionValue(partition_value_ast, key_sample_block.getByPosition(0).type, local_context);
         auto & partition_key_value = partition_value.value;
         auto & partition_key_type = partition_value.type;
+        const IColumn * source_column = partition_value.source_column.get();
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -13703,11 +13746,13 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
                 throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                                 "Wrong number of fields in the partition expression: {}, must be: 1", tuple_value.size());
             partition_key_value = std::move(tuple_value[0]);
-            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
-            partition_key_type = tuple_type ? tuple_type->getElement(0) : nullptr;
+            source_column = partition_value.tupleElementColumn(0);
+            const auto tuple_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(tuple_type.get());
+            partition_key_type = tuple ? tuple->getElement(0) : nullptr;
         }
 
-        partition_row[0] = convertPartitionFieldToType(partition_key_value, partition_key_type, key_sample_block.getByPosition(0).type);
+        partition_row[0] = convertPartitionFieldToType(partition_key_value, partition_key_type, key_sample_block.getByPosition(0).type, source_column);
     }
     else
     {
@@ -13725,10 +13770,11 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Wrong number of fields in the partition expression: {}, must be: {}", tuple.size(), fields_count);
 
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+        const auto nested_key_type = partition_key_type ? removeNullable(partition_key_type) : nullptr;
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_key_type.get());
         for (size_t i = 0; i < fields_count; ++i)
             partition_row[i] = convertPartitionFieldToType(
-                tuple[i], tuple_type ? tuple_type->getElement(i) : nullptr, key_sample_block.getByPosition(i).type);
+                tuple[i], tuple_type ? tuple_type->getElement(i) : nullptr, key_sample_block.getByPosition(i).type, partition_value.tupleElementColumn(i));
     }
 
     MergeTreePartition partition(std::move(partition_row));
