@@ -1,6 +1,7 @@
 #pragma once
 
 #include <list>
+#include <string_view>
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
@@ -347,6 +348,9 @@ protected:
 /// `from IN ('a')`, and the subquery `SELECT * FROM IN('a')` over a table function named `IN`. The
 /// column reading is older than the FROM-first form, so it wins the ambiguity.
 bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos);
+
+/// Whether `name`, in any case, is parsed as the function `dateDiff`, whose first argument can be a bare interval kind.
+bool isDateDiffFunctionName(std::string_view name);
 
 }
 
