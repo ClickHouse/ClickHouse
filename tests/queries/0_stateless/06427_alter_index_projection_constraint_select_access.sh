@@ -17,7 +17,7 @@ db="${CLICKHOUSE_DATABASE}_atomic"
 user="user06427_${CLICKHOUSE_DATABASE}_$RANDOM"
 user_revoked="${user}_revoked"
 # `ALTER` without `RENAME COLUMN`: `GRANT` refuses to combine that one with `SELECT` on a part of the columns.
-alter="ALTER UPDATE, ALTER DELETE, ALTER ADD COLUMN, ALTER INDEX, ALTER PROJECTION, ALTER CONSTRAINT"
+alter="ALTER UPDATE, ALTER DELETE, ALTER ADD COLUMN, ALTER DROP COLUMN, ALTER INDEX, ALTER PROJECTION, ALTER CONSTRAINT"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP DATABASE IF EXISTS $db SYNC;
@@ -125,8 +125,8 @@ ALTER TABLE $db.t ADD PROJECTION n5 (SELECT toString(tuple(one.COLUMNS('^sec')))
 ALTER TABLE $db.t ADD INDEX n6 upper(_analyze_expression_table.secret) TYPE minmax; -- { serverError ACCESS_DENIED }
 EOF
 
-# A column `one`, `dummy` or `$db` that is added later takes over the names below. The last one is no column at all: another
-# `ALTER` can add it as a `Nested` between the check of the access and the lock of the table.
+# A column `one`, `dummy` or `$db` that is added later takes over the names below, also when the table has or had such a column.
+# `unknown` is no column at all: another `ALTER` can add it as a `Nested` between the check of the access and the lock of the table.
 echo "-- denied: a name that is not a column of the table"
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.t ADD INDEX u1 upper(_analyze_expression_table.public) TYPE minmax; -- { serverError ACCESS_DENIED }
@@ -136,6 +136,10 @@ ALTER TABLE $db.t ADD COLUMN u4 UInt8 ALIAS 'x' IN dummy.public; -- { serverErro
 ALTER TABLE $db.t ADD COLUMN u5 UInt8 DEFAULT id IN $db.ids; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD COLUMN IF NOT EXISTS later Tuple(x String), ADD COLUMN u6 String ALIAS later.x; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD COLUMN u7 String ALIAS toString(unknown); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN dummy Tuple(public String), ADD COLUMN u8 String DEFAULT dummy.public, DROP COLUMN dummy; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN $db Tuple(ids UInt64), ADD COLUMN u9 UInt8 ALIAS id IN $db.ids, DROP COLUMN $db; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.t ADD COLUMN _analyze_expression_table Tuple(public String), ADD INDEX u10 upper(_analyze_expression_table.public) TYPE minmax, DROP COLUMN _analyze_expression_table; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.field ADD COLUMN u11 String MATERIALIZED dummy.p; -- { serverError ACCESS_DENIED }
 EOF
 
 # A SQL function `sumIf` that is created later replaces the aggregate function in the stored query.
@@ -212,7 +216,7 @@ ALTER TABLE $db.nested ADD COLUMN a14 String DEFAULT toString(nt.public);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.nested ADD COLUMN a15 String DEFAULT toString(new8.x), ADD COLUMN new8 Nested(x String);
-ALTER TABLE $db.field ADD COLUMN a16 String DEFAULT dummy.p;
+ALTER TABLE $db.t ADD COLUMN a16 String DEFAULT tup.p;
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;

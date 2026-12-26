@@ -323,13 +323,16 @@ Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const S
     return names;
 }
 
+/// Whether `name` is `qualifier`, a dot and at least one more part.
+bool isQualifiedWith(std::string_view name, std::string_view qualifier)
+{
+    return name.size() > qualifier.size() && name[qualifier.size()] == '.' && name.starts_with(qualifier);
+}
+
 /// Whether `name` is one of `columns`, or a subcolumn of one of them.
 bool isColumnOrSubcolumnOf(const String & name, const NameSet & columns)
 {
-    return std::ranges::any_of(columns, [&](const String & column)
-    {
-        return name == column || (name.starts_with(column) && name.size() > column.size() && name[column.size()] == '.');
-    });
+    return std::ranges::any_of(columns, [&](const String & column) { return name == column || isQualifiedWith(name, column); });
 }
 
 bool canNameSQLFunction(const ASTPtr & argument, const ContextPtr & context)
@@ -386,6 +389,16 @@ bool mayReadColumnsAddedLater(
     if (prefer_column_name_to_alias && !collected.aliases.empty())
         return true;
 
+    /// `dummy.x` is the field `x` of a column `dummy` only while there is one, otherwise it is the column `x`. `a IN db.t` can
+    /// read a column `db` in the same way. So each `ALTER` of such a column changes what the stored expression reads.
+    const auto has_placeholder_qualifier = [&](const String & name)
+    {
+        const auto is_qualifier = [&](std::string_view table_name) { return isQualifiedWith(name, table_name); };
+        return std::ranges::any_of(placeholder_table_names, is_qualifier) || std::ranges::any_of(other_table_names, is_qualifier);
+    };
+    if (!collected.in_operands.empty() || std::ranges::any_of(collected.names_as_written, has_placeholder_qualifier))
+        return true;
+
     /// Also when an alias or a column has the same name: the analyzer may still read the `Nested`.
     const auto is_nested = [&](const String & name)
     {
@@ -394,12 +407,10 @@ bool mayReadColumnsAddedLater(
             || std::ranges::any_of(nested_added_by_statement, [&](const String & nested) { return nested == name || nested.starts_with(nested_prefix); });
     };
     if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
-        || std::ranges::any_of(collected.dotted_names_as_written, is_nested)
-        || std::ranges::any_of(collected.in_operands_as_written, is_nested))
+        || std::ranges::any_of(collected.dotted_names_as_written, is_nested))
         return true;
 
     /// A name that is no column yet can become one, also while the statement waits for the lock of the table.
-    /// `dummy.public` and `x IN db.t` read a column `dummy` or `db` as soon as there is one.
     NameSet known_names = columns_added_by_statement;
     for (const auto & [alias, _] : collected.aliases)
         known_names.insert(alias);
@@ -408,8 +419,7 @@ bool mayReadColumnsAddedLater(
         return metadata && !metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) && !metadata->isVirtualColumn(name)
             && !isColumnOrSubcolumnOf(name, known_names);
     };
-    if (std::ranges::any_of(collected.names_as_written, is_unknown)
-        || std::ranges::any_of(collected.in_operands, [&](const auto & operand) { return is_unknown(operand.getFullName()); }))
+    if (std::ranges::any_of(collected.names_as_written, is_unknown))
         return true;
 
     return std::ranges::any_of(expressions, [&](const ASTPtr & expression)

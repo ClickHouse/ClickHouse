@@ -35,8 +35,9 @@ Names getColumnsReadByExpressionsOverTable(
 bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 
 /// Whether stored `expressions` may also read columns that are added later: through `*`, `COLUMNS(...)`, an alias with
-/// `prefer_column_name_to_alias`, or a name that is no column in `metadata` or `columns_added_by_statement`, such as the name of a
-/// flattened `Nested`. `nested_added_by_statement`: the `Nested` whose new columns are not in `metadata` yet.
+/// `prefer_column_name_to_alias`, a name after `IN`, a name with the internal name of the table in front (`dummy.x`), or a name
+/// that is no column in `metadata` or `columns_added_by_statement`, such as the name of a flattened `Nested`.
+/// `nested_added_by_statement`: the `Nested` whose new columns are not in `metadata` yet.
 /// Note: without `metadata`, a name that is no column is not found.
 bool mayReadColumnsAddedLater(
     const ASTs & expressions,
