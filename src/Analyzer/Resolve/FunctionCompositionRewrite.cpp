@@ -437,7 +437,8 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
-void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
+void substituteIdentifier(
+    QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, const CountLambdaCopy & count_lambda_copy)
 {
     checkStackSize();
 
@@ -452,6 +453,8 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (parts.at(0) != name)
                 return;
 
+            /// Each member access is a `tupleElement` function with two lists and a constant.
+            count_lambda_copy(replacement, 4 * (parts.size() - 1));
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
             {
@@ -472,7 +475,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (std::find(argument_names.begin(), argument_names.end(), name) != argument_names.end())
                 return;
 
-            substituteIdentifier(lambda_node.getExpression(), name, replacement);
+            substituteIdentifier(lambda_node.getExpression(), name, replacement, count_lambda_copy);
             return;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -499,7 +502,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
     }
 
     for (auto & child : node->getChildren())
-        substituteIdentifier(child, name, replacement);
+        substituteIdentifier(child, name, replacement, count_lambda_copy);
 }
 
 [[noreturn]] void throwInvalidOperand(const QueryTreeNodePtr & operand)
@@ -515,7 +518,8 @@ QueryTreeNodePtr normalizeOperandToLambda(
     const QueryTreeNodePtr & operand,
     bool is_left_operand,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function)
+    const IsHigherOrderFunction & is_higher_order_function,
+    const CountLambdaCopy & count_lambda_copy)
 {
     switch (operand->getNodeType())
     {
@@ -525,7 +529,7 @@ QueryTreeNodePtr normalizeOperandToLambda(
         {
             const auto & function_operand = operand->as<FunctionNode &>();
             if (isFunctionComposition(*operand))
-                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function);
+                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
 
             if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
                 throwInvalidOperand(operand);
@@ -667,7 +671,8 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
 QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function)
+    const IsHigherOrderFunction & is_higher_order_function,
+    const CountLambdaCopy & count_lambda_copy)
 {
     if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
         || compose_node.getNullsAction() != NullsAction::EMPTY)
@@ -681,8 +686,10 @@ QueryTreeNodePtr fuseCompositionToLambda(
             "The function composition operator `|` takes exactly 2 operands, got {}: {}",
             operands.size(), compose_node.formatASTForErrorMessage());
 
-    auto left = normalizeOperandToLambda(operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
-    auto right = normalizeOperandToLambda(operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
+    auto left = normalizeOperandToLambda(
+        operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
+    auto right = normalizeOperandToLambda(
+        operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
 
     auto & left_lambda = left->as<LambdaNode &>();
     auto & right_lambda = right->as<LambdaNode &>();
@@ -721,12 +728,14 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument);
+        count_lambda_copy(left_body, 0);
+        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
-    substituteIdentifier(fused_body, right_argument_names[0], left_body);
+    count_lambda_copy(fused_body, 0);
+    substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
     auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);
