@@ -1,9 +1,16 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
+#include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFunction.h>
+#include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -12,7 +19,11 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/SetSerialization.h>
+#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 
 using namespace DB;
 
@@ -116,6 +127,21 @@ String lambdaStream(const String & inner)
     return out.str();
 }
 
+/// A constant `Set` column holding the set `(value)` of type UInt64, as the planner puts it into a DAG.
+ColumnConstPtr makeSetColumn(FutureSet::Hash hash, UInt64 value)
+{
+    auto values = ColumnUInt64::create();
+    values->insertValue(value);
+    auto future_set = std::make_shared<FutureSetFromTuple>(
+        hash, nullptr, ColumnsWithTypeAndName{{std::move(values), u64, "x"}}, /*transform_null_in=*/false, SizeLimits{});
+    return ColumnConst::create(ColumnSet::create(1, std::move(future_set)), 0);
+}
+
+const ActionsDAG::Node & addSetColumn(ActionsDAG & dag, FutureSet::Hash hash, UInt64 value, const String & name)
+{
+    return dag.addColumn(makeSetColumn(hash, value), make_intrusive<DataTypeSet>(), name);
+}
+
 }
 
 TEST(ActionsDAGDeserialization, ValidStreamMatchesSerialize)
@@ -189,4 +215,81 @@ TEST(ActionsDAGDeserialization, NestedLambda)
     EXPECT_EQ(restored.getOutputs()[0]->function_base->getName(), "Capture[](UInt8) -> UInt16");
 
     expectRejected(lambdaStream(plusStream("x", true, {0})));
+}
+
+#if USE_EMBEDDED_COMPILER
+TEST(ActionsDAGDeserialization, SetUnusedByLambdaBody)
+{
+    tryRegisterFunctions();
+    auto context = Context::createCopy(getContext().context);
+    context->setSetting("compile_expressions", true);
+    /// Compile nothing: a compiled body keeps an uncompiled copy of its DAG, which would hold the set.
+    context->setSetting("min_count_to_compile_expression", std::numeric_limits<UInt64>::max());
+
+    ActionsDAG body;
+    const auto & x = body.addInput("x", u8);
+    const auto & plus = body.addFunction(FunctionFactory::instance().get("plus", context), {&x, &x}, {});
+    /// Not reachable from the output: the `ExpressionActions` of the lambda removes it (`compileExpressions`).
+    addSetColumn(body, {1, 1}, 1, "__set");
+    body.getOutputs() = {&plus};
+
+    WriteBufferFromOwnString inner;
+    SerializedSetsRegistry serialized_sets;
+    body.serialize(inner, ActionsDAGSerializationVersion(0), serialized_sets);
+
+    WriteBufferFromOwnString out;
+    writeString(lambdaStream(inner.str()), out);
+    QueryPlan::serializeReadySets(serialized_sets, out);
+
+    ReadBufferFromString in(out.str());
+    DeserializedSetsRegistry registry;
+    auto dag = ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, context);
+    QueryPlan::deserializeAndMakeSets(registry, in, context);
+    EXPECT_TRUE(in.eof());
+    ASSERT_EQ(dag.getOutputs().size(), 1);
+}
+#endif
+
+TEST(ActionsDAGDeserialization, SetUnusedByFilterStep)
+{
+    tryRegisterFunctions();
+    const auto & context = getContext().context;
+    const auto header = std::make_shared<const Block>(Block{{u64->createColumn(), u64, "k"}});
+
+    ActionsDAG dag;
+    const auto & k = dag.addInput("k", u64);
+    const auto & used = addSetColumn(dag, {1, 1}, 1, "__set_used");
+    const auto & filter = dag.addFunction(FunctionFactory::instance().get("in", context), {&k, &used}, {});
+    /// Not reachable from the outputs: the constructor of `FilterStep` removes it (`removeUnusedActions`).
+    addSetColumn(dag, {2, 2}, 2, "__set_unused");
+    dag.getOutputs() = {&k, &filter};
+    const String filter_name = filter.result_name;
+
+    WriteBufferFromOwnString out;
+    SerializedSetsRegistry serialized_sets;
+    dag.serialize(out, ActionsDAGSerializationVersion(0), serialized_sets);
+    QueryPlan::serializeReadySets(serialized_sets, out);
+
+    ReadBufferFromString in(out.str());
+    DeserializedSetsRegistry registry;
+    /// As `FilterStep::deserialize` does, before `QueryPlan::deserialize` reads the sets.
+    FilterStep step(
+        header, ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, context), filter_name,
+        /*remove_filter_column_=*/true);
+    QueryPlan::deserializeAndMakeSets(registry, in, context);
+    EXPECT_TRUE(in.eof());
+
+    /// The filter reads the set `(1)` that was built for it.
+    const ActionsDAG::Node * used_node = nullptr;
+    for (const auto & node : step.getExpression().getNodes())
+        if (node.result_name == "__set_used")
+            used_node = &node;
+    ASSERT_NE(used_node, nullptr);
+    const auto & column_set = assert_cast<const ColumnSet &>(assert_cast<const ColumnConst &>(*used_node->column).getDataColumn());
+    const auto * future_set = typeid_cast<const FutureSetFromTuple *>(column_set.getData().get());
+    ASSERT_NE(future_set, nullptr);
+    const auto key_columns = future_set->getKeyColumns();
+    ASSERT_EQ(key_columns.size(), 1);
+    ASSERT_EQ(key_columns[0]->size(), 1);
+    EXPECT_EQ(key_columns[0]->getUInt(0), 1);
 }

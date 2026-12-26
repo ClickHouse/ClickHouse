@@ -37,7 +37,7 @@ struct TestPlan
     QueryPlan::Node & addSource(const Block & header)
     {
         auto & node = nodes.emplace_back();
-        node.step = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(header));
+        node.step = ReadNothingStep::create(std::make_shared<const Block>(header));
         return node;
     }
 

@@ -70,6 +70,13 @@
                   "group": "2026",
                   "pages": [
                     {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/observability/demo-days/2026/2026-12-10",
+                        "clickstack/observability/demo-days/2026/2026-12-04"
+                      ]
+                    },
+                    {
                       "group": "November",
                       "pages": [
                         "clickstack/observability/demo-days/2026/2026-11-20",
@@ -164,6 +171,7 @@
                 "clickstack/observability/ingesting-data/overview",
                 "clickstack/observability/ingesting-data/opentelemetry",
                 "clickstack/observability/ingesting-data/vector",
+                "clickstack/observability/ingesting-data/grafana-alloy",
                 {
                   "group": "Integrations",
                   "pages": [
@@ -190,6 +198,7 @@
                     "clickstack/observability/integration-examples/postgres-metrics",
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
+                    "clickstack/observability/integration-examples/argo-workflows",
                     "clickstack/observability/integration-examples/cloudflare",
                     "clickstack/observability/integration-examples/kafka-logs",
                     "clickstack/observability/integration-examples/mongodb-logs"
@@ -472,7 +481,13 @@
                 "clickstack/deployment/docker-compose",
                 "clickstack/deployment/hyperdx-only",
                 "clickstack/deployment/local-mode-only",
-                "clickstack/deployment/clickhouse-embedded"
+                "clickstack/deployment/clickhouse-embedded",
+                {
+                  "group": "Private",
+                  "pages": [
+                    "clickstack/deployment/private-versions"
+                  ]
+                }
               ]
             },
             "clickstack/features/search",
@@ -483,7 +498,8 @@
                 "clickstack/features/dashboards/dashboard-templates",
                 "clickstack/features/dashboards/sql-visualizations",
                 "clickstack/features/dashboards/row-click-drilldowns",
-                "clickstack/features/dashboards/release-markers"
+                "clickstack/features/dashboards/release-markers",
+                "clickstack/features/dashboards/promql"
               ]
             },
             "clickstack/text-to-chart",
@@ -501,6 +517,13 @@
                 {
                   "group": "2026",
                   "pages": [
+                    {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/demo-days/2026/2026-12-10",
+                        "clickstack/demo-days/2026/2026-12-04"
+                      ]
+                    },
                     {
                       "group": "November",
                       "pages": [

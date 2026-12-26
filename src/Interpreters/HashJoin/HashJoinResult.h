@@ -22,6 +22,7 @@ public:
         /// most `joined_dictionary_bytes` of them, and at most `joined_dictionary_bytes_per_row` per row.
         size_t joined_dictionary_bytes = 0;
         size_t joined_dictionary_bytes_per_row = 0;
+        size_t avg_left_bytes_per_row = 0;
 
         bool need_filter = false;
         bool is_join_get = false;
@@ -45,6 +46,8 @@ public:
     JoinResultBlock next() override;
 
     void setNextBlock(ScatteredBlock && block);
+
+    static size_t getAvgBytesPerRow(const Block & block);
 
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 

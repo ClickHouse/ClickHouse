@@ -123,7 +123,7 @@ namespace
                 writeBinary(info.base_size, out);
                 writeBinary(info.base_checksum, out);
                 writeBinary(info.encrypted_by_disk, out);
-                writeBinary(info.reference_target, out);
+                writeBinary(info.referenceTarget(), out);
                 /// We don't store `info.data_file_name` and `info.data_file_index` because they're determined automalically
                 /// after reading file infos for all the hosts (see the class BackupCoordinationFileInfos).
             }
@@ -146,7 +146,9 @@ namespace
                 readBinary(info.base_size, in);
                 readBinary(info.base_checksum, in);
                 readBinary(info.encrypted_by_disk, in);
-                readBinary(info.reference_target, in);
+                String reference_target;
+                readBinary(reference_target, in);
+                info.setReferenceTarget(std::move(reference_target));
             }
             return res;
         }
@@ -227,9 +229,9 @@ BackupCoordinationOnCluster::BackupCoordinationOnCluster(
     , data_file_name_prefix_length(*backup_settings_.data_file_name_prefix_length)
     , process_list_element(process_list_element_)
     , log(getLogger("BackupCoordinationOnCluster"))
-    , with_retries(log, get_zookeeper_, keeper_settings, process_list_element_, [root_zookeeper_path_](Coordination::ZooKeeperWithFaultInjection::Ptr zk) { zk->sync(root_zookeeper_path_); })
+    , with_retries(log, std::move(get_zookeeper_), keeper_settings, process_list_element_, [root_zookeeper_path_](Coordination::ZooKeeperWithFaultInjection::Ptr zk) { zk->sync(root_zookeeper_path_); })
     , cleaner(/* is_restore = */ false, zookeeper_path, with_retries, log)
-    , stage_sync(/* is_restore = */ false, zkutil::joinZooKeeperPath(zookeeper_path, "stage"), current_host, all_hosts, allow_concurrent_backup_, concurrency_counters_, with_retries, schedule_, process_list_element_, log)
+    , stage_sync(/* is_restore = */ false, zkutil::joinZooKeeperPath(zookeeper_path, "stage"), current_host, all_hosts, allow_concurrent_backup_, concurrency_counters_, with_retries, std::move(schedule_), process_list_element_, log)
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)

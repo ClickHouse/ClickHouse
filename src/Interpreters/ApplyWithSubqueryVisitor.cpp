@@ -2,7 +2,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -29,16 +29,13 @@ namespace Setting
     extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
-namespace
-{
-
 /// A name is looked up in an enclosing scope only while `enable_global_with_statement` holds in the
 /// subquery's own context, so a CTE name that a subquery does not see is a table name there.
 /// The clause is clamped rather than rejected, so a subquery cannot widen the reader's constraints,
 /// and it is applied to a copy, so the AST keeps the clause as written. This mirrors
 /// `applyQueryLevelSettings` in `QueryTreeBuilder`, including `SETTINGS name = DEFAULT`, which is
 /// parsed into `default_settings` rather than `changes`.
-ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context)
+ContextPtr ApplyWithSubqueryVisitor::getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context)
 {
     if (!settings_ast)
         return context;
@@ -53,7 +50,7 @@ ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & co
 /// to every operand, not only to the last one, where `ParserSelectQuery` leaves it. This mirrors
 /// `QueryTreeBuilder::buildSelectWithUnionExpression`, so an element is substituted into an operand
 /// exactly when the analyzer resolves the name there as that element.
-ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context)
+ContextPtr ApplyWithSubqueryVisitor::getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context)
 {
     ContextPtr result = getSubqueryContext(settings_ast, context);
     /// The clause may be nested into `INTERSECT` / `EXCEPT` nodes as the last operand of each, but not into
@@ -62,6 +59,9 @@ ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings
         result = getSubqueryContext(ASTSelectIntersectExceptQuery::getTrailingSettings(operands.back()), result);
     return result;
 }
+
+namespace
+{
 
 /// Whether `name` is one of the two tables that the recursive members of the common table expression
 /// `keyed_cte_name` with `USING KEY` read: the working table and the accumulated state.
@@ -206,7 +206,13 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     /// In the scope of a recursive member the two tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
                     if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
-                        new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                    {
+                        /// A copy does not carry MATERIALIZED, so marking the copy of a materialized element would bypass
+                        /// the refusal of a materialized recursive CTE: such a copy is left unmarked.
+                        bool recursive_with = ast.recursive_with && !ast_with_elem->is_materialized;
+                        new_data->subqueries[ast_with_elem->name]
+                            = {ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery, recursive_with};
+                    }
                 }
                 else
                 {
@@ -267,8 +273,8 @@ void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const 
     operand_data.keyed_body_of.clear();
     visit(operands.front(), operand_data);
 
-    operand_data.subqueries[data.keyed_body_of] = nullptr;
-    operand_data.subqueries[data.keyed_body_of + "_settled"] = nullptr;
+    operand_data.subqueries[data.keyed_body_of] = {};
+    operand_data.subqueries[data.keyed_body_of + "_settled"] = {};
     operand_data.keyed_recursive_member_of = data.keyed_body_of;
     for (size_t i = 1; i < operands.size(); ++i)
         visit(operands[i], operand_data);
@@ -282,16 +288,18 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
         if (table_id.database_name.empty())
         {
             auto subquery_it = data.subqueries.find(table_id.table_name);
-            if (subquery_it != data.subqueries.end() && subquery_it->second)
+            if (subquery_it != data.subqueries.end() && subquery_it->second.ast)
             {
                 auto old_alias = table.database_and_table_name->tryGetAlias();
                 /// The table name is still part of the query here, as `replace` expects: it may count the query
                 /// for the first time and then refund the table name, which must not be refunded if it was never counted.
-                auto new_subquery = data.budget->replace(table.database_and_table_name, subquery_it->second);
+                auto new_subquery = data.budget->replace(table.database_and_table_name, subquery_it->second.ast);
                 table.children.clear();
                 table.database_and_table_name.reset();
                 table.subquery = new_subquery;
-                table.subquery->as<ASTSubquery &>().cte_name = table_id.table_name;
+                auto & subquery = table.subquery->as<ASTSubquery &>();
+                subquery.cte_name = table_id.table_name;
+                subquery.recursive_with = subquery_it->second.recursive_with;
                 if (!old_alias.empty())
                     table.subquery->setAlias(old_alias);
                 table.children.emplace_back(table.subquery);
@@ -317,11 +325,13 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 if (subquery_it != data.subqueries.end())
                 {
                     /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
-                    if (!subquery_it->second)
+                    if (!subquery_it->second.ast)
                         return;
                     auto old_alias = func.arguments->children[1]->tryGetAlias();
-                    func.arguments->children[1] = data.budget->replace(func.arguments->children[1], subquery_it->second);
-                    func.arguments->children[1]->as<ASTSubquery>()->cte_name = name;
+                    func.arguments->children[1] = data.budget->replace(func.arguments->children[1], subquery_it->second.ast);
+                    auto & subquery = func.arguments->children[1]->as<ASTSubquery &>();
+                    subquery.cte_name = name;
+                    subquery.recursive_with = subquery_it->second.recursive_with;
                     if (!old_alias.empty())
                         func.arguments->children[1]->setAlias(old_alias);
                 }

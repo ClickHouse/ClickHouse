@@ -73,6 +73,9 @@ public:
     /// Such a definition has to load even if a newer version validates the arguments more strictly.
     void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
 
+    /// Set before `execute`, see `isReplayedNewTableDefinition`.
+    void setReplaysNewDefinition(bool value) { replays_new_definition = value; }
+
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
 
@@ -142,6 +145,10 @@ public:
     /// query do not register anything.
     virtual String getUsedNamedCollectionName() const { return {}; }
 
+    /// The `ASTStorage` (`ENGINE = E(...)`) that creates the same table as `CREATE TABLE ... AS` this call, built from
+    /// the values `parseArguments` resolved; nullptr if there is none.
+    virtual ASTPtr getTableEngineDefinition() const { return nullptr; }
+
     /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
@@ -210,6 +217,10 @@ protected:
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
 
+    /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
+    /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
+    ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;
+
     /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function
     /// (e.g. the overrides of a named collection) and so must not resolve to a column or alias: the trailing run of
     /// `key = value` arguments, and the `wrapper_names` arguments, such as `headers(...)`, at any position. A
@@ -245,6 +256,7 @@ private:
 
 protected:
     bool arguments_from_stored_definition = false;
+    bool replays_new_definition = false;
     bool creates_table = false;
 };
 
@@ -264,6 +276,8 @@ struct TableFunctionProperties
     /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
     /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
     std::optional<size_t> named_collection_argument = std::nullopt;
+    /// Whether the argument at `position` is a query run on every read, like the input queries of `executable`.
+    bool (*is_expression_argument_fn)(const ASTs & arguments, size_t position) = nullptr;
 };
 
 

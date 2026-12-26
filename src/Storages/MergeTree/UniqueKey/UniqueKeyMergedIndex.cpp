@@ -166,7 +166,7 @@ void writeDenseIndexOnMerge(
     for (auto & cursor : cursors)
         heap.push(&cursor);
 
-    SSTIndexWriter writer(merged_part_storage, context);
+    SSTIndexWriter writer(merged_part_storage, context, merged_rows_count);
     String last_added_key;
     const IMergeTreeDataPart * last_added_part = nullptr;
     for (size_t entries_read = 0; !heap.empty(); ++entries_read)
@@ -174,7 +174,6 @@ void writeDenseIndexOnMerge(
         if (entries_read % CANCELLATION_CHECK_INTERVAL == 0)
         {
             CurrentThread::checkIfNotCancelled();
-            /// TODO(unique-key): RocksDB's full Bloom filter keeps a hash per key until `Finish`; a partitioned filter would bound it.
             CurrentMemoryTracker::check();
         }
 

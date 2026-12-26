@@ -32,6 +32,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/IPv6ToBinary.h>
 #include <Common/ProfileEvents.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -121,6 +122,9 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"interface", getReportedClientInterfaceEnum(), "Interface that the query was initiated from, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
         {"is_secure", make_intrusive<DataTypeUInt8>(), "The flag whether a query was executed over a secure interface"},
         {"tls_sni", low_cardinality_string, "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", low_cardinality_string, "The TLS protocol version negotiated on the connection that this server received the query through, for example `TLSv1.3`. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Unlike `tls_sni`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_cipher", low_cardinality_string, "The TLS cipher suite negotiated on the connection that this server received the query through, in the notation of OpenSSL, for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_group", low_cardinality_string, "The group used for the key exchange of the TLS handshake on the connection that this server received the query through, in the notation of OpenSSL, for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
         {"os_user", low_cardinality_string, "Operating system username who runs clickhouse-client."},
         {"client_hostname", low_cardinality_string, "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", low_cardinality_string, "The clickhouse-client or another TCP client name."},
@@ -204,6 +208,21 @@ NamesAndAliases QueryLogElement::getNamesAndAliases()
 
 void QueryLogElement::appendToBlock(MutableColumns & columns) const
 {
+    if (!forwarded_row.empty())
+    {
+        if (forwarded_row.size() != columns.size())
+        {
+            /// Only a bug can cause this. The row is skipped, because an exception here loses the whole batch of the flush.
+            LOG_ERROR(getLogger("QueryLog"), "Skipping a forwarded row of system.query_log: it has {} columns, expected {}",
+                forwarded_row.size(), columns.size());
+            chassert(false, "A forwarded row of system.query_log has a wrong number of columns");
+            return;
+        }
+        for (size_t col = 0; col < columns.size(); ++col)
+            columns[col]->insert(forwarded_row[col]);
+        return;
+    }
+
     size_t i = 0;
 
     const auto & hostname = getFQDNOrHostName();
@@ -297,35 +316,17 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
-        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
     }
     else
     {
         typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
     }
 
-    {
-        /// Write into the subcolumns directly: IColumn::insert(Field) reaches
-        /// ColumnUnique::uniqueInsert(Field), which clones a whole ColumnString per boxed value.
-        /// Both key and value are LowCardinality here, so that would be two clones per entry.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
-        auto & offsets = column_map.getNestedColumn().getOffsets();
-        auto & tuple_column = column_map.getNestedData();
-        auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
-        auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
-
-        if (query_settings)
-        {
-            query_settings->forEach([&](std::string_view name, std::string_view value)
-            {
-                key_column.insertData(name.data(), name.size());
-                value_column.insertData(value.data(), value.size());
-            });
-        }
-
-        offsets.push_back(offsets.back() + (query_settings ? query_settings->size() : 0));
-    }
+    if (query_settings)
+        Settings::insertPackedStringIntoMapColumn(*query_settings, *columns[i++]);
+    else
+        typeid_cast<ColumnMap &>(*columns[i++]).insertDefault();
 
     {
         auto & column_aggregate_function_factory_objects = typeid_cast<ColumnArray &>(*columns[i++]);
@@ -390,7 +391,7 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
     typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(uint8_t(query_result_cache_usage));
 
     {
-        /// Same as for Settings above: avoid boxing through Field. Only the key is LowCardinality.
+        /// Write into the subcolumns directly to avoid boxing through Field. Only the key is LowCardinality.
         auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
         auto & offsets = column_map.getNestedColumn().getOffsets();
         auto & tuple_column = column_map.getNestedData();
@@ -468,6 +469,9 @@ void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableCo
     typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
     typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_version.data(), client_info.tls_version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_cipher.data(), client_info.tls_cipher.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_group.data(), client_info.tls_group.size());
 
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.os_user.data(), client_info.os_user.size());
     typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());

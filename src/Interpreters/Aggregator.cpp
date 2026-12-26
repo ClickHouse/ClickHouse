@@ -3,7 +3,9 @@
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
+#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
+#include <IO/copyData.h>
 #include <Poco/Util/Application.h>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -29,6 +31,7 @@
 #include <Columns/replaceNegativeZeros.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionInfo.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -136,14 +139,6 @@ constexpr size_t adaptive_learning_slice_rows = 4'096;
 /// `Aggregator::hasHeavyStates`).
 constexpr size_t max_light_state_bytes = 16;
 
-bool worthConvertToTwoLevel(
-    size_t group_by_two_level_threshold, size_t result_size, size_t group_by_two_level_threshold_bytes, auto result_size_bytes)
-{
-    // params.group_by_two_level_threshold will be equal to 0 if we have only one thread to execute aggregation (refer to AggregatingStep::transformPipeline).
-    return (group_by_two_level_threshold && result_size >= group_by_two_level_threshold)
-        || (group_by_two_level_threshold_bytes && result_size_bytes >= static_cast<Int64>(group_by_two_level_threshold_bytes));
-}
-
 bool reachedSpillFloor(size_t min_bytes_before_external_group_by, const DB::AggregatedDataVariants & result)
 {
     return result.memoryUsage() >= min_bytes_before_external_group_by;
@@ -164,8 +159,12 @@ size_t convertedBlockSize(size_t table_size, size_t max_block_size, size_t max_r
     return std::min(max_block_size, table_size) + 1;
 }
 
+/// `may_freeze` tells that the table belongs to an adaptive producer that has not thawed.
 void initDataVariantsWithSizeHint(
-    DB::AggregatedDataVariants & result, DB::AggregatedDataVariants::Type method_chosen, const DB::Aggregator::Params & params)
+    DB::AggregatedDataVariants & result,
+    DB::AggregatedDataVariants::Type method_chosen,
+    const DB::Aggregator::Params & params,
+    bool may_freeze)
 {
     if (params.top_k)
     {
@@ -178,26 +177,22 @@ void initDataVariantsWithSizeHint(
     const auto max_threads = params.group_by_two_level_threshold != 0 ? std::max(params.max_threads, 1uz) : 1;
     if (auto hint = getSizeHint(stats_collecting_params, /*tables_cnt=*/max_threads))
     {
-        /// An engaged run starts single-level at the default size, ignoring the hint. Two-level
+        /// A table that may freeze starts single-level at the default size, ignoring the hint. Two-level
         /// is ruled out because a two-level table cannot freeze: the generic initialization
         /// below goes two-level once the sizes reach `group_by_two_level_threshold`, and sizes
         /// recorded by a run that ended large would make the next run unfreezable. The hint's
-        /// size is ignored because the freeze bounds make it worthless or harmful: an engaged
+        /// size is ignored because the freeze bounds make it worthless or harmful: such a
         /// table stays small enough that the rehash chain from the default size is trivial,
         /// while a pre-allocation at or above the byte bound would count as the table's
         /// footprint and freeze it at its first between-blocks check, after one block of keys.
         /// Ignoring the size keeps a warm run's freeze point identical to a cold run's.
-        if (params.enable_adaptive_aggregator)
+        if (may_freeze)
         {
             result.init(method_chosen);
         }
         else
         {
-            if (worthConvertToTwoLevel(
-                    params.group_by_two_level_threshold,
-                    hint->sum_of_sizes,
-                    /*group_by_two_level_threshold_bytes*/ 0,
-                    /*result_size_bytes*/ 0))
+            if (params.reachesTwoLevelThreshold(hint->sum_of_sizes, /*bytes=*/0))
                 method_chosen = DB::convertToTwoLevelTypeIfPossible(method_chosen);
             result.init(
                 method_chosen,
@@ -212,40 +207,43 @@ void initDataVariantsWithSizeHint(
     ProfileEvents::increment(ProfileEvents::AggregationHashTablesInitializedAsTwoLevel, result.isTwoLevel());
 }
 
-/// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one.
+/// Stores what a run measured: the sizes of its tables `data_variants`, unless they are null, and its adaptive
+/// `verdict` (see `Aggregator::adaptiveStagingVerdict`), if it has one.
 void updateStatistics(
-    const DB::ManyAggregatedDataVariants & data_variants,
+    const DB::ManyAggregatedDataVariants * data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
     const DB::StatsCollectingParams & params)
 {
-    if (!params.isCollectionAndUseEnabled())
+    if (!params.isCollectionAndUseEnabled() || (!data_variants && !verdict))
         return;
 
-    for (const auto & variants : data_variants)
-        if (variants->topKHeapEverRejected())
-            return;
+    if (data_variants)
+        for (const auto & variants : *data_variants)
+            if (variants->topKHeapEverRejected())
+                return;
 
-    std::vector<size_t> sizes(data_variants.size());
-    for (size_t i = 0; i < data_variants.size(); ++i)
-        sizes[i] = data_variants[i]->size();
-    const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
-    ::nth_element(sizes.begin(), median_size, sizes.end());
-    const auto sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
-    size_t sum_of_sizes_with_empty_string = 0;
-    for (const auto & variants : data_variants)
-        sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
-
-    /// A run carries the stored verdicts over and replaces only the one it measured itself, which is the
-    /// verdict of its own kind of run. So the runs that a verdict keeps off the adaptive path do not erase
-    /// it: runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
+    /// A run carries the stored sizes and verdicts over and replaces only what it measured itself, of the verdicts
+    /// only that of its own kind of run. So the runs that start thawed because of a verdict do not erase it:
+    /// runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
     auto & stats = DB::getHashTablesStatistics<DB::AggregationEntry>();
     DB::AggregationEntry entry;
     if (const auto prev = stats.getSizeHint(params))
         entry = *prev;
-    entry.sum_of_sizes = sum_of_sizes;
-    entry.median_size = *median_size;
-    entry.sum_of_sizes_with_empty_string = sum_of_sizes_with_empty_string;
+
+    if (data_variants)
+    {
+        std::vector<size_t> sizes(data_variants->size());
+        for (size_t i = 0; i < data_variants->size(); ++i)
+            sizes[i] = (*data_variants)[i]->size();
+        const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
+        ::nth_element(sizes.begin(), median_size, sizes.end());
+        entry.sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
+        entry.median_size = *median_size;
+        entry.sum_of_sizes_with_empty_string = 0;
+        for (const auto & variants : *data_variants)
+            entry.sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
+    }
+
     if (verdict)
         entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
     stats.update(entry, params);
@@ -361,12 +359,54 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
 {
     auto estimate_size_of_compressed_state = [&](auto & table)
     {
+        auto serialize_state = [&](size_t j, AggregateDataPtr place, WriteBuffer & buf)
+        {
+            is_simple_count ? writeVarUInt(getInlineCountState(place), buf)
+                            : aggregate_functions[j]->serialize(place + offsets_of_aggregate_states[j], buf);
+        };
+
+        auto compressed_payload = [](const NullWriteBuffer & wb, const CompressedWriteBuffer & wbuf)
+        {
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
+            return wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
+        };
+
+        bool has_null_key = false;
+        if constexpr (requires { table.hasNullKeyData(); })
+            has_null_key = table.hasNullKeyData();
+
+        auto price_in_full = [&](size_t j, size_t max_bytes) -> std::optional<std::pair<size_t, size_t>>
+        {
+            MemoryWriteBuffer serialized(max_bytes);
+            try
+            {
+                /// The state of the `NULL` key is stored outside the table, and `forEachMapped` does not visit it.
+                if constexpr (requires { table.getNullKeyData(); })
+                    if (has_null_key)
+                        serialize_state(j, table.getNullKeyData(), serialized);
+                table.forEachMapped([&](AggregateDataPtr place) { serialize_state(j, place, serialized); });
+            }
+            catch (const WriteBuffer::CurrentBufferExhausted &)
+            {
+                serialized.cancel();
+                return {};
+            }
+            const size_t bytes = serialized.count();
+            NullWriteBuffer wb;
+            CompressedWriteBuffer wbuf(wb);
+            copyData(*serialized.tryGetReadBuffer(), wbuf);
+            wbuf.finalize();
+            return std::pair<size_t, size_t>{compressed_payload(wb, wbuf), bytes};
+        };
+
+        static constexpr size_t max_states_priced_in_full = 1000;
         size_t res = 0;
+        size_t full_pricing_budget = DBMS_DEFAULT_BUFFER_SIZE;
         for (size_t j = 0; j < params.aggregates_size; ++j)
         {
             /// We only interested in the size of compressed state, not the serialized representation itself.
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
 
             /// In single-level case (bucket == -1) we need to choose smaller sampling periods, because we have only one hash table.
             /// In two-level case we sample across 256 buckets, so we can use a larger period.
@@ -381,10 +421,7 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
                 {
                     chassert(place);
                     if (it++ % period == 0)
-                    {
-                        is_simple_count ? writeVarUInt(getInlineCountState(place), wbuf)
-                                        : aggregate_functions[j]->serialize(place + offsets_of_aggregate_states[j], wbuf);
-                    }
+                        serialize_state(j, place, wbuf);
                     /// A hundred samples should be enough to get a good estimate.
                     return it < 100 * period;
                 });
@@ -394,10 +431,23 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
             /// multiply by the sampling period - on a hundred cheap states (a `count` state is a varint)
             /// that fixed cost outweighs the states themselves. The replicas write their states into full
             /// blocks, where it is amortized away, so charge only the compressed payload.
-            const size_t frames = (wbuf.count() + DBMS_DEFAULT_BUFFER_SIZE - 1) / DBMS_DEFAULT_BUFFER_SIZE;
-            const size_t frame_overhead = frames * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
-            const size_t payload = wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
-            res += it ? static_cast<size_t>(table.size() * payload / ((it + period - 1) / period)) : 0;
+            const size_t samples = (it + period - 1) / period;
+            size_t size = it ? static_cast<size_t>(table.size() * compressed_payload(wb, wbuf) / samples) : 0;
+
+            /// The samples can miss the few large states of a small table, so such a table is priced in full if it fits the budget.
+            const size_t sampled_bytes = it ? table.size() * wbuf.count() / samples : 0;
+            if (bucket == -1 && (table.size() > 100 || has_null_key) && table.size() <= max_states_priced_in_full
+                && full_pricing_budget > 0 && sampled_bytes <= full_pricing_budget)
+            {
+                if (auto all = price_in_full(j, full_pricing_budget))
+                {
+                    size = all->first;
+                    full_pricing_budget -= all->second;
+                }
+                else
+                    full_pricing_budget = 0;
+            }
+            res += size;
         }
         return res;
     };
@@ -415,12 +465,12 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         for (size_t j = 0; j < params.aggregates_size; ++j)
         {
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
             is_simple_count ? writeVarUInt(getCountState(result.without_key), wbuf)
                             : aggregate_functions[j]->serialize(result.without_key + offsets_of_aggregate_states[j], wbuf);
             wbuf.finalize();
-            /// One state, one frame: charge the payload, as above.
-            const size_t frame_overhead = sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE;
+            /// Charge the payload, as above.
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
             res += wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
         }
         return res;
@@ -481,7 +531,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_,
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
-    bool adaptive_aggregator_combine_arg_min_max_,
+    bool adaptive_aggregator_combine_rows_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -510,7 +560,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold(adaptive_aggregator_freeze_threshold_)
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
-    , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
+    , adaptive_aggregator_combine_rows(adaptive_aggregator_combine_rows_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -663,7 +713,7 @@ class CompiledAggregateFunctionsHolder final : public CompiledExpressionCacheEnt
 public:
     explicit CompiledAggregateFunctionsHolder(CompiledAggregateFunctions compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
-        , compiled_aggregate_functions(compiled_function_)
+        , compiled_aggregate_functions(std::move(compiled_function_))
         , jit_owner(std::move(jit_owner_))
     {}
 
@@ -714,8 +764,16 @@ namespace
 /// If possible, changes the method to some_hash64; otherwise leaves it as is. A better hash function is
 /// needed because during external aggregation, `mergeBlocks` may merge partitions of data with total
 /// number of keys far greater than 4 billion.
-AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Type method)
+AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Type method, bool has_nullable_keys)
 {
+    /// There is no packed hash64 method; `mergeBlocks` re-reads keys from block columns, so the
+    /// `std::string_view`-keyed hash64 methods work just as well: `key_string_hash64` for a `String` key, and
+    /// the serialized ones for fixed-width keys and one `String` key.
+    if (method == AggregatedDataVariants::Type::key_packed_string)
+        return AggregatedDataVariants::Type::key_string_hash64;
+    if (AggregatedDataVariants::isKeysAndPackedString(method))
+        method = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method, has_nullable_keys);
+
 #define APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION(M) \
     M(key64)                          \
     M(key64_void)                     \
@@ -746,26 +804,6 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
 
     APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION(M)
 #undef M
-
-    /// There is no packed hash64 method; `mergeBlocks` re-reads keys from block columns, so the
-    /// `std::string_view`-keyed hash64 methods work just as well: `key_string_hash64` for a `String` key, and
-    /// `prealloc_serialized_hash64` or its key-only form for fixed-width keys and one `String` key.
-    switch (method)
-    {
-        case AggregatedDataVariants::Type::key_packed_string:
-            return AggregatedDataVariants::Type::key_string_hash64;
-        case AggregatedDataVariants::Type::keys32_packed_string:
-        case AggregatedDataVariants::Type::keys64_packed_string:
-        case AggregatedDataVariants::Type::keys128_packed_string:
-            return AggregatedDataVariants::Type::prealloc_serialized_hash64;
-        case AggregatedDataVariants::Type::keys32_packed_string_void:
-        case AggregatedDataVariants::Type::keys64_packed_string_void:
-        case AggregatedDataVariants::Type::keys128_packed_string_void:
-            return AggregatedDataVariants::Type::prealloc_serialized_void_hash64;
-        default:
-            break;
-    }
-
 #undef APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION
 
     return method;
@@ -777,6 +815,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     : keys_positions(calculateKeysPositions(header_, params_))
     , aggregates_positions(calculateAggregatesPositions(header_, params_))
     , key_types(calculateKeyTypes(header_, params_))
+    , has_nullable_keys(std::ranges::any_of(key_types, isNullableOrLowCardinalityNullable))
     , aggregate_state_types(calculateAggregateStateTypes(header_, params_))
     , params(params_)
     , tmp_data(params.tmp_data_scope ? params.tmp_data_scope->childScope({
@@ -854,7 +893,15 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.bucket_top_k)
     {
         const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (is_simple_count)
+        if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
+        {
+            bucket_top_k_rank = BucketTopKRank::Extremum;
+            const DataTypePtr & result_type = rank_function.getResultType();
+            bucket_top_k_extremum_nullable = result_type->isNullable();
+            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
+            bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
+        }
+        else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
         else if (typeid_cast<const AggregateFunctionCount *>(&rank_function))
             bucket_top_k_rank = BucketTopKRank::CountState;
@@ -878,8 +925,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (!params.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
         method_chosen = AggregatedDataVariants::Type::key_string;
 
-    if (!params.enable_fixed_and_packed_string_keys && AggregatedDataVariants::isKeysAndPackedString(method_chosen))
-        method_chosen = AggregatedDataVariants::Type::prealloc_serialized;
+    /// See `Params::enable_fixed_and_packed_string_keys` and `AggregationHashVersion`.
+    if (AggregatedDataVariants::isKeysAndPackedString(method_chosen)
+        && (!params.enable_fixed_and_packed_string_keys
+            || (has_nullable_keys && params.hash_version < AggregationHashVersion::NullableKeysAndPackedString)))
+        method_chosen = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method_chosen, has_nullable_keys);
 
     /// Special case of `GROUP BY` with no aggregate functions (effectively `DISTINCT`): use a void-mapped
     /// hash table that stores only keys (no dead `AggregateDataPtr` slot, e.g. 16 -> 8 bytes per cell for
@@ -968,7 +1018,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     cache_settings.min_bytes_for_prefetch = min_bytes_for_prefetch;
     cache_settings.simple_count = is_simple_count;
     aggregation_state_cache = AggregatedDataVariants::createCache(method_chosen, cache_settings);
-    merge_blocks_method = chooseMergeBlocksMethod(method_chosen);
+    merge_blocks_method = chooseMergeBlocksMethod(method_chosen, has_nullable_keys);
     merge_blocks_state_cache = AggregatedDataVariants::createCache(merge_blocks_method, cache_settings);
 
     if (params.enable_adaptive_aggregator)
@@ -976,12 +1026,26 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
-        if (params.adaptive_aggregator_combine_arg_min_max)
+        /// A lone `count` stages count records, which combine without a row selection. Under the bucket
+        /// top-K, the count bins and the count-first units add the rows that each record carries as rows of
+        /// its group, which must bound the group's rank. A rank of `count` makes the selection count rows. A
+        /// rank of `uniqExact` or `uniqExactIf` is compared, so a record carries at most one of its distinct
+        /// values. The other rank, `count` of a `Nullable` argument, depends on every row, so its aggregation
+        /// has no selection. An `Extremum` rank is the value of the row that its aggregate's slot keeps.
+        if (params.adaptive_aggregator_combine_rows && !is_simple_count)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
-        /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
-        /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
-        /// row. The count bins and the count-first units add the rows that each record carries.
-        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        chassert(
+            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
+            || adaptive_row_selection->compares(params.bucket_top_k_rank_index)
+            || bucket_top_k_rank == BucketTopKRank::Extremum);
+        adaptive_aggregates_take_any_row = std::ranges::all_of(
+            aggregate_functions,
+            [](const IAggregateFunction * function)
+            { return function->getRowSelection().kind == AggregateFunctionRowSelection::Kind::AnyRow; });
+        /// A record of several ordering groups keeps a row per group, and the layout gives the arguments that
+        /// the aggregates of the further groups read from theirs. The slot of group 0 is a base, so the slots
+        /// of the other groups fit the bits of the divergence byte.
+        static_assert(adaptive_max_ordering_groups - 1 <= staged_max_sharing_slots);
         /// The records of the method store a fixed-width key unless they stage its bytes (see `visitStagedArgumentRecordFormat`).
         bool key_is_fixed_width = false;
 #define M(NAME) \
@@ -997,25 +1061,30 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             keys_positions,
             aggregates_positions,
             /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows(),
-            key_is_fixed_width);
+            key_is_fixed_width,
+            adaptive_row_selection ? std::span<const std::optional<size_t>>(adaptive_row_selection->aggregate_slots)
+                                   : std::span<const std::optional<size_t>>{},
+            adaptive_row_selection ? std::span<const size_t>(adaptive_row_selection->compared_aggregates) : std::span<const size_t>{});
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
         size_t growing_aggregates = 0;
+        group_record_state_versions.reserve(aggregate_functions.size());
         for (size_t i = 0; i < params.aggregates_size; ++i)
         {
-            if (const size_t bytes = aggregate_functions[i]->getStateBytesPerDistinctInput())
+            const auto * function = aggregate_functions[i];
+            if (const size_t bytes = function->getStateBytesPerDistinctInput())
             {
                 ++growing_aggregates;
                 adaptive_state_bytes_per_distinct_input = bytes;
                 adaptive_distinct_input_aggregate = i;
             }
+            if (function->isAbleToParallelizeMerge() && function->isParallelizeMergePrepareNeeded())
+                adaptive_parallel_merge_indices.push_back(i);
+            group_record_state_versions.push_back(function->getVersionFromRevision(DBMS_TCP_PROTOCOL_VERSION));
         }
         if (growing_aggregates != 1)
             adaptive_state_bytes_per_distinct_input = 0;
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
-                adaptive_parallel_merge_indices.push_back(i);
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -1123,13 +1192,15 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data) const
         }
         catch (...)
         {
-            for (size_t rollback_j = 0; rollback_j < j; ++rollback_j)
+            for (size_t rollback_j = 0; rollback_j < params.aggregates_size; ++rollback_j)
             {
+                /// The JIT function created all compiled states before this loop, at any position.
+                bool is_created = rollback_j < j;
                 if constexpr (skip_compiled_aggregate_functions)
-                    if (is_aggregate_function_compiled[j])
-                        continue;
+                    is_created = is_created || is_aggregate_function_compiled[rollback_j];
 
-                aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
+                if (is_created)
+                    aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
             }
 
             throw;
@@ -1155,6 +1226,12 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data, bool u
     createAggregateStates(aggregate_data);
 }
 
+void Aggregator::destroyAggregateStates(AggregateDataPtr aggregate_data) const
+{
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        aggregate_functions[i]->destroy(aggregate_data + offsets_of_aggregate_states[i]);
+}
+
 bool Aggregator::hasSparseArguments(const AggregateFunctionInstruction * aggregate_instructions)
 {
     for (const auto * inst = aggregate_instructions; inst->that; ++inst)
@@ -1177,7 +1254,7 @@ void Aggregator::executeOnBlockSmall(
     if (result.empty())
     {
         if (method_chosen_for_in_order != AggregatedDataVariants::Type::without_key)
-            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         else
             result.init(method_chosen_for_in_order);
 
@@ -1202,7 +1279,7 @@ void Aggregator::mergeOnBlockSmall(
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
     }
@@ -1301,24 +1378,48 @@ void NO_INLINE Aggregator::executeImpl(
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
 
     /// Const key columns hold one row, addressed as row 0 rather than through the block's range.
-    const ColumnsHashing::RowRange rows
-        = all_keys_are_const ? ColumnsHashing::RowRange{} : ColumnsHashing::RowRange{row_begin, row_end};
+    ColumnsHashing::RowRange rows = all_keys_are_const ? ColumnsHashing::RowRange{} : ColumnsHashing::RowRange{row_begin, row_end};
+    if constexpr (!for_sub_range)
+        rows.skips_rows = params.top_k && !method.top_k_heap.frozen && method.top_k_heap.hasBoundary();
 
-    if (use_cache)
+    auto run = [&]<typename CacheState, typename NoCacheState>() ALWAYS_INLINE
     {
-        State state(key_columns, key_sizes, aggregation_state_cache, rows);
-        executeImpl(
-            method, state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, no_more_keys, all_keys_are_const,
-            overflow_row, distinct_key_counter);
-        consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
-    }
-    else
+        if (use_cache)
+        {
+            CacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
+            executeImpl(
+                method, state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, no_more_keys, all_keys_are_const,
+                overflow_row, distinct_key_counter);
+            consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
+        }
+        else
+        {
+            NoCacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
+            executeImpl(
+                method, state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, no_more_keys, all_keys_are_const,
+                overflow_row, distinct_key_counter);
+        }
+    };
+
+    if constexpr (!for_sub_range && !std::is_same_v<ColumnsHashing::SparseState<State>, State>)
     {
-        StateNoCache state(key_columns, key_sizes, aggregation_state_cache, rows);
-        executeImpl(
-            method, state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, no_more_keys, all_keys_are_const,
-            overflow_row, distinct_key_counter);
+        if (rows.skips_rows)
+        {
+            rows.asks_few_rows = true;
+            run.template operator()<ColumnsHashing::SparseState<State>, ColumnsHashing::SparseState<StateNoCache>>();
+            return;
+        }
     }
+    if constexpr (!for_sub_range && !std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
+    {
+        if (!all_keys_are_const && ColumnsHashing::keysOutgrowCache<State>(row_end - row_begin))
+        {
+            rows.asks_few_rows = rows.skips_rows;
+            run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
+            return;
+        }
+    }
+    run.template operator()<State, StateNoCache>();
 }
 
 template <typename Method, typename State>
@@ -1365,6 +1466,13 @@ void Aggregator::executeImpl(
     }
 
     const bool top_k = params.top_k && !method.top_k_heap.frozen;
+
+    /// No precomputed hashes along with the top-K filter, for the same reason as no prefetch below.
+    if constexpr (requires { state.disablePrecomputedHashes(); })
+    {
+        if (top_k)
+            state.disablePrecomputedHashes();
+    }
 
     auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
     {
@@ -1551,13 +1659,22 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
         /// The hashing state is constructed once and shared by all slices: for the serialized
         /// and fixed-key methods its constructor does whole-block work (batch key serialization
         /// or packing), which must not be repeated per slice.
-        if (use_cache)
+        const auto run = [&]<typename CacheState, typename NoCacheState>() -> size_t
         {
-            typename Method::State state(key_columns, key_sizes, aggregation_state_cache);
-            return run_slices(state, [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
-        }
-        typename Method::StateNoCache state(key_columns, key_sizes, aggregation_state_cache);
-        return run_slices(state, [](size_t) {});
+            if (use_cache)
+            {
+                CacheState state(key_columns, key_sizes, aggregation_state_cache);
+                return run_slices(state, [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
+            }
+            NoCacheState state(key_columns, key_sizes, aggregation_state_cache);
+            return run_slices(state, [](size_t) {});
+        };
+        using State = typename Method::State;
+        using StateNoCache = typename Method::StateNoCache;
+        if constexpr (!std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
+            if (ColumnsHashing::keysOutgrowCache<State>(row_end))
+                return run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
+        return run.template operator()<State, StateNoCache>();
     };
 
     #define M(NAME) \
@@ -1986,7 +2103,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
         {
             auto find_result = state.findKey(method.data, 0, *aggregates_pool);
             if (find_result.isFound())
-                getInlineCountState(find_result.getMapped()) = count;
+                getInlineCountState(find_result.getMapped()) += count;
             else if (overflow_row)
                 getCountState(overflow_row) += count;
         }
@@ -2532,7 +2649,9 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     const bool has_only_one_value = top_k ? false : state.hasOnlyOneValueSinceLastReset();
     const bool use_jit = use_compiled_functions && !top_k;
-    const bool skip_aggregation = top_k && all_keys_are_const && places[key_start] == nullptr;
+    /// A constant key has no state when the top-K filter skips it, or when it is new after max_rows_to_group_by
+    /// with no overflow row: then the block is not aggregated.
+    const bool skip_aggregation = all_keys_are_const && places[key_start] == nullptr;
 
     if (!skip_aggregation)
         executeAggregateInstructions(
@@ -2808,7 +2927,7 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
 #endif
         if (inst->constant_argument_rows)
         {
-            const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
+            const size_t rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
             {
                 if (is_cancelled && is_cancelled->load(std::memory_order_seq_cst))
@@ -2984,7 +3103,7 @@ void Aggregator::prepareAggregateInstructions(
         bool allow_sparse_arguments = aggregate_columns[i].size() == 1;
         bool has_sparse_arguments = false;
         const bool allow_low_cardinality_argument
-            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->ignoresRepeatedValues();
+            = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->getRowSelection().ignoresRepeatedRows();
         bool has_low_cardinality_argument = false;
         /// The values of an array are the arguments of a function with the `-Array` combinator, so the column has to be an array.
         const bool allow_replicated_argument = allow_low_cardinality_argument && !hasArrayCombinator(*aggregate_functions[i]);
@@ -3007,7 +3126,7 @@ void Aggregator::prepareAggregateInstructions(
 
             static constexpr size_t max_bytes_of_constant_copy = 1_MiB;
             if (all_constant)
-                constant_argument_rows = aggregate_functions[i]->ignoresRepeatedValues()
+                constant_argument_rows = aggregate_functions[i]->getRowSelection().ignoresRepeatedRows()
                     ? 1
                     : std::clamp(max_bytes_of_constant_copy / std::max<size_t>(row_bytes, 1), static_cast<size_t>(1), rows);
         }
@@ -3139,15 +3258,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Only an adaptive producer reads the table's tracker on its own. The other decisions read the aggregator's
     /// tracker, which adds up the table's, so without an adaptive producer the scope stays closed and spares every block
     /// two tracker switches, which a stream of small blocks feels. A thread reports its allocations to its tracker in
-    /// batches, and the switch holds the unreported ones back until the scope ends. A scope in which the table may
-    /// freeze reports them to the table's tracker first: the write of a learning table reads the table's tracked
-    /// memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
+    /// batches, and the switch holds the unreported ones back until the scope ends. The scope before the decisions on
+    /// the table reports them to the table's tracker first: the write of a learning or thawed table reads the table's
+    /// tracked memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
     /// `freezeAdaptive`).
-    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool table_may_freeze)
+    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool reports_table_memory)
     {
         if (aggregator_tracker && adaptive)
         {
-            if (table_may_freeze)
+            if (reports_table_memory)
                 CurrentThread::flushUntrackedMemory();
             scope.emplace(aggregator_tracker);
         }
@@ -3159,7 +3278,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen, params);
+        initDataVariantsWithSizeHint(result, method_chosen, params, /*may_freeze=*/adaptive && !adaptive->isBaseline());
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
         LOG_TRACE(log, "Aggregation method: {}", result.getMethodName());
@@ -3182,7 +3301,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// time.
     SCOPE_EXIT({
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         Columns().swap(materialized_columns);
         NestedColumnsHolder().swap(nested_columns_holder);
         AggregateFunctionInstructions().swap(aggregate_functions_instructions);
@@ -3196,7 +3315,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         }
     });
     std::optional<MemoryTrackerSwitcher> block_columns_scope;
-    aggregator_scope(block_columns_scope, /*table_may_freeze=*/false);
+    aggregator_scope(block_columns_scope, /*reports_table_memory=*/false);
 
     /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
     /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
@@ -3265,17 +3384,18 @@ bool Aggregator::executeOnBlock(Columns columns,
         {
             /// Serialized methods read key columns through `IColumn` virtuals, so a non-nullable
             /// `LowCardinality` key can be serialized from its dictionary without being copied into a full
-            /// column first. The methods of fixed-width keys and one `String` take non-nullable
-            /// `LowCardinality` keys as they are too, as in the merge: they read the string through its
-            /// dictionary and materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`).
-            /// `LowCardinality(Nullable)` keys need the materialized representation, which carries their null
-            /// map, and so does an active top-K heap, whose ranked columns are built from the key columns.
-            const bool reads_low_cardinality_in_place
-                = result.isSerialized() || AggregatedDataVariants::isKeysAndPackedString(result.type);
+            /// column first. The methods of fixed-width keys and one `String` take every `LowCardinality` key
+            /// as it is, nullable or not, as in the merge: they read the string through its dictionary and
+            /// materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`). For the
+            /// serialized methods, `LowCardinality(Nullable)` keys need the materialized representation,
+            /// which carries their null map, and so does an active top-K heap, whose ranked columns are built
+            /// from the key columns.
+            const bool keys_and_packed_string = AggregatedDataVariants::isKeysAndPackedString(result.type);
+            const bool reads_low_cardinality_in_place = result.isSerialized() || keys_and_packed_string;
             if (reads_low_cardinality_in_place && !top_k_active)
             {
                 const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[i]);
-                if (low_cardinality && !low_cardinality->getDictionary().nestedColumnIsNullable())
+                if (low_cardinality && (keys_and_packed_string || !low_cardinality->getDictionary().nestedColumnIsNullable()))
                     continue;
             }
 
@@ -3322,7 +3442,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// The frozen adaptive path updates hits in the local table and stages misses as delayed records
         /// in the producer's partition buffers for the merge.
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         if (key_groups)
         {
             /// A lone `count` (see above): the key columns hold a row per group of rows.
@@ -3354,7 +3474,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         if (split < row_end)
         {
             std::optional<MemoryTrackerSwitcher> scope;
-            aggregator_scope(scope, /*table_may_freeze=*/true);
+            aggregator_scope(scope, /*reports_table_memory=*/true);
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,
@@ -3400,22 +3520,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     if (adaptive)
     {
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/adaptive->isLearning());
+        aggregator_scope(scope, /*reports_table_memory=*/!adaptive->isFrozen());
         stays_adaptive = advanceAdaptiveProducer(result, *adaptive, row_end - row_begin, over_external_threshold);
-    }
-    if (stays_adaptive)
-    {
-        /// Checking the constraints.
-        if (!checkLimits(result_size, no_more_keys))
-            return false;
-
-        /// Unlike the baseline's table below, the table does not convert to two-level: a learning table stays within
-        /// its freeze bounds, and its producer indexes its cells for the merges when it finishes. Over the
-        /// external-aggregation threshold the table is written to disk once the write frees enough memory, whether it
-        /// is learning or frozen, and its producer learns again.
-        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
-            spillAdaptiveTable(result, *adaptive, getTemporaryFileReserveSize(result.memoryUsage(), params.min_free_disk_space));
-        return true;
     }
 
     /// Here all the results in the sum are taken into account, from different threads.
@@ -3423,8 +3529,11 @@ bool Aggregator::executeOnBlock(Columns columns,
         ? aggregator_tracker->get()
         : current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = worthConvertToTwoLevel(
-        params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+    /// The table of a producer that stays on the adaptive path does not convert: a learning table stays within its
+    /// freeze bounds, a frozen one takes no new keys, and the producer indexes the cells of its table for the merges
+    /// when it finishes.
+    bool worth_convert_to_two_level = !stays_adaptive
+        && params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -3435,6 +3544,16 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Checking the constraints.
     if (!checkLimits(result_size, no_more_keys))
         return false;
+
+    /// Over the external-aggregation threshold the table of an adaptive producer is written to disk once the write
+    /// frees enough memory, whatever the phase of the producer. It goes to the partitions of the staged records, so the
+    /// merge stays the adaptive one.
+    if (adaptive)
+    {
+        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
+            spillAdaptiveTable(result, *adaptive, aggregator_tracker);
+        return true;
+    }
 
     bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
 
@@ -3455,16 +3574,6 @@ bool Aggregator::executeOnBlock(Columns columns,
     }
 
     return true;
-}
-
-Block Aggregator::getSpilledStatesHeader() const
-{
-    Block header;
-    for (size_t i = 0; i < params.keys_size; ++i)
-        header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
-    for (size_t i = 0; i < params.aggregates_size; ++i)
-        header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
-    return header;
 }
 
 MemoryTracker * Aggregator::aggregatorTracker() const
@@ -3503,7 +3612,12 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     auto & out_stream = [this, max_temp_file_size]() -> TemporaryBlockStreamHolder &
     {
         std::lock_guard lk(tmp_files_mutex);
-        return tmp_files.emplace_back(std::make_shared<const Block>(getSpilledStatesHeader()), tmp_data, max_temp_file_size);
+        Block header;
+        for (size_t i = 0; i < params.keys_size; ++i)
+            header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
+        for (size_t i = 0; i < params.aggregates_size; ++i)
+            header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
+        return tmp_files.emplace_back(std::make_shared<const Block>(std::move(header)), tmp_data, max_temp_file_size);
     }();
 
     LOG_DEBUG(log, "Writing part of aggregation data into temporary file {}", out_stream.getHolder()->describeFilePath());
@@ -3521,9 +3635,7 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant");
 
     /// NOTE Instead of freeing up memory and creating new hash tables and arenas, you can re-use the old ones.
-    data_variants.init(data_variants.type);
-    data_variants.aggregates_pools = Arenas(1, std::make_shared<Arena>());
-    data_variants.aggregates_pool = data_variants.aggregates_pools.back().get();
+    data_variants.replaceWithEmpty();
     if (params.overflow_row || data_variants.type == AggregatedDataVariants::Type::without_key)
     {
         AggregateDataPtr place = data_variants.aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
@@ -3809,8 +3921,11 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         pools_for_output = &pools_with_bucket_arena;
     }
 
+    /// The threshold of the adaptive merge drops groups from a bucket of any size.
+    const size_t groups = method.data.impls[bucket].size();
     AggregatedChunks chunks;
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
+    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
+        && (top_k_threshold || params.selectsBestGroups(groups)))
     {
         chunks.push_back(
             convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
@@ -3820,12 +3935,7 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
-        const size_t result_top_k = params.result_bucket_top_k;
-        const size_t groups = method.data.impls[bucket].size();
-        if (final && result_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
-            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
-                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
+        if (final && params.result_bucket_top_k && !untruncated_keys && params.selectsBestGroups(groups))
         {
             chunks.push_back(convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer));
             return chunks;
@@ -3891,7 +4001,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
+    if (bucketTopKRankNeedsFinalization())
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
@@ -3914,7 +4024,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
-    /// simple count, the count state's UInt64, or the result of `uniqExact` finalized from its state, see
+    /// simple count, the count state's UInt64, or the result of `uniqExact`, `max` or `min` finalized from its state, see
     /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
     /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
     /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
@@ -3971,7 +4081,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             key_bytes_meter->add(method, key);
     };
 
-    /// A finalized rank is the result of a `uniqExact` state, which owns its set, so every loser has a state to destroy:
+    /// A finalized rank is the result of a state, and a `uniqExact` one owns its set, so every loser has a state to destroy:
     /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
     /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
     std::vector<Candidate> top;
@@ -4005,9 +4115,28 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         }
     };
 
+    /// A NULL has the key 0, like the type's extreme value that ranks before it, and the heap keeps the first-seen cell on a tie.
+    const bool defer_null_ranks
+        = finalized_rank && bucket_top_k_rank == BucketTopKRank::Extremum && bucket_top_k_extremum_nullable;
+    VectorWithMemoryTracking<Candidate> null_ranks;
+    /// `value` is the rank of the result at row `row` of `results`.
+    [[maybe_unused]] const auto offer_finalized
+        = [&](UInt64 value, const IColumn & results, size_t row, const TableKey & key, AggregateDataPtr * mapped)
+    {
+        if (defer_null_ranks && value == 0 && results.isNullAt(row))
+        {
+            if (null_ranks.size() < params.bucket_top_k)
+                null_ranks.push_back({value, key, mapped});
+            else
+                discard(mapped);
+            return;
+        }
+        offer(value, key, mapped);
+    };
+
     /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, held by the
     /// table of bucket 0 (see `AggregationDataWithNullKeyTwoLevel`). It competes for the top by its rank like
-    /// a cell, and it is offered first, so it stays on boundary ties.
+    /// a cell, and it is offered first, so it stays on boundary ties (a NULL rank: among the NULL ranks).
     AggregateDataPtr * null_key_place = nullptr;
     if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
     {
@@ -4016,7 +4145,14 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, ColumnUInt64::create().get(), arena), TableKey{}, null_key_place);
+            if constexpr (finalized_rank)
+            {
+                auto null_key_scratch = createBucketTopKRankScratch();
+                const UInt64 value = finalizeBucketTopKRank(*null_key_place, *null_key_scratch, arena);
+                offer_finalized(value, *null_key_scratch, 0, TableKey{}, null_key_place);
+            }
+            else
+                offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -4032,6 +4168,46 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
                 offer(getInlineCountState(mapped), key, &mapped);
             });
     }
+    else if constexpr (finalized_rank)
+    {
+        /// The states sit in arena memory in creation order, unrelated to the cell order: they are prefetched as the scan
+        /// reaches their cells and finalized a batch at a time, and the cells are still offered in scan order. All of the
+        /// rank aggregate's state is prefetched, because a `uniqExact` set keeps its size behind its inline buffer.
+        static constexpr size_t finalize_batch_size = 128;
+        const size_t rank_state_bytes = aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData();
+        auto scratch = createBucketTopKRankScratch();
+        struct PendingCell
+        {
+            TableKey key{};
+            AggregateDataPtr * mapped = nullptr;
+        };
+        VectorWithMemoryTracking<PendingCell> batch;
+        batch.reserve(finalize_batch_size);
+        PaddedPODArray<AggregateDataPtr> places;
+        places.reserve(finalize_batch_size);
+        PaddedPODArray<UInt64> keys;
+        const auto offer_batch = [&]
+        {
+            const auto ranks = finalizeBucketTopKRanks(places, *scratch, keys, arena);
+            for (size_t i = 0; i < batch.size(); ++i)
+                offer_finalized(ranks[i], *scratch, i, batch[i].key, batch[i].mapped);
+            batch.clear();
+            places.clear();
+        };
+        data.forEachValue(
+            [&](const auto & key, auto & mapped)
+            {
+                account_key_bytes(key);
+                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
+                    __builtin_prefetch(mapped + rank_offset + line);
+                batch.push_back({key, &mapped});
+                places.push_back(mapped);
+                if (batch.size() == finalize_batch_size)
+                    offer_batch();
+            });
+        if (!batch.empty())
+            offer_batch();
+    }
     else
     {
         /// The states sit in arena memory in the order they were created, which is unrelated to the
@@ -4041,14 +4217,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// many misses in flight. The cells are still offered in scan order, so boundary ties
         /// resolve as described above. The distance is a constant because the `PrefetchingHelper`
         /// estimate, which is derived from the duration of the first iterations, measured slower:
-        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48. A finalized
-        /// rank prefetches all of the rank aggregate's state, because a `uniqExact` set keeps its size
-        /// behind its inline buffer.
+        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48.
         static constexpr size_t state_prefetch_distance = 32;
-        const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] ColumnUInt64::MutablePtr scratch;
-        if constexpr (finalized_rank)
-            scratch = ColumnUInt64::create();
         struct PendingCell
         {
             TableKey key{};
@@ -4056,19 +4226,13 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         };
         std::array<PendingCell, state_prefetch_distance> pending{};
         size_t scanned = 0;
-        const auto offer_pending = [&](const PendingCell & cell)
-        {
-            if constexpr (finalized_rank)
-                offer(finalizeBucketTopKRank(*cell.mapped, *scratch, arena), cell.key, cell.mapped);
-            else
-                offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped);
-        };
+        const auto offer_pending
+            = [&](const PendingCell & cell) { offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped); };
         data.forEachValue(
             [&](const auto & key, auto & mapped)
             {
                 account_key_bytes(key);
-                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
-                    __builtin_prefetch(mapped + rank_offset + line);
+                __builtin_prefetch(mapped + rank_offset);
                 PendingCell & slot = pending[scanned % state_prefetch_distance];
                 if (scanned >= state_prefetch_distance)
                     offer_pending(slot);
@@ -4078,6 +4242,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         for (size_t i = scanned - std::min(scanned, state_prefetch_distance); i < scanned; ++i)
             offer_pending(pending[i % state_prefetch_distance]);
     }
+    for (const auto & candidate : null_ranks)
+        offer(candidate.value, candidate.key, candidate.mapped);
 
     if (untruncated_keys)
     {
@@ -4319,16 +4485,80 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
 UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const
 {
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        /// The result of a `max` or `min` of a group has a value, unless its argument is `Nullable` and NULL in every row.
+        if (!scratch.empty())
+            scratch.popBack(scratch.size());
+        aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        if (bucket_top_k_extremum_nullable)
+        {
+            const auto & result = assert_cast<const ColumnNullable &>(scratch);
+            if (result.isNullAt(0))
+                return 0;
+            return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, result.getNestedColumn(), 0));
+        }
+        return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
+    }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
-    const size_t rank = params.bucket_top_k_rank_index;
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
     return counts.back();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk) const
+MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
 {
-    return assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index]).getData();
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+        return aggregate_functions[params.bucket_top_k_rank_index]->getResultType()->createColumn();
+    return ColumnUInt64::create();
+}
+
+std::span<const UInt64> Aggregator::finalizeBucketTopKRanks(
+    const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const
+{
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (!scratch.empty())
+        scratch.popBack(scratch.size());
+    aggregate_functions[rank]->insertResultIntoBatchWithoutDestroying(
+        0, places.size(), places.data(), offsets_of_aggregate_states[rank], scratch, arena);
+    return bucketTopKRanks(scratch, keys);
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const
+{
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        keys.resize(column.size());
+        fillExtremumRankKeys(column, nullptr, keys.size(), keys.data());
+        return {keys.data(), keys.size()};
+    }
+    return assert_cast<const ColumnUInt64 &>(column).getData();
+}
+
+void Aggregator::fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const
+{
+    ColumnPtr full;
+    const IColumn * values = &column;
+    const ColumnUInt8 * null_map = nullptr;
+    if (bucket_top_k_extremum_nullable)
+    {
+        full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        const auto & nullable = assert_cast<const ColumnNullable &>(*full);
+        values = &nullable.getNestedColumn();
+        null_map = nullable.tryGetNullMapColumn();
+    }
+    auto * images = reinterpret_cast<Int64 *>(keys);
+    fillOrderedImages(bucket_top_k_extremum_type, *values, rows, size, images);
+    for (size_t i = 0; i < size; ++i)
+        keys[i] = extremumRankKey(images[i]);
+    if (null_map)
+    {
+        const auto & is_null = null_map->getData();
+        for (size_t i = 0; i < size; ++i)
+            if (is_null[rows ? rows[i] : i])
+                keys[i] = 0;
+    }
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -4348,11 +4578,12 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// The top-K threshold merge produces the bucket's k best groups directly, merging only the
     /// groups that can rank among them, and counts only those for the group limit. It is not used when:
     /// - dataflow statistics are collected (`updater`): they must describe the merge of every group;
-    /// - the only aggregate is the rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
-    /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
-    ///   the cell instead of a state, and the merge reads and merges states only;
+    /// - the only aggregate is the count rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
+    /// - the only aggregate is `count` without that conversion: its count lives in the cell instead of a state, and the
+    ///   merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
-    if (final && params.threshold_top_k && !is_simple_count && (!params.bucket_top_k || params.aggregates_size > 1)
+    if (final && params.threshold_top_k && !is_simple_count
+        && (!params.bucket_top_k || params.aggregates_size > 1 || bucket_top_k_rank == BucketTopKRank::Extremum)
         && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && !updater)
         if (auto threshold_chunk = tryMergeAndConvertOneBucketToChunkThresholdTopK(
                 variants, arena, bucket, is_cancelled, threshold_top_k_verdict, merged_group_count))
@@ -5841,6 +6072,11 @@ void Aggregator::createStatesAndFillKeyColumnsWithSingleKey(
     AggregateDataPtr place = data_variants.aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
     createAggregateStates(place);
     data_variants.without_key = place;
+    /// `data_variants` will destroy the states in the destructor until the result columns take them
+    data_variants.aggregator = this;
+    /// Called for every key of in-order aggregation: `init` is too costly there
+    if (data_variants.type != AggregatedDataVariants::Type::without_key)
+        data_variants.init(AggregatedDataVariants::Type::without_key);
 
     fillKeyColumnsWithSingleKey(key_columns, key_row, final_key_columns);
 }
@@ -6248,11 +6484,12 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     std::atomic<bool> & is_cancelled,
     [[maybe_unused]] bool skip_compiled) const
 {
-    auto is_skipped = [&]([[maybe_unused]] size_t i)
+    auto is_skipped = [&](size_t i)
     {
 #if USE_EMBEDDED_COMPILER
         return skip_compiled && is_aggregate_function_compiled[i];
 #else
+        UNUSED(i);
         return false;
 #endif
     };
@@ -6860,8 +7097,13 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
+    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
+    /// there are any.
+    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
     updateStatistics(
-        data_variants, adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt, params.stats_collecting_params);
+        has_all_tables ? &data_variants : nullptr,
+        adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
+        params.stats_collecting_params);
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());
@@ -6887,7 +7129,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     /// The adaptive bucket merge reads every source by bucket: a two-level table through its buckets, a
     /// single-level one through its cell index. So it converts the single-level tables without an index, also
     /// when no table is two-level.
-    const bool bucket_merge = adaptive_session && adaptive_session->mergesByBuckets();
+    const bool bucket_merge = adaptive_session && adaptive_session->merge_by_buckets;
 
     bool has_at_least_one_two_level = false;
     for (const auto & variant : non_empty_data)
@@ -7338,7 +7580,7 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
 }
 
 
-bool Aggregator::mergeOnBlock(Columns columns, size_t rows, bool is_overflows, AggregatedDataVariants & result, bool & no_more_keys, std::atomic<bool> & is_cancelled) const
+bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_overflows, AggregatedDataVariants & result, bool & no_more_keys, std::atomic<bool> & is_cancelled) const
 {
     /// `result` will destroy the states of aggregate functions in the destructor
     result.aggregator = this;
@@ -7385,8 +7627,8 @@ bool Aggregator::mergeOnBlock(Columns columns, size_t rows, bool is_overflows, A
     /// Here all the results in the sum are taken into account, from different threads.
     auto result_size_bytes = current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = worthConvertToTwoLevel(
-        params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+    bool worth_convert_to_two_level
+        = params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.

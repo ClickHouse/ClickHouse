@@ -329,6 +329,127 @@ def test_database_backup_created_again_at_same_path_loads_without_tables():
     cleanup_backup_files(instance)
 
 
+def test_database_backup_with_unavailable_base_backup_or_definition_but_server_starts():
+    # Regression test for https://github.com/ClickHouse/ClickHouse/issues/141239
+    # A `Backup` database whose backup opens at startup, but whose base backup or a table definition cannot be
+    # read, must not keep the server from starting, and must not show its tables empty: it is loaded without tables.
+    # A database created by a server that pins the backups opens its whole chain at startup to compare the pin, so
+    # the base backup cases are checked on databases without the pin, as a server older than the pin created them.
+    #
+    # Their metadata files are rewritten in place, so this runs on the instance whose metadata is a file on the
+    # local disk rather than an object on a remote database disk.
+    instance = instance_local_metadata
+
+    cleanup_backup_files(instance)
+
+    instance.query(
+        """
+        DROP DATABASE IF EXISTS test_database SYNC;
+        DROP DATABASE IF EXISTS definition_in_base SYNC;
+        DROP DATABASE IF EXISTS parts_in_base SYNC;
+        DROP DATABASE IF EXISTS definition_missing SYNC;
+
+        CREATE DATABASE test_database;
+        CREATE TABLE test_database.unchanged (x UInt64) ENGINE=MergeTree ORDER BY x;
+        CREATE TABLE test_database.altered (x UInt64) ENGINE=MergeTree ORDER BY x;
+        -- A merge would move the first part of `altered` into the incremental backup too.
+        SYSTEM STOP MERGES test_database.altered;
+        INSERT INTO test_database.unchanged SELECT number FROM numbers(10);
+        INSERT INTO test_database.altered SELECT number FROM numbers(10);
+
+        BACKUP TABLE test_database.unchanged TO File('base_unchanged');
+        BACKUP TABLE test_database.altered TO File('base_altered');
+
+        INSERT INTO test_database.unchanged SELECT number FROM numbers(10, 5);
+        ALTER TABLE test_database.altered ADD COLUMN y UInt64 DEFAULT 0;
+        INSERT INTO test_database.altered SELECT number, 1 FROM numbers(10, 5);
+
+        -- The definition of `unchanged` is stored only in its base backup.
+        BACKUP TABLE test_database.unchanged TO File('inc_unchanged') SETTINGS base_backup = File('base_unchanged');
+        -- The definition of `altered` is stored in the incremental backup, its first part only in the base backup.
+        BACKUP TABLE test_database.altered TO File('inc_altered') SETTINGS base_backup = File('base_altered');
+        BACKUP DATABASE test_database TO File('full');
+
+        CREATE DATABASE definition_in_base ENGINE = Backup('test_database', File('inc_unchanged'));
+        CREATE DATABASE parts_in_base ENGINE = Backup('test_database', File('inc_altered'));
+        CREATE DATABASE definition_missing ENGINE = Backup('test_database', File('full'));
+    """
+    )
+
+    def tables_and_rows():
+        return instance.query(
+            "SELECT database, name, total_rows FROM system.tables "
+            "WHERE database IN ('definition_in_base', 'parts_in_base', 'definition_missing') ORDER BY database, name"
+        )
+
+    expected = (
+        "definition_in_base\tunchanged\t15\n"
+        "definition_missing\taltered\t15\n"
+        "definition_missing\tunchanged\t15\n"
+        "parts_in_base\taltered\t15\n"
+    )
+    assert tables_and_rows() == expected
+
+    # The definition of `unchanged` in the full backup goes missing, so only `altered` would be readable there.
+    moves = [
+        ("/backups/base_unchanged", "/backups/base_unchanged.moved"),
+        ("/backups/base_altered", "/backups/base_altered.moved"),
+        (
+            "/backups/full/metadata/test_database/unchanged.sql",
+            "/backups/full/unchanged.sql.moved",
+        ),
+    ]
+
+    instance.stop_clickhouse()
+    for database, backup in [
+        ("definition_in_base", "inc_unchanged"),
+        ("parts_in_base", "inc_altered"),
+    ]:
+        instance.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"cat > /var/lib/clickhouse/metadata/{database}.sql <<'SQL'\n"
+                f"ATTACH DATABASE {database}\n"
+                f"ENGINE = Backup('test_database', File('{backup}'))\n"
+                "SQL\n",
+            ],
+            user="root",
+        )
+    for source, destination in moves:
+        instance.exec_in_container(["mv", source, destination])
+    instance.start_clickhouse()
+
+    for database in ["definition_in_base", "parts_in_base"]:
+        assert "backup_metadata_sha256" not in instance.query(
+            f"SHOW CREATE DATABASE {database} FORMAT TSVRaw"
+        )
+
+    # Each of the three databases is loaded without tables.
+    assert tables_and_rows() == ""
+    assert (
+        instance.query(
+            "SELECT name FROM system.databases "
+            "WHERE name IN ('definition_in_base', 'parts_in_base', 'definition_missing') ORDER BY name"
+        )
+        == "definition_in_base\ndefinition_missing\nparts_in_base\n"
+    )
+
+    # Once the files are back, a restart loads the tables again.
+    instance.stop_clickhouse()
+    for source, destination in moves:
+        instance.exec_in_container(["mv", destination, source])
+    instance.start_clickhouse()
+
+    assert tables_and_rows() == expected
+
+    instance.query("DROP DATABASE definition_in_base SYNC")
+    instance.query("DROP DATABASE parts_in_base SYNC")
+    instance.query("DROP DATABASE definition_missing SYNC")
+    instance.query("DROP DATABASE test_database SYNC")
+    cleanup_backup_files(instance)
+
+
 def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
     # Regression test for https://github.com/ClickHouse/ClickHouse/issues/118349
     # An older server regenerated the definition of a `Backup` database with the locator quoted into a

@@ -10,17 +10,15 @@
 #include <string>
 #include <vector>
 
-/** These tests pin down the literal and match bounds of `LZ4::decompressImpl` for every production variant.
+/** These tests pin down the literal and match bounds of `LZ4::decompress`.
   *
   * The decoder is given `ADDITIONAL_BYTES_AT_END_OF_BUFFER` bytes of slack after the compressed payload
   * for its unconditional wild copies. Those bytes are not part of the payload: in a server they are either
   * uninitialized heap or the next compressed block, so a block whose literal declares more bytes than the
   * payload carries has to be rejected instead of being "decoded" from the slack.
   *
-  * `LZ4::decompress` sends every block smaller than 32 KiB to method 0 (`decompressImpl<8>`), so the
-  * functional test `05055_lz4_literal_past_end_of_compressed_block` only ever exercises that variant.
-  * Here the variant is forced with `LZ4::PerformanceStatistics{method}`, so methods 1 (`decompressImpl<16, true>`)
-  * and 2 (`decompressImpl<32>`) are covered on the very same crafted blocks.
+  * The functional test `05055_lz4_literal_past_end_of_compressed_block` checks the first of these blocks
+  * through the server.
   */
 
 namespace
@@ -36,9 +34,9 @@ constexpr UInt8 slack_sentinel = 0xEE;
 constexpr UInt8 output_canary = 0xCC;
 constexpr size_t output_canary_size = 1024;
 
-/// Decode `block` into `dest_size` bytes through the forced variant `method`. Both buffers carry the mandatory
+/// Decode `block` into `dest_size` bytes. Both buffers carry the mandatory
 /// `ADDITIONAL_BYTES_AT_END_OF_BUFFER` slack, exactly as `CompressedReadBufferBase` provides it.
-bool decodeWithForcedVariant(size_t method, const std::vector<UInt8> & block, size_t dest_size, std::vector<UInt8> & out)
+bool decode(const std::vector<UInt8> & block, size_t dest_size, std::vector<UInt8> & out)
 {
     std::vector<UInt8> source(block.size() + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER, slack_sentinel);
     std::copy(block.begin(), block.end(), source.begin());
@@ -47,15 +45,11 @@ bool decodeWithForcedVariant(size_t method, const std::vector<UInt8> & block, si
     out.assign(canary_begin + output_canary_size, 0);
     std::fill(out.begin() + canary_begin, out.end(), output_canary);
 
-    LZ4::PerformanceStatistics stat{static_cast<ssize_t>(method)};
-    EXPECT_EQ(stat.choose_method, static_cast<ssize_t>(method));
-
     const bool ok = LZ4::decompress(
         reinterpret_cast<const char *>(source.data()),
         reinterpret_cast<char *>(out.data()),
         block.size(),
-        dest_size,
-        stat);
+        dest_size);
 
     EXPECT_TRUE(std::all_of(out.begin() + canary_begin, out.end(), [](UInt8 byte) { return byte == output_canary; }))
         << "the decoder wrote past the output slack";
@@ -134,39 +128,34 @@ std::vector<UInt8> literalThenMatchBlock(size_t match_length)
     return block;
 }
 
-class LZ4DecompressLiteralBounds : public ::testing::TestWithParam<size_t>
-{
-};
-
 }
 
 /// The same block as in the functional test: `size_decompressed` is 40 and the literal declares 40 bytes,
-/// but only 8 are supplied. Before the fix the remaining 32 bytes were copied out of the slack and the decoder
-/// reported success.
-TEST_P(LZ4DecompressLiteralBounds, RejectsLiteralPastEndOfPayload)
+/// but only 8 are supplied, so the remaining 32 bytes would have to be copied out of the slack.
+TEST(LZ4DecompressLiteralBounds, RejectsLiteralPastEndOfPayload)
 {
     const std::vector<UInt8> block = literalOnlyBlock(40, 8);
     ASSERT_EQ(block.size(), 10u);
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
+    ASSERT_FALSE(decode(block, 40, got));
     ASSERT_LT(decodeWithReference(block, 40), 0);
 }
 
 /// The boundary case: the literal is short by a single byte.
-TEST_P(LZ4DecompressLiteralBounds, RejectsLiteralOneBytePastEndOfPayload)
+TEST(LZ4DecompressLiteralBounds, RejectsLiteralOneBytePastEndOfPayload)
 {
     const std::vector<UInt8> block = literalOnlyBlock(40, 39);
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
+    ASSERT_FALSE(decode(block, 40, got));
     ASSERT_LT(decodeWithReference(block, 40), 0);
 }
 
 /// A literal that ends exactly at the end of the payload is well-formed and has to keep decoding, with the
 /// wild copy's overshoot into the slack never reaching the output. This is also the block that the functional
 /// test uses to prime the slack.
-TEST_P(LZ4DecompressLiteralBounds, AcceptsLiteralEndingExactlyAtEndOfPayload)
+TEST(LZ4DecompressLiteralBounds, AcceptsLiteralEndingExactlyAtEndOfPayload)
 {
     for (size_t length : {1uz, 7uz, 8uz, 15uz, 16uz, 31uz, 32uz, 33uz, 40uz, 200uz, 300uz})
     {
@@ -176,42 +165,42 @@ TEST_P(LZ4DecompressLiteralBounds, AcceptsLiteralEndingExactlyAtEndOfPayload)
         const std::vector<UInt8> expected(length, 0x41);
 
         std::vector<UInt8> got;
-        ASSERT_TRUE(decodeWithForcedVariant(GetParam(), block, length, got));
+        ASSERT_TRUE(decode(block, length, got));
         ASSERT_EQ(got, expected);
         ASSERT_EQ(decodeWithReference(block, length), static_cast<int>(length));
     }
 }
 
 /// A literal that is fully carried by the payload but does not fit into the declared decompressed size.
-TEST_P(LZ4DecompressLiteralBounds, RejectsLiteralPastEndOfOutput)
+TEST(LZ4DecompressLiteralBounds, RejectsLiteralPastEndOfOutput)
 {
     const std::vector<UInt8> block = literalOnlyBlock(40, 40);
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 39, got));
+    ASSERT_FALSE(decode(block, 39, got));
     ASSERT_LT(decodeWithReference(block, 39), 0);
 }
 
 /// A literal length that is nowhere near the payload: the length-extension bytes declare about 4 KiB, so the
 /// decoder has to reject the block by comparing distances instead of forming a pointer far outside the buffer.
-TEST_P(LZ4DecompressLiteralBounds, RejectsHugeDeclaredLiteral)
+TEST(LZ4DecompressLiteralBounds, RejectsHugeDeclaredLiteral)
 {
     const std::vector<UInt8> block = literalOnlyBlock(4096, 8);
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 4096, got));
+    ASSERT_FALSE(decode(block, 40, got));
+    ASSERT_FALSE(decode(block, 4096, got));
     ASSERT_LT(decodeWithReference(block, 4096), 0);
 }
 
 /// A token that promises a length extension, with the payload ending right after the token. The decoder is
 /// standing exactly at the end of the payload here and must not read the extension byte from the slack.
-TEST_P(LZ4DecompressLiteralBounds, RejectsMissingLengthExtension)
+TEST(LZ4DecompressLiteralBounds, RejectsMissingLengthExtension)
 {
     const std::vector<UInt8> block = {0xF0};
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
+    ASSERT_FALSE(decode(block, 40, got));
     ASSERT_LT(decodeWithReference(block, 40), 0);
 }
 
@@ -219,13 +208,13 @@ TEST_P(LZ4DecompressLiteralBounds, RejectsMissingLengthExtension)
 /// so the offset would have to come from the slack. The reference decoder is lenient here and treats the block
 /// as a legitimate final literal-only sequence of 4 bytes; what matters is that neither decoder claims to have
 /// produced the 8 declared bytes.
-TEST_P(LZ4DecompressLiteralBounds, RejectsMissingMatchOffset)
+TEST(LZ4DecompressLiteralBounds, RejectsMissingMatchOffset)
 {
     /// Token: 4 literals, match length nibble 0 (a match of 4), then the 4 literals and nothing else.
     const std::vector<UInt8> block = {0x40, 0x41, 0x41, 0x41, 0x41};
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 8, got));
+    ASSERT_FALSE(decode(block, 8, got));
     ASSERT_LT(decodeWithReference(block, 8), 8);
 }
 
@@ -233,7 +222,7 @@ TEST_P(LZ4DecompressLiteralBounds, RejectsMissingMatchOffset)
 /// This is the positive control for the match-side `output_end` check: the match reaches the end of the
 /// output minus `last_literals` bytes, and decoding has to continue into the final literals instead of
 /// being rejected.
-TEST_P(LZ4DecompressLiteralBounds, AcceptsMatchFittingIntoOutput)
+TEST(LZ4DecompressLiteralBounds, AcceptsMatchFittingIntoOutput)
 {
     for (size_t match_length : {4uz, 5uz, 8uz, 15uz, 16uz, 18uz, 19uz, 31uz, 32uz, 33uz, 64uz, 65uz, 300uz})
     {
@@ -246,19 +235,19 @@ TEST_P(LZ4DecompressLiteralBounds, AcceptsMatchFittingIntoOutput)
         expected.insert(expected.end(), last_literals, 0x42);
 
         std::vector<UInt8> got;
-        ASSERT_TRUE(decodeWithForcedVariant(GetParam(), block, dest_size, got));
+        ASSERT_TRUE(decode(block, dest_size, got));
         ASSERT_EQ(got, expected);
         ASSERT_EQ(decodeWithReference(block, dest_size), static_cast<int>(dest_size));
     }
 }
 
 /// The match is fully described by the payload but declares more bytes than are left in the output: the
-/// decoder has to reject it before `copyOverlap` / `wildCopyFromOutput` run past `output_end`. The boundary
-/// case is a match that is a single byte too long, then a few bytes more, for every match length class the
-/// variants treat differently. The excess stays below the match length, so the 4 leading literals always fit
+/// decoder has to reject it, although its copies in pieces of 16 bytes may run past the end of the output
+/// into the slack. The boundary case is a match that is a single byte too long, then a few bytes more, for
+/// every class of match lengths. The excess stays below the match length, so the 4 leading literals always fit
 /// without filling the output (which would be a legitimate end of decoding), and it is the match itself that
 /// is rejected.
-TEST_P(LZ4DecompressLiteralBounds, RejectsMatchPastEndOfOutput)
+TEST(LZ4DecompressLiteralBounds, RejectsMatchPastEndOfOutput)
 {
     for (size_t match_length : {4uz, 5uz, 8uz, 15uz, 16uz, 18uz, 19uz, 31uz, 32uz, 33uz, 64uz, 65uz, 300uz})
     {
@@ -273,7 +262,7 @@ TEST_P(LZ4DecompressLiteralBounds, RejectsMatchPastEndOfOutput)
             const size_t dest_size = 4 + match_length - excess;
 
             std::vector<UInt8> got;
-            ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, dest_size, got));
+            ASSERT_FALSE(decode(block, dest_size, got));
             ASSERT_LT(decodeWithReference(block, dest_size), 0);
         }
     }
@@ -282,13 +271,13 @@ TEST_P(LZ4DecompressLiteralBounds, RejectsMatchPastEndOfOutput)
 /// A match length that is nowhere near the output: the length-extension bytes declare about 4 KiB into a
 /// 40-byte destination, so the decoder has to reject the block by comparing distances instead of forming a
 /// pointer far outside the buffer.
-TEST_P(LZ4DecompressLiteralBounds, RejectsHugeDeclaredMatch)
+TEST(LZ4DecompressLiteralBounds, RejectsHugeDeclaredMatch)
 {
     const std::vector<UInt8> block = literalThenMatchBlock(4096);
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 4096, got));
+    ASSERT_FALSE(decode(block, 40, got));
+    ASSERT_FALSE(decode(block, 4096, got));
     ASSERT_LT(decodeWithReference(block, 40), 0);
     ASSERT_LT(decodeWithReference(block, 4096), 0);
 }
@@ -296,18 +285,12 @@ TEST_P(LZ4DecompressLiteralBounds, RejectsHugeDeclaredMatch)
 /// A token that promises a match-length extension, with the payload ending right after the offset. The
 /// decoder is standing exactly at the end of the payload here and must not read the extension byte from
 /// the slack.
-TEST_P(LZ4DecompressLiteralBounds, RejectsMissingMatchLengthExtension)
+TEST(LZ4DecompressLiteralBounds, RejectsMissingMatchLengthExtension)
 {
     /// Token: 4 literals, match length nibble 15; the 4 literals; offset 1; and nothing else.
     const std::vector<UInt8> block = {0x4F, 0x41, 0x41, 0x41, 0x41, 0x01, 0x00};
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decodeWithForcedVariant(GetParam(), block, 40, got));
+    ASSERT_FALSE(decode(block, 40, got));
     ASSERT_LT(decodeWithReference(block, 40), 0);
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    AllVariants,
-    LZ4DecompressLiteralBounds,
-    ::testing::Values(0uz, 1uz, 2uz),
-    [](const ::testing::TestParamInfo<size_t> & param_info) { return "Method" + std::to_string(param_info.param); });

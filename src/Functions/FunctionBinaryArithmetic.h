@@ -5,6 +5,7 @@
 // sanitizer/asan_interface.h
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -38,6 +39,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
+#include <DataTypes/Utils.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/DivisionUtils.h>
@@ -58,9 +60,8 @@
 #include <Core/AccurateComparison.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
-
-#include <absl/container/inlined_vector.h>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -222,7 +223,7 @@ public:
         Case<IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
           /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -249,7 +250,7 @@ public:
         Case<IsOperation<Operation>::allow_decimal && IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
         /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -526,7 +527,7 @@ private:
 
         const size_t b_repeated_size = N + 15;
 
-        absl::InlinedVector<UInt8, 64> b_repeated(b_repeated_size);
+        InlinedVectorWithMemoryTracking<UInt8, 64> b_repeated(b_repeated_size);
 
         for (size_t i = 0; i < b_repeated_size; ++i)
             b_repeated[i] = b[i % N];
@@ -569,8 +570,10 @@ private:
 template <typename Op>
 struct FixedStringReduceOperationImpl
 {
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max(), "The Hamming distance of two FixedString values must fit in UInt32");
+
     template <OpCase op_case>
-    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             vectorVector(a, b, result, size, N);
@@ -581,7 +584,7 @@ struct FixedStringReduceOperationImpl
     }
 
 private:
-    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -593,7 +596,7 @@ private:
         }
     }
 
-    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -700,6 +703,19 @@ struct NumericKernels
     TypeIndex left;
     TypeIndex right;
     TypeIndex result;
+
+    /// The column types above are in argument order, even when the loop takes its arguments in reverse order.
+    bool swap_vectors;
+    bool swap_left_constant;
+    bool swap_right_constant;
+
+    [[nodiscard]] bool shouldSwap(bool left_const, bool right_const) const
+    {
+        /// Two constants also use the vector loop, on a single row.
+        if (left_const == right_const)
+            return swap_vectors;
+        return left_const ? swap_left_constant : swap_right_constant;
+    }
 };
 
 template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
@@ -2656,6 +2672,62 @@ public:
 
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 
+    /// `plus`, `minus`, `multiply` and `divide` compute the mathematical result of the values in the result type, so an integer
+    /// constant of another type with the same value gives the same result if the result types are equal: with an `Int64` column
+    /// `x`, both `x + toUInt8(1)` and `x + toInt32(1)` are `Int64`. The integer division and the modulo are not here: they convert
+    /// the divisor to a type that depends on its own type, e.g. with an `Int8` column `x`, `intDiv(x, toUInt8(200))` divides by
+    /// -56, but `intDiv(x, toUInt16(200))` divides by 200, and both are `Int8`. The bit operations are not here: e.g.
+    /// `bitHammingDistance` counts the bits of a negative value in the width of its own type. A floating point constant is not
+    /// here either: an integral value of a floating point type can give another result. The types of dates, decimals and
+    /// intervals change what a value means, so only native numbers are allowed.
+    [[nodiscard]] bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const override
+    {
+        if (IFunction::hasSameResultFor(arguments, result_type, other_arguments, other_result_type))
+            return true;
+
+        static constexpr std::string_view arithmetic_functions[] = {"plus", "minus", "multiply", "divide"};
+        if (std::ranges::find(arithmetic_functions, std::string_view(name)) == std::end(arithmetic_functions))
+            return false;
+
+        const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+        if (arguments.size() != other_arguments.size() || !isNativeNumber(remove_wrappers(result_type))
+            || !isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
+            return false;
+
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto & argument = arguments[i];
+            const auto & other_argument = other_arguments[i];
+            const auto type = remove_wrappers(argument.type);
+            const auto other_type = remove_wrappers(other_argument.type);
+            if (!isNativeNumber(type) || !isNativeNumber(other_type))
+                return false;
+
+            const bool is_constant = argument.column && isColumnConst(*argument.column);
+            const bool other_is_constant = other_argument.column && isColumnConst(*other_argument.column);
+            if (is_constant != other_is_constant)
+                return false;
+
+            if (!is_constant)
+            {
+                if (!isSameType(*type, *other_type))
+                    return false;
+                continue;
+            }
+
+            if (!isInteger(type) || !isInteger(other_type) || type->getCustomName() || other_type->getCustomName()
+                || argument.column->isNullAt(0) || other_argument.column->isNullAt(0)
+                || !isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0))
+                return false;
+        }
+
+        return areWrappersTransparent(arguments, result_type, other_arguments, other_result_type);
+    }
+
     [[nodiscard]] bool useDefaultImplementationForNulls() const override
     {
         /// We shouldn't use default implementation for nulls for the case when operation is divide,
@@ -2665,6 +2737,12 @@ public:
         /// divideOrNull, intDivOrNull, moduloOrNull or positiveModuloOrNull, because it will return
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
+    }
+
+    /// A `Nullable` divisor is handled by the function itself only to avoid a division by zero in the rows with NULL.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
+    {
+        return (useDefaultImplementationForNulls() || division_by_nullable) && useDefaultImplementationForLowCardinalityColumns();
     }
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
@@ -2715,13 +2793,13 @@ public:
         }
         else if constexpr (name_view == "bitTest")
         {
-            /// Big integers and `IPv6` are rejected for every row.
-            auto is_native = [](const DataTypePtr & type)
-            {
-                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
-                return isNativeInteger(nested) || isIPv4(nested);
-            };
-            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+            /// Integer and IP values may throw for out-of-range non-constant bit positions.
+            /// IPv6 values are cast to UInt128 during execution.
+            const auto value_type = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
+            const auto position_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
+            if (!arguments[1].is_const
+                && (isInteger(value_type) || isIPv4(value_type) || isIPv6(value_type))
+                && (isNativeInteger(position_type) || isIPv4(position_type)))
                 return true;
         }
 
@@ -3081,7 +3159,7 @@ public:
                         if (left.getN() == right.getN())
                         {
                             if constexpr (is_bit_hamming_distance)
-                                type_res = make_intrusive<DataTypeUInt16>();
+                                type_res = make_intrusive<DataTypeUInt32>();
                             else
                                 type_res = make_intrusive<LeftDataType>(left.getN());
                             return true;
@@ -3224,7 +3302,7 @@ public:
 
                 if constexpr (is_bit_hamming_distance)
                 {
-                    auto col_res = ColumnUInt16::create();
+                    auto col_res = ColumnUInt32::create();
                     auto & data = col_res->getData();
                     data.resize_fill(col_left->size());
 
@@ -3268,7 +3346,7 @@ public:
 
             if constexpr (is_bit_hamming_distance)
             {
-                auto col_res = ColumnUInt16::create();
+                auto col_res = ColumnUInt32::create();
                 auto & data = col_res->getData();
                 data.resize_fill(is_right_column_const ? col_left->size() : col_right->size());
 
@@ -3521,7 +3599,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
     /// The loop for a constant argument, if the operation has it (see `NumericKernels`).
-    template <OpCase op_case, typename T0, typename T1, typename ResultType>
+    template <OpCase op_case, typename T0, typename T1, typename ResultType, bool swap = false>
     static constexpr NumericKernels::Loop getConstantLoop()
     {
         using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
@@ -3541,7 +3619,12 @@ template <typename LeftColumnType, typename A, typename B>
             return false;
         }();
 
-        if constexpr (has_loop)
+        if constexpr (swap)
+        {
+            constexpr auto reversed = op_case == OpCase::LeftConstant ? OpCase::RightConstant : OpCase::LeftConstant;
+            return getConstantLoop<reversed, T1, T0, ResultType>();
+        }
+        else if constexpr (has_loop)
             return numericKernel<OpImpl, op_case, T0, T1, ResultType>;
         else
             return nullptr;
@@ -3550,18 +3633,34 @@ template <typename LeftColumnType, typename A, typename B>
     template <typename T0, typename T1, typename ResultType>
     static constexpr const NumericKernels & getNumericKernels()
     {
-        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
+        /// Share one loop for both orders of two integer columns and one for both positions of a constant.
+        /// For floating point the order can affect which NaN is returned.
+        constexpr bool commutative = is_integer<T0> && is_integer<T1> && requires { requires Op<T0, T1>::is_commutative; };
+        constexpr bool swap_vectors = commutative
+            && std::pair{sizeof(T0), TypeToTypeIndex<T0>} > std::pair{sizeof(T1), TypeToTypeIndex<T1>};
+
+        /// With the constant first, clang can hoist part of the carry calculation out of the loop for 128-bit addition.
+        constexpr bool swap_left_constant = commutative && !is_plus;
+        constexpr bool swap_right_constant = commutative && is_plus;
+
+        using A = std::conditional_t<swap_vectors, T1, T0>;
+        using B = std::conditional_t<swap_vectors, T0, T1>;
+        using OpImpl = BinaryOperationImpl<A, B, Op<A, B>, ResultType, can_have_division_by_nullable>;
 
         static constexpr NumericKernels kernels
         {
-            .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType>(),
-            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType>(),
+            .vector_vector = numericKernel<OpImpl, OpCase::Vector, A, B, ResultType>,
+            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType, swap_left_constant>(),
+            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType, swap_right_constant>(),
             .division_null_map = getDivisionNullMapLoop<T0, T1>(),
             .left = TypeToTypeIndex<T0>,
             .right = TypeToTypeIndex<T1>,
             .result = TypeToTypeIndex<ResultType>,
+            .swap_vectors = swap_vectors,
+            .swap_left_constant = swap_left_constant,
+            .swap_right_constant = swap_right_constant,
         };
+        static_assert(!commutative || (kernels.constant_vector && kernels.vector_constant && !can_have_division_by_nullable && !is_division_or_null));
 
         return kernels;
     }
@@ -3727,9 +3826,8 @@ template <typename LeftColumnType, typename A, typename B>
                     || (!(is_signed_v<T0> && is_signed_v<T1>) && !(sizeof(T0) == sizeof(T1) && is_signed_v<T1>)));
 
             /// `positiveModulo` additionally branches on the sign of the original divisor type when
-            /// adjusting a negative remainder (and throws for the minimal signed divisor value), so
-            /// it is only pruned for a strictly narrower unsigned divisor, where the adjustment
-            /// arithmetic provably coincides.
+            /// adjusting a negative remainder, so it is only pruned for a strictly narrower unsigned
+            /// divisor, where the adjustment arithmetic provably coincides.
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
 
@@ -4696,12 +4794,17 @@ public:
             // Division is undefined at zero, so we must not report monotonicity:
             // - divide(const, x) or intDiv(const, x) at x = 0 (right_arg_is_zero)
             // - divide(x, 0) or intDiv(x, 0) where the constant divisor is 0 (right_const_is_zero)
+            // Only division reads these, and an IP-tagged `Field` cannot be compared with a number.
             bool is_div_function = name_view == "divide" || name_view == "intDiv";
-            bool right_arg_is_zero = left.column && isColumnConst(*left.column) && accurateEquals(left_point, Field(0));
-            bool right_const_is_zero = right.column && isColumnConst(*right.column) && accurateEquals((*right.column)[0], Field(0));
+            if (is_div_function)
+            {
+                bool right_arg_is_zero = left.column && isColumnConst(*left.column) && accurateEquals(left_point, Field(0));
+                bool right_const_is_zero
+                    = right.column && isColumnConst(*right.column) && accurateEquals((*right.column)[0], Field(0));
 
-            if (is_div_function && (right_arg_is_zero || right_const_is_zero))
-                return {false, true, false, false};
+                if (right_arg_is_zero || right_const_is_zero)
+                    return {false, true, false, false};
+            }
 
             return {true, true, false, false};
         }
@@ -4886,11 +4989,15 @@ public:
             const auto & const_side = (right.column && isColumnConst(*right.column)) ? right : left;
             if (const_side.column && isColumnConst(*const_side.column))
             {
-                auto constant = (*const_side.column)[0];
+                /// Compared against numbers below, so an IP operand must be substituted first.
+                auto constant = getArithmeticField((*const_side.column)[0]);
                 if (accurateEquals(constant, Field(0)))
                     return {true, true, false, false}; /// x * 0 is constant, trivially monotonic but not strict
 
                 auto ret_type = removeNullable(removeLowCardinality(return_type));
+
+                const Field left_normalized = getArithmeticField(left_point);
+                const Field right_normalized = getArithmeticField(right_point);
 
                 bool is_constant_positive = accurateLess(Field(0), constant);
 
@@ -4949,8 +5056,8 @@ public:
 
                 auto overflows = [&]<typename T>(std::type_identity<T> tag)
                 {
-                    return check_overflow(left_point, constant, tag)
-                        || check_overflow(right_point, constant, tag);
+                    return check_overflow(left_normalized, constant, tag)
+                        || check_overflow(right_normalized, constant, tag);
                 };
 
                 WhichDataType which(ret_type->getTypeId());

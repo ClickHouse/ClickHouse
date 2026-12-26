@@ -57,7 +57,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
@@ -197,19 +196,7 @@ using namespace Iceberg;
 template <typename T>
 bool equals(const T & first, const T & second)
 {
-    std::stringstream first_string_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    std::stringstream second_string_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    first.stringify(first_string_stream);
-    if (!first_string_stream)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "JSON Parsing failed");
-    }
-    second.stringify(second_string_stream);
-    if (!second_string_stream)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "JSON Parsing failed");
-    }
-    return first_string_stream.str() == second_string_stream.str();
+    return first.stringify() == second.stringify();
 }
 
 
@@ -444,10 +431,8 @@ std::optional<String> tryGetStringValue(const Poco::JSON::Object::Ptr & object, 
 
 Poco::JSON::Array::Ptr deepCopyArray(const Poco::JSON::Array::Ptr & array)
 {
-    std::stringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    array->stringify(stream);
     Poco::JSON::Parser parser;
-    return parser.parse(stream.str()).extract<Poco::JSON::Array::Ptr>();
+    return parser.parse(array->stringify()).extract<Poco::JSON::Array::Ptr>();
 }
 
 /// The reader identifies a partition field by its field id, source id, transform and name.
@@ -1530,9 +1515,8 @@ Int32 IcebergSchemaProcessor::addIcebergTableSchemaWithoutId(Poco::JSON::Object:
         if (!is_schema_0)
         {
             /// A function of the fields, so that every server that reads the manifest gives the schema the same id.
-            std::stringstream fields; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            schema_ptr->getArray(f_fields)->stringify(fields);
-            schema_id = -1 - static_cast<Int32>(sipHash64(fields.str()) % std::numeric_limits<Int32>::max());
+            const String fields = schema_ptr->getArray(f_fields)->stringify();
+            schema_id = -1 - static_cast<Int32>(sipHash64(fields) % std::numeric_limits<Int32>::max());
         }
     }
     schema_ptr->set(f_schema_id, schema_id);
