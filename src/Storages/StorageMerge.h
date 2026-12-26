@@ -324,7 +324,8 @@ private:
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,
-        const NameSet & child_dependency_names) const;
+        const NameSet & child_dependency_names,
+        const String * row_count_only_column) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -436,5 +437,10 @@ private:
     /// The metadata snapshot of a child table to read with. It may refresh the metadata of a data lake child, which can be slow.
     [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
 };
+
+/// Whether the number of rows read from `storage` may depend on which of its columns are read. False only for
+/// a `MergeTree` table and a `Merge` table over such tables: e.g. a view with `ARRAY JOIN`, `MaterializedPostgreSQL`
+/// (`_sign`) and `system.parts` (`_state`) return other rows.
+bool rowsMayDependOnReadColumns(const StoragePtr & storage);
 
 }
