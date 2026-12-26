@@ -58,6 +58,24 @@ namespace DataLakeStorageSetting
 namespace
 {
 
+/// The deprecated catalog settings of `DataLakeStorageSettings`, which a data lake table rejects ("Don't use deprecated
+/// settings", `DataLakeConfiguration::getCatalog`).
+[[maybe_unused]] bool isDeprecatedDataLakeCatalogSetting(std::string_view name)
+{
+    return name == "storage_catalog_type" || name == "storage_catalog_url" || name == "storage_aws_access_key_id";
+}
+
+/// The Iceberg compaction settings of `DataLakeStorageSettings`, which an Iceberg table that does not state them takes
+/// from the query settings of the same names, as their descriptions say ("Per-table counterpart of the query-level
+/// setting"). An obsolete setting has no effect, so it is not listed here.
+[[maybe_unused]] bool isIcebergSettingTakenFromQuery(std::string_view name)
+{
+    return name == "allow_experimental_iceberg_compaction" || name == "enable_cleanup_old_data_files_compaction"
+        || name == "iceberg_compaction_delay_bias" || name == "iceberg_compaction_data_cleanup"
+        || name == "iceberg_max_number_datafiles_to_compact" || name == "iceberg_data_file_size_lower_threshold_compaction"
+        || name == "iceberg_compaction_max_bytes_to_merge" || name == "iceberg_compaction_max_rows_to_merge";
+}
+
 // LocalObjectStorage is only supported for Iceberg Datalake operations where Avro format is required. For regular file access, use FileStorage instead.
 #if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO || USE_SSH
 
@@ -205,6 +223,7 @@ static void registerStorageAzure(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::AZURE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<StorageObjectStorageSettings>,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -873,6 +892,7 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
         .source_access_type = AccessTypeObjects::Source::S3,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<StorageObjectStorageSettings>,
     },
     Documentation{
         .description = description,
@@ -919,6 +939,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::HDFS,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<StorageObjectStorageSettings>,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1199,6 +1220,7 @@ static void registerStorageSFTP(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::SFTP,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<StorageObjectStorageSettings>,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1380,6 +1402,8 @@ void registerStorageIceberg(StorageFactory & factory)
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
+            .is_inherited_setting_fn = isIcebergSettingTakenFromQuery,
         },
         Documentation{
             .description = R"DOCS_MD(
@@ -1864,6 +1888,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
+            .is_inherited_setting_fn = isIcebergSettingTakenFromQuery,
         },
         Documentation{
             .description = "Provides an integration with Apache Iceberg tables stored in Amazon S3 or S3-compatible object storage.",
@@ -1906,6 +1932,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
+            .is_inherited_setting_fn = isIcebergSettingTakenFromQuery,
         },
         Documentation{
             .description = "Provides an integration with Apache Iceberg tables stored in Microsoft Azure Blob Storage.",
@@ -1929,6 +1957,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .source_access_type = AccessTypeObjects::Source::HDFS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
+            .is_inherited_setting_fn = isIcebergSettingTakenFromQuery,
         },
         Documentation{
             .description = "Provides an integration with existing Apache Iceberg tables stored in HDFS.",
@@ -1970,6 +2000,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
+            .is_inherited_setting_fn = isIcebergSettingTakenFromQuery,
         },
         Documentation{
             .description = "Provides an integration with Apache Iceberg tables stored on the local filesystem.",
@@ -2060,6 +2092,7 @@ void registerStoragePaimon(StorageFactory & factory)
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = R"DOCS_MD(
@@ -2451,6 +2484,7 @@ Data types supported in Paimon partition keys:
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides a read-only integration with existing Apache Paimon tables stored in Amazon S3 or S3-compatible object storage. "
@@ -2501,6 +2535,7 @@ Data types supported in Paimon partition keys:
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides a read-only integration with existing Apache Paimon tables stored in Microsoft Azure Blob Storage. "
@@ -2528,6 +2563,7 @@ Data types supported in Paimon partition keys:
             .source_access_type = AccessTypeObjects::Source::HDFS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides a read-only integration with existing Apache Paimon tables stored in HDFS. "
@@ -2577,6 +2613,7 @@ Data types supported in Paimon partition keys:
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides a read-only integration with existing Apache Paimon tables stored on the local filesystem. "
@@ -2638,6 +2675,7 @@ void registerStorageDeltaLake(StorageFactory & factory)
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = R"DOCS_MD(
@@ -2867,6 +2905,7 @@ If a query reads more data files than one listing batch holds (1000 by default f
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides an integration with existing Delta Lake tables stored in Amazon S3 or S3-compatible object storage, supporting both reads and writes.",
@@ -2908,6 +2947,7 @@ If a query reads more data files than one listing batch holds (1000 by default f
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides an integration with existing Delta Lake tables stored in Microsoft Azure Blob Storage, supporting both reads and writes (writes from version 26.9).",
@@ -2948,7 +2988,8 @@ If a query reads more data files than one listing batch holds (1000 by default f
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
-            .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+            .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaultsExcept<DataLakeStorageSettings, isDeprecatedDataLakeCatalogSetting>,
         },
         Documentation{
             .description = "Provides an integration with Delta Lake tables stored on the local filesystem. Reads work out of the box; with `allow_delta_lake_create_table = 1` a `CREATE TABLE` with explicit columns against a location that has no `_delta_log` creates a new table (writing the initial commit), and `INSERT` requires `allow_delta_lake_writes = 1`.",
