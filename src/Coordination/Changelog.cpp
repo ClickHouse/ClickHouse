@@ -4648,10 +4648,14 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
         const std::filesystem::path source_path = changelog_description->path;
 
         /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
-        /// so pick a name that is not taken yet in the timestamp folder.
-        auto new_path = timestamp_folder / source_path.filename();
+        /// so pick a path that is not taken yet. Keep the file name intact (put the copy into a numbered
+        /// subfolder instead of appending a suffix), so the log index range and the compression method
+        /// can still be inferred from the name by `getChangelogFileDescription` and `ChangelogReader`.
+        auto new_path = fs::path(timestamp_folder) / source_path.filename();
         for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
-            new_path = fs::path(timestamp_folder) / fmt::format("{}.{}", source_path.filename().string(), attempt);
+            new_path = fs::path(timestamp_folder) / std::to_string(attempt) / source_path.filename();
+        if (!disk->existsDirectory(new_path.parent_path().generic_string()))
+            disk->createDirectories(new_path.parent_path().generic_string());
 
         auto changelog_disk = changelog_description->disk;
 

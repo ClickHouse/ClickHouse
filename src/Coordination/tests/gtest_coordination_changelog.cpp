@@ -15,6 +15,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/FailPoint.h>
+#include <Common/LocalDateTime.h>
 #include <Common/ProfileEvents.h>
 
 #include <Poco/AutoPtr.h>
@@ -2016,6 +2017,83 @@ TEST(CoordinationChangelogDetach, FailedDetachKeepsChangelogRegistered)
     /// (a restart would replay it); now init must fail and leave the file registered.
     ASSERT_THROW(changelog_reader.init(0, 0), DB::Exception);
     EXPECT_TRUE(fs::exists(trailing));
+}
+
+/// When a changelog with the same name is already in the `detached/{timestamp}` folder, the new copy goes into
+/// a numbered subfolder with the file name unchanged. Appending a suffix to the name instead (e.g.
+/// `changelog_1_1.bin.zstd.1`) would hide the log index range and the compression method from the readers.
+TEST(CoordinationChangelogDetach, DetachCollisionKeepsFileName)
+{
+    ChangelogDirTest test("./logs");
+    auto keeper_context = makeKeeperContext(/*use_lsmt_storage=*/false);
+    keeper_context->setLocalLogsPreprocessed();
+    keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs"));
+
+    const DB::LogFileSettings log_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 20};
+    {
+        DB::KeeperLogStore changelog(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 35; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", (i + 44) * 10);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    const std::string detached_name = "changelog_21_40.bin";
+    const auto read_file = [](const fs::path & path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string original_content = read_file(fs::path("./logs") / detached_name);
+    ASSERT_FALSE(original_content.empty());
+
+    /// Occupy the name in the timestamp folders of the next seconds, so the detach collides whenever it happens.
+    const std::string placeholder = "placeholder";
+    const auto now = std::time(nullptr);
+    for (time_t offset = 0; offset < 60; ++offset)
+    {
+        const auto timestamp = LocalDateTime{now + offset};
+        const auto folder = fs::path("./logs/detached") / fmt::format(
+            "{:02}{:02}{:02}T{:02}{:02}{:02}",
+            timestamp.year(), timestamp.month(), timestamp.day(),
+            timestamp.hour(), timestamp.minute(), timestamp.second());
+        fs::create_directories(folder);
+        std::ofstream(folder / detached_name, std::ios::binary) << placeholder;
+    }
+
+    DB::WriteBufferFromFile plain_buf("./logs/changelog_1_20.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+    plain_buf.truncate(plain_buf.size() - 30);
+    plain_buf.finalize();
+
+    DB::KeeperLogStore changelog_reader(log_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+    changelog_reader.init(0, 0);
+    EXPECT_EQ(changelog_reader.size(), 19);
+    EXPECT_FALSE(fs::exists(fs::path("./logs") / detached_name));
+
+    size_t copies = 0;
+    size_t placeholders = 0;
+    for (const auto & entry : fs::recursive_directory_iterator("./logs/detached"))
+    {
+        if (!entry.is_regular_file())
+            continue;
+        /// Every file keeps the original name, no suffix is appended.
+        EXPECT_EQ(entry.path().filename().string(), detached_name);
+        const auto content = read_file(entry.path());
+        if (content == placeholder)
+            ++placeholders;
+        else
+        {
+            EXPECT_EQ(content, original_content);
+            EXPECT_EQ(entry.path().parent_path().filename().string(), "1");
+            ++copies;
+        }
+    }
+    EXPECT_EQ(copies, 1);
+    EXPECT_EQ(placeholders, 60);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
