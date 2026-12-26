@@ -8,6 +8,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
+#include <Analyzer/moveNonAggregateHavingConjunctsToWhere.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Analyzer/InterpolateNode.h>
 #include <Analyzer/JoinNode.h>
@@ -40,6 +41,7 @@
 #include <Analyzer/Resolve/TableFunctionsWithClusterAlternativesVisitor.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <Common/NamePrompter.h>
@@ -1844,7 +1846,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context)
 {
-    if (!scope.parent_scope)
+    /// An `ALIAS` expression is stored SQL: the names of the query that reads the column are not visible in it.
+    if (!scope.parent_scope || scope.table_expression_data_for_alias_resolution)
         return {};
 
     bool initial_scope_is_query = scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY;
@@ -3990,7 +3993,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 {
                     if (!node) return;
 
-                    std::function<void(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> void
+                    [&](this const auto& self, QueryTreeNodePtr & current) -> void
                     {
                         if (!current) return;
 
@@ -4008,11 +4011,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
                             for (auto & child : current->getChildren())
-                                replace_recursive(child);
+                                self(child);
                         }
-                    };
-
-                    replace_recursive(node);
+                    }(node);
                 };
 
                 if (query_node->getWhere())
@@ -4252,6 +4253,19 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
     return result_projection_name;
 }
 
+void QueryAnalyzer::countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes)
+{
+    const auto * root_scope = &scope;
+    while (root_scope->parent_scope)
+        root_scope = root_scope->parent_scope;
+
+    lambda_copies_tree_size += created_nodes;
+    validateTreeTraversalSize(node, root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements], lambda_copies_tree_size);
+
+    /// The copies are small allocations, which the memory tracker counts but does not refuse.
+    CurrentMemoryTracker::check();
+}
+
 /** Resolve lambda function.
   * This function modified lambda_node during resolve. It is caller responsibility to clone lambda before resolve
   * if it is needed for later use.
@@ -4310,27 +4324,7 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
 
     /// A lambda can ignore its arguments or return one of them, so the result does not show how big the expansion is.
     /// Count the nodes of every copy of a lambda against the limit of the whole query.
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{lambda_node_to_resolve.get()};
-    while (!nodes_to_count.empty())
-    {
-        const auto * node_to_count = nodes_to_count.back();
-        nodes_to_count.pop_back();
-        ++lambda_copies_tree_size;
-
-        for (const auto & child : node_to_count->getChildren())
-            if (child)
-                nodes_to_count.push_back(child.get());
-    }
-
-    const auto * root_scope = &scope;
-    while (root_scope->parent_scope)
-        root_scope = root_scope->parent_scope;
-
-    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
-    if (lambda_copies_tree_size > max_size)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Query tree is too big. Maximum: {}",
-            max_size);
+    countLambdaCopy(lambda_node_to_resolve, scope);
 
     /// Initialize aliases in lambda scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
@@ -6466,6 +6460,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 scope_it->second = IdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
             IdentifierResolveScope & alias_column_resolve_scope = scope_it->second;
             alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
+            alias_column_resolve_scope.global_with_aliases = {};
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
             alias_column_resolve_scope.allow_compound_table_identifier_qualification = false;
 
@@ -8382,81 +8377,10 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
 namespace
 {
 
-/** Classify a HAVING conjunct subtree for the `HAVING` -> `WHERE` rewrite.
-  *
-  * `AbortRewrite` outranks `KeepInHaving` outranks `Move`:
-  * - any window function or stateful function -> `AbortRewrite` (matches legacy `return false`);
-  * - else any aggregate function -> `KeepInHaving`;
-  * - else any `grouping` function -> `KeepInHaving` (stricter than legacy; required because
-  *   `validateAggregates` rejects `grouping` in `WHERE`);
-  * - else any non-deterministic function -> `KeepInHaving` (stricter than legacy, which moved them);
-  * - else -> `Move`.
-  */
-enum class HavingConjunctMoveAction
-{
-    Move,
-    KeepInHaving,
-    AbortRewrite,
-};
-
-HavingConjunctMoveAction classifyHavingConjunctForMove(const QueryTreeNodePtr & node)
-{
-    HavingConjunctMoveAction verdict = HavingConjunctMoveAction::Move;
-
-    QueryTreeNodes nodes_to_visit = {node};
-    while (!nodes_to_visit.empty())
-    {
-        auto current = nodes_to_visit.back();
-        nodes_to_visit.pop_back();
-
-        auto current_type = current->getNodeType();
-        if (current_type == QueryTreeNodeType::QUERY || current_type == QueryTreeNodeType::UNION)
-            continue;
-
-        if (auto * function_node = current->as<FunctionNode>())
-        {
-            if (function_node->isWindowCall())
-                return HavingConjunctMoveAction::AbortRewrite;
-
-            if (function_node->isOrdinaryCall())
-            {
-                if (auto function_base = function_node->getFunction())
-                {
-                    if (function_base->isStateful())
-                        return HavingConjunctMoveAction::AbortRewrite;
-
-                    if (!function_base->isDeterministicInScopeOfQuery() && verdict == HavingConjunctMoveAction::Move)
-                        verdict = HavingConjunctMoveAction::KeepInHaving;
-                }
-            }
-
-            if (function_node->isAggregationCall() && verdict == HavingConjunctMoveAction::Move)
-                verdict = HavingConjunctMoveAction::KeepInHaving;
-
-            if (function_node->getFunctionName() == "grouping" && verdict == HavingConjunctMoveAction::Move)
-                verdict = HavingConjunctMoveAction::KeepInHaving;
-        }
-
-        for (const auto & child : current->getChildren())
-            if (child)
-                nodes_to_visit.push_back(child);
-    }
-
-    return verdict;
-}
-
 /** Mimic the legacy `tryMovePredicatesFromHavingToWhere` rewrite at the QueryTree level.
+  * See `moveNonAggregateHavingConjunctsToWhere` for the conjuncts that are moved.
   *
-  * All-or-nothing for stateful and window functions: if any conjunct contains either,
-  * the entire rewrite is skipped (matches legacy `return false`).
-  *
-  * Stricter than legacy for non-determinism: conjuncts containing non-deterministic calls
-  * (e.g. `rand`) stay in `HAVING` instead of moving. Legacy moved them, silently changing
-  * per-group evaluation to per-row; we intentionally keep them in `HAVING`.
-  *
-  * Gated behind `analyzer_compatibility_allow_non_aggregate_in_having`. Skipped for
-  * `WITH CUBE`/`WITH ROLLUP`/`WITH TOTALS`/`GROUPING SETS` and when `group_by_use_nulls`
-  * is in effect.
+  * Gated behind `analyzer_compatibility_allow_non_aggregate_in_having`.
   */
 void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_node, const IdentifierResolveScope & scope)
 {
@@ -8465,12 +8389,6 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
         return;
 
     if (!scope.context->getSettingsRef()[Setting::analyzer_compatibility_allow_non_aggregate_in_having])
-        return;
-
-    if (query_node_typed.isGroupByWithCube()
-        || query_node_typed.isGroupByWithRollup()
-        || query_node_typed.isGroupByWithTotals()
-        || query_node_typed.isGroupByWithGroupingSets())
         return;
 
     if (scope.group_by_use_nulls)
@@ -8482,86 +8400,9 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
     if (!query_node_typed.hasGroupBy() && aggregate_function_nodes.empty())
         return;
 
-    auto & having_node = query_node_typed.getHaving();
-
-    /// The parser builds left-associative binary `and` trees, so `(a AND b) AND c`
-    /// arrives as `and(and(a, b), c)`. Flatten the whole chain into atomic conjuncts,
-    /// mirroring the legacy `splitConjunctionsAst` helper.
-    /// Without this, a nested `and` containing an aggregate is classified as a single
-    /// `KeepInHaving` conjunct and its non-aggregate siblings stay trapped in `HAVING`.
-    QueryTreeNodes conjuncts;
-    {
-        QueryTreeNodes worklist{having_node};
-        while (!worklist.empty())
-        {
-            auto current = std::move(worklist.back());
-            worklist.pop_back();
-
-            auto * current_function = current->as<FunctionNode>();
-            if (current_function && current_function->getFunctionName() == "and")
-            {
-                const auto & args = current_function->getArguments().getNodes();
-                /// Reverse-iterate into the LIFO worklist to preserve left-to-right order.
-                for (auto it = args.rbegin(); it != args.rend(); ++it)
-                    worklist.push_back(*it);
-            }
-            else
-            {
-                conjuncts.push_back(std::move(current));
-            }
-        }
-    }
-
-    std::vector<HavingConjunctMoveAction> classifications;
-    classifications.reserve(conjuncts.size());
-    for (const auto & conjunct : conjuncts)
-    {
-        auto action = classifyHavingConjunctForMove(conjunct);
-        if (action == HavingConjunctMoveAction::AbortRewrite)
-            return;
-        classifications.push_back(action);
-    }
-
-    QueryTreeNodes keep_in_having;
-    QueryTreeNodes move_to_where;
-    keep_in_having.reserve(conjuncts.size());
-    move_to_where.reserve(conjuncts.size());
-
-    for (size_t i = 0; i < conjuncts.size(); ++i)
-    {
-        if (classifications[i] == HavingConjunctMoveAction::KeepInHaving)
-            keep_in_having.push_back(std::move(conjuncts[i]));
-        else
-            move_to_where.push_back(std::move(conjuncts[i]));
-    }
-
-    if (move_to_where.empty())
-        return;
-
-    auto build_and = [&scope](QueryTreeNodes && args) -> QueryTreeNodePtr
-    {
-        if (args.size() == 1)
-            return std::move(args.front());
-        auto and_function = std::make_shared<FunctionNode>("and");
-        and_function->markAsOperator();
-        and_function->getArguments().getNodes() = std::move(args);
-        and_function->resolveAsFunction(FunctionFactory::instance().get("and", scope.context));
-        return and_function;
-    };
-
-    if (keep_in_having.empty())
-        having_node = nullptr;
-    else
-        having_node = build_and(std::move(keep_in_having));
-
-    QueryTreeNodes new_where_args;
-    new_where_args.reserve(1 + move_to_where.size());
-    if (query_node_typed.hasWhere())
-        new_where_args.push_back(query_node_typed.getWhere());
-    for (auto & moved : move_to_where)
-        new_where_args.push_back(std::move(moved));
-
-    query_node_typed.getWhere() = build_and(std::move(new_where_args));
+    moveNonAggregateHavingConjunctsToWhere(
+        query_node_typed, scope.context, /*keep_server_dependent_conjuncts=*/ false, /*keep_index_hint_conjuncts=*/ false,
+        /*keep_pre_aggregation_expressions=*/ false);
 }
 
 }
@@ -9231,6 +9072,11 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
+    auto reads_working_table = [](const QueryTreeNodePtr & query_node, const StoragePtr & storage, const StoragePtr & settled_storage)
+    {
+        return isStorageUsedInTree(storage, query_node.get()) || (settled_storage && isStorageUsedInTree(settled_storage, query_node.get()));
+    };
+
     std::optional<RecursiveCTETable> recursive_cte_table;
     TableNodePtr recursive_cte_table_node;
 
@@ -9293,9 +9139,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         const size_t max_widening_steps = non_recursive_query_mutable_context->getSettingsRef()[Setting::recursive_cte_max_steps_in_type_inference];
 
         std::vector<QueryTreeNodePtr> original_recursive_queries;
-        if (max_widening_steps > 0)
-            for (size_t i = 1; i < queries_nodes.size(); ++i)
-                original_recursive_queries.push_back(queries_nodes[i]->clone());
+        for (size_t i = 1; i < queries_nodes.size(); ++i)
+            original_recursive_queries.push_back(queries_nodes[i]->clone());
 
         TemporaryTableHolderPtr final_temporary_table_holder;
         StoragePtr final_temporary_table_storage;
@@ -9408,33 +9253,60 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             final_settled_table_storage = std::move(settled_table_storage);
         };
 
+        auto merge_into_working_table_types = [&](const QueryTreeNodePtr & query_node)
+        {
+            NamesAndTypes projection;
+            if (auto * qn = query_node->as<QueryNode>())
+                projection = qn->getProjectionColumns();
+            else if (auto * un = query_node->as<UnionNode>())
+                projection = un->computeProjectionColumns();
+
+            bool types_changed = false;
+            for (size_t col = 0; col < temporary_table_columns.size() && col < projection.size(); ++col)
+            {
+                DataTypes types_to_merge = {temporary_table_columns[col].type, projection[col].type};
+                auto merged_type = getLeastSupertype(types_to_merge);
+                if (!merged_type->equals(*temporary_table_columns[col].type))
+                {
+                    temporary_table_columns[col].type = merged_type;
+                    types_changed = true;
+                }
+            }
+            return types_changed;
+        };
+
         /// Initial resolve with column types from the non-recursive query.
         resolve_recursive_queries_with_current_types();
+
+        bool reads_itself = false;
+        for (size_t i = 1; i < queries_nodes.size() && !reads_itself; ++i)
+            reads_itself = reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage);
+
+        /// The queries that do not read the working table run once with the first one, so they also set its types.
+        bool seed_types_changed = false;
+        if (reads_itself)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                if (!reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage)
+                    && merge_into_working_table_types(queries_nodes[i]))
+                    seed_types_changed = true;
+        }
+
+        if (seed_types_changed)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                queries_nodes[i] = original_recursive_queries[i - 1]->clone();
+
+            resolve_recursive_queries_with_current_types();
+        }
 
         /// Iteratively widen column types via getLeastSupertype, re-resolving the recursive queries each time.
         for (size_t step = 0; step < max_widening_steps; ++step)
         {
             bool types_changed = false;
             for (size_t i = 1; i < queries_nodes.size(); ++i)
-            {
-                auto & query_node = queries_nodes[i];
-                NamesAndTypes recursive_projection;
-                if (auto * qn = query_node->as<QueryNode>())
-                    recursive_projection = qn->getProjectionColumns();
-                else if (auto * un = query_node->as<UnionNode>())
-                    recursive_projection = un->computeProjectionColumns();
-
-                for (size_t col = 0; col < temporary_table_columns.size() && col < recursive_projection.size(); ++col)
-                {
-                    DataTypes types_to_merge = {temporary_table_columns[col].type, recursive_projection[col].type};
-                    auto merged_type = getLeastSupertype(types_to_merge);
-                    if (!merged_type->equals(*temporary_table_columns[col].type))
-                    {
-                        temporary_table_columns[col].type = merged_type;
-                        types_changed = true;
-                    }
-                }
-            }
+                if (merge_into_working_table_types(queries_nodes[i]))
+                    types_changed = true;
 
             if (!types_changed)
                 break;
@@ -9498,12 +9370,20 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 union_node_typed.getCTEName(),
                 scope.scope_node->formatASTForErrorMessage());
 
+        auto & is_recursive_query = recursive_cte_table->is_recursive_query;
+        is_recursive_query.assign(queries_nodes_size, false);
+        for (size_t i = 1; i < queries_nodes_size; ++i)
+            is_recursive_query[i] = reads_working_table(queries_nodes[i], recursive_cte_table->storage, recursive_cte_table->settled_storage);
+
         /// Materialized CTEs referenced from the recursive members are read once per recursion step, so they
         /// must stay materialized even with a single reference site; otherwise `inlineMaterializedCTEIfNeeded`
-        /// would inline them and the subquery would be re-executed on every step. The non-recursive member
-        /// `queries_nodes[0]` is executed once, so a materialized CTE referenced only from it is not affected.
+        /// would inline them and the subquery would be re-executed on every step. The non-recursive term is
+        /// executed once, so a materialized CTE referenced only from it is not affected.
         for (size_t i = 1; i < queries_nodes_size; ++i)
         {
+            if (!is_recursive_query[i])
+                continue;
+
             traverseQueryTree(queries_nodes[i], Everything{}, [&](const QueryTreeNodePtr & node)
             {
                 auto * table_node = node->as<TableNode>();

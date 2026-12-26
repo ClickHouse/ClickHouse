@@ -171,6 +171,8 @@
                 "clickstack/observability/ingesting-data/overview",
                 "clickstack/observability/ingesting-data/opentelemetry",
                 "clickstack/observability/ingesting-data/vector",
+                "clickstack/observability/ingesting-data/telegraf",
+                "clickstack/observability/ingesting-data/grafana-alloy",
                 {
                   "group": "Integrations",
                   "pages": [
@@ -197,6 +199,8 @@
                     "clickstack/observability/integration-examples/postgres-metrics",
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
+                    "clickstack/observability/integration-examples/traefik",
+                    "clickstack/observability/integration-examples/argo-workflows",
                     "clickstack/observability/integration-examples/cloudflare",
                     "clickstack/observability/integration-examples/kafka-logs",
                     "clickstack/observability/integration-examples/mongodb-logs"
@@ -479,7 +483,13 @@
                 "clickstack/deployment/docker-compose",
                 "clickstack/deployment/hyperdx-only",
                 "clickstack/deployment/local-mode-only",
-                "clickstack/deployment/clickhouse-embedded"
+                "clickstack/deployment/clickhouse-embedded",
+                {
+                  "group": "Private",
+                  "pages": [
+                    "clickstack/deployment/private-versions"
+                  ]
+                }
               ]
             },
             "clickstack/features/search",
