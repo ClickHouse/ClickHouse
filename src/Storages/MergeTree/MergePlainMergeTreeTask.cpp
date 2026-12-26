@@ -148,6 +148,7 @@ void MergePlainMergeTreeTask::finish()
     new_part->getDataPartStorage().commitTransaction();
 
     MergeTreeData::Transaction transaction(storage, txn.get());
+    transaction.setDataVersionBumpReason(DataVersionBumpReason::Merge);
     storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
     transaction.commit();
 

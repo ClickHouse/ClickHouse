@@ -138,6 +138,7 @@ bool MutatePlainMergeTreeTask::executeStep()
                 const auto affected_rows = mutate_task->getAffectedRows();
 
                 MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
+                transaction.setDataVersionBumpReason(DataVersionBumpReason::Mutation);
 
                 /// `waitForMutation` considers the mutation done as soon as the mutated part is visible,
                 /// and it re-checks on any wakeup (a timeout or an unrelated notification), not only on

@@ -9,6 +9,7 @@ namespace DB
 /// metadata). Computed only when the query plan cache is enabled; kept out of `MergeTreeData` so
 /// the cache support adds no algorithm there.
 DataVersion computeDataVersion(
+    UInt64 version,
     const DataPartsVector & parts,
     const MergeTreeData::IMutationsSnapshot & mutations_snapshot,
     const DeleteBitmapSnapshotPtr & uk_read_snapshot,

@@ -2,15 +2,31 @@
 
 #include <base/UUID.h>
 #include <Core/Types.h>
+#include <memory>
 
 namespace DB
 {
+
+struct StorageInMemoryMetadata;
+
+/// Source of a monotonic data-version increment (for statistics and reconciliation).
+enum class DataVersionBumpReason : uint8_t
+{
+    Insert,
+    Mutation,
+    Merge,
+    DDL,
+    Background,
+};
 
 /// Identifies the data view that a QueryPlan was built against.
 /// The value is captured from the exact storage snapshot the plan holds, so it describes
 /// "what this plan actually saw" rather than the current state of the table.
 struct DataVersion
 {
+    /// Per-table sequence captured under the same lock as the visible parts.
+    UInt64 version = 0;
+
     /// Fingerprint of the set of active data parts, including patch parts.
     UInt64 parts_generation = 0;
 
@@ -29,6 +45,8 @@ struct TableDataVersion
 {
     UUID table_uuid;
     DataVersion version;
+    /// Keep the exact schema object because ordinary `MergeTree` metadata versions can stay zero.
+    std::shared_ptr<const StorageInMemoryMetadata> metadata;
 
     bool operator==(const TableDataVersion & other) const = default;
 };

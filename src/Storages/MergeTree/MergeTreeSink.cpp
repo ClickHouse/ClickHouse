@@ -457,6 +457,7 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     /// It's important to create it outside of lock scope because
     /// otherwise it can lock parts in destructor and deadlock is possible.
     MergeTreeData::Transaction transaction(storage, context->getCurrentTransaction().get());
+    transaction.setDataVersionBumpReason(part->info.isPatch() ? DataVersionBumpReason::Mutation : DataVersionBumpReason::Insert);
     {
         auto lock = storage.lockParts();
         auto block_holder = storage.fillNewPartName(part, lock);

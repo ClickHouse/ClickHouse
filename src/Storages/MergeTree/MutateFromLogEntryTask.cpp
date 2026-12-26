@@ -214,6 +214,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
 
     transaction_ptr = std::make_unique<MergeTreeData::Transaction>(storage, NO_TRANSACTION_RAW);
+    transaction_ptr->setDataVersionBumpReason(DataVersionBumpReason::Mutation);
 
     if ((*storage_settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
     {

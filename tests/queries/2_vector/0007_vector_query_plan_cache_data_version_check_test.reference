@@ -15,7 +15,7 @@ insert uncached after mutation	1000	0
 insert uncached after mutation	9	1.7320508
 insert uncached after mutation	11	1.7320508
 insert uncached after mutation	8	3.4641016
-insert: hits, misses, result cache hits	0	2	0
+insert: hits, misses, result cache hits	1	1	0
 10	0
 9	1.7320508
 11	1.7320508
@@ -33,7 +33,7 @@ delete uncached after mutation	11	1.7320508
 delete uncached after mutation	8	3.4641016
 delete uncached after mutation	12	3.4641016
 delete uncached after mutation	7	5.196152
-delete: hits, misses, result cache hits	0	2	0
+delete: hits, misses, result cache hits	1	1	0
 10	0
 9	1.7320508
 11	1.7320508
@@ -51,4 +51,4 @@ update uncached after mutation	11	1.7320508
 update uncached after mutation	8	3.4641016
 update uncached after mutation	12	3.4641016
 update uncached after mutation	7	5.196152
-update: hits, misses, result cache hits	0	2	0
+update: hits, misses, result cache hits	1	1	0

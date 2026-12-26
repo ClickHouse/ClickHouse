@@ -12,6 +12,7 @@
 #include <Storages/MergeTree/DataVersion.h>
 #include <base/UUID.h>
 
+#include <array>
 #include <optional>
 #include <chrono>
 #include <limits>
@@ -31,8 +32,8 @@ struct Settings;
 /// VectorQueryPlanCache stores reusable artifacts for one normalized SELECT shape:
 ///
 /// 1. QueryPlan reuse: skip analysis and planning by rebinding literals into a cloned plan.
-/// 2. QueryTree reuse (the fallback level): when the plan cannot be reused - a data version
-///    mismatch, a step that cannot be cloned, a failed constant rebinding - execution falls back to
+/// 2. QueryTree reuse (the fallback level): when the plan cannot be reused - a failed
+///    snapshot refresh, a step that cannot be cloned, a failed constant rebinding - execution falls back to
 ///    a cloned analyzed `QueryTreeNode`. That skips the expensive identifier resolution and type
 ///    deduction, then re-plans against the current table snapshot, so it cannot freeze a
 ///    data-dependent shape or a stale snapshot.
@@ -353,6 +354,8 @@ public:
     void updateConfiguration(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_);
 
     Reader createReader(const Key & key);
+    /// May replace the reader after waiting. Use its bindings with the returned clone.
+    QueryPlanPtr restorePlan(const Key & key, Reader & reader, const ContextPtr & context);
     Writer createWriter(
         const Key & key,
         std::chrono::milliseconds min_plan_build_time,
@@ -377,7 +380,7 @@ public:
     void clearByDatabases(const std::vector<String> & database_names);
     /// Inspect a mutating query AST and invalidate every cached SELECT that depends on
     /// the affected table(s) or database(s) before the mutation executes.
-    void invalidateByQuery(const ASTPtr & ast, ContextPtr context);
+    static void invalidateByQuery(const ASTPtr & ast, ContextPtr context);
 
     /// Extract canonical `db.table` names from a SELECT AST so cache entries can be
     /// invalidated later when any referenced source table changes.
@@ -430,6 +433,7 @@ private:
 
     std::shared_ptr<Cache> cache;       /// Underlying cache storage with LRU + TTL policy.
     mutable std::mutex mutex;
+    std::array<std::mutex, 256> refresh_mutexes;
 
     TableKeys table_to_keys TSA_GUARDED_BY(mutex); /// Reverse invalidation index for per-table cache drops.
 

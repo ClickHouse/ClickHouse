@@ -84,12 +84,14 @@ UInt64 hashMutationState(const MergeTreeData::IMutationsSnapshot & snapshot, con
 }
 
 DataVersion computeDataVersion(
+    UInt64 version,
     const DataPartsVector & parts,
     const MergeTreeData::IMutationsSnapshot & mutations_snapshot,
     const DeleteBitmapSnapshotPtr & uk_read_snapshot,
     UInt64 metadata_version)
 {
     DataVersion result;
+    result.version = version;
     result.parts_generation = hashPartsGeneration(parts);
     result.mutation_version = hashMutationState(mutations_snapshot, uk_read_snapshot);
     result.metadata_version = metadata_version;

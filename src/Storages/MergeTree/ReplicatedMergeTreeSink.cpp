@@ -1003,6 +1003,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW); /// If you can not add a part to ZK, we'll remove it back from the working set.
+        transaction.setDataVersionBumpReason(part->info.isPatch() ? DataVersionBumpReason::Mutation : DataVersionBumpReason::Insert);
         try
         {
             auto lock = storage.lockParts();

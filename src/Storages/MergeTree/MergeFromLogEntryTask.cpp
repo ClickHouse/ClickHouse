@@ -385,6 +385,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
         entry.new_part_name, part, parts, merge_mutate_entry.get(), {}, {}, {});
 
     transaction_ptr = std::make_unique<MergeTreeData::Transaction>(storage, NO_TRANSACTION_RAW);
+    transaction_ptr->setDataVersionBumpReason(DataVersionBumpReason::Merge);
 
     merge_task = storage.merger_mutator.mergePartsToTemporaryPart(
             future_merged_part,

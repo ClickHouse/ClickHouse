@@ -183,6 +183,7 @@
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -247,6 +248,12 @@ namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceTotal;
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceInsert;
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceMutation;
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceMerge;
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceDDL;
+    extern const Event VectorQueryPlanCacheDataVersionAdvanceBackground;
     extern const Event RejectedInserts;
     extern const Event GranulesDroppedByPartitionKey;
     extern const Event SystemPartsEnumerationSlowdownSleeps;
@@ -1163,6 +1170,7 @@ MergeTreeData::MergeTreeData(
     , log(table_id_.getNameForLogs())
     , storage_settings(std::move(storage_settings_))
     , pinned_part_uuids(std::make_shared<PinnedPartUUIDs>())
+    , is_system_database(table_id_.database_name == DatabaseCatalog::SYSTEM_DATABASE)
     , data_parts_by_info(data_parts_indexes.get<TagByInfo>())
     , data_parts_by_state_and_info(data_parts_indexes.get<TagByStateAndInfo>())
     , parts_mover(this)
@@ -6146,6 +6154,7 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
 void MergeTreeData::renameInMemory(const StorageID & new_table_id)
 {
     IStorage::renameInMemory(new_table_id);
+    is_system_database.store(new_table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE, std::memory_order_relaxed);
     log.store(new_table_id.getNameForLogs());
 
     /// Update the cached storage ID in background job assignees so that
@@ -12140,7 +12149,38 @@ DataPartsVector MergeTreeData::getVisibleDataPartsVector(ContextPtr local_contex
     return getVisibleDataPartsVector(local_context->getCurrentTransaction());
 }
 
-std::tuple<RangesInDataPartsPtr, MergeTreeData::DataPartsVectorPtr>
+void MergeTreeData::bumpDataVersionCounter(DataVersionBumpReason reason) const noexcept
+{
+    /// System log tables (query_log, trace_log, ...) are written by every query; they are never
+    /// cached by the query plan cache and would pollute the version-advance statistics.
+    if (is_system_database.load(std::memory_order_relaxed))
+        return;
+
+    data_version_counter.fetch_add(1, std::memory_order_acq_rel);
+    /// Update the global counters directly: background merge/mutation tasks also copy their
+    /// thread-local counters into a thread group, which would otherwise count these events twice.
+    ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceTotal);
+    switch (reason)
+    {
+        case DataVersionBumpReason::Insert:
+            ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceInsert);
+            break;
+        case DataVersionBumpReason::Mutation:
+            ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceMutation);
+            break;
+        case DataVersionBumpReason::Merge:
+            ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceMerge);
+            break;
+        case DataVersionBumpReason::DDL:
+            ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceDDL);
+            break;
+        case DataVersionBumpReason::Background:
+            ProfileEvents::global_counters.incrementNoTrace(ProfileEvents::VectorQueryPlanCacheDataVersionAdvanceBackground);
+            break;
+    }
+}
+
+std::tuple<RangesInDataPartsPtr, MergeTreeData::DataPartsVectorPtr, UInt64>
 MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context) const
 {
     auto shared_lock_holder = std::make_optional<DataPartsSharedLock>(readLockParts());
@@ -12151,14 +12191,15 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
         /// In case of transactions we cannot use shared version
         auto parts = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, *shared_lock_holder);
 
-        /// At this point it is safe to release the lock
+        const UInt64 version = loadDataVersionCounter();
         shared_lock_holder.reset();
 
         filterVisibleDataParts(parts, txn->getSnapshot(), txn->tid);
 
         return std::make_tuple(
             std::make_shared<const RangesInDataParts>(parts),
-            std::make_shared<const DataPartsVector>(std::move(parts))
+            std::make_shared<const DataPartsVector>(std::move(parts)),
+            version
         );
     }
     else
@@ -12176,7 +12217,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
                 shared_parts_list = std::make_shared<const DataPartsVector>(std::move(parts));
             }
         }
-        return std::make_tuple(shared_ranges_in_parts, shared_parts_list);
+        return std::make_tuple(shared_ranges_in_parts, shared_parts_list, loadDataVersionCounter());
     }
 }
 
@@ -14164,7 +14205,7 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
                         reduce_bytes += covered_part->getBytesOnDisk();
                         reduce_rows += covered_part->rows_count;
 
-                        data.modifyPartState(covered_part, DataPartState::Outdated, acquired_parts_lock);
+                        data.modifyPartState(covered_part, DataPartState::Outdated, acquired_parts_lock, /*in_commit=*/ true);
                         data.removePartContributionToColumnAndSecondaryIndexSizes(covered_part);
                         data.removePartContributionToUncompressedBytesInPatches(covered_part);
                     }
@@ -14175,12 +14216,15 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
                     add_rows += part->rows_count;
                     ++add_parts;
 
-                    data.modifyPartState(part, DataPartState::Active, acquired_parts_lock);
+                    data.modifyPartState(part, DataPartState::Active, acquired_parts_lock, /*in_commit=*/ true);
                     data.addPartContributionToColumnAndSecondaryIndexSizes(part);
                     data.addPartContributionToUncompressedBytesInPatches(part);
                 }
                 ++part_idx;
             }
+
+            if (add_parts)
+                data.bumpDataVersionCounter(data_version_bump_reason);
 
             data.updateSerializationHints(precommitted_parts, total_covered_parts, acquired_parts_lock);
 
@@ -16810,15 +16854,22 @@ MergeTreeData::createStorageSnapshot(const StorageMetadataPtr & metadata_snapsho
 
     RangesInDataPartsPtr query_ranges;
     DataPartsVectorPtr query_parts;
+    UInt64 version = 0;
     if (const auto & uk_read_snapshot = snapshot_data->uk_read_snapshot)
     {
         /// Not every Active part: a UNIQUE KEY commit publishes its part Active before its commit point.
-        auto parts = getVisibleDataPartsVector(uk_read_snapshot->snapshotCSN(), uk_read_snapshot->readerTID());
+        DataPartsVector parts;
+        {
+            auto lock = readLockParts();
+            parts = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, lock);
+            version = loadDataVersionCounter();
+        }
+        filterVisibleDataParts(parts, uk_read_snapshot->snapshotCSN(), uk_read_snapshot->readerTID());
         query_ranges = std::make_shared<const RangesInDataParts>(parts);
         query_parts = std::make_shared<const DataPartsVector>(std::move(parts));
     }
     else
-        std::tie(query_ranges, query_parts) = getPossiblySharedVisibleDataPartsRanges(query_context);
+        std::tie(query_ranges, query_parts, version) = getPossiblySharedVisibleDataPartsRanges(query_context);
     snapshot_data->parts = query_ranges;
 
     auto parts_info = getPartsSnapshotInfo(*query_parts);
@@ -16846,6 +16897,7 @@ MergeTreeData::createStorageSnapshot(const StorageMetadataPtr & metadata_snapsho
         && query_context->getSettingsRef()[Setting::vector_query_plan_cache])
     {
         snapshot_data->data_version = computeDataVersion(
+            version,
             *query_parts,
             *snapshot_data->mutations_snapshot,
             snapshot_data->uk_read_snapshot,

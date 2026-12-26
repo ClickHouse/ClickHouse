@@ -7787,7 +7787,7 @@ Possible values:
     DECLARE(Bool, vector_only_cache_query_plan, false, R"(
 Cache only the analyzed query tree, skipping the physical plan level.
 
-- `0` (default) - Two-level cache: a hit first tries to reuse the cached `QueryPlan` and falls back to the analyzed query tree when the plan cannot be reused (a data version mismatch, a failed constant rebinding).
+- `0` (default) - Two-level cache: a hit first tries to reuse the cached `QueryPlan` and falls back to the analyzed query tree when the plan cannot be reused (a failed snapshot refresh or constant rebinding).
 - `1` - Query tree only: the plan is rebuilt against the current table snapshot on every hit, so the cache cannot freeze a data-dependent shape.
 )", 0, \
         {"26.10", false, false, "New setting to cache only the analyzed query tree."}) \
@@ -7804,6 +7804,10 @@ Possible values:
 - Any positive number of milliseconds.
 )", 0, \
         {"26.10", 0, 0, "Introduced the vector query plan cache admission threshold."}) \
+    DECLARE(Bool, vector_query_plan_cache_single_flight_refresh, true, R"(
+Serialize concurrent refreshes of the same vector query plan cache key and recheck the entry after waiting.
+)", 0, \
+        {"26.10", false, true, "Avoid duplicate snapshot refreshes for concurrent queries."}) \
     DECLARE(Bool, vector_query_plan_cache_data_version_check, true, R"(
 Controls whether a cached query plan is validated against the current table data version.
 The check sits in the cache reader/writer, so it applies to every cached plan, not only vector queries.

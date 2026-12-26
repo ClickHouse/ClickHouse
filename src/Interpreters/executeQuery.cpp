@@ -3282,12 +3282,8 @@ static BlockIO executeQueryImpl(
         /// handles INSERT/DELETE/UPDATE/ALTER/DROP/RENAME/TRUNCATE: a cached plan keeps its source
         /// tables alive, so a dropped table must be evicted before `DROP ... SYNC` starts waiting
         /// for it to be finally destroyed.
-        if (!internal && settings[Setting::vector_query_plan_cache])
-        {
-            if (auto vector_plan_cache = context->getVectorQueryPlanCache())
-                vector_plan_cache->invalidateByQuery(out_ast, context);
-            // note_stage("invalidateByQuery");
-        }
+        if (!internal && out_ast && !out_ast->as<ASTSelectWithUnionQuery>() && !out_ast->as<ASTSelectQuery>())
+            VectorQueryPlanCache::invalidateByQuery(out_ast, context);
 
         if (out_ast)
         {
@@ -3893,24 +3889,16 @@ static BlockIO executeQueryImpl(
                     if (try_plan && !shared_normalized.normalized_sql.empty() && !shared_normalized.ast_literal_position_list.empty())
                     {
                         VectorQueryPlanCache::Reader & reader = get_cache_reader();
-                        /// Account for the outcome here instead of on lookup: an entry whose source
-                        /// tables changed is not a hit - the query is re-planned.
-                        if (!reader.hasCacheEntryForKey(/* update_profile_events = */ false))
-                        {
+                        auto restored_plan = reader.hasCacheEntryForKey(/* update_profile_events = */ false)
+                            ? vector_query_plan_cache->restorePlan(*query_plan_cache_key, reader, context)
+                            : nullptr;
+                        if (!restored_plan)
                             ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
-                        }
                         else
                         {
-                            const bool data_version_valid = reader.isDataVersionValid(settings, context);
-                            // note_stage("isDataVersionValid");
-                            if (!data_version_valid)
-                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
-                            else
-                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheHits);
-
-                            QueryPlanPtr restored_plan = data_version_valid ? reader.getPlan() : nullptr;
+                            ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheHits);
                             const auto & plan_bindings = reader.getPlanConstantBindings();
-                            if (restored_plan && !plan_bindings.empty())
+                            if (!plan_bindings.empty())
                             {
                                 if (shared_parameterizer.replaceConstantsInQueryPlan(
                                         *restored_plan, shared_normalized, plan_bindings, get_converted_params()))

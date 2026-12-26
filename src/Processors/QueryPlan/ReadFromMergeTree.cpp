@@ -39,6 +39,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Core/UUID.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/extractStringValueFilters.h>
@@ -3644,13 +3645,18 @@ bool ReadFromMergeTree::refreshDataSnapshot(const ContextPtr & query_context)
     if (is_parallel_reading_from_replicas || hasPinnedBlockNumbers() || !index_read_tasks.empty() || lazy_materializing_rows)
         return false;
 
+    const auto uuid = data.getStorageID().uuid;
+    if (uuid == UUIDHelpers::Nil || DatabaseCatalog::instance().tryGetByUUID(uuid).second.get() != &data)
+        return false;
+
     auto metadata_snapshot = data.getInMemoryMetadataPtr(query_context, false);
     if (!metadata_snapshot)
         return false;
 
     /// A metadata change can alter the read header and the columns of the parts, so only a pure data
     /// change is safe to refresh. Schema changes continue through the normal replan path.
-    if (storage_snapshot->metadata->getMetadataVersion() != metadata_snapshot->getMetadataVersion())
+    /// Ordinary `MergeTree` tables can keep metadata version zero across schema changes.
+    if (storage_snapshot->metadata.get() != &*metadata_snapshot)
         return false;
 
     auto new_storage_snapshot = data.getStorageSnapshot(metadata_snapshot, query_context);
@@ -3666,6 +3672,7 @@ bool ReadFromMergeTree::refreshDataSnapshot(const ContextPtr & query_context)
     storage_snapshot = std::move(new_storage_snapshot);
     /// Force `selectRangesToRead()` on the refreshed parts when the pipeline is built.
     analyzed_result_ptr.reset();
+    indexes.reset();
 
     /// A read rewritten by the vector-search optimization expects `_distance` read hints for every
     /// part. A newly inserted part may carry no vector index granule yet, so refreshing its data

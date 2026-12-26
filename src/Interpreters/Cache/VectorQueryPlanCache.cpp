@@ -50,6 +50,10 @@
 
 namespace ProfileEvents
 {
+    extern const Event VectorQueryPlanCacheVersionInvalidations;
+    extern const Event VectorQueryPlanCacheDataRefresh;
+    extern const Event VectorQueryPlanCacheDataRefreshFailures;
+    extern const Event VectorQueryPlanCacheCloneFailures;
     extern const Event VectorQueryPlanCacheHits;
     extern const Event VectorQueryPlanCacheMisses;
 }
@@ -66,6 +70,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsString vector_query_plan_cache_tag;
+    extern const SettingsBool vector_query_plan_cache_single_flight_refresh;
     extern const SettingsBool vector_query_plan_cache_data_version_check;
 }
 
@@ -123,7 +128,7 @@ void collectDataVersionsFromNode(
                     versionable = false;
                     return;
                 }
-                versions.push_back({read_from_merge_tree->getStorageID().uuid, version});
+                versions.push_back({read_from_merge_tree->getStorageID().uuid, version, read_from_merge_tree->getStorageMetadata()});
             }
             else
             {
@@ -137,9 +142,31 @@ void collectDataVersionsFromNode(
         collectDataVersionsFromNode(child, versionable, versions);
 }
 
+/// A late writer must not replace a newer template. Fingerprint-only changes still require
+/// refresh, but contribute no sequence increments to the invalidation count.
+std::optional<UInt64> computeVersionAdvance(
+    const std::vector<TableDataVersion> & previous, const std::vector<TableDataVersion> & next)
+{
+    UInt64 advance = 0;
+    for (const auto & table : next)
+    {
+        auto old = std::ranges::find(previous, table.table_uuid, &TableDataVersion::table_uuid);
+        if (old == previous.end())
+            continue;
+        if (table.version.version < old->version.version)
+            return std::nullopt;
+        advance += table.version.version - old->version.version;
+    }
+    return advance;
+}
+
 bool isQueryPlanCacheRelatedSetting(const String & setting_name)
 {
-    // Cache controls (size, TTL, min duration, the plan/tree level switch, the data version check)
+    /// Checked and unchecked readers must not share a versioned plan after DML.
+    if (setting_name == "vector_query_plan_cache_data_version_check")
+        return false;
+
+    // Cache controls (size, TTL, min duration, the plan/tree level switch)
     // do not change how a plan is built, so they must not fragment the key. `vector_query_plan_cache_tag`
     // is a key component on its own and is compared explicitly.
     return (setting_name.find("query_plan_cache") != String::npos && setting_name != "vector_query_plan_cache_tag")
@@ -185,14 +212,25 @@ void addResolvedTableForInvalidation(
     std::vector<String> & table_names,
     NameSetForInvalidation & seen_tables,
     ContextPtr context,
-    const StorageID & table_id)
+    const StorageID & table_id,
+    bool bump_ddl = false)
 {
     // Mutating queries may omit the database name or refer to temporary names.
     // Always resolve through Context before touching the reverse invalidation index.
     try
     {
         StorageID resolved_table_id = context->resolveStorageID(table_id, Context::ResolveOrdinary);
+        const size_t previous_size = table_names.size();
         addNameIfNotEmpty(table_names, seen_tables, getCanonicalTableName(resolved_table_id));
+        if (bump_ddl && previous_size != table_names.size())
+        {
+            /// Avoid retaining a storage in the query context while `DROP SYNC` waits for its destruction.
+            auto storage = resolved_table_id.hasUUID()
+                ? DatabaseCatalog::instance().tryGetByUUID(resolved_table_id.uuid).second
+                : DatabaseCatalog::instance().tryGetTable(resolved_table_id, context->getGlobalContext());
+            if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(storage.get()))
+                merge_tree->bumpDataVersionCounter(DataVersionBumpReason::DDL);
+        }
     }
     catch (...)
     {
@@ -204,7 +242,8 @@ void addResolvedTableForInvalidation(
     std::vector<String> & table_names,
     NameSetForInvalidation & seen_tables,
     ContextPtr context,
-    const ASTQueryWithTableAndOutput & query)
+    const ASTQueryWithTableAndOutput & query,
+    bool bump_ddl = false)
 {
     const String table_name = query.getTable();
     if (table_name.empty())
@@ -214,7 +253,8 @@ void addResolvedTableForInvalidation(
         table_names,
         seen_tables,
         context,
-        StorageID(query.getDatabase(), table_name, query.uuid));
+        StorageID(query.getDatabase(), table_name, query.uuid),
+        bump_ddl);
 }
 
 void collectMutationTargets(
@@ -269,7 +309,17 @@ void collectMutationTargets(
         if (alter_query->alter_object == ASTAlterQuery::AlterObjectType::DATABASE)
             addNameIfNotEmpty(database_names, seen_databases, alter_query->getDatabase());
         else
-            addResolvedTableForInvalidation(table_names, seen_tables, context, *alter_query);
+        {
+            /// Mutation parts advance at commit. Advancing at statement entry would label the old parts twice.
+            const bool mutation_only = alter_query->command_list && !alter_query->command_list->children.empty()
+                && std::ranges::all_of(alter_query->command_list->children, [](const ASTPtr & child)
+                {
+                    const auto * command = child->as<ASTAlterCommand>();
+                    return command && (command->type == ASTAlterCommand::DELETE || command->type == ASTAlterCommand::UPDATE
+                        || command->type == ASTAlterCommand::APPLY_DELETED_MASK || command->type == ASTAlterCommand::APPLY_PATCHES);
+                });
+            addResolvedTableForInvalidation(table_names, seen_tables, context, *alter_query, !mutation_only);
+        }
         return;
     }
 
@@ -285,7 +335,7 @@ void collectMutationTargets(
                 if (const auto * single_drop = rewritten_ast->as<ASTDropQuery>())
                 {
                     if (!single_drop->getTable().empty())
-                        addResolvedTableForInvalidation(table_names, seen_tables, context, *single_drop);
+                        addResolvedTableForInvalidation(table_names, seen_tables, context, *single_drop, /*bump_ddl=*/ true);
                     else
                         addNameIfNotEmpty(database_names, seen_databases, single_drop->getDatabase());
                 }
@@ -299,7 +349,7 @@ void collectMutationTargets(
             return;
         }
 
-        addResolvedTableForInvalidation(table_names, seen_tables, context, *drop_query);
+        addResolvedTableForInvalidation(table_names, seen_tables, context, *drop_query, /*bump_ddl=*/ true);
         return;
     }
 
@@ -318,12 +368,14 @@ void collectMutationTargets(
                 table_names,
                 seen_tables,
                 context,
-                StorageID(!element.from.database ? context->getCurrentDatabase() : element.from.getDatabase(), element.from.getTable()));
+                StorageID(!element.from.database ? context->getCurrentDatabase() : element.from.getDatabase(), element.from.getTable()),
+                /*bump_ddl=*/ true);
             addResolvedTableForInvalidation(
                 table_names,
                 seen_tables,
                 context,
-                StorageID(!element.to.database ? context->getCurrentDatabase() : element.to.getDatabase(), element.to.getTable()));
+                StorageID(!element.to.database ? context->getCurrentDatabase() : element.to.getDatabase(), element.to.getTable()),
+                /*bump_ddl=*/ true);
         }
         return;
     }
@@ -371,7 +423,7 @@ void collectMutationTargets(
             }
         }
         else if (!create_query->getTable().empty())
-            addResolvedTableForInvalidation(table_names, seen_tables, context, *create_query);
+            addResolvedTableForInvalidation(table_names, seen_tables, context, *create_query, /*bump_ddl=*/ true);
     }
 
     if (const auto * system_query = ast->as<ASTSystemQuery>())
@@ -661,7 +713,7 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
         query_plan_snapshot = query_plan;
     }
 
-    bool needs_rebuild_mappings = false;
+    std::lock_guard cache_lock(owner.mutex);
     {
         std::lock_guard lock(mutex);
         if (skip_insert)
@@ -678,6 +730,7 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
             return;
         }
 
+        UInt64 version_advance = 0;
         auto existing_entry = cache.getWithKey(key);
         if (existing_entry.has_value())
         {
@@ -699,6 +752,14 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
 
                 if (!has_new_component)
                     return;
+            }
+
+            if (existing->data_versions_recorded && query_plan_snapshot->data_versions_recorded)
+            {
+                auto advance = computeVersionAdvance(existing->table_data_versions, query_plan_snapshot->table_data_versions);
+                if (!advance && !existing_is_stale)
+                    return;
+                version_advance = advance.value_or(0);
             }
 
             // Preserve missing components by merging with the previous entry if it exists.
@@ -752,19 +813,14 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
             return;
         }
 
-        // Capture the flag locally to know if we need to rebuild mappings
-        needs_rebuild_mappings = !was_finalized.load();
-
         cache.set(key, query_plan_snapshot);
+        if (version_advance)
+            ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheVersionInvalidations, version_advance);
         was_finalized.store(true);
         LOG_TRACE(logger, "Stored query result of query {}", doubleQuoteString(key.query_string));
     } // lock goes out of scope here
 
-    if (needs_rebuild_mappings)
-    {
-        std::lock_guard cache_lock(owner.mutex);
-        owner.rebuildTableMappings();
-    }
+    owner.rebuildTableMappings();
 }
 
 VectorQueryPlanCache::Reader::Reader(Cache & cache_, const Cache::Key & key, const std::lock_guard<std::mutex> &)
@@ -883,10 +939,14 @@ bool VectorQueryPlanCache::Reader::isDataVersionValid(const Settings & settings,
             return false;
 
         const auto * merge_tree = dynamic_cast<const MergeTreeData *>(storage.get());
-        if (!merge_tree)
+        /// Reject changed tables before building a snapshot. Equal counters still require the
+        /// snapshot checks below for in-flight mutations, patch parts and transaction visibility.
+        if (!merge_tree || merge_tree->loadDataVersionCounter() != cached_table.version.version)
             return false;
 
         auto metadata = storage->getInMemoryMetadataPtr(context, false);
+        if (!metadata || cached_table.metadata.get() != &*metadata)
+            return false;
         auto snapshot = merge_tree->getStorageSnapshot(metadata, context);
         if (!snapshot || !snapshot->data)
             return false;
@@ -897,6 +957,66 @@ bool VectorQueryPlanCache::Reader::isDataVersionValid(const Settings & settings,
     }
 
     return true;
+}
+
+QueryPlanPtr VectorQueryPlanCache::restorePlan(const Key & key, Reader & reader, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (reader.isDataVersionValid(settings, context))
+        return reader.getPlan();
+
+    std::unique_lock refresh_lock(refresh_mutexes[KeyHasher{}(key) % refresh_mutexes.size()], std::defer_lock);
+    if (settings[Setting::vector_query_plan_cache_single_flight_refresh])
+    {
+        refresh_lock.lock();
+        auto latest = createReader(key);
+        if (latest.entry_mapped != reader.entry_mapped)
+        {
+            reader = std::move(latest);
+            if (!reader.plan || reader.isDataVersionValid(settings, context))
+                return reader.getPlan();
+        }
+    }
+
+    auto plan = reader.getPlan();
+    bool versionable = true;
+    std::vector<TableDataVersion> versions;
+    if (plan && refreshDataSnapshots(*plan, context))
+        collectDataVersionsFromNode(plan->getRootNode(), versionable, versions);
+
+    if (!versionable || versions.empty() || versions.size() != reader.table_data_versions.size())
+    {
+        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheDataRefreshFailures);
+        return {};
+    }
+
+    ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheDataRefresh);
+    /// Publish before binding this query's literals. Preserve the tree, access checks and original expiry.
+    auto updated = std::make_shared<Entry>(*reader.entry_mapped);
+    try
+    {
+        updated->plan_cache = std::make_shared<QueryPlan>(plan->clone());
+    }
+    catch (const Exception &)
+    {
+        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheCloneFailures);
+        return plan;
+    }
+    auto advance = computeVersionAdvance(reader.table_data_versions, versions);
+    if (!advance)
+        return plan;
+    updated->table_data_versions = std::move(versions);
+
+    /// A concurrent writer, invalidation or eviction takes precedence over this refresh.
+    std::lock_guard lock(mutex);
+    auto current = cache->getWithKey(key);
+    if (current && current->mapped == reader.entry_mapped && !IsStale{}(current->key))
+    {
+        cache->set(current->key, updated);
+        if (*advance)
+            ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheVersionInvalidations, *advance);
+    }
+    return plan;
 }
 
 VectorQueryPlanCache::VectorQueryPlanCache(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_)
@@ -939,6 +1059,7 @@ VectorQueryPlanCache::Writer VectorQueryPlanCache::createWriter(
 
 void VectorQueryPlanCache::clear(const std::optional<String> & tag)
 {
+    std::lock_guard lock(mutex);
     if (tag)
     {
         auto predicate = [tag](const Key & key, const Cache::MappedPtr &) { return key.tag == tag.value(); };
@@ -949,19 +1070,15 @@ void VectorQueryPlanCache::clear(const std::optional<String> & tag)
         cache->clear();
     }
 
-    {
-        std::lock_guard lock(mutex);
-        table_to_keys.clear();
-        if (tag)
-            rebuildTableMappings();
-    }
+    table_to_keys.clear();
+    if (tag)
+        rebuildTableMappings();
 }
 
 void VectorQueryPlanCache::remove(const Key & key)
 {
-    cache->remove(key);
-
     std::lock_guard lock(mutex);
+    cache->remove(key);
     rebuildTableMappings();
 }
 
@@ -995,9 +1112,8 @@ void VectorQueryPlanCache::clearByTables(const std::vector<String> & table_names
     {
         return keys_to_remove.contains(key);
     };
-    cache->remove(predicate);
-
     std::lock_guard lock(mutex);
+    cache->remove(predicate);
     rebuildTableMappings();
 }
 
@@ -1029,9 +1145,8 @@ void VectorQueryPlanCache::clearUnversionedByTables(const std::vector<String> & 
         /// stored without versions need to be removed here.
         return keys_to_remove.contains(key) && (!entry || !entry->data_versions_recorded);
     };
-    cache->remove(predicate);
-
     std::lock_guard lock(mutex);
+    cache->remove(predicate);
     rebuildTableMappings();
 }
 
@@ -1067,9 +1182,8 @@ void VectorQueryPlanCache::clearByDatabases(const std::vector<String> & database
     {
         return keys_to_remove.contains(key);
     };
-    cache->remove(predicate);
-
     std::lock_guard lock(mutex);
+    cache->remove(predicate);
     rebuildTableMappings();
 }
 
@@ -1085,6 +1199,12 @@ void VectorQueryPlanCache::invalidateByQuery(const ASTPtr & ast, ContextPtr cont
     bool dml = false;
     collectMutationTargets(ast, context, invalidated_tables, invalidated_databases, dml);
 
+    if (invalidated_tables.empty() && invalidated_databases.empty())
+        return;
+    auto plan_cache = context->getVectorQueryPlanCache();
+    if (!plan_cache)
+        return;
+
     const bool data_version_check = context->getSettingsRef()[Setting::vector_query_plan_cache_data_version_check];
     if (!invalidated_tables.empty())
     {
@@ -1092,12 +1212,12 @@ void VectorQueryPlanCache::invalidateByQuery(const ASTPtr & ast, ContextPtr cont
         /// drops only the entries without recorded versions: versioned plans detect the change
         /// themselves and are refreshed or rebuilt on the next hit.
         if (dml && data_version_check)
-            clearUnversionedByTables(invalidated_tables);
+            plan_cache->clearUnversionedByTables(invalidated_tables);
         else
-            clearByTables(invalidated_tables);
+            plan_cache->clearByTables(invalidated_tables);
     }
     if (!invalidated_databases.empty())
-        clearByDatabases(invalidated_databases);
+        plan_cache->clearByDatabases(invalidated_databases);
 }
 
 namespace

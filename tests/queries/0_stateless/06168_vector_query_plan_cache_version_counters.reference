@@ -1,0 +1,7 @@
+31
+VectorQueryPlanCacheDataVersionAdvanceBackground	1
+VectorQueryPlanCacheDataVersionAdvanceDDL	1
+VectorQueryPlanCacheDataVersionAdvanceInsert	1
+VectorQueryPlanCacheDataVersionAdvanceMerge	1
+VectorQueryPlanCacheDataVersionAdvanceMutation	1
+VectorQueryPlanCacheDataVersionAdvanceTotal	1

@@ -4,17 +4,8 @@
 --
 -- `vector_query_plan_cache_data_version_check = 1` (the default).
 --
--- The same scenarios as 0006, but the cached plan is validated against the data
--- version of the storage snapshot it was built from. When an INSERT, DELETE or
--- lightweight UPDATE changes the table, a cache hit first refreshes the data
--- snapshot of the cached plan and then executes it; the cached execution must
--- therefore return exactly the same result as the uncached execution, unlike
--- 0006 where it returns the old Top-K.
---
--- A DML does not drop entries that recorded data versions, so the entries
--- metric stays 1 after the mutation. The hit is then consumed by the refresh
--- path, which does not write the refreshed plan back, so the entries metric
--- returns to 0 at the end.
+-- Versioned entries survive DML. Each second read refreshes the snapshot,
+-- publishes the updated template and returns the same rows as the control.
 
 DROP TABLE IF EXISTS vector_plan_cache_version_run_state;
 DROP TABLE IF EXISTS vector_plan_cache_version_insert;

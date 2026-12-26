@@ -248,6 +248,13 @@
     M(VectorQueryTreeCacheBindFailures, "Number of times literal positions could not be bound to surviving ConstantNodes, so the query was not tree-cacheable.", ValueType::Number) \
     M(VectorQueryTreeCacheRestoreFailures, "Number of times a cached query tree could not be restored and its entry was dropped.", ValueType::Number) \
     M(VectorQueryTreeCacheRefreshFailures, "Number of times re-resolving the table snapshots of a cached query tree failed.", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceTotal, "Total number of monotonic data version increments on MergeTree tables (all sources).", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceInsert, "Data version increments caused by committed INSERT parts.", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceMutation, "Data version increments caused by committed mutation parts (DELETE/UPDATE).", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceMerge, "Data version increments caused by committed background merge/OPTIMIZE parts.", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceDDL, "Data version increments caused by statement-level DDL/metadata writes.", ValueType::Number) \
+    M(VectorQueryPlanCacheDataVersionAdvanceBackground, "Data version increments caused by other visible part-set changes (replication, partition moves, drops, etc.).", ValueType::Number) \
+    M(VectorQueryPlanCacheVersionInvalidations, "Number of table version increments observed when replacing stale cached vector query plans.", ValueType::Number) \
     M(VectorQueryPlanCacheDataRefresh, "Number of times a cached query plan was kept and only its data snapshot was refreshed after the table data changed (vector_query_plan_cache_data_version_check = 1).", ValueType::Number) \
     M(VectorQueryPlanCacheDataRefreshFailures, "Number of times a cached query plan could not be refreshed after the table data changed and had to be rebuilt (vector_query_plan_cache_data_version_check = 1).", ValueType::Number) \
     M(CreatedReadBufferOrdinary, "Number of times ordinary read buffer was created for reading data (while choosing among other read methods).", ValueType::Number) \

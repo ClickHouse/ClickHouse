@@ -150,6 +150,8 @@ private:
     PartsLockHoldCount hold_count;
     std::optional<Stopwatch> lock_watch;
     const MergeTreeData * data;
+    friend class MergeTreeData;
+    bool background_version_advanced = false;
 };
 
 struct DataPartsSharedLock
@@ -371,6 +373,9 @@ public:
     using DataPartsVector = std::vector<DataPartPtr>;
     using DataPartsVectorPtr = std::shared_ptr<const DataPartsVector>;
 
+    void bumpDataVersionCounter(DataVersionBumpReason reason) const noexcept;
+    UInt64 loadDataVersionCounter() const { return data_version_counter.load(std::memory_order_acquire); }
+
     DataPartsLock lockParts() { return DataPartsLock(data_parts_mutex, this); }
     DataPartsSharedLock readLockParts() const { return DataPartsSharedLock(data_parts_mutex); }
 
@@ -406,6 +411,8 @@ public:
     public:
         Transaction(MergeTreeData & data_, MergeTreeTransaction * txn_);
 
+        void setDataVersionBumpReason(DataVersionBumpReason reason) { data_version_bump_reason = reason; }
+
         DataPartsVector commit();
         DataPartsVector commit(DataPartsLock & lock);
 
@@ -438,6 +445,7 @@ public:
         MergeTreeData & data;
         MergeTreeTransaction * txn;
 
+        DataVersionBumpReason data_version_bump_reason = DataVersionBumpReason::Background;
         MutableDataParts precommitted_parts;
         MutableDataParts precommitted_parts_need_rename;
     };
@@ -878,7 +886,7 @@ public:
     /// Returns parts that visible with current snapshot
     DataPartsVector getVisibleDataPartsVector(ContextPtr local_context) const;
     /// If using a shared lock (it guarantees no mutation has happened) and there is no transactions, we can return a shared copy of parts ranges
-    std::tuple<RangesInDataPartsPtr, DataPartsVectorPtr> getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context) const;
+    std::tuple<RangesInDataPartsPtr, DataPartsVectorPtr, UInt64> getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context) const;
     /// Whereas if a unique lock is used, mutations could have happened, meaning shared part list *may* have been invalidated.
     DataPartsVector getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsLock & lock) const;
     DataPartsVector getVisibleDataPartsVector(const MergeTreeTransactionPtr & txn) const;
@@ -2059,6 +2067,8 @@ protected:
     /// Used by waitForPreActivePartsInRange to avoid a race between INSERT and DROP_RANGE.
     mutable std::condition_variable_any preactive_parts_cv;
 
+    mutable std::atomic<UInt64> data_version_counter{0};
+    std::atomic<bool> is_system_database;
     DataPartsIndexes data_parts_indexes;
     DataPartsIndexes::index<TagByInfo>::type & data_parts_by_info;
     DataPartsIndexes::index<TagByStateAndInfo>::type & data_parts_by_state_and_info;
@@ -2140,19 +2150,27 @@ protected:
         return [state] (const DataPartPtr & part) { part->setState(state); };
     }
 
-    void modifyPartState(DataPartIteratorByStateAndInfo it, DataPartState state, DataPartsLock & /* parts_lock */)
+    /// Direct part swaps, detach, restore and removal can change multiple parts under one lock.
+    /// A transaction accounts for all its covered and newly active parts once at commit.
+    void modifyPartState(DataPartIteratorByStateAndInfo it, DataPartState state, DataPartsLock & parts_lock, bool in_commit = false)
     {
+        const bool active_changed = ((*it)->getState() == DataPartState::Active) != (state == DataPartState::Active);
         if (!data_parts_by_state_and_info.modify(it, getStateModifier(state)))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't modify {}", (*it)->getNameWithState());
+
+        if (active_changed && !in_commit && !parts_lock.background_version_advanced)
+        {
+            bumpDataVersionCounter(DataVersionBumpReason::Background);
+            parts_lock.background_version_advanced = true;
+        }
     }
 
-    void modifyPartState(DataPartIteratorByInfo it, DataPartState state, DataPartsLock & /* parts_lock */)
+    void modifyPartState(DataPartIteratorByInfo it, DataPartState state, DataPartsLock & parts_lock)
     {
-        if (!data_parts_by_state_and_info.modify(data_parts_indexes.project<TagByStateAndInfo>(it), getStateModifier(state)))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't modify {}", (*it)->getNameWithState());
+        modifyPartState(data_parts_indexes.project<TagByStateAndInfo>(it), state, parts_lock);
     }
 
-    void modifyPartState(const DataPartPtr & part, DataPartState state, DataPartsLock & /* parts_lock */)
+    void modifyPartState(const DataPartPtr & part, DataPartState state, DataPartsLock & parts_lock, bool in_commit = false)
     {
         auto it = data_parts_by_info.find(part->info);
         if (it == data_parts_by_info.end())
@@ -2161,8 +2179,7 @@ protected:
         if ((*it).get() != part.get())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot modify part state {} (info: {}) to {}, because there is another copy of the same part in {} state", part->name, part->info.getPartNameForLogs(), state, (*it)->getNameWithState());
 
-        if (!data_parts_by_state_and_info.modify(data_parts_indexes.project<TagByStateAndInfo>(it), getStateModifier(state)))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't modify {}", (*it)->getNameWithState());
+        modifyPartState(data_parts_indexes.project<TagByStateAndInfo>(it), state, parts_lock, in_commit);
     }
 
     /// Used to serialize calls to grabOldParts.
