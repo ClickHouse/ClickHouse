@@ -29,6 +29,7 @@ namespace DB
 
 class Pipe;
 class ParallelReadingExtension;
+class DistributedExecutionFormatsVersion;
 
 using MergeTreeReadTaskCallback = std::function<std::optional<ParallelReadResponse>(ParallelReadRequest)>;
 
@@ -649,13 +650,14 @@ public:
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
 
-    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// What `optimizePrewhere` ordered the conditions of this read by: the sizes of the columns and the
     /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
     /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
     /// stands for, and both plans put them in the same order.
     struct PrewhereSizing
     {
         UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        UnorderedMapWithMemoryTracking<String, UInt64> column_uncompressed_sizes;
         ConditionSelectivityEstimatorPtr selectivity_estimator;
     };
     void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
@@ -757,7 +759,7 @@ public:
     size_t setupDistributedReadBuckets(size_t target_buckets, size_t max_total_buckets);
     /// Serializes each bucket (its marks, the merge flag, and a merge layer's borders + index) into a
     /// per-bucket blob shipped as the per-read bucket task parameter; empty unless this is a distributed read.
-    VectorWithMemoryTracking<String> serializeDistributedReadBuckets() const;
+    VectorWithMemoryTracking<String> serializeDistributedReadBuckets(const DistributedExecutionFormatsVersion & formats) const;
     /// Makes a list of shards to read in parallel in distributed query plan
     Strings getShardsForDistributedRead() const;
 
@@ -847,6 +849,10 @@ public:
     /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
     bool recomputesColumnsNonDeterministically() const;
+
+    /// Whether two runs of the read over the same parts can return different values: for a column that the read computes
+    /// again as described above, or for one that it fills from a non-deterministic `DEFAULT` in some part.
+    bool computesColumnsNonDeterministically() const;
 
     /// Whether the read fills the column of storage from its default in some of its parts.
     bool fillsColumnFromDefaultInSomePart(const String & column_name) const;

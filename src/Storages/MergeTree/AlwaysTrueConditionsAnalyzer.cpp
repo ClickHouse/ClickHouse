@@ -3,13 +3,14 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/IFunction.h>
+#include <Functions/indexHint.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
@@ -20,22 +21,6 @@ namespace DB
 namespace
 {
 
-bool isAndFunction(const ActionsDAG::Node & node)
-{
-    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "and";
-}
-
-void flattenConjunction(const ActionsDAG::Node & node, ActionsDAG::NodeRawConstPtrs & out)
-{
-    for (const auto * child : node.children)
-    {
-        if (isAndFunction(*child))
-            flattenConjunction(*child, out);
-        else
-            out.push_back(child);
-    }
-}
-
 void collectInputs(const ActionsDAG::Node & node, NameSet & inputs, UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & visited)
 {
     if (!visited.insert(&node).second)
@@ -44,6 +29,12 @@ void collectInputs(const ActionsDAG::Node & node, NameSet & inputs, UnorderedSet
         inputs.insert(node.result_name);
     for (const auto * child : node.children)
         collectInputs(*child, inputs, visited);
+
+    /// `indexHint` has no children, its arguments are a separate DAG that the indexes analyze.
+    if (node.type == ActionsDAG::ActionType::FUNCTION)
+        if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))
+            for (const auto * argument : index_hint->getActions().getOutputs())
+                collectInputs(*argument, inputs, visited);
 }
 
 }
@@ -54,16 +45,8 @@ AlwaysTrueConditionsAnalyzer::AlwaysTrueConditionsAnalyzer(
     const MergeTreeSettingsPtr & data_settings,
     const ContextPtr & context,
     bool use_statistics)
+    : conjuncts(getPrewhereConjuncts(predicate))
 {
-    const auto * root = &predicate;
-    while (root->type == ActionsDAG::ActionType::ALIAS)
-        root = root->children.front();
-
-    if (isAndFunction(*root))
-        flattenConjunction(*root, conjuncts);
-    else
-        conjuncts.push_back(&predicate);
-
     NameSet all_inputs;
     conjunct_inputs.reserve(conjuncts.size());
     for (const auto * conjunct : conjuncts)
@@ -119,12 +102,11 @@ AlwaysTrueConditionsAnalyzer::AlwaysTrueConditionsAnalyzer(
 
     for (size_t i = 0; i < conjuncts.size() && i < max_conjuncts; ++i)
     {
-        /// Only an `and` of the conjunct with other conditions is rewritten, and a value of another type than
-        /// a boolean one would not stay the same when replaced by 1.
+        /// A number of another type used as a condition is left alone.
         if (!WhichDataType(removeLowCardinalityAndNullable(conjuncts[i]->result_type)).isUInt8())
             continue;
 
-        /// The ranges must be read only from computed state, never by running a query pipeline.
+        /// Only the sets of `IN` that are already built are used, a subquery is not run for the proof.
         auto condition = std::make_unique<KeyCondition>(
             ActionsDAGWithInversionPushDown(conjuncts[i], context, /*boolean_context=*/ true),
             context,

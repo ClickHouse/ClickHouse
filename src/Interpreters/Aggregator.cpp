@@ -139,14 +139,6 @@ constexpr size_t adaptive_learning_slice_rows = 4'096;
 /// `Aggregator::hasHeavyStates`).
 constexpr size_t max_light_state_bytes = 16;
 
-bool worthConvertToTwoLevel(
-    size_t group_by_two_level_threshold, size_t result_size, size_t group_by_two_level_threshold_bytes, auto result_size_bytes)
-{
-    // params.group_by_two_level_threshold will be equal to 0 if we have only one thread to execute aggregation (refer to AggregatingStep::transformPipeline).
-    return (group_by_two_level_threshold && result_size >= group_by_two_level_threshold)
-        || (group_by_two_level_threshold_bytes && result_size_bytes >= static_cast<Int64>(group_by_two_level_threshold_bytes));
-}
-
 bool reachedSpillFloor(size_t min_bytes_before_external_group_by, const DB::AggregatedDataVariants & result)
 {
     return result.memoryUsage() >= min_bytes_before_external_group_by;
@@ -200,11 +192,7 @@ void initDataVariantsWithSizeHint(
         }
         else
         {
-            if (worthConvertToTwoLevel(
-                    params.group_by_two_level_threshold,
-                    hint->sum_of_sizes,
-                    /*group_by_two_level_threshold_bytes*/ 0,
-                    /*result_size_bytes*/ 0))
+            if (params.reachesTwoLevelThreshold(hint->sum_of_sizes, /*bytes=*/0))
                 method_chosen = DB::convertToTwoLevelTypeIfPossible(method_chosen);
             result.init(
                 method_chosen,
@@ -379,8 +367,7 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
 
         auto compressed_payload = [](const NullWriteBuffer & wb, const CompressedWriteBuffer & wbuf)
         {
-            const size_t frames = (wbuf.count() + DBMS_DEFAULT_BUFFER_SIZE - 1) / DBMS_DEFAULT_BUFFER_SIZE;
-            const size_t frame_overhead = frames * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
             return wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
         };
 
@@ -419,7 +406,7 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         {
             /// We only interested in the size of compressed state, not the serialized representation itself.
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
 
             /// In single-level case (bucket == -1) we need to choose smaller sampling periods, because we have only one hash table.
             /// In two-level case we sample across 256 buckets, so we can use a larger period.
@@ -478,12 +465,12 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         for (size_t j = 0; j < params.aggregates_size; ++j)
         {
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
             is_simple_count ? writeVarUInt(getCountState(result.without_key), wbuf)
                             : aggregate_functions[j]->serialize(result.without_key + offsets_of_aggregate_states[j], wbuf);
             wbuf.finalize();
-            /// One state, one frame: charge the payload, as above.
-            const size_t frame_overhead = sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE;
+            /// Charge the payload, as above.
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
             res += wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
         }
         return res;
@@ -909,7 +896,9 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
         {
             bucket_top_k_rank = BucketTopKRank::Extremum;
-            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            const DataTypePtr & result_type = rank_function.getResultType();
+            bucket_top_k_extremum_nullable = result_type->isNullable();
+            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
             bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
         }
         else if (is_simple_count)
@@ -936,10 +925,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (!params.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
         method_chosen = AggregatedDataVariants::Type::key_string;
 
-    /// See `Params::enable_fixed_and_packed_string_keys` and
-    /// `Params::enable_nullable_fixed_and_packed_string_keys`.
+    /// See `Params::enable_fixed_and_packed_string_keys` and `AggregationHashVersion`.
     if (AggregatedDataVariants::isKeysAndPackedString(method_chosen)
-        && (!params.enable_fixed_and_packed_string_keys || (has_nullable_keys && !params.enable_nullable_fixed_and_packed_string_keys)))
+        && (!params.enable_fixed_and_packed_string_keys
+            || (has_nullable_keys && params.hash_version < AggregationHashVersion::NullableKeysAndPackedString)))
         method_chosen = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method_chosen, has_nullable_keys);
 
     /// Special case of `GROUP BY` with no aggregate functions (effectively `DISTINCT`): use a void-mapped
@@ -3544,8 +3533,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// freeze bounds, a frozen one takes no new keys, and the producer indexes the cells of its table for the merges
     /// when it finishes.
     bool worth_convert_to_two_level = !stays_adaptive
-        && worthConvertToTwoLevel(
-            params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+        && params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -3937,8 +3925,7 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     const size_t groups = method.data.impls[bucket].size();
     AggregatedChunks chunks;
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
-        && (bucket_top_k_rank != BucketTopKRank::Extremum || top_k_threshold
-            || Params::valueSelectionPays(groups, params.bucket_top_k)))
+        && (top_k_threshold || params.selectsBestGroups(groups)))
     {
         chunks.push_back(
             convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
@@ -3948,10 +3935,7 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
-        const size_t result_top_k = params.result_bucket_top_k;
-        if (final && result_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
-            && Params::valueSelectionPays(groups, result_top_k))
+        if (final && params.result_bucket_top_k && !untruncated_keys && params.selectsBestGroups(groups))
         {
             chunks.push_back(convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer));
             return chunks;
@@ -4131,9 +4115,28 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         }
     };
 
+    /// A NULL has the key 0, like the type's extreme value that ranks before it, and the heap keeps the first-seen cell on a tie.
+    const bool defer_null_ranks
+        = finalized_rank && bucket_top_k_rank == BucketTopKRank::Extremum && bucket_top_k_extremum_nullable;
+    VectorWithMemoryTracking<Candidate> null_ranks;
+    /// `value` is the rank of the result at row `row` of `results`.
+    [[maybe_unused]] const auto offer_finalized
+        = [&](UInt64 value, const IColumn & results, size_t row, const TableKey & key, AggregateDataPtr * mapped)
+    {
+        if (defer_null_ranks && value == 0 && results.isNullAt(row))
+        {
+            if (null_ranks.size() < params.bucket_top_k)
+                null_ranks.push_back({value, key, mapped});
+            else
+                discard(mapped);
+            return;
+        }
+        offer(value, key, mapped);
+    };
+
     /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, held by the
     /// table of bucket 0 (see `AggregationDataWithNullKeyTwoLevel`). It competes for the top by its rank like
-    /// a cell, and it is offered first, so it stays on boundary ties.
+    /// a cell, and it is offered first, so it stays on boundary ties (a NULL rank: among the NULL ranks).
     AggregateDataPtr * null_key_place = nullptr;
     if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
     {
@@ -4142,7 +4145,14 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
+            if constexpr (finalized_rank)
+            {
+                auto null_key_scratch = createBucketTopKRankScratch();
+                const UInt64 value = finalizeBucketTopKRank(*null_key_place, *null_key_scratch, arena);
+                offer_finalized(value, *null_key_scratch, 0, TableKey{}, null_key_place);
+            }
+            else
+                offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -4158,6 +4168,46 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
                 offer(getInlineCountState(mapped), key, &mapped);
             });
     }
+    else if constexpr (finalized_rank)
+    {
+        /// The states sit in arena memory in creation order, unrelated to the cell order: they are prefetched as the scan
+        /// reaches their cells and finalized a batch at a time, and the cells are still offered in scan order. All of the
+        /// rank aggregate's state is prefetched, because a `uniqExact` set keeps its size behind its inline buffer.
+        static constexpr size_t finalize_batch_size = 128;
+        const size_t rank_state_bytes = aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData();
+        auto scratch = createBucketTopKRankScratch();
+        struct PendingCell
+        {
+            TableKey key{};
+            AggregateDataPtr * mapped = nullptr;
+        };
+        VectorWithMemoryTracking<PendingCell> batch;
+        batch.reserve(finalize_batch_size);
+        PaddedPODArray<AggregateDataPtr> places;
+        places.reserve(finalize_batch_size);
+        PaddedPODArray<UInt64> keys;
+        const auto offer_batch = [&]
+        {
+            const auto ranks = finalizeBucketTopKRanks(places, *scratch, keys, arena);
+            for (size_t i = 0; i < batch.size(); ++i)
+                offer_finalized(ranks[i], *scratch, i, batch[i].key, batch[i].mapped);
+            batch.clear();
+            places.clear();
+        };
+        data.forEachValue(
+            [&](const auto & key, auto & mapped)
+            {
+                account_key_bytes(key);
+                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
+                    __builtin_prefetch(mapped + rank_offset + line);
+                batch.push_back({key, &mapped});
+                places.push_back(mapped);
+                if (batch.size() == finalize_batch_size)
+                    offer_batch();
+            });
+        if (!batch.empty())
+            offer_batch();
+    }
     else
     {
         /// The states sit in arena memory in the order they were created, which is unrelated to the
@@ -4167,14 +4217,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// many misses in flight. The cells are still offered in scan order, so boundary ties
         /// resolve as described above. The distance is a constant because the `PrefetchingHelper`
         /// estimate, which is derived from the duration of the first iterations, measured slower:
-        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48. A finalized
-        /// rank prefetches all of the rank aggregate's state, because a `uniqExact` set keeps its size
-        /// behind its inline buffer.
+        /// on ClickBench Q30-Q32 at 16 and 64 threads, 32 beat 8 and 16 and matched 48.
         static constexpr size_t state_prefetch_distance = 32;
-        const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] MutableColumnPtr scratch;
-        if constexpr (finalized_rank)
-            scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
             TableKey key{};
@@ -4182,19 +4226,13 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         };
         std::array<PendingCell, state_prefetch_distance> pending{};
         size_t scanned = 0;
-        const auto offer_pending = [&](const PendingCell & cell)
-        {
-            if constexpr (finalized_rank)
-                offer(finalizeBucketTopKRank(*cell.mapped, *scratch, arena), cell.key, cell.mapped);
-            else
-                offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped);
-        };
+        const auto offer_pending
+            = [&](const PendingCell & cell) { offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped); };
         data.forEachValue(
             [&](const auto & key, auto & mapped)
             {
                 account_key_bytes(key);
-                for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
-                    __builtin_prefetch(mapped + rank_offset + line);
+                __builtin_prefetch(mapped + rank_offset);
                 PendingCell & slot = pending[scanned % state_prefetch_distance];
                 if (scanned >= state_prefetch_distance)
                     offer_pending(slot);
@@ -4204,6 +4242,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         for (size_t i = scanned - std::min(scanned, state_prefetch_distance); i < scanned; ++i)
             offer_pending(pending[i % state_prefetch_distance]);
     }
+    for (const auto & candidate : null_ranks)
+        offer(candidate.value, candidate.key, candidate.mapped);
 
     if (untruncated_keys)
     {
@@ -4448,10 +4488,17 @@ UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scra
     const size_t rank = params.bucket_top_k_rank_index;
     if (bucket_top_k_rank == BucketTopKRank::Extremum)
     {
-        /// The result of a `max` or `min` of a group with rows always has a value.
+        /// The result of a `max` or `min` of a group has a value, unless its argument is `Nullable` and NULL in every row.
         if (!scratch.empty())
             scratch.popBack(scratch.size());
         aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        if (bucket_top_k_extremum_nullable)
+        {
+            const auto & result = assert_cast<const ColumnNullable &>(scratch);
+            if (result.isNullAt(0))
+                return 0;
+            return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, result.getNestedColumn(), 0));
+        }
         return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
     }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
@@ -4467,18 +4514,51 @@ MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
     return ColumnUInt64::create();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const
+std::span<const UInt64> Aggregator::finalizeBucketTopKRanks(
+    const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const
 {
-    const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (!scratch.empty())
+        scratch.popBack(scratch.size());
+    aggregate_functions[rank]->insertResultIntoBatchWithoutDestroying(
+        0, places.size(), places.data(), offsets_of_aggregate_states[rank], scratch, arena);
+    return bucketTopKRanks(scratch, keys);
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const
+{
     if (bucket_top_k_rank == BucketTopKRank::Extremum)
     {
         keys.resize(column.size());
-        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
-        for (auto & key : keys)
-            key = extremumRankKey(static_cast<Int64>(key));
+        fillExtremumRankKeys(column, nullptr, keys.size(), keys.data());
         return {keys.data(), keys.size()};
     }
     return assert_cast<const ColumnUInt64 &>(column).getData();
+}
+
+void Aggregator::fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const
+{
+    ColumnPtr full;
+    const IColumn * values = &column;
+    const ColumnUInt8 * null_map = nullptr;
+    if (bucket_top_k_extremum_nullable)
+    {
+        full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        const auto & nullable = assert_cast<const ColumnNullable &>(*full);
+        values = &nullable.getNestedColumn();
+        null_map = nullable.tryGetNullMapColumn();
+    }
+    auto * images = reinterpret_cast<Int64 *>(keys);
+    fillOrderedImages(bucket_top_k_extremum_type, *values, rows, size, images);
+    for (size_t i = 0; i < size; ++i)
+        keys[i] = extremumRankKey(images[i]);
+    if (null_map)
+    {
+        const auto & is_null = null_map->getData();
+        for (size_t i = 0; i < size; ++i)
+            if (is_null[rows ? rows[i] : i])
+                keys[i] = 0;
+    }
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -4499,8 +4579,8 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// groups that can rank among them, and counts only those for the group limit. It is not used when:
     /// - dataflow statistics are collected (`updater`): they must describe the merge of every group;
     /// - the only aggregate is the count rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
-    /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
-    ///   the cell instead of a state, and the merge reads and merges states only;
+    /// - the only aggregate is `count` without that conversion: its count lives in the cell instead of a state, and the
+    ///   merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
     if (final && params.threshold_top_k && !is_simple_count
         && (!params.bucket_top_k || params.aggregates_size > 1 || bucket_top_k_rank == BucketTopKRank::Extremum)
@@ -6404,11 +6484,12 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     std::atomic<bool> & is_cancelled,
     [[maybe_unused]] bool skip_compiled) const
 {
-    auto is_skipped = [&]([[maybe_unused]] size_t i)
+    auto is_skipped = [&](size_t i)
     {
 #if USE_EMBEDDED_COMPILER
         return skip_compiled && is_aggregate_function_compiled[i];
 #else
+        UNUSED(i);
         return false;
 #endif
     };
@@ -7546,8 +7627,8 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     /// Here all the results in the sum are taken into account, from different threads.
     auto result_size_bytes = current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = worthConvertToTwoLevel(
-        params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+    bool worth_convert_to_two_level
+        = params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.

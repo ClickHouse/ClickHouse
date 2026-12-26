@@ -44,6 +44,13 @@ SETTINGS optimize_skip_always_true_conditions = 0, use_skip_indexes_on_data_read
 SELECT count(), sum(k) FROM atc_skip_index WHERE d >= '2025-01-25' AND d < '2025-03-25'
 SETTINGS optimize_skip_always_true_conditions = 1, use_skip_indexes_on_data_read = 0, log_comment = 'atc_skip_index_unproven';
 
+-- `indexHint` is a condition on the index columns too: the index drops granules of February, where the other condition is proven.
+SELECT 'index hint';
+SELECT uniqExact(k) < 1000 FROM atc_skip_index WHERE d >= '2025-01-25' AND indexHint(d = '2025-02-25')
+SETTINGS optimize_skip_always_true_conditions = 0, use_skip_indexes_on_data_read = 0;
+SELECT uniqExact(k) < 1000 FROM atc_skip_index WHERE d >= '2025-01-25' AND indexHint(d = '2025-02-25')
+SETTINGS optimize_skip_always_true_conditions = 1, use_skip_indexes_on_data_read = 0, log_comment = 'atc_skip_index_hint';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'events';

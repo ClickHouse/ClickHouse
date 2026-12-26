@@ -659,7 +659,7 @@ private:
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
-                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
+                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr, nullptr};
             }
 
             selected_conditions.push_back(std::move(condition));
@@ -943,6 +943,28 @@ private:
         return &actions_dag.addAlias(*new_function_node, function_node.result_name);
     }
 
+    /// See `IndexReadTask::Column::predicate`.
+    static std::shared_ptr<const ActionsDAG> createPredicateOfVirtualColumn(
+        const ActionsDAG::Node & function_node, const String & column_name, const DataTypePtr & column_type, const ContextPtr & context)
+    {
+        auto predicate = std::make_shared<ActionsDAG>(ActionsDAG::cloneSubDAG({&function_node}, /*remove_aliases=*/ false));
+        const auto * node = predicate->getOutputs().front();
+
+        /// The index reader fills 0 for the rows where the predicate is NULL.
+        if (canContainNull(*node->result_type))
+        {
+            auto zero_type = make_intrusive<DataTypeUInt8>();
+            const auto & zero = predicate->addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
+            node = &predicate->addFunction(FunctionFactory::instance().get("ifNull", context), {node, &zero}, "");
+        }
+
+        if (!node->result_type->equals(*column_type))
+            node = &predicate->addCast(*node, column_type, "", context);
+
+        predicate->getOutputs() = {&predicate->addAlias(*node, column_name)};
+        return predicate;
+    }
+
     /// Optimizes text-search functions by replacing them with virtual columns.
     const ActionsDAG::Node * replaceFunctionsToVirtualColumns(
         const ActionsDAG::Node & function_node,
@@ -985,6 +1007,10 @@ private:
                     function_node.result_name);
                 return &function_node;
             }
+
+            /// The index reader fills 0 for the rows where the predicate is NULL.
+            if (canContainNull(*function_node.result_type))
+                exact_default_expression = makeASTFunction("ifNull", exact_default_expression, make_intrusive<ASTLiteral>(Field(0)));
         }
 
         auto add_condition_to_input = [&](SelectedCondition & condition)
@@ -999,7 +1025,10 @@ private:
                 /// Shared, not cloned: a stored default expression is immutable, `addDefaultRequiredExpressionsRecursively` clones it before use.
                 /// Do not execute the default expression for hint mode, because it will be executed anyway in the original predicate.
                 if (column.search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact)
+                {
                     column.default_expression = exact_default_expression;
+                    column.predicate = createPredicateOfVirtualColumn(function_node, column.name, column.type, context);
+                }
                 else if (column.search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
                     column.default_expression = make_intrusive<ASTLiteral>(Field(1));
 

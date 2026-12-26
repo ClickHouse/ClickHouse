@@ -1,13 +1,13 @@
 #pragma once
 
 #include <cstring>
+#include <limits>
 #include <string_view>
 #include <utility>
 
 #include <base/defines.h>
 #include <base/types.h>
 #include <Common/Exception.h>
-#include <Common/PartitionedRecordBuffer.h>
 #include <IO/VarInt.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/Aggregator.h>
@@ -21,6 +21,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 /// The states of a group as its record holds them.
@@ -35,6 +36,8 @@ struct SpilledGroupStates
     /// The serialized states, or just the count as a `VarUInt` for a lone `count`.
     /// For a streamed group the states follow the record in chunks instead.
     std::string_view bytes;
+
+    [[nodiscard]] size_t largeStateBytes() const { return large ? bytes.size() : 0; }
 };
 
 /// The states in the record of a group: {lead, [rank,] bytes}. The lead is a staged `UInt`: the size of what
@@ -130,14 +133,21 @@ struct SpilledGroupRecord
             return sizeof(RecordKey);
     }
 
-    /// Appends a group with the key and hash of the producer's cell. A numeric cell may be wider than
-    /// the key in the record (see `AdaptiveRecordKey`).
-    char * append(
-        PartitionedRecordBuffer & records, size_t partition, const auto & key, UInt64 hash, const SpilledGroupStates & states) const
+    [[nodiscard]] size_t bytesFor(const auto & key, const SpilledGroupStates & states) const
     {
         const size_t key_size = keySize(key);
-        const size_t record_bytes = key_record.bytesForKey(key_size, /*count=*/0) + states_field.bytesFor(states);
-        char * record = records.append(partition, record_bytes);
+
+        /// Bounding the whole key by `UInt32` ensures its variable-length part fits a staged size field.
+        if (key_size > std::numeric_limits<UInt32>::max()) [[unlikely]]
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Cannot spill an aggregation key of {} bytes", key_size);
+        return key_record.bytesForKey(key_size, /*count=*/0) + states_field.bytesFor(states);
+    }
+
+    /// Writes the group into the space reserved by the caller with `bytesFor`. A numeric cell may be
+    /// wider than the key in the record (see `AdaptiveRecordKey`).
+    void write(char * record, const auto & key, UInt64 hash, const SpilledGroupStates & states) const
+    {
+        const size_t key_size = keySize(key);
         char * to = key_record.writeHeader(record, hash, key_size, /*count=*/0);
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
         {
@@ -159,8 +169,7 @@ struct SpilledGroupRecord
             to += key_record.keyBytes(key_size);
         }
         states_field.write(to, states);
-        chassert(bytes(record) == record_bytes);
-        return record;
+        chassert(bytes(record) == bytesFor(key, states));
     }
 
     /// Checks the first record in `remaining` and returns the start of the next one. A NULL group

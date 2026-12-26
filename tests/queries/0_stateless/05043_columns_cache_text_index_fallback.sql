@@ -15,6 +15,9 @@ SET max_threads = 1;
 -- which case the query would just scan `s` and never reach the fallback reader.
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 1;
+-- Read the index during the read, which the row limit of the test profile disables. A predicate which
+-- is not answered by the index already at planning is evaluated without the fallback reader.
+SET max_rows_to_read = 0;
 SET query_plan_direct_read_from_text_index = 1;
 SET query_plan_text_index_add_hint = 1;
 SET use_text_index_like_evaluation_by_dictionary_scan = 1;

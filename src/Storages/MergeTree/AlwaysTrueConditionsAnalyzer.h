@@ -23,7 +23,7 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 class AlwaysTrueConditionsAnalyzer
 {
 public:
-    /// Bit `i` stands for the conjunct `i`; the conjuncts after the first 64 are never candidates.
+    /// Bit `i` stands for the conjunct `i` of `getPrewhereConjuncts` of the predicate; the conjuncts after the first 64 are never candidates.
     using Mask = UInt64;
     static constexpr size_t max_conjuncts = 64;
 
@@ -35,25 +35,21 @@ public:
         const ContextPtr & context,
         bool use_statistics);
 
-    /// The conjuncts of the `and` at the root (through aliases, nested `and`s flattened), or the root itself.
-    /// The nodes are valid as long as the DAG of `predicate` is.
-    const ActionsDAG::NodeRawConstPtrs & getConjuncts() const { return conjuncts; }
-    Mask getCandidates() const { return candidates; }
-    bool hasCandidates() const { return candidates != 0; }
+    [[nodiscard]] bool hasCandidates() const { return candidates != 0; }
 
     /// The conjuncts that read any of `columns` (or their subcolumns), or nullopt if one of them is not a
     /// candidate or none reads them: then the conjuncts on these columns can never be all proven.
-    std::optional<Mask> getConjunctsReadingColumns(const Names & columns) const;
+    [[nodiscard]] std::optional<Mask> getConjunctsReadingColumns(const Names & columns) const;
 
     /// The conjuncts proven true for all rows of `part`. Statistics are used only if `statistics_describe_read_values`,
     /// i.e. nothing changes the values of the part on read (see `statisticsDescribeReadValues`).
-    Mask prove(const IMergeTreeDataPart & part, bool statistics_describe_read_values) const;
+    [[nodiscard]] Mask prove(const IMergeTreeDataPart & part, bool statistics_describe_read_values) const;
 
     /// Whether the statistics of a part describe the values a read returns: no on-the-fly mutation or patch applies.
-    static bool statisticsDescribeReadValues(const AlterConversions & alter_conversions);
+    [[nodiscard]] static bool statisticsDescribeReadValues(const AlterConversions & alter_conversions);
 
     /// The names of the conjuncts of `mask`, for logs.
-    String describe(Mask mask) const;
+    [[nodiscard]] String describe(Mask mask) const;
 
 private:
     struct KeyColumn
