@@ -1,0 +1,10 @@
+without the grant
+TABLE ENGINE ON Atomic
+with the grant
+TABLE ENGINE	Atomic
+TABLE ENGINE	Replicated
+Atomic
+after the revoke
+TABLE ENGINE ON Atomic
+unknown engine
+UNKNOWN_STORAGE
