@@ -40,6 +40,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <Databases/IDatabase.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -138,6 +139,8 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char storage_merge_create_children_plans_pause[];
+    extern const char storage_merge_schema_inference_pause[];
+    extern const char storage_merge_schema_inference_table_pause[];
 }
 
 namespace ErrorCodes
@@ -355,7 +358,19 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     /// Each source table must be castable to the common type, so it is derived from all source types at once.
     UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
-    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
+    /// One deeply nested column's substream walk takes seconds. Unlike `createChildrenPlans` below, which
+    /// keeps the tables it reached, this throws even in `break` mode: `CREATE TABLE ... AS merge(...)`
+    /// persists the inferred schema, so a truncated one is a wrong structure, not a smaller result.
+    const auto check_cancellation = makeCancellationCheck("merge");
+    const std::function<void()> check_cancellation_in_column = [&check_cancellation]
+    {
+        if (check_cancellation)
+            check_cancellation();
+        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_schema_inference_pause);
+    };
+    CancellationBudget budget(check_cancellation_in_column);
+
+    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, &budget, &check_cancellation, source_metadata](auto && t)
     {
         if (!t)
             return false;
@@ -363,6 +378,13 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         const auto storage_id = t->getStorageID();
         if (!access->isGranted(AccessType::SHOW_TABLES, storage_id.database_name, storage_id.table_name))
             return false;
+
+        /// The budget above is only charged when a table contributes a new or a differing column, so once the
+        /// schema stops changing it is this check that observes the query's limits. It follows the visibility
+        /// filter so that a table the user may not see fails alike whether or not it exists.
+        if (check_cancellation)
+            check_cancellation();
+        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_schema_inference_table_pause);
 
         access->checkAccess(AccessType::SHOW_COLUMNS, storage_id.database_name, storage_id.table_name);
 
@@ -388,7 +410,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
             source_column_types[column.name].push_back(column.type);
             if (!res.has(column.name))
             {
-                res.add(column, prev_column_name);
+                res.add(column, prev_column_name, /*first=*/ false, /*add_subcolumns=*/ true, &budget);
             }
             else if (column != res.get(column.name))
             {
@@ -396,7 +418,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
                 {
                     if (what.default_desc != column.default_desc)
                         what.default_desc = {};
-                });
+                }, &budget);
             }
             prev_column_name = column.name;
         }
@@ -408,7 +430,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     for (const auto & [name, types] : source_column_types)
     {
         if (types.size() > 1)
-            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); });
+            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); }, &budget);
     }
 
     return res;

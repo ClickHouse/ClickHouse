@@ -5,6 +5,8 @@
 namespace DB
 {
 
+struct CancellationBudget;
+
 /** A column is stored as a set of substreams: tuple elements, array sizes, null maps, JSON paths and
   * so on, each written separately. Some of them are also offered to the user as a subcolumn, and
   * subcolumn names are flat - Array and Nullable pass the nested name through unchanged - so two
@@ -23,7 +25,10 @@ using SubcolumnPathCallback = std::function<void(const IDataType::SubstreamPath 
 void forEachSubcolumn(
     const IDataType::SubstreamData & data, const SubcolumnPathCallback & callback, size_t initial_array_level = 0);
 void forEachSubcolumn(
-    const IDataType::SubstreamData & data, const IDataType::SubcolumnCallback & callback, size_t initial_array_level = 0);
+    const IDataType::SubstreamData & data,
+    const IDataType::SubcolumnCallback & callback,
+    size_t initial_array_level = 0,
+    CancellationBudget * budget = nullptr);
 
 /// With `allow_dynamic_subcolumns` false, only the subcolumns the type knows are resolved, none from the data.
 std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
