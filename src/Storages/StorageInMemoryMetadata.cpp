@@ -187,6 +187,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// The analyze mode must reach every join the report walker can reach, including the joins of
     /// this view's inner query.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());

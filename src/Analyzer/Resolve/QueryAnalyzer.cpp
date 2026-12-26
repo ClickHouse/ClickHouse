@@ -6380,6 +6380,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Get the view's inner query AST.
     const auto & storage_snapshot = table_node->getStorageSnapshot();
 
+    /// Inlining would show the plan of the view in `EXPLAIN` to a user who may not see it.
+    if (view->isSealedForExplain(*storage_snapshot->metadata, scope.context))
+        return;
+
     /// A query that ships an inlined body to parallel replicas would have it run as another user. Only plan-based
     /// parallel replicas ship the resolved plan; the offset and custom key modes ship the query text, as task-based ones do otherwise.
     const auto & view_metadata = *storage_snapshot->metadata;
