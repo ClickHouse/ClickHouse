@@ -26,6 +26,9 @@ SELECT t0.k FROM t0 LEFT JOIN (SELECT k, any(s) AS s FROM t1 GROUP BY k) AS d ON
 -- Each disjunct has keys of its own.
 SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR t0.k = t1.s; -- { serverError NO_COMMON_TYPE }
 SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR (t0.k = t1.k AND t0.k <=> t1.i); -- { serverError NO_COMMON_TYPE }
+-- The disjuncts are read in order: this key comes before the disjunct without a key.
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.s OR t0.x > t1.x; -- { serverError NO_COMMON_TYPE }
+SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON indexHint(t0.k > 0) AND (t0.k = t1.s OR t0.x > t1.x); -- { serverError NO_COMMON_TYPE }
 
 -- Keys that can be compared do not keep the join.
 SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.i) WHERE explain LIKE '%Join (%';
@@ -36,6 +39,10 @@ SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.d
 -- A disjunct without a key: the join is not executed by keys, so the types in the other disjuncts are not checked.
 SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x > t1.x OR t0.k = t1.d) WHERE explain LIKE '%BlockNestedLoopJoin%';
 SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x > t1.x OR t0.k = t1.d) WHERE explain LIKE '%BlockNestedLoopJoin%' SETTINGS query_plan_remove_unused_joins = 0;
+
+-- `InequalityJoin` takes the two inequalities and evaluates the equalities as a filter.
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT JOIN (SELECT k, any(x) AS x, any(i) AS i FROM t1 GROUP BY k) AS d ON t0.k = d.k AND t0.k <=> d.i AND t0.x < d.x AND t0.x > d.k SETTINGS join_algorithm = 'inequality,hash') WHERE explain LIKE '%InequalityJoin%';
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT JOIN (SELECT k, any(x) AS x, any(i) AS i FROM t1 GROUP BY k) AS d ON t0.k = d.k AND t0.k <=> d.i AND t0.x < d.x AND t0.x > d.k SETTINGS join_algorithm = 'inequality,hash') WHERE explain LIKE '%InequalityJoin%' SETTINGS query_plan_remove_unused_joins = 0;
 
 DROP TABLE t0;
 DROP TABLE t1;

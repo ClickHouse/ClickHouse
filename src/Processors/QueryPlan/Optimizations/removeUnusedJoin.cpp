@@ -6,6 +6,7 @@
 #include <Core/Joins.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/indexHint.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
@@ -48,7 +49,11 @@ bool outputsPreservedRowsOnce(const JoinStepLogical & join, const QueryPlan::Nod
 /// see `predicateOperandsToCommonType`.
 bool hasIncomparableKeys(const JoinStepLogical & join)
 {
-    const bool allow_dynamic = join.getJoinSettings().allow_dynamic_type_in_join_keys;
+    const auto & join_settings = join.getJoinSettings();
+
+    /// `InequalityJoin` evaluates the equalities as a filter.
+    if (isInequalityJoinPreferred(join.getJoinOperator(), join_settings))
+        return false;
 
     /// No value if none of the conditions is a key.
     const auto has_incomparable = [&](const VectorWithMemoryTracking<JoinActionRef> & conditions) -> std::optional<bool>
@@ -64,7 +69,7 @@ bool hasIncomparableKeys(const JoinStepLogical & join)
 
             const auto lhs_type = lhs.getType();
             const auto rhs_type = rhs.getType();
-            if (!allow_dynamic && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
+            if (!join_settings.allow_dynamic_type_in_join_keys && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
                 return true;
             if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type})
                 && (op == JoinConditionOperator::NullSafeEquals || !JoinCommon::tryGetCommonSubtypeForJoinKeys(lhs_type, rhs_type)))
@@ -74,7 +79,14 @@ bool hasIncomparableKeys(const JoinStepLogical & join)
         return result;
     };
 
-    const auto & conditions = join.getJoinOperator().expression;
+    /// `indexHint` is dropped when the join is built.
+    auto conditions = join.getJoinOperator().expression;
+    std::erase_if(conditions, [](const JoinActionRef & condition)
+    {
+        const auto * node = condition.getNode();
+        return node->type == ActionsDAG::ActionType::FUNCTION && FunctionIndexHint::tryGet(node->function_base);
+    });
+
     if (const auto incomparable = has_incomparable(conditions))
         return *incomparable;
 
