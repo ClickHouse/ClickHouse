@@ -24,8 +24,8 @@ public:
     /// Used to work with IRowOutputFormat explicitly.
     void writeRow(const Columns & columns, size_t row_num)
     {
-        first_row = false;
         write(columns, row_num);
+        first_row = false;
     }
 
     virtual void writeRowBetweenDelimiter() {}  /// delimiter between rows
