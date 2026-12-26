@@ -3,6 +3,7 @@
         <default>
             <!-- Else the client retries the refused connection for minutes. -->
             <s3_retry_attempts>0</s3_retry_attempts>
+            <http_max_tries>1</http_max_tries>
         </default>
     </profiles>
     <users>
