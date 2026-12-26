@@ -547,6 +547,7 @@ namespace DB
     REGULAR(transaction_force_unknown_state_after_commit) \
     REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
+    REGULAR(version_metadata_on_disk_store_fail) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
