@@ -221,6 +221,11 @@ namespace
         return configuration.getType() == ObjectStorageType::Web && read_from_format_info.requested_virtual_columns.contains("_headers");
     }
 
+    bool inputFormatDoesNotReadFile(const String & format_name)
+    {
+        return Poco::toLower(format_name) == "one";
+    }
+
     String getPathComponentForGlobMatching(const String & path)
     {
         return String(stripQueryAndFragment(path));
@@ -1272,7 +1277,8 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
             local_context->getSettingsRef()[Setting::max_threads],
             /*is_archive_=*/is_archive && !expect_whole_archive,
             object_storage,
-            local_context);
+            local_context,
+            inputFormatDoesNotReadFile(configuration->format));
 
         if (is_archive && expect_whole_archive)
         {
@@ -2060,6 +2066,15 @@ Chunk StorageObjectStorageSource::generate()
             && !reader.getObjectInfo()->read_bounded_by_listed_size)
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
+        /// This marks the end of a reader, not of a distributed task: a task skipped before a reader is
+        /// created (e.g. an empty file with `skip_empty_files`) logs nothing here, and an archive task
+        /// expanded into several entries logs once per entry. The row count is after filtering.
+        LOG_TRACE(
+            log,
+            "Finished reading object {} ({} rows after filtering)",
+            reader.getObjectInfo()->getIdentifier(),
+            total_rows_in_file);
+
         total_rows_in_file = 0;
         addFinishedObjectBytes(*reader.getObjectInfo());
 
@@ -2349,7 +2364,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 && !query_settings.ignore_non_existent_file)
                 metadata_from_table = tryMakeObjectMetadataFromTableRecords(*configuration, *object_info, storage_id);
 
-            if (metadata_from_table)
+            /// The iterator already has the metadata of the archive it opened. Reuse it for every entry
+            /// instead of sending a `HEAD` per match. A listing may lack tags and response headers.
+            if (object_info->isArchive() && !with_tags && !responseHeadersRequested(*configuration, read_from_format_info))
+            {
+                const auto & entry = assert_cast<const ArchiveIterator::ObjectInfoInArchive &>(*object_info);
+                object_info->relative_path_with_metadata.metadata = entry.archive_object->getObjectMetadata();
+            }
+            else if (metadata_from_table)
             {
                 object_info->setObjectMetadata(*metadata_from_table);
                 letPositionDeletesUseTableRecords(*object_info, configuration, storage_id);
@@ -2594,8 +2616,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     else
     {
         const auto format_name = object_info->getFileFormat().value_or(configuration->format);
-        const bool input_format_does_not_read_file = Poco::toLower(format_name) == "one";
-
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
@@ -2603,7 +2623,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         auto open_object = [&]
         {
-            if (input_format_does_not_read_file)
+            if (inputFormatDoesNotReadFile(format_name))
             {
                 /// `One` produces a single row per object without consuming the underlying `ReadBuffer`.
                 read_buf = std::make_unique<EmptyReadBuffer>();
@@ -3398,7 +3418,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
             row_level_outputs.insert(row_level_outputs.end(), row_level_dag.getInputs().begin(), row_level_dag.getInputs().end());
 
-            auto row_level_actions = std::make_shared<ExpressionActions>(std::move(row_level_dag));
+            auto row_level_actions = std::make_shared<ExpressionActions>(std::move(row_level_dag), ExpressionActionsSettings(context_));
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 return std::make_shared<FilterTransform>(
@@ -3422,7 +3442,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     prewhere_outputs.push_back(input);
             }
 
-            auto prewhere_actions = std::make_shared<ExpressionActions>(std::move(prewhere_dag));
+            auto prewhere_actions = std::make_shared<ExpressionActions>(std::move(prewhere_dag), ExpressionActionsSettings(context_));
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 return std::make_shared<FilterTransform>(
@@ -4464,10 +4484,12 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
     size_t max_threads_count,
     bool is_archive_,
     ObjectStoragePtr object_storage_,
-    ContextPtr context_)
+    ContextPtr context_,
+    bool list_archive_only_)
     : WithContext(context_)
     , callback(callback_)
     , is_archive(is_archive_)
+    , list_archive_only(list_archive_only_)
     , object_storage(object_storage_)
 {
     ThreadPool pool(
@@ -4522,16 +4544,31 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 /// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
 /// materialization reads it again), so the read function must not refer to the iterator.
 static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
-    const RelativePathWithMetadata & archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+    const RelativePathWithMetadata & archive_object_,
+    ObjectStoragePtr object_storage_,
+    ContextWeakPtr context_,
+    LoggerPtr log_,
+    bool list_archive_only)
 {
     return [archive_object = archive_object_,
             object_storage = std::move(object_storage_),
             context_holder = WithContext(std::move(context_)),
-            log = std::move(log_)]
+            log = std::move(log_),
+            list_archive_only]
     {
         /// A copy, because `createReadBuffer` writes to its object, and several threads open the streams of one archive.
         auto object = archive_object;
-        return createReadBuffer(object, object_storage, context_holder.getContext(), log);
+        const auto context = context_holder.getContext();
+        auto read_settings = context->getReadSettings();
+        /// `ZipArchiveReader` seeks to the central directory at the end. Prefetch from the start only
+        /// if it covers the whole archive and we will also read the contents of its entries.
+        if (hasSupportedZipExtension(object.getPath()))
+        {
+            read_settings.remote_fs_settings.random_access = true;
+            if (list_archive_only)
+                read_settings.remote_fs_settings.prefetch = false;
+        }
+        return createReadBuffer(object, object_storage, context, log, read_settings);
     };
 }
 
@@ -4577,6 +4614,10 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     {
         object_info =  buffer[current_index];
     }
+
+    /// Log the same identifier the initiator uses in `StorageObjectStorageStableTaskDistributor`,
+    /// so that tasks sharing one path (different file buckets or read sources) can be told apart.
+    LOG_TRACE(log, "Received task {}", object_info->getIdentifier());
 
     if (!is_archive)
         return object_info;
@@ -4635,7 +4676,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                makeArchiveReadFunction(archive_object->relative_path_with_metadata, object_storage, context, log),
+                makeArchiveReadFunction(archive_object->relative_path_with_metadata, object_storage, context, log, list_archive_only),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4691,6 +4732,7 @@ StorageObjectStorageSource::ArchiveIterator::ArchiveIterator(
     : WithContext(context_)
     , object_storage(object_storage_)
     , is_path_in_archive_with_globs(configuration_->isPathInArchiveWithGlobs())
+    , list_archive_only(inputFormatDoesNotReadFile(configuration_->format))
     , archives_iterator(std::move(archives_iterator_))
     , filter(is_path_in_archive_with_globs ? createArchivePathFilter(configuration_->getPathInArchive()) : IArchiveReader::NameFilter{})
     , log(getLogger("ArchiveIterator"))
@@ -4705,10 +4747,9 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
 {
     const auto size = getKnownArchiveSize(object_info);
     return DB::createArchiveReader(
-        /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ makeArchiveReadFunction(object_info->relative_path_with_metadata, object_storage, context, log),
-        /* archive_size */ size);
+        makeArchiveReadFunction(object_info->relative_path_with_metadata, object_storage, context, log, list_archive_only),
+        size);
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor)

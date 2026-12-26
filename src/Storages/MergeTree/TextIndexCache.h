@@ -237,6 +237,17 @@ public:
         return std::move(cache_entry);
     }
 
+    /// Looks up `key` without loading a missing value.
+    MappedPtr get(UInt128 key)
+    {
+        auto cache_entry = CacheBase::get(key);
+        if (cache_entry)
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
+        else
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheMisses);
+        return cache_entry;
+    }
+
     /// The phrase-search result of a chunk without matches, shared by all such chunks, so they allocate nothing.
     /// Like the negative entries of `TextIndexTokensCache`, it has a nonzero weight and counts against both limits.
     static const MappedPtr & emptyPhraseEntry()
