@@ -1,4 +1,4 @@
 adv_refs, omitted: snapshots=refs
-adv_none, omitted: -
-adv_refs, all: -
+adv_none, omitted: snapshots=all
+adv_refs, all: snapshots=all
 adv_none, refs: snapshots=refs

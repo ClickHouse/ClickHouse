@@ -4,9 +4,11 @@
 
 # The work of a `DataLakeCatalog` database with `catalog_type = 's3tables'` on tables that exist:
 # - the listing of the tables of all namespaces;
-# - the read of a table: the storage requests go to the endpoint of the database, to the metadata file that
-#   the catalog names, with the credentials that the catalog gives for the table, or else with the
-#   credentials of the catalog itself;
+# - the read of a table, which uses the table metadata of the catalog response, so it requests nothing from the
+#   storage; that table metadata is validated like a metadata file;
+# - the read of a table with `snapshot_loading_mode = 'refs'`, which reads the metadata file that the catalog
+#   names: the storage requests go to the endpoint of the database, with the credentials that the catalog gives
+#   for the table, or else with the credentials of the catalog itself;
 # - the drop of a table, which S3 Tables allows only together with the data.
 # A mock stands in for the catalog and for the storage. The tables have no rows, so a read needs only the
 # metadata file of the table.
@@ -49,7 +51,8 @@ def metadata(name):
         'properties': {}, 'current-snapshot-id': -1, 'snapshots': [], 'snapshot-log': [], 'metadata-log': [], 'refs': {}}
 
 # The value is the answer of the catalog to the drop of the table.
-tables = {('ns1', 't_iam'): None, ('ns1', 't_vended'): None, ('ns2', 't_drop'): 204, ('ns2', 't_gone'): 404, ('ns2', 't_locked'): 403}
+tables = {('ns1', 't_iam'): None, ('ns1', 't_vended'): None, ('ns1', 't_partial'): None,
+          ('ns2', 't_drop'): 204, ('ns2', 't_gone'): 404, ('ns2', 't_locked'): 403}
 # The catalog gives storage credentials for this table only.
 vended = {'t_vended': {'s3.access-key-id': 'vended_key', 's3.secret-access-key': 'vended_secret', 's3.session-token': 'vended_token'}}
 
@@ -99,7 +102,11 @@ class Handler(BaseHTTPRequestHandler):
                     if code != 403:
                         del tables[table]
                     return self.reply(code)
-                answer = {'metadata-location': 's3://%s/metadata/v1.metadata.json' % bucket(table[1]), 'metadata': metadata(table[1])}
+                table_metadata = metadata(table[1])
+                # The catalog leaves out a field that the Iceberg spec requires, while the metadata file has it.
+                if table[1] == 't_partial':
+                    del table_metadata['last-updated-ms']
+                answer = {'metadata-location': 's3://%s/metadata/v1.metadata.json' % bucket(table[1]), 'metadata': table_metadata}
                 if table[1] in vended:
                     answer['config'] = vended[table[1]]
                 return self.reply(200, answer)
@@ -120,6 +127,7 @@ MOCK_PID=$!
 cleanup() {
     ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}" 2>/dev/null
     ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_aws" 2>/dev/null
+    ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_refs" 2>/dev/null
     kill "$MOCK_PID" 2>/dev/null
     rm -f "$PORT_FIFO"
 }
@@ -142,6 +150,8 @@ CATALOG="ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/v1')
              aws_access_key_id = 'catalog_key', aws_secret_access_key = 'catalog_secret'"
 ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "CREATE DATABASE ${DB} ${CATALOG}, storage_endpoint = 'http://127.0.0.1:${PORT}'"
 ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "CREATE DATABASE ${DB}_aws ${CATALOG}"
+${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query \
+    "CREATE DATABASE ${DB}_refs ${CATALOG}, storage_endpoint = 'http://127.0.0.1:${PORT}', snapshot_loading_mode = 'refs'"
 
 echo "-- listed tables"
 ${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" | sort
@@ -156,6 +166,15 @@ done
 echo "-- read"
 for name in t_iam t_vended; do
     ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${DB}.\`ns1.${name}\`"
+done
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${DB}.\`ns1.t_partial\`" 2>&1 \
+    | grep -o -m1 -E 'ICEBERG_SPECIFICATION_VIOLATION|^[0-9]+$'
+${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/log" \
+    | python3 -c "import json, sys; print('storage requests:', len(json.load(sys.stdin)['storage_requests']))"
+
+echo "-- read with snapshot_loading_mode = 'refs', which reads the metadata file"
+for name in t_iam t_vended; do
+    ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${DB}_refs.\`ns1.${name}\`"
 done
 mock_log storage_requests "storage request"
 
