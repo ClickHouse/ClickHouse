@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-shared-merge-tree
 # The error about a missing part requested through the interserver endpoint must mention the table.
+# no-shared-merge-tree: `SharedMergeTree` does not serve parts through the `DataPartsExchange` interserver endpoint.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
