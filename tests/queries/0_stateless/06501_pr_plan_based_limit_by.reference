@@ -1,0 +1,51 @@
+LimitBy
+Sorting
+Union
+LimitBy
+Sorting
+with LIMIT
+Limit
+LimitBy
+Sorting
+Union
+Limit
+LimitBy
+Sorting
+without ORDER BY
+LimitBy
+Union
+LimitBy
+ORDER BY ... LIMIT BY
+0	[9900,9800]
+1	[9901,9801]
+2	[9902,9802]
+LIMIT BY with OFFSET
+0	[9600,9500]
+1	[9601,9501]
+2	[9602,9502]
+LIMIT BY and LIMIT
+99	99
+98	98
+97	97
+96	96
+LIMIT BY an expression
+0	0
+0	7
+1	1
+1	8
+2	2
+2	9
+3	3
+3	10
+4	4
+4	11
+5	5
+5	12
+6	6
+6	13
+LIMIT BY without ORDER BY
+100	3	3
+negative LIMIT BY
+0	[9800,9900]
+1	[9801,9901]
+2	[9802,9902]
