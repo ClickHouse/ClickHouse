@@ -36,7 +36,7 @@
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Core/Streaming/StreamColumns.h>
-#include <Core/Streaming/Time/Clock.h>
+#include <Core/Streaming/Time/TimeUnits.h>
 
 #include <algorithm>
 #include <memory>
@@ -137,6 +137,7 @@ ActionsDAG makeOutputActions(const Block & header, const Block & output_header, 
 Pipe buildPartitionReadingPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
+    const MonotonicClock & clock,
     const String & partition_id,
     const Int64 & end_block_number,
     const StorageSnapshotPtr & storage_snapshot,
@@ -162,8 +163,7 @@ Pipe buildPartitionReadingPipeline(
     if (isProcessingTimeStream(stream_settings))
     {
         const auto & time_attribute_type = output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type;
-        const auto initial_watermark = std::max(state.getPartitionWatermark(partition_id), state.getGlobalWatermark());
-        plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, initial_watermark));
+        plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, clock));
     }
     else if (isEventTimeStream(stream_settings))
     {
@@ -209,6 +209,7 @@ Pipe makePlaceholderPipe(const SharedHeader & output_header, const Field & water
 std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
+    const MonotonicClock & clock,
     const ClassifiedPartitions & partitions,
     const std::map<String, Int64> & end_block_numbers)
 {
@@ -230,6 +231,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
             auto pipe = buildPartitionReadingPipeline(
                 reading_context,
                 state,
+                clock,
                 partition_id,
                 end_block_numbers.at(partition_id),
                 storage_snapshot,
@@ -246,7 +248,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
         /// A round with nothing to read sends the clock, so a source is never idle, also one with no partitions.
         if (partitions.pending_partitions.empty())
         {
-            const auto now = getSystemTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
+            const auto now = fromTimePoint(clock.now(), *output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
             pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
         }
     }

@@ -78,10 +78,11 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     , subscription(std::move(subscription_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
+    , clock(std::chrono::system_clock::now())
     , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
-    , read_state(reading_context.context, stream_settings)
+    , read_state(reading_context.context, stream_settings, clock)
     , read_budget(reading_context.context, query_info_.storage_limits)
-    , read_manager(reading_context, read_budget)
+    , read_manager(reading_context, read_budget, clock)
 {
 }
 
@@ -234,7 +235,7 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextClockStep() : read_state.calculateTimeToNextIdle();
+    Int64 timeout_ms = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextProctimeWatermark() : read_state.calculateTimeToNextIdle();
 
     if (read_budget.hasLimits())
     {

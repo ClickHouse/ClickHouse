@@ -9,6 +9,8 @@
 
 #include <Processors/Chunk.h>
 
+#include <Common/MonotonicClock.h>
+
 #include <chrono>
 #include <map>
 #include <optional>
@@ -23,7 +25,7 @@ struct ClassifiedPartitions;
 class ReadState
 {
 public:
-    ReadState(const ContextPtr & context, const StreamSettings & stream_settings_);
+    ReadState(const ContextPtr & context, const StreamSettings & stream_settings_, const MonotonicClock & clock_);
 
     void startReadRound(const ClassifiedPartitions & partitions);
     void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);
@@ -35,7 +37,7 @@ public:
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
     [[nodiscard]] int64_t calculateTimeToNextIdle() const;
-    [[nodiscard]] int64_t calculateTimeToNextClockStep() const;
+    [[nodiscard]] int64_t calculateTimeToNextProctimeWatermark() const;
     [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;
@@ -46,7 +48,8 @@ public:
 
 private:
     const StreamSettings stream_settings;
-    const std::chrono::milliseconds clock_step;
+    const std::chrono::milliseconds proctime_watermark_interval;
+    const MonotonicClock & clock;
 
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;
@@ -56,9 +59,9 @@ private:
     Field last_emitted_watermark;
 
     /// Time.
-    std::map<std::string, std::chrono::steady_clock::time_point> partition_last_read_time;
+    std::map<std::string, std::chrono::system_clock::time_point> partition_last_read_time;
     std::optional<std::set<std::string>> last_round_active_partitions;
-    std::chrono::steady_clock::time_point last_round_start_time;
+    std::chrono::system_clock::time_point last_round_start_time;
 };
 
 }

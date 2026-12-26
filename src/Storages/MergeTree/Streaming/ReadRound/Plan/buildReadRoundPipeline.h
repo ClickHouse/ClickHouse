@@ -8,6 +8,7 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 
 #include <Common/Logger.h>
+#include <Common/MonotonicClock.h>
 
 #include <optional>
 
@@ -24,6 +25,7 @@ struct ReadRoundPipeline
 std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
+    const MonotonicClock & clock,
     const ClassifiedPartitions & partitions,
     const std::map<String, Int64> & end_block_numbers);
 

@@ -14,6 +14,8 @@
 
 #include <Processors/IProcessor.h>
 
+#include <Common/MonotonicClock.h>
+
 #include <optional>
 
 namespace DB
@@ -57,6 +59,7 @@ private:
     const MergeTreeBoundsSubscriptionPtr subscription;
     const StreamSettings stream_settings;
     const ReadRoundContext reading_context;
+    const MonotonicClock clock;
     const LoggerPtr log;
 
     /// Runtime information

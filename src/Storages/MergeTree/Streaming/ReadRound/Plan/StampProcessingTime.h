@@ -2,9 +2,9 @@
 
 #include <Processors/QueryPlan/ITransformingStep.h>
 
-#include <Core/Field.h>
-
 #include <DataTypes/DataTypePtr_fwd.h>
+
+#include <Common/MonotonicClock.h>
 
 namespace DB
 {
@@ -15,7 +15,7 @@ class StampProcessingTimeStep : public ITransformingStep
     void updateOutputHeader() override;
 
 public:
-    StampProcessingTimeStep(SharedHeader input_header_, String partition_id_, DataTypePtr time_attribute_type_, Field initial_watermark_);
+    StampProcessingTimeStep(SharedHeader input_header_, String partition_id_, DataTypePtr time_attribute_type_, const MonotonicClock & clock_);
 
     [[nodiscard]] String getName() const override { return "StampProcessingTime"; }
 
@@ -25,7 +25,7 @@ public:
 private:
     const String partition_id;
     const DataTypePtr time_attribute_type;
-    const Field initial_watermark;
+    const MonotonicClock & clock;
 };
 
 }
