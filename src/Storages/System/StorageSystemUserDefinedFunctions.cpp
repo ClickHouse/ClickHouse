@@ -83,7 +83,19 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
         {"lifetime", make_intrusive<DataTypeUInt64>(),
             "Reload interval in seconds. 0 means reload is disabled."},
         {"deterministic", make_intrusive<DataTypeUInt8>(),
-            "Whether function returns the same result for the same arguments (boolean)."}
+            "Whether function returns the same result for the same arguments (boolean)."},
+        {"use_shared_memory", makeNullable(make_intrusive<DataTypeUInt8>()),
+            "Whether the data is exchanged with the command through a shared-memory file instead of "
+            "the `stdin`/`stdout` pipes (boolean). Linux only: a function that asks for it fails to load "
+            "on other platforms. "
+            "`NULL` when no successfully loaded configuration is available."},
+        {"shared_memory_size", makeNullable(make_intrusive<DataTypeUInt64>()),
+            "Initial size in bytes of the shared-memory region. 0 when `use_shared_memory` is disabled. "
+            "`NULL` when no successfully loaded configuration is available."},
+        {"shared_memory_max_size", makeNullable(make_intrusive<DataTypeUInt64>()),
+            "Size in bytes the shared-memory region may grow to on demand. Equal to `shared_memory_size` "
+            "when the region may not grow; 0 when `use_shared_memory` is disabled. "
+            "`NULL` when no successfully loaded configuration is available."}
     };
 }
 
@@ -174,15 +186,19 @@ void StorageSystemUserDefinedFunctions::fillData(
             res_columns[i++]->insert(lifetime.max_sec);
 
             res_columns[i++]->insert(config.is_deterministic ? 1 : 0);
+
+            /// The loader resolves a zero maximum to the initial size for a fixed-size region.
+            res_columns[i++]->insert(exec_config.use_shared_memory ? 1 : 0);
+            res_columns[i++]->insert(exec_config.shared_memory_size);
+            res_columns[i++]->insert(exec_config.shared_memory_max_size);
         }
         else
         {
-            // Failed to load - configuration unavailable, insert defaults for all config fields
-            // Config fields: type, command, format, return_type, return_name, argument_types, argument_names,
-            // max_command_execution_time, command_termination_timeout, command_read_timeout, command_write_timeout,
-            // pool_size, send_chunk_header, execute_direct, lifetime, deterministic
-            constexpr size_t config_fields_count = 16;
-            for (size_t j = 0; j < config_fields_count; ++j)
+            /// No loaded configuration. The columns that predate the shared-memory transport keep
+            /// their types and get their defaults, as they always have - `load_status` says that
+            /// the figures mean nothing. The columns added with the transport are `Nullable` and
+            /// get `NULL`, so that an unknown transport does not look like a configured zero.
+            while (i < res_columns.size())
                 res_columns[i++]->insertDefault();
         }
     }

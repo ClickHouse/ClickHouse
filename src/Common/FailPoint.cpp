@@ -21,6 +21,7 @@ namespace DB
     ONCE(reverse_index_build_index_throw) \
     ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
+    ONCE(executable_udf_fail_handback_measurement) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \

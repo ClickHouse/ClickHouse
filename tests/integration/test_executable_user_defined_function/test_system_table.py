@@ -297,6 +297,10 @@ def test_system_user_defined_functions_columns(started_cluster):
         "execute_direct",
         "lifetime",
         "deterministic",
+        # Shared-memory transport
+        "use_shared_memory",
+        "shared_memory_size",
+        "shared_memory_max_size",
     ]
 
     actual_columns = result.strip().split('\n')

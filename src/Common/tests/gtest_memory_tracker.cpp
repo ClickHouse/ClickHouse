@@ -54,9 +54,10 @@ struct MemoryTrackerHierarchy
     MemoryTracker process{&user, VariableContext::Process, false};
 };
 
-struct UserOvercommitTrackerForTest : UserOvercommitTracker
+template <typename BaseTracker>
+struct OvercommitTrackerForTest : BaseTracker
 {
-    using UserOvercommitTracker::UserOvercommitTracker;
+    using BaseTracker::BaseTracker;
 
     void setCandidate(MemoryTracker * candidate_)
     {
@@ -71,7 +72,7 @@ struct UserOvercommitTrackerForTest : UserOvercommitTracker
 protected:
     void pickQueryToExcludeImpl() override
     {
-        picked_tracker = candidate;
+        this->picked_tracker = candidate;
         query_selected.set_value();
     }
 
@@ -239,7 +240,7 @@ TEST(MemoryTracker, ParentLimitFailureDoesNotReleaseOvercommitWaiters)
 
     DB::ProcessList process_list;
     DB::ProcessListForUser user_process_list(&process_list);
-    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+    OvercommitTrackerForTest<UserOvercommitTracker> overcommit_tracker(&process_list, &user_process_list);
     overcommit_tracker.setCandidate(&hierarchy.process);
     hierarchy.user.setOvercommitTracker(&overcommit_tracker);
 
@@ -264,6 +265,63 @@ TEST(MemoryTracker, ParentLimitFailureDoesNotReleaseOvercommitWaiters)
     });
     EXPECT_EQ(wait_result.get(), OvercommitResult::MEMORY_FREED);
     expectUsage(hierarchy, 0);
+}
+
+TEST(MemoryTracker, ServerChargeTransferDoesNotReleaseOvercommitWaiters)
+{
+    MemoryTracker server{&total_memory_tracker, VariableContext::Global, false};
+    MemoryTracker user{&server, VariableContext::User, false};
+    MemoryTracker borrower{&user, VariableContext::Process, false};
+    MemoryTracker waiter{&user, VariableContext::Process, false};
+    waiter.setOvercommitWaitingTime(2'000'000);
+
+    DB::ProcessList process_list;
+    OvercommitTrackerForTest<GlobalOvercommitTracker> overcommit_tracker(&process_list);
+    overcommit_tracker.setCandidate(&borrower);
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    server.setOvercommitTracker(&overcommit_tracker);
+
+    server.adjustWithUntrackedMemory(OVER_LIMIT);
+    server.setHardLimit(OVER_LIMIT + TOLERANCE);
+
+    runAttachedTo(borrower, [&](MemoryTracker & thread_tracker)
+    {
+        const Int64 thread_before = thread_tracker.get();
+        borrower.setHardLimit(LIMIT);
+        EXPECT_THROW(CurrentMemoryTracker::takeOwnershipFromServer(OVER_LIMIT), DB::Exception);
+        expectNear(borrower.get(), 0);
+        expectNear(user.get(), 0);
+        expectNear(server.get(), OVER_LIMIT);
+        borrower.setHardLimit(0);
+
+        CurrentMemoryTracker::takeOwnershipFromServer(OVER_LIMIT);
+        expectNear(thread_tracker.get(), thread_before + OVER_LIMIT);
+        expectNear(borrower.get(), OVER_LIMIT);
+        expectNear(user.get(), OVER_LIMIT);
+        expectNear(server.get(), OVER_LIMIT);
+
+        auto allocation = std::async(std::launch::async, [&]
+        {
+            runAttachedTo(waiter, [](MemoryTracker &)
+            {
+                expectMemoryLimitExceeded(16 * MB);
+            });
+        });
+
+        /// The selection callback runs under the overcommit mutex. Any global free after
+        /// this point would reach the tracker after the waiter requested its bytes.
+        ASSERT_EQ(query_selected.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+        const Int64 server_before = server.get();
+        CurrentMemoryTracker::returnOwnershipToServer(OVER_LIMIT);
+        expectNear(thread_tracker.get(), thread_before);
+        expectNear(borrower.get(), 0);
+        expectNear(server.get(), server_before);
+        allocation.get();
+    });
+
+    expectNear(user.get(), 0);
+    expectNear(server.get(), OVER_LIMIT);
+    server.adjustWithUntrackedMemory(-OVER_LIMIT);
 }
 
 TEST(MemoryTracker, ProcessLimitFailureRollsBackDescendants)

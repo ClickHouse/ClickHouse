@@ -261,7 +261,9 @@ public:
             std::shared_ptr<UDFProcessSubtreeSampler> sampler = std::make_shared<UDFProcessSubtreeSampler>();
             shell_command_source_configuration.sampler = sampler;
 
-            if (coordinator_configuration.is_executable_pool)
+            /// A shared-memory result has an explicit boundary even for a one-shot command.
+            /// Validate its row count while the source can still attach the command's stderr.
+            if (coordinator_configuration.is_executable_pool || coordinator_configuration.use_shared_memory)
             {
                 shell_command_source_configuration.read_fixed_number_of_rows = true;
                 shell_command_source_configuration.number_of_rows_to_read = input_rows_count;
@@ -285,7 +287,7 @@ public:
                 if (sampler->poolWaitDone())
                     ProfileEvents::increment(ProfileEvents::ExecutableUserDefinedFunctionPoolWaitMicroseconds, sampler->getPoolWaitMicroseconds());
 
-                /// Byte counters are recorded by the pipe buffers as data streams through
+                /// Byte counters include pipe traffic and shared-memory payloads
                 /// (`recordInputBytes` / `recordOutputBytes`) and are valid for any call
                 /// that performed I/O, independent of whether the child was reaped.
                 ProfileEvents::increment(ProfileEvents::ExecutableUserDefinedFunctionInputBytes, sampler->getInputBytes());
