@@ -23,10 +23,9 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
 #include <Parsers/ParserAttachAccessEntity.h>
-#include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/parseQuery.h>
 #include <Common/logger_useful.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <fmt/ranges.h>
 
 namespace DB
@@ -36,24 +35,13 @@ namespace ErrorCodes
     extern const int INCORRECT_ACCESS_ENTITY_DEFINITION;
 }
 
-void checkAccessEntityHasNoQueryParameters(const ASTPtr & query)
-{
-    if (const auto parameter_names = analyzeReceiveQueryParams(query, /*include_deferred_expressions=*/ false); !parameter_names.empty())
-        throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION,
-            "Query parameters are not allowed in access entity definitions (found {})",
-            fmt::join(parameter_names, ", "));
-}
-
 String serializeAccessEntity(const IAccessEntity & entity)
 {
     /// Build list of ATTACH queries.
     ASTs queries;
     queries.push_back(InterpreterShowCreateAccessEntityQuery::getAttachQuery(entity));
     if ((entity.getType() == AccessEntityType::USER) || (entity.getType() == AccessEntityType::ROLE))
-    {
-        auto grant_queries = InterpreterShowGrantsQuery::getAttachGrantQueries(entity);
-        queries.insert(queries.end(), grant_queries.begin(), grant_queries.end());
-    }
+        boost::range::push_back(queries, InterpreterShowGrantsQuery::getAttachGrantQueries(entity));
 
     /// Serialize the list of ATTACH queries to a string.
     WriteBufferFromOwnString buf;
@@ -79,9 +67,6 @@ static AccessEntityPtr deserializeAccessEntityImpl(const String & definition)
         while (isWhitespaceASCII(*pos) || *pos == ';')
             ++pos;
     }
-
-    for (const auto & query : queries)
-        checkAccessEntityHasNoQueryParameters(query);
 
     /// Interpret the AST to build an access entity.
     std::shared_ptr<User> user;

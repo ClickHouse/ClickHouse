@@ -1,11 +1,8 @@
 -- Tags: no-random-settings
 
 SET explain_query_plan_default = 'legacy';
--- With plan-based parallel replicas, `EXPLAIN` shows a shipped fragment as it is sent, and the replicas merge the `WHERE` into
--- PREWHERE when they optimize it. So the `Filter` counts below pin `parallel_replicas_plan_based = 0`.
--- Randomized statistics may make the tables look large enough for a sort-merge join, which has no runtime filter.
-SET query_plan_optimize_join_order_randomize = 0;
 
+SET enable_analyzer = 1;
 DROP TABLE IF EXISTS t_prewhere_pushdown;
 
 CREATE TABLE t_prewhere_pushdown
@@ -41,7 +38,7 @@ FROM
 (
     EXPLAIN PLAN actions = 0
     SELECT a FROM t_prewhere_pushdown PREWHERE a > 5000 WHERE b = 7
-    SETTINGS optimize_prewhere_after_pushdown = 1, parallel_replicas_plan_based = 0
+    SETTINGS optimize_prewhere_after_pushdown = 1
 );
 
 DROP TABLE t_prewhere_pushdown;
@@ -78,7 +75,7 @@ FROM (
     EXPLAIN PLAN actions = 0
     SELECT l.k FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k
     PREWHERE l.payload != ''
-    SETTINGS enable_join_runtime_filters = 1, optimize_prewhere_after_pushdown = 1, parallel_replicas_plan_based = 0
+    SETTINGS enable_join_runtime_filters = 1, optimize_prewhere_after_pushdown = 1
 );
 
 SELECT countIf(explain LIKE '%Prewhere filter column%' AND explain LIKE '%applyFilter%') > 0
@@ -116,7 +113,7 @@ FROM (
     SELECT l.k FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k
     PREWHERE l.payload != ''
     WHERE l.extra = 2
-    SETTINGS enable_join_runtime_filters = 0, optimize_prewhere_after_pushdown = 1, parallel_replicas_plan_based = 0
+    SETTINGS enable_join_runtime_filters = 0, optimize_prewhere_after_pushdown = 1
 );
 
 DROP TABLE t_left;

@@ -29,8 +29,7 @@ public:
         const MergeTreePartInfo & info_,
         const MutableDataPartStoragePtr & data_part_storage_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent,
-        bool persist_version_metadata = true);
+        PartDirIntent intent);
 
     Strings getPreferredFileOrder() const override;
 
@@ -44,7 +43,7 @@ public:
 
     std::optional<time_t> getColumnModificationTime(const String & column_name) const override;
 
-    std::optional<String> getFirstFileNameForColumn(const NameAndTypePair & /* column */) const override { return DATA_FILE_NAME; }
+    std::optional<String> getFileNameForColumn(const NameAndTypePair & /* column */) const override { return DATA_FILE_NAME; }
 
     void loadMarksToCache(const Names & column_names, MarkCache * mark_cache) const override;
     void removeMarksFromCache(MarkCache * mark_cache) const override;

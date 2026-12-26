@@ -29,9 +29,6 @@ public:
     ASTPtr assignments;
     ASTPtr partition;
 
-    /// Multiple partitions specified via IN PARTITION p1, p2, ...
-    ASTPtr partitions;
-
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
@@ -40,7 +37,6 @@ protected:
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
     {
         f(nullptr, &partition);
-        f(nullptr, &partitions);
         f(nullptr, &predicate);
         f(nullptr, &assignments);
     }

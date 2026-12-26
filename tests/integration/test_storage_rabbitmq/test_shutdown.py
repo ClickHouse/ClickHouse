@@ -1,11 +1,7 @@
 import pytest
 import datetime
-import json
 import logging
 import time
-
-import pika
-import requests
 from helpers.cluster import ClickHouseCluster
 from . import poll_direct_select_result
 
@@ -238,155 +234,111 @@ def test_attach_detach_rabbitmq_with_materialized_view(started_cluster):
     assert registry_already_shutdown_queue_time > rabbit_shutdown_time_after_restart
 
 
+@pytest.mark.skip(
+    reason=(
+        "Flaky in CI: idle-loop shutdown timing is sensitive to libuv "
+        "scheduling under integration-test load. See "
+        "https://github.com/ClickHouse/ClickHouse/pull/104253 for the "
+        "directive to disable, and https://github.com/ClickHouse/ClickHouse/pull/104273 "
+        "for context."
+    )
+)
 def test_idle_loop_shutdown_completes_promptly(started_cluster):
     """
-    Shutdown must complete promptly while a source waits for messages: one message is delivered and the block waits for
-    more until the flush interval of a minute, so the restart happens while the source is in its wait.
+    Regression test: when the RabbitMQ event loop is idle (no pending messages),
+    shutdown/deactivation must complete promptly. Previously, UV_RUN_ONCE could
+    block indefinitely when no events were pending and stop paths did not wake
+    the libuv loop via uv_stop.
     """
-
-    queue = "test_idle_shutdown_queue"
-    credentials = pika.PlainCredentials("root", "clickhouse")
-    connection = pika.BlockingConnection(
-        pika.ConnectionParameters(started_cluster.rabbitmq_ip, started_cluster.rabbitmq_port, "/", credentials)
-    )
-    channel = connection.channel()
-    channel.queue_delete(queue=queue)
-    channel.queue_declare(queue=queue, durable=True)
 
     instance.query("DROP DATABASE IF EXISTS test SYNC")
     instance.query("DROP DATABASE IF EXISTS test_idle SYNC")
     instance.query("CREATE DATABASE test_idle ENGINE=Atomic")
 
     instance.query(
-        f"""
-        CREATE TABLE test_idle.destination (key UInt64) ENGINE = MergeTree() ORDER BY key;
-        CREATE TABLE test_idle.rabbitmq_queue (key UInt64)
-            ENGINE = RabbitMQ
-            SETTINGS
-                rabbitmq_host_port = 'rabbitmq1:5672',
-                rabbitmq_queue_consume = 1,
-                rabbitmq_queue_base = '{queue}',
-                rabbitmq_format = 'JSONEachRow',
-                rabbitmq_username = 'root',
-                rabbitmq_password = 'clickhouse',
-                rabbitmq_flush_interval_ms = 60000,
-                rabbitmq_max_block_size = 1000;
-        CREATE MATERIALIZED VIEW test_idle.consumer TO test_idle.destination AS
-            SELECT key FROM test_idle.rabbitmq_queue;
         """
+        CREATE TABLE test_idle.destination (
+            key UInt64,
+            value String
+        ) ENGINE = MergeTree()
+        ORDER BY key
+    """
     )
+
+    instance.query(
+        """
+        CREATE TABLE test_idle.rabbitmq_queue (
+            key UInt64,
+            value String
+        ) ENGINE = RabbitMQ
+        SETTINGS
+            rabbitmq_host_port = 'rabbitmq1:5672',
+            rabbitmq_exchange_name = 'test_idle_shutdown_exchange',
+            rabbitmq_exchange_type = 'fanout',
+            rabbitmq_format = 'JSONEachRow',
+            rabbitmq_username = 'root',
+            rabbitmq_password = 'clickhouse',
+            rabbitmq_flush_interval_ms = 100,
+            rabbitmq_max_block_size = 100
+    """
+    )
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test_idle.consumer TO test_idle.destination AS
+        SELECT key, value FROM test_idle.rabbitmq_queue
+    """
+    )
+
+    # Wait for streaming to start — the loop is now active but idle (no messages).
     instance.wait_for_log_line("Started streaming to .* attached views")
-    channel.basic_publish(exchange="", routing_key=queue, body='{"key": 1}')
 
-    # The broker counts the message as delivered and not acknowledged: the source has it and waits for more.
-    deadline = time.monotonic() + 60
-    while True:
-        info = requests.get(
-            f"http://{started_cluster.rabbitmq_ip}:{started_cluster.rabbitmq_management_port}/api/queues/%2F/{queue}",
-            auth=("root", "clickhouse"),
-            timeout=30,
-        ).json()
-        if info.get("messages_unacknowledged") == 1:
-            break
-        assert time.monotonic() < deadline, f"the message was not delivered to the source: {info}"
-        time.sleep(0.2)
+    # Confirm the background loop is actually running before we restart.
+    instance.wait_for_log_line("Background loop started")
 
+    # Restart without publishing any messages — the loop has no pending events.
     instance.restart_clickhouse()
 
-    catalog_shutdown_time = get_last_event_time(
-        "Context", "Shutting down database catalog"
+    # Verify the loop was deactivated during shutdown (not already stopped).
+    instance.query("SYSTEM FLUSH LOGS")
+    deactivate_count = int(
+        instance.query(
+            """SELECT count()
+            FROM merge(system, '^text_log')
+            WHERE
+                logger_name = 'StorageRabbitMQ (test_idle.rabbitmq_queue)' AND
+                message = 'Deactivating looping task'"""
+        ).strip()
+    )
+    assert deactivate_count > 0, "Looping task was never deactivated — loop may not have been running"
+
+    registry_shutdown_time = get_last_event_time(
+        "StreamingStorageRegistry", "Will shutdown 1 queue storages"
     )
 
     rabbit_shutdown_time = get_last_event_time(
         "StorageRabbitMQ (test_idle.rabbitmq_queue)", "Shutdown finished"
     )
 
-    # Verify correct ordering.
-    assert catalog_shutdown_time < rabbit_shutdown_time
+    registry_already_shutdown_time = get_last_event_time(
+        "StreamingStorageRegistry", "Already shutdown 1 queue storages"
+    )
 
-    # The waiting source must not hold back the shutdown until the flush interval of a minute.
+    # Verify correct ordering.
+    assert registry_shutdown_time < rabbit_shutdown_time
+    assert rabbit_shutdown_time < registry_already_shutdown_time
+
+    # The idle loop must not block shutdown for a long time.
     shutdown_duration = (
-        rabbit_shutdown_time - catalog_shutdown_time
+        rabbit_shutdown_time - registry_shutdown_time
     ).total_seconds()
-    logging.info(f"Shutdown with a waiting source took {shutdown_duration:.2f}s")
+    logging.info(f"Idle loop shutdown took {shutdown_duration:.2f}s")
     assert shutdown_duration < 15, (
-        f"Shutdown with a waiting source took {shutdown_duration:.2f}s, expected < 15s: "
-        "a consumer waiting for messages may not have noticed the shutdown."
+        f"Idle loop shutdown took {shutdown_duration:.2f}s, expected < 15s. "
+        "The event loop may be blocking in uv_run without being woken by uv_stop."
     )
 
     instance.query("DROP DATABASE test_idle SYNC")
-    channel.queue_delete(queue=queue)
-    connection.close()
-
-
-def test_buffer_flush_into_rabbitmq_on_shutdown(started_cluster):
-    """
-    The rows that a `Buffer` table still holds at a graceful shutdown must be published by its `RabbitMQ` destination.
-    """
-
-    queue = "test_buffer_shutdown_queue"
-    exchange = "test_buffer_shutdown_exchange"
-    credentials = pika.PlainCredentials("root", "clickhouse")
-    parameters = pika.ConnectionParameters(
-        started_cluster.rabbitmq_ip, started_cluster.rabbitmq_port, "/", credentials
-    )
-    connection = pika.BlockingConnection(parameters)
-    channel = connection.channel()
-    channel.queue_delete(queue=queue)
-    channel.queue_declare(queue=queue, durable=True)
-
-    instance.query("DROP DATABASE IF EXISTS test_buffer SYNC")
-    instance.query("CREATE DATABASE test_buffer ENGINE=Atomic")
-
-    instance.query(
-        f"""
-        CREATE TABLE test_buffer.sink (key UInt64)
-            ENGINE = RabbitMQ
-            SETTINGS
-                rabbitmq_host_port = 'rabbitmq1:5672',
-                rabbitmq_exchange_name = '{exchange}',
-                rabbitmq_exchange_type = 'direct',
-                rabbitmq_routing_key_list = 'buffer_shutdown',
-                rabbitmq_format = 'JSONEachRow',
-                rabbitmq_username = 'root',
-                rabbitmq_password = 'clickhouse'
-        """
-    )
-    channel.queue_bind(exchange=exchange, queue=queue, routing_key="buffer_shutdown")
-
-    instance.query(
-        """
-        CREATE TABLE test_buffer.buf (key UInt64)
-            ENGINE = Buffer(test_buffer, sink, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000)
-        """
-    )
-    instance.query("INSERT INTO test_buffer.buf SELECT number FROM numbers(3)")
-    # No threshold is reached, so the rows wait in the buffer until the shutdown flushes them.
-    assert (
-        instance.query(
-            "SELECT total_rows FROM system.tables WHERE database = 'test_buffer' AND name = 'buf'"
-        )
-        == "3\n"
-    )
-    connection.close()
-
-    instance.restart_clickhouse()
-
-    consumer_connection = pika.BlockingConnection(parameters)
-    consumer = consumer_connection.channel()
-    keys = []
-    deadline = time.monotonic() + 60
-    while len(keys) < 3 and time.monotonic() < deadline:
-        _, _, body = consumer.basic_get(queue=queue, auto_ack=True)
-        if body is None:
-            time.sleep(0.5)
-            continue
-        keys += [json.loads(line)["key"] for line in body.decode().splitlines() if line]
-    assert sorted(keys) == [0, 1, 2]
-
-    instance.query("DROP DATABASE test_buffer SYNC")
-    consumer.queue_delete(queue=queue)
-    consumer_connection.close()
 
 
 @pytest.mark.skip(

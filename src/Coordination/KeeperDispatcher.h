@@ -20,6 +20,7 @@
 #include <Common/MultiVersion.h>
 #include <Common/Macros.h>
 #include <Poco/JSON/Object.h>
+#include <Coordination/KeeperRequestDispatcherOld.h>
 #include <Coordination/KeeperRequestDispatcher.h>
 
 #include <future>
@@ -27,20 +28,14 @@
 namespace DB
 {
 
-/// KeeperRequestDispatcher dispatches regular request processing, this class manages everything else:
+/// KeeperRequestDispatcherOld dispatches regular request processing, this class manages everything else:
 /// snapshots, new session id assignment, expired session cleanup etc.
 class KeeperDispatcher
 {
 private:
     friend class KeeperDispatcherTestAccessor;
 
-    struct QueuedClusterUpdate
-    {
-        ClusterUpdateAction action;
-        /// Set by `clusterUpdateThread` once the update is accepted, if the producer waits for that.
-        std::shared_ptr<std::atomic<bool>> accepted;
-    };
-    using ClusterUpdateQueue = ConcurrentBoundedQueue<QueuedClusterUpdate>;
+    using ClusterUpdateQueue = ConcurrentBoundedQueue<ClusterUpdateAction>;
 
     SnapshotsQueue snapshots_queue{1};
 
@@ -50,7 +45,7 @@ private:
     /// When client connects to the server for the first time it doesn't have session_id.
     /// It request it from server. We give temporary internal id for such requests just to match
     /// client with its response. This is a map of in-progress SessionID requests.
-    /// After a proper session id is assigned, session lives in KeeperRequestDispatcher's session map.
+    /// After a proper session id is assigned, session lives in KeeperRequestDispatcherOld's session map.
     mutable std::mutex new_session_id_mutex;
     std::unordered_map<int64_t, std::promise<int64_t>> new_session_id_requests;
 
@@ -68,6 +63,9 @@ private:
     /// RAFT wrapper.
     std::unique_ptr<KeeperServer> server;
 
+    /// Exactly one of these is non-null.
+    /// Hopefully KeeperRequestDispatcher will work well and we'll delete KeeperRequestDispatcherOld soon.
+    std::unique_ptr<KeeperRequestDispatcherOld> dispatcher_old;
     std::unique_ptr<KeeperRequestDispatcher> dispatcher;
 
     KeeperConnectionStats keeper_stats;
@@ -77,7 +75,7 @@ private:
     LoggerPtr log;
 
     /// Counter for new session_id requests.
-    std::atomic<int64_t> internal_session_id_counter;
+    std::atomic<int64_t> internal_session_id_counter{0};
 
     KeeperSnapshotManagerS3 snapshot_s3;
 
@@ -94,8 +92,8 @@ private:
     /// It lets non-TCP protocol handlers finish while the Keeper state and RAFT remain live.
     std::atomic<bool> tcp_connections_draining{false};
 
-    /// Set by `shutdownBeforeConnectionsFinish` once the request dispatcher is stopped.
-    /// `shutdownAfterConnectionsFinish` then stops RAFT and finalizes the queue accounting.
+    /// Set after all request and response producers have stopped. Queue accounting can be
+    /// finalized after the TCP handlers have released their pending responses.
     std::atomic<bool> ready_to_finish_shutdown{false};
     std::atomic<bool> shutdown_finished{false};
 
@@ -127,13 +125,7 @@ private:
     void clusterUpdateThread();
 
     using ConfigCheckCallback = std::function<bool(KeeperServer * server)>;
-    void executeClusterUpdateActionAndWaitConfigChange(
-        const ClusterUpdateAction & action,
-        ConfigCheckCallback check_callback,
-        UInt64 max_action_wait_time_ms,
-        UInt64 retry_count,
-        const Stopwatch & total_watch,
-        UInt64 max_total_wait_time_ms);
+    void executeClusterUpdateActionAndWaitConfigChange(const ClusterUpdateAction & action, ConfigCheckCallback check_callback, size_t max_action_wait_time_ms, int64_t retry_count);
 
     /// Verify some logical issues in command, like duplicate ids, wrong leadership transfer and etc
     void checkReconfigCommandPreconditions(Poco::JSON::Object::Ptr reconfig_command);
@@ -172,7 +164,7 @@ public:
     bool isServerActive() const;
 
     void updateConfiguration(const Poco::Util::AbstractConfiguration & config, const MultiVersion<Macros>::Version & macros);
-    void pushClusterUpdates(ClusterUpdateActions && actions, std::shared_ptr<std::atomic<bool>> accepted = nullptr);
+    void pushClusterUpdates(ClusterUpdateActions && actions);
     bool reconfigEnabled() const;
 
     /// Process reconfiguration 4LW command: rcfg, it's another option to update cluster configuration
@@ -200,21 +192,18 @@ public:
     /// `closed_all_connections` should be false if there may be any remaining KeeperTCPHandler instances.
     void shutdown(bool closed_all_connections);
 
-    /// Stop the request dispatcher and complete pending session-ID requests, so the TCP handlers
-    /// can finish. RAFT stays up: a finishing handler can still read it.
+    /// Stop all request and response producers and complete pending session-ID requests.
+    /// TCP handlers can then finish without waiting for the Keeper session timeout.
     void shutdownBeforeConnectionsFinish();
 
-    /// Stop RAFT, then drain the queues and check their byte accounting when all connections closed.
-    /// Call it after `shutdownBeforeConnectionsFinish`, once the TCP handlers that may read the RAFT state have finished.
+    /// Drain the queues after TCP handlers finish and check their byte accounting when all
+    /// connections closed. Must be called after `shutdownBeforeConnectionsFinish`.
     void shutdownAfterConnectionsFinish(bool closed_all_connections);
 
     void forceRecovery();
 
     /// Put request to ClickHouse Keeper
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
-
-    /// Same as `putRequest`, but does not wait when the request queue is full (see `KeeperRequestDispatcher::tryPutRequest`).
-    PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
 
     /// Get new session ID
     int64_t getSessionID(int64_t session_timeout_ms);
@@ -227,7 +216,7 @@ public:
     void finishSession(int64_t session_id);
 
     /// Invoked when a request completes.
-    void updateKeeperStatLatency(uint64_t process_time_ms);
+    void updateKeeperStatLatency(uint64_t process_time_ms, uint64_t subrequests = 1);
 
     /// Are we leader
     bool isLeader() const
@@ -254,11 +243,6 @@ public:
     bool hasLeader() const
     {
         return server->isLeaderAlive();
-    }
-
-    int64_t getLeaderID() const
-    {
-        return server->getLeaderID();
     }
 
     bool isObserver() const
@@ -346,19 +330,6 @@ public:
     void yieldLeadership()
     {
         server->yieldLeadership();
-    }
-
-    /// Ask the leader to start, or stop, waiting for replicas that cannot keep up.
-    bool requestSlowMemberBackpressure(bool enable)
-    {
-        return server->requestSlowMemberBackpressure(enable);
-    }
-
-    /// Whether this node is waiting for replicas that cannot keep up. Only the
-    /// leader holds the setting, so a follower always reports `false`.
-    bool isSlowMemberBackpressure() const
-    {
-        return server->isSlowMemberBackpressure();
     }
 
     void recalculateStorageStats()
