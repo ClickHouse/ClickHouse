@@ -117,3 +117,18 @@ DROP TABLE t_split_zero_limit;
 DROP TABLE t_json_raw;
 DROP TABLE t_cast_text_number;
 DROP TABLE t_json_string_array;
+
+-- Adding an element to an array and writing the arguments as text produce different index values.
+CREATE TABLE t_concat_element (n UInt64, INDEX idx toString(concat([n], 2)) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_concat_element VALUES (1), (2);
+SELECT 'concat with an element', count() FROM t_concat_element WHERE toString(concat([n], 2)) = '[1]2'
+SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0, analyze_index_match_key_by_structure = 0;
+DROP TABLE t_concat_element;
+
+-- A single array is always written by `toString`, and the outer `concat` always joins strings.
+CREATE TABLE t_concat_string (n UInt64) ENGINE = MergeTree ORDER BY concat('x', concat([n]));
+INSERT INTO t_concat_string VALUES (1), (2);
+SELECT 'concat without an element', count() FROM t_concat_string WHERE concat('x', concat([n])) = 'x[1]'
+SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0, force_primary_key = 1;
+DROP TABLE t_concat_string;

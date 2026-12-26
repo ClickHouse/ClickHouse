@@ -19,3 +19,5 @@ split with a zero limit	1
 json raw	1
 cast text to number	1
 json string of an array	1
+concat with an element	1
+concat without an element	1

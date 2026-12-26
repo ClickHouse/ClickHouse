@@ -7,9 +7,9 @@
 #include <Columns/ColumnStringHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
@@ -45,6 +45,18 @@ using namespace GatherUtils;
 namespace
 {
 
+/// `true` for the array mode, `false` for the tuple mode, empty when no argument is added as an element.
+std::optional<bool> getElementMode(const auto & types)
+{
+    if (types.size() < 2 || std::ranges::any_of(types, [](const auto & type) { return isNothing(type); }))
+        return {};
+    if (isArray(types.front()) && !std::ranges::all_of(types, [](const auto & type) { return isArray(type); }))
+        return true;
+    if (isTuple(removeNullable(types.front())) && !std::ranges::all_of(types, [](const auto & type) { return isTuple(type); }))
+        return false;
+    return {};
+}
+
 class ConcatImpl final : public IFunction
 {
 public:
@@ -67,6 +79,8 @@ public:
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
+        if (setting == FunctionResultSetting(Setting::function_concat_appends_elements_to_arrays_and_tuples))
+            return getElementMode(arguments).has_value();
         return defaultTextResultDependsOnSetting(setting, arguments);
     }
 
@@ -255,6 +269,13 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const override
+    {
+        return setting == FunctionResultSetting(Setting::function_concat_appends_elements_to_arrays_and_tuples)
+            || inner->resultDependsOnSetting(setting);
+    }
+
     /// A NULL value is an element of the result, it does not make the result NULL.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// `inner` is built for the argument types as they are, `LowCardinality` included.
@@ -345,21 +366,11 @@ public:
     }
 
 private:
-    /// `true` for the array mode, `false` for the tuple mode, empty when no argument is added as an element.
     std::optional<bool> elementMode(const ColumnsWithTypeAndName & arguments) const
     {
-        if (!appends_elements || arguments.size() < 2)
+        if (!appends_elements)
             return {};
-        if (std::ranges::all_of(arguments, [](const auto & elem) { return isArray(elem.type); })
-            || std::ranges::all_of(arguments, [](const auto & elem) { return isMap(elem.type); })
-            || std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); })
-            || std::ranges::any_of(arguments, [](const auto & elem) { return isNothing(elem.type); }))
-            return {};
-        if (isArray(arguments[0].type))
-            return true;
-        if (isTuple(removeNullable(arguments[0].type)))
-            return false;
-        return {};
+        return getElementMode(arguments | std::views::transform(&ColumnWithTypeAndName::type));
     }
 
     FunctionBasePtr buildWithElements(const ColumnsWithTypeAndName & arguments, bool into_array) const
@@ -516,11 +527,12 @@ SELECT concatAssumeInjective(key1, key2) AS key, sum(value) FROM key_val GROUP B
     FunctionDocumentation documentation_injective = {description_injective, syntax_injective, arguments_injective, {}, returned_value_injective, examples_injective, introduced_in, category};
 
     /// A single argument is written by `toString`, a time without an explicit time zone in the time zone of the session.
-    factory.registerFunction(
-        ConcatOverloadResolver::name, &ConcatOverloadResolver::create, documentation, FunctionFactory::Case::Insensitive,
-        getConversionResultSettings(ConversionResultKind::String));
+    const auto conversion = getConversionResultSettings(ConversionResultKind::String);
+    VectorWithMemoryTracking<FunctionResultSetting> settings(conversion.begin(), conversion.end());
+    settings.emplace_back(Setting::function_concat_appends_elements_to_arrays_and_tuples);
+    factory.registerFunction(ConcatOverloadResolver::name, &ConcatOverloadResolver::create, documentation, FunctionFactory::Case::Insensitive, settings);
     factory.registerFunction("concatAssumeInjective", [](ContextPtr ctx){ return ConcatImpl::create(ctx, "concatAssumeInjective", true); }, documentation_injective,
-        FunctionFactory::Case::Sensitive, getConversionResultSettings(ConversionResultKind::String));
+        FunctionFactory::Case::Sensitive, conversion);
 }
 
 }

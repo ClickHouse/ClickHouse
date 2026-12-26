@@ -95,6 +95,7 @@ namespace Setting
 {
     extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool cast_keep_nullable;
+    extern const SettingsBool function_concat_appends_elements_to_arrays_and_tuples;
     extern const SettingsTimezone session_timezone;
     extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool cast_string_to_variant_use_inference;
@@ -4313,6 +4314,10 @@ public:
             const auto type = removeLowCardinality(arguments[0]);
             return isDynamic(*type) || isVariant(*type);
         }
+        /// `concat` of one argument always delegates to `toString`, including for an array or a tuple.
+        if constexpr (std::is_same_v<Name, NameToString>)
+            if (setting == FunctionResultSetting(Setting::function_concat_appends_elements_to_arrays_and_tuples))
+                return false;
         /// `toString(dt, tz)` writes the time in the given time zone, and `toUnixTimestamp(s, tz)` parses it there.
         if constexpr (std::is_same_v<Name, NameToString> || std::is_same_v<Name, NameToUnixTimestamp>)
             if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() >= 2)
