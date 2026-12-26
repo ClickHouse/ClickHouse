@@ -89,6 +89,12 @@ void ZooKeeperLock::unlock()
     else if (result && throw_if_lost) /// NOTE: What if session expired exactly here?
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Lock is lost, it has another owner. Path: {}, message: {}, owner: {}, our id: {}",
                         lock_path, lock_message, stat.ephemeralOwner, zookeeper->getClientID());
+    /// A caller passing `throw_if_lost = false` does not own the lifetime of the lock node: the node can be removed
+    /// together with its parent, or removed deliberately by another replica that then takes the lock over
+    /// (leadership stealing). Both are expected states for such a caller, so they are only logged.
+    else if (result)
+        LOG_INFO(log, "Lock is lost, it has another owner. Path: {}, message: {}, owner: {}, our id: {}",
+                        lock_path, lock_message, stat.ephemeralOwner, zookeeper->getClientID());
     else if (throw_if_lost)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Lock is lost, node does not exist. Path: {}, message: {}, our id: {}",
                             lock_path, lock_message, zookeeper->getClientID());
