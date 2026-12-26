@@ -89,7 +89,7 @@ public:
     {
         read_until_position.reset();
         if (bound_out)
-            bound_out->reset();
+            (*bound_out).reset();
     }
 
     off_t seek(off_t off, int whence) override
@@ -1145,13 +1145,12 @@ try
             boundRecordingCreator(encrypted_blob, bound),
             StoredObjects{testObject("enc.bin", encrypted_blob.size())},
             ReadSettings{});
-        for (size_t i = 0; i < keys.size(); ++i)
+        for (const auto & key : keys)
         {
-            const SecretString key = keys[i];
             pipeline.needDecryption(
                 "enc.bin",
                 64,
-                [key](UInt128, const String &) { return key; });
+                [key](UInt128, const String &) { return SecretString(key); });
         }
         pipeline.setInitialReadUntilPosition(32);
 
@@ -1217,11 +1216,11 @@ try
     pipeline.needDecryption(
         "enc_cached.bin",
         64,
-        [outer_key](UInt128, const String &) { return outer_key; });
+        [outer_key](UInt128, const String &) { return SecretString(outer_key); });
     pipeline.needDecryption(
         "enc_cached.bin",
         64,
-        [inner_key](UInt128, const String &) { return inner_key; });
+        [inner_key](UInt128, const String &) { return SecretString(inner_key); });
     pipeline.boundEncryptionHeaderRead();
 
     auto buf = pipeline.build();
