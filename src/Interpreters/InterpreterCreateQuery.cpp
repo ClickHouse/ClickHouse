@@ -1336,14 +1336,15 @@ AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const AST
 /// Engines without a source, such as `Merge`, are not affected by source grants, so they keep their behavior.
 /// A function with a source but no engine, such as `filesystem`, needs unfiltered `READ` and `WRITE` on its source instead.
 std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition)
+    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, LoadingStrictnessLevel mode)
 {
     /// The arguments are parsed, because `url` takes the engine of the scheme, e.g. `S3` for `url('s3://...')`. A copy is
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
     /// inference of the table still needs.
     const ASTPtr parsed_ast = table_function_ast->clone();
     /// A stored definition is evaluated as it is built; a fresh one as the query, which checks it.
-    const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition);
+    const auto table_function = TableFunctionFactory::instance().get(
+        parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition, mode);
     /// A definition that cannot be a table is refused the same way whatever the grants of the user.
     throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context);
     String engine_name = table_function->getEngineNameForAccessCheck();
@@ -1521,7 +1522,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(),
                 getAttachContext(create, getContext()),
-                isReplayedTableDefinition(mode, create, getContext())))
+                isReplayedTableDefinition(mode, create, getContext()),
+                mode))
             getContext()->checkAccess(*access);
 
     /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
@@ -1899,7 +1901,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// Table function without columns list.
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true, mode);
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         /// Classify the table function before inferring the structure from it: the inference opens and
@@ -3832,7 +3834,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true, mode);
         table_function->setReplaysNewDefinition(isReplayedNewTableDefinition(create, getContext()));
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
@@ -5156,10 +5158,13 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
+    {
+        const auto mode = getTableLoadingStrictnessLevel(create);
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(), getAttachContext(create, getContext()),
-                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
+                isReplayedTableDefinition(mode, create, getContext()), mode))
             required_access.push_back(std::move(*access));
+    }
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the
     /// data path of the new table. Reading it needs `READ` on the FILE source like the `file` function does, and
