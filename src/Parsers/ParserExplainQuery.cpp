@@ -1507,6 +1507,8 @@ The `Time` shares, the per-stage `time` shares, and the `Execution` shares use t
 
 Shows the estimated number of rows, marks and parts to be read from the tables while processing the query. Works with tables in the [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family.
 
+The `data_compressed_bytes` and `data_uncompressed_bytes` columns estimate the size of the data to be read. For each part, the sizes of the columns read by the query are scaled by the share of the part's rows that are selected. When a part does not store per-column sizes (for example, a part in the `Compact` format), the size of all columns of the part is used instead.
+
 **Example**
 
 Creating a table:
@@ -1522,9 +1524,9 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 ```
 
 ```text title="Response"
-┌─database─┬─table─┬─parts─┬─rows─┬─marks─┐
-│ default  │ ttt   │     1 │  128 │     8 │
-└──────────┴───────┴───────┴──────┴───────┘
+┌─database─┬─table─┬─parts─┬─rows─┬─marks─┬─data_compressed_bytes─┬─data_uncompressed_bytes─┐
+│ default  │ ttt   │     1 │  128 │     8 │                   784 │                    1024 │
+└──────────┴───────┴───────┴──────┴───────┴───────────────────────┴─────────────────────────┘
 ```
 
 ### EXPLAIN WHATIF {#explain-whatif}
