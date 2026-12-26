@@ -54,6 +54,24 @@ FROM (
     SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, max_time = 1700000100, return_columns = 'samples')
 );
 
+SELECT
+    countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples,
+    countIf(explain ILIKE '%Prewhere filter column:%id NOT IN%max_time < %' AND explain NOT ILIKE '%min_time > %' AND explain NOT ILIKE '% AND %' AND explain NOT ILIKE '%bucket%') AS one_condition,
+    countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
+FROM (
+    EXPLAIN actions = 1, indexes = 1
+    SELECT * FROM timeSeriesSelector(ts, 'm', min_time = 1699999800, return_columns = 'samples')
+);
+
+SELECT
+    countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples,
+    countIf(explain ILIKE '%Prewhere filter column:%id NOT IN%max_time < %' AND explain NOT ILIKE '%min_time > %' AND explain NOT ILIKE '% AND %' AND explain NOT ILIKE '%bucket%') AS one_condition,
+    countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
+FROM (
+    EXPLAIN actions = 1, indexes = 1
+    SELECT * FROM timeSeriesSelector(ts_v12, 'm', min_time = 1699999800, return_columns = 'samples')
+);
+
 SELECT '-- no such condition if `optimize_move_to_prewhere` is set, and for the samples table';
 SELECT count() FROM (
     EXPLAIN actions = 1, indexes = 1
@@ -124,7 +142,10 @@ SETTINGS recent_samples_ttl_seconds = 4000000000, recent_samples_bucket_step_sec
 INSERT INTO ts_uint32 (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(600, 1), (900, 2), (901, 3)]), ('other', map('env', 'prod'), [(600, 21)]);
 
 SELECT '-- without min_time, and without both bounds';
-SELECT countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples, countIf(explain ILIKE '%Prewhere filter column:%id NOT IN%min_time > %') AS one_condition
+SELECT
+    countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples,
+    countIf(explain ILIKE '%Prewhere filter column:%id NOT IN%min_time > %' AND explain NOT ILIKE '%max_time < %' AND explain NOT ILIKE '% AND %' AND explain NOT ILIKE '%bucket%') AS one_condition,
+    countIf(explain ILIKE '%Condition:%(id in %' AND explain ILIKE '%(bucket in %') AS key_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
     SELECT * FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples')

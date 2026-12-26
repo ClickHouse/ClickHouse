@@ -1,6 +1,8 @@
 -- one condition without `bucket`, the primary key is used with `id` and `bucket`
 1	1	1
 1	1	1
+1	1	1
+1	1	1
 -- no such condition if `optimize_move_to_prewhere` is set, and for the samples table
 0
 0
@@ -29,7 +31,7 @@ ts, samples_and_histograms	([2],[4,5])	1
 ts_v12, histograms	[2]	1
 ts_v12, samples_and_histograms	([2],[4,5])	1
 -- without min_time, and without both bounds
-1	1
+1	1	1
 [1,2]	1
 1	0
 [1,2,3]	1
