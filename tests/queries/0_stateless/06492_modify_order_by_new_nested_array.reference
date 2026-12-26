@@ -3,6 +3,11 @@ a, n.s
 [0,0,0]
 [0]
 []
+an array that only the parts store
+a, n.b
+[]
+[]
+[]
 no existing array in the structure
 a, n.b, n.c
 1	[]	[]

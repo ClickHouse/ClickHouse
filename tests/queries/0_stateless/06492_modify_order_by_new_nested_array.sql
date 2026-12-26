@@ -6,6 +6,8 @@
 SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_arrays;
+DROP TABLE IF EXISTS t_alias;
+DROP TABLE IF EXISTS t_mutation;
 DROP TABLE IF EXISTS t_no_stored_array;
 DROP TABLE IF EXISTS t_independent;
 
@@ -20,7 +22,7 @@ ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b.siz
 ALTER TABLE t_arrays ADD COLUMN `d.b` Array(UInt32), MODIFY ORDER BY (a, d.b); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_arrays ADD COLUMN `l.b` Array(Array(UInt32)), MODIFY ORDER BY (a, l.b); -- { serverError BAD_ARGUMENTS }
 
--- The parts do not store an `ALIAS` either.
+-- A column that was always an `ALIAS` is not stored in the parts either.
 ALTER TABLE t_arrays MODIFY COLUMN `n.l` REMOVE ALIAS, MODIFY ORDER BY (a, n.l); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_arrays DROP COLUMN `n.l`, ADD COLUMN `n.l` Array(UInt32), MODIFY ORDER BY (a, n.l); -- { serverError BAD_ARGUMENTS }
 
@@ -32,6 +34,23 @@ ALTER TABLE t_arrays MODIFY COLUMN `n.a` String, ADD COLUMN `n.b` Array(UInt32),
 ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), ADD COLUMN `n.s` String, MODIFY ORDER BY (a, n.s);
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_arrays';
 SELECT n.b FROM t_arrays ORDER BY x;
+
+SELECT 'an array that only the parts store';
+CREATE TABLE t_alias (a UInt32, `n.a` Array(UInt32), x UInt32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias VALUES (1, [1, 2, 3], 1), (1, [1], 2), (1, [], 3);
+ALTER TABLE t_alias MODIFY COLUMN `n.a` Array(UInt32) ALIAS range(x);
+ALTER TABLE t_alias ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+-- A merge writes a part without the array.
+OPTIMIZE TABLE t_alias FINAL;
+ALTER TABLE t_alias ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b);
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_alias';
+SELECT n.b FROM t_alias ORDER BY a, n.b;
+
+CREATE TABLE t_mutation (a UInt32, `n.a` Array(UInt32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_mutation VALUES (1, [1, 2, 3]), (1, [1]), (1, []);
+SYSTEM STOP MERGES t_mutation;
+ALTER TABLE t_mutation MODIFY COLUMN `n.a` String SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_mutation ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'no existing array in the structure';
 CREATE TABLE t_no_stored_array (a UInt32, `n.s` String, `n.l` Array(UInt32) ALIAS range(a)) ENGINE = MergeTree ORDER BY a;
@@ -54,5 +73,7 @@ OPTIMIZE TABLE t_independent FINAL;
 SELECT a, n.b FROM t_independent ORDER BY a, n.b;
 
 DROP TABLE t_arrays;
+DROP TABLE t_alias;
+DROP TABLE t_mutation;
 DROP TABLE t_no_stored_array;
 DROP TABLE t_independent;

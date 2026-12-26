@@ -9080,21 +9080,30 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// The old columns are checked: the parts keep an array that this ALTER drops or converts until the mutation.
     if (!is_secondary_replay && share_nested_offsets)
     {
+        auto check_no_array_in_structure = [](const NameAndTypePair & key_column, const NamesAndTypesList & stored_columns)
+        {
+            const String nested_name = Nested::extractTableName(key_column.getNameInStorage());
+            for (const auto & other : stored_columns)
+            {
+                if (isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Column {} is added to the sorting key, but the existing parts do not store it and give it the array sizes of column {} "
+                        "of the same Nested structure {}, so they are not sorted by it",
+                        backQuoteIfNeed(key_column.getNameInStorage()), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
+            }
+        };
+
         for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
         {
             const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
             if (!column || !isArray(column->getTypeInStorage()) || old_columns.hasPhysical(column->getNameInStorage()))
                 continue;
 
-            const String nested_name = Nested::extractTableName(column->getNameInStorage());
-            for (const auto & other : old_columns.getAllPhysical())
-            {
-                if (isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Column {} is added to the sorting key, but the existing parts do not store it and give it the array sizes of column {} "
-                        "of the same Nested structure {}, so they are not sorted by it",
-                        backQuoteIfNeed(column->getNameInStorage()), backQuoteIfNeed(other.name), backQuoteIfNeed(nested_name));
-            }
+            check_no_array_in_structure(*column, old_columns.getAllPhysical());
+
+            /// A part can also keep an array that the table no longer stores: it became an `ALIAS`, or its mutation has not run.
+            for (const auto & part : getDataPartsVectorForInternalUsage())
+                check_no_array_in_structure(*column, part->getColumns());
         }
     }
 
