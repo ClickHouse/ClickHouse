@@ -144,6 +144,8 @@ namespace FailPoints
     extern const char database_replicated_startup_pause[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
+    extern const char database_replicated_drop_pause_before_marking_replica[];
+    extern const char database_replicated_drop_pause_before_removing_replica[];
     extern const char database_replicated_force_metadata_digest_check[];
     extern const char database_replicated_pause_after_reading_log_pointer[];
     extern const char database_replicated_pause_after_snapshot_identity_check[];
@@ -181,6 +183,19 @@ static inline std::tuple<String, UInt16, UUID> parseHostID(const String & conten
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid host ID '{}'", content);
 
     return {address, port, db_uuid};
+}
+
+/// Nil for a value that is not a host ID, such as `DROPPED`
+static UUID getDatabaseUUIDFromHostID(const String & host_id)
+{
+    try
+    {
+        return std::get<2>(parseHostID(host_id));
+    }
+    catch (const Exception &)
+    {
+        return UUIDHelpers::Nil;
+    }
 }
 
 static inline UInt64 getMetadataHash(const String & table_name, const String & metadata)
@@ -1778,6 +1793,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
+    entry.setInitiatorUserIfRequired(query_context);
     String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags);
 
     Strings hosts_to_wait;
@@ -1853,6 +1869,57 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
     auto table_name_to_metadata = tryGetConsistentMetadataSnapshot(current_zookeeper, max_log_ptr, expected_max_log_ptr_czxid);
 
+    auto make_query_context = [this, current_zookeeper]()
+    {
+        auto query_context = Context::createCopy(getContext());
+        query_context->makeQueryContext();
+        query_context->setDDLOrOnClusterInternal(true);
+        query_context->setQueryKindReplicatedDatabaseInternal();
+        query_context->setCurrentDatabase(getDatabaseName());
+        query_context->setCurrentQueryId({});
+
+        /// The CREATE queries below come from metadata this database already stored, so they must be
+        /// accepted as they are: they re-derive tables that exist.
+        query_context->setRecoveryFromStoredMetadata(true);
+
+        /// We will execute some CREATE queries for recovery (not ATTACH queries),
+        /// so we need to allow experimental features that can be used in a CREATE query
+        enableAllExperimentalSettings(query_context);
+
+        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
+        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
+
+        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
+        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
+        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
+        /// Same for data_type_default_nullable.
+        query_context->setSetting("flatten_nested", false);
+        query_context->setSetting("data_type_default_nullable", false);
+
+        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
+        query_context->initZooKeeperMetadataTransaction(txn);
+        return query_context;
+    };
+
+    /// A failed `SYSTEM RESTART REPLICA` leaves its table detached, with the metadata file and data in place, so `CREATE` below
+    /// would refuse the name. Attach such tables back; they are compared with ZooKeeper below like any other local table.
+    /// A detached entry can outlive its metadata file (a table an earlier recovery moved to another database): skip it.
+    auto db_disk = getDisk();
+    for (auto detached_it = getDetachedTablesIterator(getContext(), {}, /*skip_not_loaded=*/false); detached_it->isValid(); detached_it->next())
+    {
+        if (detached_it->isPermanently() || !db_disk->existsFile(getObjectMetadataPath(detached_it->table())))
+            continue;
+
+        auto attach_query = make_intrusive<ASTCreateQuery>();
+        attach_query->attach = true;
+        attach_query->if_not_exists = true;
+        attach_query->setDatabase(getDatabaseName());
+        attach_query->setTable(detached_it->table());
+        LOG_INFO(log, "Will ATTACH TABLE {}, it is detached locally", backQuoteIfNeed(detached_it->table()));
+        auto attach_query_context = make_query_context();
+        InterpreterCreateQuery(attach_query, attach_query_context).execute();
+    }
+
     /// For ReplicatedMergeTree tables we can compare only UUIDs to ensure that it's the same table.
     /// Metadata can be different, it's handled on table replication level.
     /// KeeperMap tables are matched by UUID too: their data is stored in Keeper, so re-creating them would lose it.
@@ -1921,38 +1988,6 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             tables_to_detach.emplace_back(std::move(name));
         }
     }
-
-    auto make_query_context = [this, current_zookeeper]()
-    {
-        auto query_context = Context::createCopy(getContext());
-        query_context->makeQueryContext();
-        query_context->setDDLOrOnClusterInternal(true);
-        query_context->setQueryKindReplicatedDatabaseInternal();
-        query_context->setCurrentDatabase(getDatabaseName());
-        query_context->setCurrentQueryId({});
-
-        /// The CREATE queries below come from metadata this database already stored, so they must be
-        /// accepted as they are: they re-derive tables that exist.
-        query_context->setRecoveryFromStoredMetadata(true);
-
-        /// We will execute some CREATE queries for recovery (not ATTACH queries),
-        /// so we need to allow experimental features that can be used in a CREATE query
-        enableAllExperimentalSettings(query_context);
-
-        query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
-        query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
-
-        /// We apply the flatten_nested setting after writing the CREATE query to the DDL log,
-        /// but before writing metadata to ZooKeeper. So we have to apply the setting on secondary replicas, but not in recovery mode.
-        /// Set it to false, so it will do nothing on recovery. The metadata in ZooKeeper should be used as is.
-        /// Same for data_type_default_nullable.
-        query_context->setSetting("flatten_nested", false);
-        query_context->setSetting("data_type_default_nullable", false);
-
-        auto txn = std::make_shared<ZooKeeperMetadataTransaction>(current_zookeeper, zookeeper_path, false, "");
-        query_context->initZooKeeperMetadataTransaction(txn);
-        return query_context;
-    };
 
     String db_name = getDatabaseName();
     String to_db_name = getDatabaseName() + BROKEN_TABLES_SUFFIX;
@@ -2078,7 +2113,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     /// 1) RENAME TABLE. There could be multiple pairs of tables (e.g. RENAME b TO c, a TO b, c TO d)
     /// But it is equal to multiple subsequent RENAMEs each of which operates only with two tables
     /// 2) EXCHANGE TABLE. This query swaps two names atomically and could not be represented with two separate RENAMEs
-    auto rename_table = [&](String from, String to)
+    auto rename_table = [&](const String & from, const String & to)
     {
         LOG_DEBUG(log, "Will RENAME TABLE {} TO {}", backQuoteIfNeed(from), backQuoteIfNeed(to));
         DDLGuardPtr table_guard = DatabaseCatalog::instance().getDDLGuard(db_name, std::min(from, to), this);
@@ -2771,7 +2806,44 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    current_zookeeper->set(replica_path, DROPPED_MARK, -1);
+    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then.
+    /// A node created again at the same path has another `czxid`, so with `CheckStat` only the node that was read is changed.
+    const bool check_stat = current_zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT);
+    Coordination::Stat replica_stat;
+    auto add_check_replica_node = [&](Coordination::Requests & ops)
+    {
+        if (check_stat)
+            ops.emplace_back(zkutil::makeCheckRequest(replica_path, /*version=*/ -1, /*not_exists=*/ false, Coordination::Stat{
+                .czxid = replica_stat.czxid, .mzxid = -1, .ctime = -1, .mtime = -1, .version = -1, .cversion = -1,
+                .aversion = -1, .ephemeralOwner = -1, .dataLength = -1, .numChildren = -1, .pzxid = -1}));
+    };
+
+    while (true)
+    {
+        String replica_host_id;
+        /// `DROPPED` is final: only a drop writes it before removing the node, and no database can use such a node again
+        if (!current_zookeeper->tryGet(replica_path, replica_host_id, &replica_stat)
+            || (replica_host_id != DROPPED_MARK && getDatabaseUUIDFromHostID(replica_host_id) != db_uuid))
+        {
+            LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper or belongs to another database, dropping the database only locally",
+                replica_path, getDatabaseName());
+            DatabaseAtomic::drop(context_);
+            return;
+        }
+
+        FailPointInjection::pauseFailPoint(FailPoints::database_replicated_drop_pause_before_marking_replica);
+
+        Coordination::Requests ops;
+        add_check_replica_node(ops);
+        ops.emplace_back(zkutil::makeSetRequest(replica_path, DROPPED_MARK, replica_stat.version));
+        Coordination::Responses responses;
+        auto code = current_zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+            break;
+        /// The node was changed or removed after it was read
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperMultiException(code, ops, responses);
+    }
     createEmptyLogEntry(current_zookeeper);
 
     DatabaseAtomic::drop(context_);
@@ -2781,9 +2853,39 @@ void DatabaseReplicated::drop(ContextPtr context_)
         throw Exception(ErrorCodes::KEEPER_EXCEPTION, "Injecting fault when before removing keeper path from '{}'", replica_path);
     });
 
-    current_zookeeper->tryRemoveRecursive(replica_path);
+    /// The replica node has only leaf children, and our mark gave it the version `replica_stat.version + 1`
+    bool replica_removed = false;
+    while (true)
+    {
+        Strings replica_children;
+        if (current_zookeeper->tryGetChildren(replica_path, replica_children) != Coordination::Error::ZOK)
+            break;
+
+        FailPointInjection::pauseFailPoint(FailPoints::database_replicated_drop_pause_before_removing_replica);
+
+        Coordination::Requests ops;
+        add_check_replica_node(ops);
+        const size_t first_child_op = ops.size();
+        for (const auto & child : replica_children)
+            ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replica_path, child), -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(replica_path, replica_stat.version + 1));
+        Coordination::Responses responses;
+        auto code = current_zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+        {
+            replica_removed = true;
+            break;
+        }
+        /// A listed child can disappear before the removal: the ephemeral `active` node of an expired session
+        size_t failed_op = zkutil::getFailedOpIndex(code, responses);
+        if (code != Coordination::Error::ZNONODE || failed_op < first_child_op || failed_op + 1 >= ops.size())
+            break;
+    }
+    if (!replica_removed)
+        LOG_WARNING(log, "Replica {} of database {} was removed or changed in Keeper after it was marked dropped, not removing it",
+            replica_path, getDatabaseName());
     /// TODO it may leave garbage in ZooKeeper if the last node lost connection here
-    if (current_zookeeper->tryRemove(zookeeper_path + "/replicas") == Coordination::Error::ZOK)
+    if (replica_removed && current_zookeeper->tryRemove(zookeeper_path + "/replicas") == Coordination::Error::ZOK)
     {
         /// It was the last replica, remove all metadata
         current_zookeeper->tryRemoveRecursive(zookeeper_path);

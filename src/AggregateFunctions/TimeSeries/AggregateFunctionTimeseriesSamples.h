@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <algorithm>
 #include <bit>
 #include <memory>
@@ -206,6 +208,13 @@ public:
         addSamples(SamplesInTwoArrays{timestamps, values}, count);
     }
 
+    /// Like `addMany`, but in pieces of at most `MAX_GROWING_CHUNK_SIZE` samples: samples in timestamp order then make the same chunks as with `add`.
+    ALWAYS_INLINE void addManyInGrowingChunks(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
+    {
+        for (size_t i = 0; i < count; i += MAX_GROWING_CHUNK_SIZE)
+            addMany(timestamps + i, values + i, std::min(count - i, MAX_GROWING_CHUNK_SIZE));
+    }
+
     void merge(const AggregateFunctionTimeseriesSamples & other)
     {
         if (other.empty())
@@ -309,6 +318,14 @@ public:
     {
         sort();
         return std::span<const ChunkPtr>(sorted_chunks.chunks.data(), sorted_chunks.chunks.size());
+    }
+
+    /// A sorted state has no duplicate timestamps, even across chunk boundaries.
+    [[nodiscard]] std::optional<size_t> sizeIfSorted() const
+    {
+        if (!isSorted())
+            return std::nullopt;
+        return sorted_chunks.num_samples + growing_chunk.samples.size();
     }
 
     /// Sorts the samples and returns all of them as one bucket.
@@ -747,8 +764,8 @@ private:
         void append(Sample sample)
         {
             reserveCurrentChunk();
-            current_chunk.data()[current_chunk.size()] = sample;
             current_chunk.resize_assume_reserved(current_chunk.size() + 1);
+            current_chunk.back() = sample;
             flushFullChunk();
         }
 
@@ -757,9 +774,10 @@ private:
             while (!samples.empty())
             {
                 reserveCurrentChunk();
-                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - current_chunk.size());
-                std::copy_n(samples.data(), count, current_chunk.data() + current_chunk.size());
-                current_chunk.resize_assume_reserved(current_chunk.size() + count);
+                const size_t old_size = current_chunk.size();
+                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - old_size);
+                current_chunk.resize_assume_reserved(old_size + count);
+                std::copy_n(samples.data(), count, current_chunk.data() + old_size);
                 samples = samples.subspan(count);
                 flushFullChunk();
             }

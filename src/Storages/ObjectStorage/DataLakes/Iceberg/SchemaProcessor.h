@@ -51,6 +51,9 @@ IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_ob
 /// `partition-specs` existed has only `partition-spec`: the fields of the only spec, whose id is 0.
 Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata);
 
+/// Whether one of the partition specs `specs` (nullptr: none) has the fields `fields`.
+bool hasPartitionSpecWithFields(const Poco::JSON::Array::Ptr & specs, const Poco::JSON::Array::Ptr & fields);
+
 /// The `initial-default` of the schema field `field` as a value of its ClickHouse type `type`, or nullopt if the field
 /// has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
 std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & field, const DataTypePtr & type);

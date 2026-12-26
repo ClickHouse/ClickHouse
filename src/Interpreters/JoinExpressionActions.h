@@ -11,6 +11,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 enum class JoinConditionOperator : UInt8
 {
     And,
@@ -191,10 +196,16 @@ public:
 
     JoinExpressionActions();
     JoinExpressionActions(const Block & left_header, const Block & right_header);
-    JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
+    /// `error_code` is thrown when `actions_dag` does not match the headers.
+    JoinExpressionActions(
+        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, int error_code = ErrorCodes::LOGICAL_ERROR);
     /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`.
     JoinExpressionActions(
-        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, const VectorWithMemoryTracking<JoinTableSide> & input_sides);
+        const Block & left_header,
+        const Block & right_header,
+        ActionsDAG && actions_dag,
+        const VectorWithMemoryTracking<JoinTableSide> & input_sides,
+        int error_code = ErrorCodes::LOGICAL_ERROR);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
@@ -215,7 +226,7 @@ public:
         return ActionsDAG::cloneSubDAG(nodes, /* remove_aliases= */ false);
     }
 
-    static ActionsDAG getSubDAG(JoinActionRef action);
+    static ActionsDAG getSubDAG(const JoinActionRef & action);
 
     JoinExpressionActions(const JoinExpressionActions &) = delete;
     JoinExpressionActions & operator=(const JoinExpressionActions &) = delete;

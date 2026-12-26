@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -1230,6 +1232,27 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
     }
 }
 
+void IMergeTreeDataPart::registerMarkCacheKey(UInt128 key) const
+{
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        registered_mark_cache_keys = makeServerOwned<MarkCacheKeys>();
+    registered_mark_cache_keys->insert(key);
+}
+
+void IMergeTreeDataPart::removeRegisteredMarksFromCache(MarkCache * mark_cache) const
+{
+    if (!mark_cache)
+        return;
+
+    std::lock_guard lock(registered_mark_cache_keys_mutex);
+    if (!registered_mark_cache_keys)
+        return;
+    for (const auto & key : *registered_mark_cache_keys)
+        mark_cache->remove(key);
+    registered_mark_cache_keys->clear();
+}
+
 #if USE_ROCKSDB
 namespace
 {
@@ -1560,6 +1583,19 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
         storage.getContext()->getReadSettings());
 
     return statistics_reader.get();
+}
+
+const PackedFilesReader * IMergeTreeDataPart::getDeleteBitmapsPackReader() const
+{
+    std::lock_guard lock(delete_bitmaps_pack_mutex);
+    if (!delete_bitmaps_pack_reader && checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        /// Part-lifetime metadata: not charged to the query that reads it first, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        delete_bitmaps_pack_reader = std::make_unique<PackedFilesReader>(PackedFilesReader::readIndex(*getDataPartStorage().readFile(
+            DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}.adjustBufferSize(4096), /*read_hint=*/{})));
+    }
+    return delete_bitmaps_pack_reader.get();
 }
 
 static const ColumnDescription * getColumnForStatisticsFile(const String & filename, const ColumnsDescription & all_columns)
@@ -2171,6 +2207,8 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
+
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
@@ -2821,6 +2859,17 @@ CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std:
     return result;
 }
 
+/// On s390x, `getSipHash128AsHexString` returned zeros for a number of releases, so every partition with a key
+/// that is not a number got the identifier of 32 zeros there. The parts written with it keep it: they are
+/// loaded as they are, and only new parts of the same partition value get the calculated identifier.
+static bool isPartitionIdWrittenWithZeroHash(const String & partition_id, const String & calculated_partition_id)
+{
+    if constexpr (std::endian::native == std::endian::big)
+        return partition_id == "00000000000000000000000000000000" && calculated_partition_id.size() == partition_id.size();
+    else
+        return false;
+}
+
 void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
 {
     auto metadata_snaphost = getMetadataSnapshot();
@@ -2860,7 +2909,8 @@ void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
     else
         calculated_partition_id = partition.getID(metadata_snaphost->getPartitionKey().sample_block);
 
-    if (calculated_partition_id != info.getPartitionId())
+    if (calculated_partition_id != info.getPartitionId()
+        && !isPartitionIdWrittenWithZeroHash(info.getPartitionId(), calculated_partition_id))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "While loading part {}: "
             "calculated partition ID: {} differs from partition ID in part name: {}",
             getDataPartStorage().getFullPath(), calculated_partition_id, info.getPartitionId());
@@ -2876,6 +2926,7 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     /// An existing but empty checksums.txt is treated like an absent one (recalculated from the
     /// data files), not as fatal: a zero-byte file left by an interrupted repair would otherwise
     /// brick an intact part, which is strictly worse than the missing-file state that self-heals.
+    /// Except in a UNIQUE KEY part, see below.
     if (buf && !buf->eof())
     {
         if (checksums.read(*buf))
@@ -2892,13 +2943,27 @@ void IMergeTreeDataPart::loadChecksums(bool require)
         if (require)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No checksums.txt in part {}", name);
 
+        /// Not calculated for a UNIQUE KEY part, which fails to load instead: the power loss that emptied `checksums.txt`
+        /// can have lost a delete bitmap too, and checksums of the files that are left would not show it.
+        if (storage.hasUniqueKey())
+            throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
+                "checksums.txt of part {} is missing or empty, and a UNIQUE KEY part does not calculate it from the files on disk", name);
+
         /// If the checksums file is not present (or empty), calculate the checksums and write
         /// them to disk. Check the data while we are at it.
         LOG_WARNING(storage.log, "Checksums for part {} not found or empty. Will calculate them from data on disk.", name);
 
-        /// An empty checksums.txt on disk would be re-read (and rejected) by checkDataPart, so
-        /// drop it first. Any leftover .tmp from an interrupted rewrite is skipped by checkDataPart.
-        if (buf && !getDataPartStorage().isReadonly())
+        /// Drop an empty checksums.txt before it is rewritten below. Any leftover .tmp from an
+        /// interrupted rewrite is skipped by checkDataPart.
+        /// Under `leader_election` a part does not repair its files while it is loaded, on the leader either.
+        /// The removal and the write below open the directory by its name, and the part may no longer be the
+        /// one that has this name: the load keeps running across the changes of the leadership, so by the
+        /// time this node holds the lease, another leader may have removed the directory and reused its name
+        /// for other data. A check of the lease does not tell that, and the file would end up in the
+        /// directory of another part. `checkDataPart` ignores an empty checksums.txt when the checksums are
+        /// not required, so the file can stay in place, and `checksums.txt` is optional for a part.
+        const bool may_repair_files = !storage.hasLeaderElection();
+        if (buf && !getDataPartStorage().isReadonly() && may_repair_files)
         {
             buf.reset();
             getDataPartStorage().removeFileIfExists("checksums.txt");
@@ -2912,7 +2977,10 @@ void IMergeTreeDataPart::loadChecksums(bool require)
 
         bool noop = false;
         checksums = checkDataPart(shared_from_this(), false, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */false);
-        writeChecksums(checksums, {});
+        /// The recomputed `checksums` is used in memory below. Under `leader_election` it is not
+        /// persisted, see above.
+        if (may_repair_files)
+            writeChecksums(checksums, {});
 
         bytes_on_disk = checksums.getTotalSizeOnDisk();
         bytes_uncompressed_on_disk = checksums.getTotalSizeUncompressedOnDisk();
@@ -3078,7 +3146,7 @@ void IMergeTreeDataPart::loadExistingRowsCount()
         existing_rows_count = readExistingRowsCount();
 }
 
-UInt64 IMergeTreeDataPart::readExistingRowsCount()
+UInt64 IMergeTreeDataPart::readExistingRowsCount() const
 {
     const size_t total_mark = getMarksCount();
     if (!total_mark)
@@ -3215,7 +3283,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     if (columns_file && !columns_file_is_empty)
     {
-        loaded_columns.readText(*columns_file);
+        String columns_text;
+        readStringUntilEOF(columns_text, *columns_file);
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            loaded_columns.readText(columns_buf);
+        }
+
+        /// The file stays as it is, and so does its hash published in ZooKeeper, see `ReplicatedMergeTreePartHeader::fromPart`.
+        legacy_columns_hash.reset();
+        if (columns_text.contains("SimpleAggregateFunction"))
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            if (NamesAndTypesList::hasRewrittenStoredDataTypes(columns_buf))
+                legacy_columns_hash = ReplicatedMergeTreePartHeader::getColumnsHash(columns_text);
+        }
 
         for (auto & column : loaded_columns)
             setVersionToAggregateFunctions(column.type, true);
@@ -3239,8 +3321,8 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
         loadColumnsSubstreams(/*validate_against_loaded_columns=*/false);
 
         /// The file is only ever written non-empty, so present-but-empty means its content was
-        /// discarded as corrupted. Presence would then be inferred from the default serialization,
-        /// dropping every column stored in another layout.
+        /// discarded as corrupted or the file itself is empty. Presence would then be inferred from
+        /// the default serialization, dropping every column stored in another layout.
         if (getColumnsSubstreams().empty() && getDataPartStorage().existsFile(COLUMNS_SUBSTREAMS_FILE_NAME))
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
                 "Cannot rebuild columns.txt of part {}: {} was discarded as corrupted",
@@ -3295,7 +3377,9 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
                 "Cannot rebuild columns.txt of part {}: it stores columns [{}], the list rebuilt from the table metadata is [{}]",
                 name, fmt::join(recorded_columns, ", "), fmt::join(loaded_columns.getNames(), ", "));
 
-        if (!is_readonly_storage)
+        /// Same as for `checksums.txt` in `loadChecksums`: under `leader_election` a part does not repair
+        /// its files while it is loaded, and the rebuilt list is used in memory only.
+        if (!is_readonly_storage && !storage.hasLeaderElection())
             writeColumns(loaded_columns, {});
     }
 
@@ -3373,7 +3457,22 @@ void IMergeTreeDataPart::moveMetadataToDedicatedArena()
 
 void IMergeTreeDataPart::loadColumnsSubstreams(bool validate_against_loaded_columns)
 {
-    if (auto in = readFileIfExists(COLUMNS_SUBSTREAMS_FILE_NAME))
+    auto in = readFileIfExists(COLUMNS_SUBSTREAMS_FILE_NAME);
+
+    /** Like `columns.txt` and `metadata_version.txt` (see `loadColumns`), this file is not covered by the
+      * part checksums, so a power loss can leave it at length zero while the rest of the part survives.
+      * It is only ever written non-empty, and an empty one carries exactly as much as an absent one, so
+      * take the same path for it instead of failing to parse it and detaching the whole part as broken.
+      * Where the file is mandatory (a compact part with substream marks), that path still fails.
+      */
+    if (in && in->eof())
+    {
+        LOG_WARNING(storage.log, "Ignoring empty {} in part {}, treating it as absent",
+            COLUMNS_SUBSTREAMS_FILE_NAME, name);
+        in.reset();
+    }
+
+    if (in)
     {
         ColumnsSubstreams loaded_columns_substreams;
         loaded_columns_substreams.readText(*in);
@@ -4138,23 +4237,40 @@ IMergeTreeDataPart::ColumnSizeByNameConstPtr IMergeTreeDataPart::getColumnSizes(
 
 ColumnSize IMergeTreeDataPart::getSubcolumnSize(const String & subcolumn_name) const
 {
-    /// First, check if we already calculated the size of this subcolumn and have it in cache.
-    if (auto size = subcolumns_sizes_cache.get(subcolumn_name))
-        return *size;
+    /// First, check if we already listed the streams of this subcolumn and have them in cache.
+    if (auto streams = tryGetCachedSubcolumnStreams(subcolumn_name))
+        return streams->size;
 
-    /// If not, calculate the size of the subcolumn on disk and put it to cache.
-    auto size = calculateSubcolumnSizes(NamesAndTypesList{getColumn(subcolumn_name)}).front();
-    subcolumns_sizes_cache.set(subcolumn_name, std::make_shared<ColumnSize>(size));
-    return size;
+    /// If not, list the streams of the subcolumn on disk and put them to cache.
+    auto streams = calculateSubcolumnStreams(NamesAndTypesList{getColumn(subcolumn_name)}).front();
+    subcolumns_streams_cache.set(subcolumn_name, std::make_shared<SubcolumnStreamsPtr>(streams));
+    return streams->size;
 }
 
 std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndTypesList & subcolumns) const
 {
-    auto sizes = calculateSubcolumnSizes(subcolumns);
+    auto streams = calculateSubcolumnStreams(subcolumns);
+    std::vector<ColumnSize> sizes;
+    sizes.reserve(streams.size());
     size_t i = 0;
     for (const auto & subcolumn : subcolumns)
-        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    {
+        sizes.push_back(streams[i]->size);
+        subcolumns_streams_cache.set(subcolumn.name, std::make_shared<SubcolumnStreamsPtr>(streams[i++]));
+    }
     return sizes;
+}
+
+SubcolumnStreamsPtr IMergeTreeDataPart::tryGetCachedSubcolumnStreams(const String & subcolumn_name) const
+{
+    if (auto streams = subcolumns_streams_cache.get(subcolumn_name))
+        return *streams;
+    return nullptr;
+}
+
+std::vector<SubcolumnStreamsPtr> IMergeTreeDataPart::calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const
+{
+    return std::vector<SubcolumnStreamsPtr>(subcolumns.size(), std::make_shared<SubcolumnStreams>());
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
@@ -4183,9 +4299,9 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
             continue;
         }
 
-        if (auto size = subcolumns_sizes_cache.get(column_name))
+        if (auto streams = tryGetCachedSubcolumnStreams(column_name))
         {
-            sizes.emplace_back(column_name, *size);
+            sizes.emplace_back(column_name, streams->size);
             continue;
         }
 
@@ -4472,24 +4588,55 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     return it->second->is_broken;
 }
 
-String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    auto it = projection_parts.find(projection.name);
+    if (it == projection_parts.end())
+        return false;
+
+    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+    {
+        if (it->second->tryGetColumnForTable(column.name, table_columns))
+            return false;   /// the projection part has it
+        if (tryGetColumnForTable(column.name, table_columns))
+            return true;    /// the parent part has it, the projection part does not
+        if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+        return true;        /// not a table column, e.g. `sum(plus(d, 1))`
+    });
+}
+
+bool IMergeTreeDataPart::projectionPartMayHaveDeletedRows(const IMergeTreeDataPart & projection_part) const
 {
     /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
-    /// with `_row_exists` holds deleted rows, unless the mask has no zero.
+    /// with `_row_exists` may hold deleted rows.
     if (projection_part.rows_count < rows_count || !hasLightweightDelete())
-        return {};
+        return false;
 
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
     const auto & projections = metadata_snapshot->getProjections();
     if (!projections.has(projection_part.name))
-        return {};
+        return false;
     const auto & projection = projections.get(projection_part.name);
-    if (projection.type != ProjectionDescription::Type::Normal || projection.where_clause_ast)
+    return projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
+}
+
+String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+{
+    if (!projectionPartMayHaveDeletedRows(projection_part))
+        return {};
+
+    /// The mask may have no zero, e.g. after a lightweight `DELETE` that matched no row was applied together with another mutation.
+    /// `existing_rows_count` cannot tell: it equals `rows_count` unless the mask was read, so read it here.
+    const UInt64 existing_rows = readExistingRowsCount();
+    if (projection_part.rows_count <= existing_rows)
         return {};
 
     return fmt::format(
-        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has as many rows as the part ({})",
-        projection_part.name, name, projection_part.rows_count);
+        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has {} rows, "
+        "but the part has only {} rows that are not deleted",
+        projection_part.name, name, projection_part.rows_count, existing_rows);
 }
 
 bool IMergeTreeDataPart::hasUnloadedProjection(const String & projection_name) const

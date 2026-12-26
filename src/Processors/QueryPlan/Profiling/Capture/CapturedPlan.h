@@ -52,6 +52,8 @@ struct CapturedPlan
 {
     /// Id of the root node
     UInt64 root_id = 0;
+    /// See `hashQueryPlanShape`.
+    std::optional<UInt64> shape_hash;
     /// Output columns
     VectorWithMemoryTracking<String> output;
     /// Execution totals

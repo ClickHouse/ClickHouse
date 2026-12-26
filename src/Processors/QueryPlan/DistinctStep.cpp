@@ -1,5 +1,5 @@
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>

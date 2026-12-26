@@ -50,23 +50,50 @@ GeometryKind getGeometryKind(const DataTypePtr & type)
     if (factory.get("MultiPolygon")->equals(*type))
         return GeometryKind::MultiPolygon;
 
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type {}", type->getName());
+    /// A type error rather than a bad argument: a function that is called for a `Geometry` gets each of its alternatives,
+    /// and the alternatives that the function does not take are told by this kind of error.
+    if (isGeometryCollection(type))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The geometry type GeometryCollection is not supported by this function");
+
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unknown geometry type {}", type->getName());
 }
 
-void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+bool isGeometryCollection(const DataTypePtr & type)
 {
-    for (const auto & [kind, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
+    return type->getCustomName() && type->getCustomName()->getName() == DataTypeGeometryCollectionName().getName();
+}
+
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type)
+{
+    getGeometryKind(type);
+}
+
+void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name)
+{
+    for (const auto & [rejected, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
              std::pair{GeometryKind::MultiLineString, "MultiLineString"}, std::pair{GeometryKind::MultiPoint, "MultiPoint"}})
     {
-        if (left == kind || right == kind)
+        if (kind == rejected)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be {}", function_name, name);
     }
 }
 
+void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+{
+    checkGeometryArgumentIsAreal(left, function_name);
+    checkGeometryArgumentIsAreal(right, function_name);
+}
+
+void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name)
+{
+    if (kind == GeometryKind::Point)
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+}
+
 void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name)
 {
-    if (left == GeometryKind::Point || right == GeometryKind::Point)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+    checkGeometryArgumentIsNotPoint(left, function_name);
+    checkGeometryArgumentIsNotPoint(right, function_name);
 }
 
 namespace
@@ -258,6 +285,42 @@ VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::conv
     return answer;
 }
 
+
+ColumnGeometryCollections::ColumnGeometryCollections(const IColumn & column, RingCorrection correction, bool check_finite)
+{
+    const auto & column_array = typeid_cast<const ColumnArray &>(column);
+    offsets = column_array.getOffsets();
+    members = &typeid_cast<const ColumnVariant &>(column_array.getData());
+
+    if (members->getNumVariants() != geometries.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Unexpected number of types of members of a geometry collection: {}", members->getNumVariants());
+
+    for (size_t discriminator = 0; discriminator < geometries.size(); ++discriminator)
+    {
+        const auto & member_column = members->getVariantPtrByGlobalDiscriminator(discriminator);
+        geometries[discriminator].emplace(
+            member_column, geometry_collection_member_kinds[discriminator], correction, member_column->size(), check_finite);
+    }
+}
+
+ColumnVariant::Discriminator ColumnGeometryCollections::discriminatorOf(size_t member) const
+{
+    const auto discriminator = members->globalDiscriminatorAt(member);
+    if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A member of a geometry collection is NULL, which is not a geometry");
+    return discriminator;
+}
+
+GeometryKind ColumnGeometryCollections::memberKind(size_t member) const
+{
+    return geometry_collection_member_kinds[discriminatorOf(member)];
+}
+
+Geo::GeometryView ColumnGeometryCollections::getMember(size_t member)
+{
+    return geometries[discriminatorOf(member)]->get(members->offsetAt(member));
+}
 
 ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite)
     : kind(kind_)
