@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionHelpers.h>
@@ -104,6 +105,17 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
+    /// Comparing strings cannot throw, while the `Array` form converts both arguments to a common type, which can.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.size() == 2 && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0].type))
+            && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[1].type)))
+            return false;
+        return {};
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 2;
@@ -128,7 +140,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -226,7 +238,7 @@ private:
 
 
     template <typename HaystackSource>
-    void dispatch(HaystackSource haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
+    void dispatch(const HaystackSource & haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
     {
         if (const ColumnString * needle = checkAndGetColumn<ColumnString>(needle_column))
             execute<HaystackSource, StringSource>(haystack_source, StringSource(*needle), res_data);
@@ -241,7 +253,7 @@ private:
     }
 
     template <typename HaystackSource>
-    void dispatchUTF8(HaystackSource haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
+    void dispatchUTF8(const HaystackSource & haystack_source, const IColumn * needle_column, PaddedPODArray<UInt8> & res_data) const
     {
         if (const ColumnString * needle = checkAndGetColumn<ColumnString>(needle_column))
             execute<HaystackSource, UTF8StringSource>(haystack_source, UTF8StringSource(*needle), res_data);
@@ -252,7 +264,7 @@ private:
     }
 
     template <typename HaystackSource, typename NeedleSource>
-    static void execute(HaystackSource haystack_source, NeedleSource needle_source, PaddedPODArray<UInt8> & res_data)
+    static void execute(const HaystackSource & haystack_source, const NeedleSource & needle_source, PaddedPODArray<UInt8> & res_data)
     {
         if constexpr (is_case_insensitive)
             executeCaseInsensitive(haystack_source, needle_source, res_data);
@@ -313,7 +325,7 @@ private:
 
     template <typename NeedleSource>
     requires is_case_insensitive
-    static CaseInsensitiveComparator constCaseInsensitiveComparatorOf(NeedleSource needle_source)
+    static CaseInsensitiveComparator constCaseInsensitiveComparatorOf(const NeedleSource & needle_source)
     {
         if constexpr (std::is_same_v<NeedleSource, ConstSource<StringSource>> || std::is_same_v<NeedleSource, ConstSource<FixedStringSource>>)
         {

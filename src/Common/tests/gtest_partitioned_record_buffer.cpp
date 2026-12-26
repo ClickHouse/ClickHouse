@@ -2,6 +2,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/ThreadStatus.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unit.h>
 
 #include <gtest/gtest.h>
@@ -200,6 +201,55 @@ TEST(PartitionedRecordBuffer, ConcurrentPartitionRelease)
         EXPECT_EQ(buffer.recordsOf(partition), 0);
 }
 
+/// `releasePartitions` releases consecutive partitions in one walk, in which the chunks of one block give their
+/// references back together. A block is freed with the last of its chunks, whichever call releases that chunk.
+/// Partitions 0 to 3 share the blocks of one group and partitions 4 to 7 the block of another. Partition 1 also holds a
+/// chunk of its own, and partition 2 holds 6 MB of records, whose chunks span more blocks than a batch of the walk
+/// keeps.
+TEST(PartitionedRecordBuffer, ReleaseOfConsecutivePartitions)
+{
+    runTracked([](const MemoryTracker & tracker)
+    {
+        constexpr size_t partitions = 8;
+        PartitionedRecordBuffer buffer(partitions, 4);
+        const Int64 empty = tracker.get();
+        const auto record = [](size_t partition) { return "record " + std::to_string(partition); };
+        for (size_t partition = 0; partition < partitions; ++partition)
+            appendRecord(buffer, partition, record(partition));
+        appendRecord(buffer, 1, std::string(10000, 'x'));
+        for (size_t i = 0; i < 6000; ++i)
+            appendRecord(buffer, 2, std::string(1000, 'y'));
+        buffer.finishAppending();
+        const Int64 full = tracker.get();
+
+        /// The first group, in one call.
+        buffer.releasePartitions(0, 4);
+        for (size_t partition = 0; partition < 4; ++partition)
+        {
+            EXPECT_EQ(buffer.recordsOf(partition), 0);
+            EXPECT_EQ(readPartition(buffer, partition), "");
+        }
+        for (size_t partition = 4; partition < partitions; ++partition)
+            EXPECT_EQ(readPartition(buffer, partition), record(partition));
+        const Int64 second_group = tracker.get();
+        EXPECT_LT(second_group, full);
+        EXPECT_GT(second_group, empty);
+
+        /// The second group, in two calls: its block goes with the last of its chunks.
+        buffer.releasePartitions(4, 3);
+        EXPECT_EQ(tracker.get(), second_group);
+        EXPECT_EQ(readPartition(buffer, 7), record(7));
+        buffer.releasePartitions(7, 1);
+        EXPECT_EQ(tracker.get(), empty);
+
+        /// Released partitions take appends again.
+        appendRecord(buffer, 2, "again");
+        buffer.finishAppending();
+        EXPECT_EQ(readPartition(buffer, 2), "again");
+        EXPECT_EQ(buffer.recordsOf(2), 1);
+    });
+}
+
 TEST(PartitionedRecordBuffer, RecordCountsWhileAppending)
 {
     PartitionedRecordBuffer buffer(1, 1);
@@ -306,4 +356,66 @@ TEST(PartitionedRecordBuffer, SmallFirstChunks)
         buffer.finishAppending();
         EXPECT_EQ(readPartition(buffer, 0), "first" + std::string(1000, 'x') + "last");
     });
+}
+
+TEST(PartitionedRecordBuffer, AppendFixedMatchesAppend)
+{
+    /// `appendFixed` stores what one `append` per record stores: the same records in the same partitions, order and
+    /// chunks, with small chunks so that many records start one, and every 37th record taking its own path.
+    constexpr size_t num_partitions = 7;
+    constexpr size_t bytes = 9;
+    constexpr size_t own_path_records = 3;
+    for (const size_t count : {0, 1, 5000})
+    {
+        std::vector<size_t> partitions(count);
+        UInt64 state = 42;
+        for (auto & partition : partitions)
+        {
+            state = common::addIgnoreOverflow(common::mulIgnoreOverflow(state, 6364136223846793005ULL), 1442695040888963407ULL);
+            partition = (state >> 33) % num_partitions;
+        }
+        const auto write = [](size_t i, char * to) { std::memcpy(to, std::to_string(100000000 + i).data(), bytes); };
+        const auto takes_own_path = [](size_t i) { return i % 37 == 36; };
+        const auto own_path = [&](PartitionedRecordBuffer & buffer, size_t i, size_t partition)
+        {
+            for (size_t k = 0; k < own_path_records; ++k)
+            {
+                char * to = buffer.append(partition, bytes);
+                write(i, to);
+                to[0] = static_cast<char>('a' + k);
+            }
+        };
+
+        PartitionedRecordBuffer expected(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (takes_own_path(i))
+                own_path(expected, i, partitions[i]);
+            else
+                write(i, expected.append(partitions[i], bytes));
+        }
+
+        PartitionedRecordBuffer actual(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+        actual.appendFixed(
+            count,
+            bytes,
+            /*prefetch_distance=*/4,
+            [&](size_t i) { return partitions[i]; },
+            write,
+            takes_own_path,
+            [&](size_t i, size_t partition)
+            {
+                EXPECT_EQ(partition, partitions[i]);
+                own_path(actual, i, partition);
+            });
+
+        expected.finishAppending();
+        actual.finishAppending();
+        EXPECT_EQ(actual.allocatedChunkBytes(), expected.allocatedChunkBytes()) << count;
+        for (size_t partition = 0; partition < num_partitions; ++partition)
+        {
+            EXPECT_EQ(actual.recordsOf(partition), expected.recordsOf(partition)) << count;
+            EXPECT_EQ(readPartition(actual, partition), readPartition(expected, partition)) << count;
+        }
+    }
 }

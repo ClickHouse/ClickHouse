@@ -1,0 +1,4 @@
+[1,'00000000-0000-0000-0000-000000000001']	Array(Variant(IntervalDay, UUID))
+[1,1]	Array(Variant(IntervalDay, UInt8))
+[24,2]	Array(IntervalHour)
+[1,NULL]	Array(Nullable(IntervalDay))

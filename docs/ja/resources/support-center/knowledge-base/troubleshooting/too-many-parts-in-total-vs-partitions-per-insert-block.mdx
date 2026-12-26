@@ -1,0 +1,192 @@
+---
+title: 'パーティション数過多が原因の TOO_MANY_PARTS（エラー 252）の解決'
+sidebarTitle: 'パーティション数過多が原因の TOO_MANY_PARTS'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block
+description: 'エラー 252 TOO_MANY_PARTS の各メッセージを見分け、マージの遅延ではなくパーティションキーに起因する 2 つのメッセージを特定して、パーティションキーを修正します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Data Modelling']
+keywords: ['TOO_MANY_PARTS', 'Too many parts', 'Too many partitions for single INSERT block', 'max_parts_in_total', 'max_partitions_per_insert_block', 'partition key']
+---
+
+エラー 252 (`TOO_MANY_PARTS`) は複数の異なる制限に対して送出され、どの制限に該当するかはメッセージテキストからしか判別できません。このうち `Too many parts (N) in all partitions in total` と `Too many partitions for single INSERT block` の 2 つのメッセージは、マージの遅延ではなくパーティションキーに原因があることを示しています。パーツは同一パーティション内でしかマージされないため、テーブルのアクティブなデータパーツ数がパーティション数を下回ることはありません。この 2 つの数値が近い場合、マージで削減できる余地はほとんど残っていないため、より粒度の粗いパーティションキーに変更する必要があります。
+
+## どの上限に達したか {#which-limit-was-reached}
+
+| メッセージの冒頭                                                                                                           | 上限                                                                                                                       | デフォルト   | カウント対象                          |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ------- | ------------------------------- |
+| `Too many parts (N with average size of S) in table` ... `Merges are processing significantly slower than inserts` | [`parts_to_throw_insert`](/ja/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert)                        | 3000    | 1 つのパーティション内のアクティブなデータパーツ       |
+| `Too many parts (N) in all partitions in total in table`                                                           | [`max_parts_in_total`](/ja/reference/settings/merge-tree-settings/max-parts#max_parts_in_total)                             | 100000  | テーブル全体のアクティブなデータパーツ             |
+| `Too many partitions for single INSERT block (more than N)`                                                        | [`max_partitions_per_insert_block`](/ja/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) | 100     | 1 つの挿入されるブロックの分割先となるパーティション     |
+| `Too many inactive parts (N) in table`                                                                             | `inactive_parts_to_throw_insert`                                                                                         | 0 (無効)  | 1 つのパーティション内の非アクティブなパーツ         |
+| `Too many dead blobs in queue (N) on disks of table`                                                               | `dead_blobs_to_throw_insert`                                                                                             | 1000000 | テーブルのディスク上にある削除待ちのBlob          |
+| `Cannot move N parts at once`                                                                                      | `max_parts_to_move`                                                                                                      | 1000    | 1 回の `MOVE PARTITION` で移動されるパーツ |
+
+1 行目は、小さな挿入が多すぎるという典型的なケースです。これについては [「パーツが多すぎる」例外の解決](/ja/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts) で解説しています。本記事では以降、2 行目と 3 行目について説明します。
+
+挿入処理がどの上限に達したかを確認するには、失敗したクエリをメッセージごとにグループ化します。
+
+```sql
+SELECT
+    multiIf(
+        exception LIKE '%in all partitions in total%', 'max_parts_in_total',
+        exception LIKE '%Too many partitions for single INSERT block%', 'max_partitions_per_insert_block',
+        exception LIKE '%Merges are processing significantly slower than inserts%', 'parts_to_throw_insert',
+        'other') AS limit_reached,
+    count() AS failed_queries
+FROM system.query_log
+WHERE exception_code = 252 AND event_date >= today() - 1
+GROUP BY limit_reached
+ORDER BY limit_reached;
+```
+
+## 例 {#example}
+
+このテーブルは日付と tenant ごとにパーティション分割されています。例を簡潔にするため、`max_parts_in_total` を 100 に引き下げています。
+
+```sql
+CREATE TABLE metrics
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY (toDate(event_time), tenant_id)
+ORDER BY (tenant_id, metric, event_time)
+SETTINGS max_parts_in_total = 100;
+
+INSERT INTO metrics
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+データは 40 日分、3 つの tenant にまたがっており、合計 120 個のパーティションになるため、この挿入は拒否されます:
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. Large number of partitions is a common misconception. It will lead to severe negative performance impact, including slow server startup, slow INSERT queries and slow SELECT queries. Recommended total number of partitions for a table is under 1000..10000. Please note, that partitioning is not intended to speed up SELECT queries (ORDER BY key is sufficient to make range queries fast). Partitions are intended for data manipulation (DROP PARTITION, etc). (TOO_MANY_PARTS)
+```
+
+このクエリに対する制限を解除すると挿入が成功し、パーティションごとに1つのパーツが作成されます。
+
+```sql
+INSERT INTO metrics
+SETTINGS max_partitions_per_insert_block = 0
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+テーブルのパーツ数が 120 になり、`max_parts_in_total` を超えたため、次の挿入はもう一方の上限に引っかかって失敗します。
+
+```sql
+INSERT INTO metrics VALUES ('2026-03-01 00:00:00', 1, 'cpu', 1);
+```
+
+```text
+Code: 252. DB::Exception: Too many parts (120) in all partitions in total in table 'default.metrics (<table UUID>)'. This indicates wrong choice of partition key. The threshold can be modified with 'max_parts_in_total' setting in <merge_tree> element in config.xml or with per-table setting. (TOO_MANY_PARTS)
+```
+
+この2回の失敗の後、`system.query_log` に対してクエリを実行すると、次の結果が返されます:
+
+```text
+   ┌─limit_reached───────────────────┬─failed_queries─┐
+1. │ max_partitions_per_insert_block │              1 │
+2. │ max_parts_in_total              │              1 │
+   └─────────────────────────────────┴────────────────┘
+```
+
+## パーツ数とパーティション数を比較する {#compare-parts-with-partitions}
+
+```sql
+SELECT
+    count() AS active_parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'metrics' AND active;
+```
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │          120 │        120 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+パーティションごとにパーツが 1 つあり、各パーツには 10 行が含まれています。この数はマージでは減らせません。`OPTIMIZE TABLE metrics FINAL` を実行しても 120 個のパーツが残ります。`active_parts` が `partitions` に近い場合は、次の点に注意してください。
+
+* 原因をマージのスループットや挿入時のバッチ処理に求めないでください。パーティション数がパーツ数の下限になります。
+* `max_parts_in_total` を引き上げても、パーティション数が新しい値に達するまでの時間稼ぎにしかなりません。
+* パーティションキーのどの要素が数を増やしているかを確認してください。タプルのキーでは、要素の組み合わせごとに最大 1 つのパーティションが作成されます。この例では 40 日 × 3 tenant です。
+
+```sql
+SELECT
+    uniqExact(toDate(event_time)) AS days,
+    uniqExact(tenant_id) AS tenants
+FROM metrics;
+```
+
+```text
+   ┌─days─┬─tenants─┐
+1. │   40 │       3 │
+   └──────┴─────────┘
+```
+
+## パーティションキーを修正する {#fix-the-partition-key}
+
+パーティションキーと sorting key を比較してください。この例では `tenant_id` が `ORDER BY` の先頭カラムなので、プライマリインデックスによってクエリはすでに 1 つの tenant に絞り込まれます。このカラムを `PARTITION BY` にも指定しても、パーティション数が増えるだけです。また、このデータ量では日単位のパーティションは細かすぎます。指針については [パーティションキーの選択](/ja/concepts/best-practices/partitioning-keys#choose-a-low-cardinality-partitioning-key) を参照してください。
+
+既存テーブルのパーティションキーは変更できません (`ALTER TABLE ... MODIFY PARTITION BY` は存在しません) 。新しいテーブルを作成してデータをコピーし、テーブルを入れ替えてください。
+
+```sql
+CREATE TABLE metrics_new
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_time)
+ORDER BY (tenant_id, metric, event_time);
+
+INSERT INTO metrics_new SELECT * FROM metrics;
+
+EXCHANGE TABLES metrics AND metrics_new;
+```
+
+`system.parts` に対して同じクエリを実行すると、今度は次の結果が返されます：
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │            2 │          2 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+コピー中にデータを挿入する書き込み元は、一時停止するか、書き込み先を新しいテーブルに切り替える必要があります。結果を検証したら、`metrics_new` (古いデータ) を削除できます。古いパーティションが不要であれば、`TTL` や `ALTER TABLE ... DROP PARTITION` でパーティション数を減らすこともできますが、新しいパーティションが作成されるペースは変わりません。
+
+## 1 回の INSERT が適切にパーティション分割されたテーブルの多数のパーティションにまたがる場合 {#one-insert-spans-many-partitions}
+
+`Too many partitions for single INSERT block` は、妥当なパーティションキーを使用している場合でも発生することがあります。たとえば、日単位でパーティション分割されたテーブルに、バックフィルで数か月分のデータを読み込む場合です。対処方法は次のとおりです。
+
+* 各 `INSERT` が対象とするパーティション数が少なくなるように、読み込みを分割します (たとえば 1 クエリあたり 1 か月分) 。
+* 上記の例のように、そのクエリで `max_partitions_per_insert_block` の値を引き上げるか、0 に設定して上限を解除します。
+* [`throw_on_max_partitions_per_insert_block`](/ja/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) を 0 に設定し、警告をログに記録したうえで処理を続行させます。
+
+これらはクエリレベルの設定です。`INSERT` クエリ内、session 内、または挿入を実行するユーザーの設定プロファイル内で設定してください。materialized view の `SELECT` 内にある `SETTINGS` 句は、ビューのターゲットテーブルへの書き込みには適用されません。そのため、これらの設定はソーステーブルへの `INSERT` に対して指定してください。
+
+挿入されるブロック内のパーティションは、それぞれ個別のパーツになります。粒度の粗いキーを持つテーブルへの、範囲が限定されたバックフィルであれば、上限を解除しても問題ありません。ただし、すでに `max_parts_in_total` に近づいているテーブルでは、例に示したように、エラーメッセージが別のものに変わるだけです。
+
+## 関連ページ {#related-pages}
+
+* [「パーツが多すぎる」例外の解決方法](/ja/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [パーティションキーの選び方](/ja/concepts/best-practices/partitioning-keys)
+* [カスタムパーティションキー](/ja/reference/engines/table-engines/mergetree-family/custom-partitioning-key)

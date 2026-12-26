@@ -7,9 +7,12 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <IO/Archives/ArchiveUtils.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
@@ -54,23 +57,25 @@ StorageFileCluster::StorageFileCluster(
 {
     StorageInMemoryMetadata storage_metadata;
 
-    /// The archive syntax (e.g. "archive*.zip::file.parquet") is not supported by function fileCluster() yet.
-    paths = StorageFile::FileSource::parse(filename_, context, /* allow_archive_path_syntax = */ false).paths;
+    /// Parsed as the workers parse it, so a task names an archive exactly when they read one.
+    auto file_source = StorageFile::FileSource::parse(filename_, context);
+    paths = std::move(file_source.paths);
+    archive_info = std::move(file_source.archive_info);
 
     if (columns_.empty())
     {
         ColumnsDescription columns;
         if (format_name == "auto")
-            std::tie(columns, format_name) = StorageFile::getTableStructureAndFormatFromFile(paths, compression_method, std::nullopt, context);
+            std::tie(columns, format_name) = StorageFile::getTableStructureAndFormatFromFile(paths, compression_method, std::nullopt, context, archive_info);
         else
-            columns = StorageFile::getTableStructureFromFile(format_name, paths, compression_method, std::nullopt, context);
+            columns = StorageFile::getTableStructureFromFile(format_name, paths, compression_method, std::nullopt, context, archive_info);
 
         storage_metadata.setColumns(columns);
     }
     else
     {
         if (format_name == "auto")
-            format_name = StorageFile::getTableStructureAndFormatFromFile(paths, compression_method, std::nullopt, context).second;
+            format_name = StorageFile::getTableStructureAndFormatFromFile(paths, compression_method, std::nullopt, context, archive_info).second;
         storage_metadata.setColumns(columns_);
     }
 
@@ -98,8 +103,7 @@ namespace
 void checkWriteAccessIfFilesAreRenamed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::rename_files_after_processing].value.empty())
-        context->getAccess()->checkAccessWithFilter(
-            AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }
@@ -139,6 +143,24 @@ void StorageFileCluster::updateQueryToSendIfNeeded(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function fileCluster, got '{}'", query->formatForErrorMessage());
     if (!target_cluster_name.empty())
         expression_list->children.front() = make_intrusive<ASTLiteral>(target_cluster_name);
+
+    /// A node must read the archive syntax as the initiator does or refuse the query: the nodes check a value of
+    /// the `SETTINGS` clause against their constraints, while they clamp the settings packet quietly.
+    if (!splitToArchivePathAndPathInArchive(filename).first.empty())
+    {
+        auto & select = query->as<ASTSelectQuery &>();
+        if (!select.settings())
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
+        }
+        auto & settings_ast = select.settings()->as<ASTSetQuery &>();
+        /// Any other value or reset of it in the same clause would give the node another value.
+        std::erase(settings_ast.default_settings, "allow_archive_path_syntax");
+        std::erase_if(settings_ast.changes, [](const SettingChange & change) { return change.name == "allow_archive_path_syntax"; });
+        settings_ast.changes.emplace_back("allow_archive_path_syntax", Field(archive_info.has_value()));
+    }
 }
 
 RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
@@ -147,9 +169,19 @@ RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
     /// A distributed `INSERT ... SELECT` hands the workers their tasks from here without going
     /// through `IStorageCluster::read`, so this is the one place every path shares.
     checkWriteAccessIfFilesAreRenamed(context);
+    checkWriteAccessIfErrorsAreRecorded(context);
 
-    auto iterator = std::make_shared<StorageFileSource::FilesIterator>(paths, std::nullopt, predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context);
-    auto next_callback = [iter = std::move(iterator)](size_t) mutable -> ClusterFunctionReadTaskResponsePtr
+    /// A task is a whole archive: the worker reads the entries of it that match the path.
+    auto iterator = std::make_shared<StorageFileSource::FilesIterator>(
+        paths,
+        archive_info,
+        predicate,
+        metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
+        hive_partition_columns_to_read_from_file_path,
+        context,
+        /* distributed_processing = */ false,
+        archive_info && archive_info->isSingleFileRead() ? archive_info->path_in_archive : String{});
+    auto next_callback = [iter = std::move(iterator)](size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponsePtr
     {
         auto file = iter->next();
         if (file.empty())

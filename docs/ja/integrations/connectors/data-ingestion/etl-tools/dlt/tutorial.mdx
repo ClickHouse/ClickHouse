@@ -1,0 +1,225 @@
+---
+sidebarTitle: 'チュートリアル'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'connect', 'integrate', 'etl', 'data integration', 'data ingestion']
+slug: /integrations/dlt/tutorial
+description: 'dltHub で ClickHouse にデータを読み込む方法：dltHub プラットフォーム上でワークスペースを作成し、パイプラインのデプロイ、スケジュール設定、実行を行います'
+title: 'dltHub と ClickHouse Cloud'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/ja/components/PartnerBadge/PartnerBadge.jsx";
+import ConnectionDetails from '/snippets/ja/_gather_your_details_http.mdx';
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> は、ClickHouse Cloud を含むあらゆる warehouse 向けに、エージェント型ツールとマネージドなインジェストインフラストラクチャを提供します。
+チームやエージェントはデータパイプラインを大規模に構築・運用でき、組織全体が信頼できる監査可能なデータを生成できます。
+
+<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a> は <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">`dlt` がサポートする宛先</a>の 1 つであるため、データベースの複製、ファイルの読み込み、SaaS からのデータの取り込み、任意の REST API からのデータ読み込みなどが行えます。
+
+このチュートリアルでは、dltHub 上でパイプラインをデプロイしてスケジュール実行し、ClickHouse Cloud にデータを読み込む方法を説明します。
+
+## 前提条件 {#prerequisites}
+
+* Python 3.11 以上および <a href="https://docs.astral.sh/uv/" target="_blank">uv</a>
+* [ClickHouse Cloud](https://clickhouse.com/cloud) アカウント
+* [dltHub](https://app.dlthub.com) アカウント
+
+<Steps>
+  <Step title="ClickHouse の接続情報を用意する" id="1-gather-your-connection-details">
+    <ConnectionDetails />
+
+    dlt はネイティブプロトコルと HTTP(S) の両方を使用して接続するため、ネイティブポート `9440` (TLS) の情報も必要です。HTTPS ポートは `8443` です。
+  </Step>
+
+  <Step title="dltHub用のデータベースとユーザーを作成する" id="2-create-a-database-and-user">
+    [SQL コンソール](/ja/integrations/connectors/sql-clients/sql-console)で ClickHouse に接続し、データベースと専用ユーザーを作成します。
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED BY '<your-password>';
+    GRANT CREATE, ALTER, SELECT, INSERT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO dlt;
+    GRANT TABLE ENGINE ON * TO dlt;
+    ```
+  </Step>
+
+  <Step title="dltHub ワークスペースの作成" id="3-create-a-dlthub-workspace">
+    空のディレクトリで次のコマンドを実行します:
+
+    ```bash
+    uvx dlthub-start@latest
+    ```
+
+    このコマンドはワークスペースを作成し、`uv` で依存関係をインストールし、dltHub にサインインしたうえで、コーディングエージェントを設定します。プロンプトが表示されたらエージェントを選択してください。このチュートリアルではエージェントを使用しないため、起動するか尋ねられた場合は断って構いません。
+
+    <Note>
+      既存の dlt プロジェクトに dltHub を追加する場合は、代わりに `uvx dlthub-init@latest` を実行してください。詳しくは <a href="https://dlthub.com/docs/hub/getting-started/installation" target="_blank">dltHub のインストール</a>を参照してください。
+    </Note>
+
+    ClickHouse 用の依存関係をワークスペースに追加します。
+
+    ```bash
+    uv add "dlt[clickhouse]"
+    ```
+  </Step>
+
+  <Step title="パイプラインを追加" id="4-add-a-pipeline">
+    ワークスペースにはサンプルのパイプラインが用意されています。`pipeline.py` の内容を、`ClickHouse/ClickHouse` リポジトリのイシューとコミットを <a href="https://docs.github.com/en/rest" target="_blank">GitHub REST API</a> から1時間ごとに読み込むパイプラインに置き換えます。
+
+    ```python
+    import dlt
+    from dlt.hub import run
+    from dlt.hub.run import trigger
+    from dlt.sources.rest_api import rest_api_source
+
+
+    @run.pipeline("github_pipeline", trigger=trigger.schedule("0 * * * *"))
+    def load_github():
+        source = rest_api_source(
+            {
+                "client": {
+                    "base_url": "https://api.github.com/repos/ClickHouse/ClickHouse/",
+                    "headers": {"Accept": "application/vnd.github+json"},
+                },
+                "resource_defaults": {"endpoint": {"params": {"per_page": 100}}},
+                "resources": [
+                    {
+                        "name": "issues",
+                        "primary_key": "id",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "issues",
+                            "params": {
+                                "state": "all",
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "updated_at",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                    {
+                        "name": "commits",
+                        "primary_key": "sha",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "commits",
+                            "params": {
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "commit.committer.date",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+
+        pipeline = dlt.pipeline(
+            pipeline_name="github_pipeline",
+            destination="clickhouse",
+            dataset_name="github_data",
+        )
+        print(pipeline.run(source))
+    ```
+
+    このパイプラインは、`initial_value` 以降に更新されたイシューとコミットのみを読み込み、以降は実行のたびに前回のカーソル値から処理を再開します。初回の読み込み量を抑えるには、`initial_value` を最近の日付に変更してください。GitHub API では、未認証のリクエストは 1 時間あたり 60 回までに制限されており、100 件のレコードを含む 1 ページの取得が 1 リクエストとしてカウントされます。詳細は <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank">GitHub のレート制限</a>を参照してください。
+
+    `trigger` は、cron 式を使用してジョブの実行スケジュールを設定します。cron、インターバル、後続ジョブの詳細については、<a href="https://dlthub.com/docs/hub/pipeline-operations/triggers" target="_blank">トリガーとスケジューリング</a>を参照してください。
+
+    次に、`__deployment__.py` の内容を置き換えて、パイプラインを dltHub でデプロイ可能なジョブとして登録します。
+
+    ```python
+    """Loads GitHub issues and commits into ClickHouse."""
+
+    from pipeline import load_github
+
+    __all__ = ["load_github"]
+    ```
+  </Step>
+
+  <Step title="dltHub で ClickHouse の認証情報を設定する" id="5-set-the-clickhouse-credentials">
+    dlt は宛先の認証情報を環境変数から読み取ります。認証情報は dltHub 上の <a href="https://dlthub.com/docs/hub/command-line-interface" target="_blank">ワークスペース変数</a> として保存してください。保存した値は、dltHub によってすべての実行に自動で注入されます。シークレットの値は書き込み専用で、保存後に再表示されることはありません。
+
+    ```bash
+    # REPLACE <PLACEHOLDER> VALUES
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HOST --workspace --plain --value "<PLACEHOLDER>.clickhouse.cloud"
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PORT --workspace --plain --value 9440
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HTTP_PORT --workspace --plain --value 8443
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__SECURE --workspace --plain --value 1
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__DATABASE --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__USERNAME --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PASSWORD --workspace --secret
+    ```
+
+    最後のコマンドはパスワードを stdin から読み取るため、シェルの履歴に残りません。
+  </Step>
+
+  <Step title="パイプラインのデプロイと実行" id="6-deploy-and-run-the-pipeline">
+    ワークスペースを dltHub にデプロイします。これにより、コードが同期され、ジョブが登録されて、1 時間ごとのスケジュール実行が開始されます。
+
+    ```bash
+    uv run dlthub deploy
+    ```
+
+    ジョブを即時実行し、完了するまでログを追跡します。
+
+    ```bash
+    uv run dlthub run load_github -f
+    ```
+
+    <a href="https://app.dlthub.com/" target="_blank">app.dlthub.com</a> の dltHub Web アプリで実行結果とワークスペースを開くには、次のコマンドを実行します。
+
+    ```bash
+    uv run dlthub show
+    ```
+  </Step>
+
+  <Step title="ClickHouse 内のデータを確認する" id="7-verify-the-data">
+    読み込まれたデータは、ウェブUIまたは [`clickhousectl`](/ja/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI で確認できます。`clickhousectl cloud auth login` で一度認証したら、テーブルを一覧表示します：
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    ```
+
+    ```response
+    github_data____dlt_loads
+    github_data____dlt_pipeline_state
+    github_data____dlt_version
+    github_data___commits
+    github_data___commits__parents
+    github_data___dlt_sentinel_table
+    github_data___issues
+    github_data___issues__assignees
+    github_data___issues__labels
+    ```
+
+    ClickHouse にはデータセットという概念がないため、dlt はテーブル名の先頭に、データセット名 (`github_data`) と区切り文字 `___` をプレフィックスとして付加します。dlt はネストされたオブジェクトを `user__login` や `commit__author__name` のようなカラムにフラット化し、ネストされたリストを `issues__labels` や `commits__parents` のような子テーブルに展開します。`_dlt_*` テーブルには、ロード処理、パイプラインのステート、スキーマバージョンに関する dlt 独自のメタデータが格納されます。詳しくは、dlt ドキュメントの <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a> を参照してください。
+
+    ロード処理のステータスと行数を確認します。
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    ```
+
+    `status` が `0` の場合、ロードは正常に完了しています。
+  </Step>
+</Steps>
+
+おめでとうございます！ClickHouse Cloud にデータを読み込むパイプラインを作成し、dltHub へのデプロイが完了しました。
+
+## 次のステップ {#next-steps}
+
+* GitHub ソースを独自のソースに置き換えます。コーディングエージェントに <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a> を使ってソースを構築させるか、dlt の <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>、<a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a>、<a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> のいずれかのソースを使用してください。
+* <a href="https://dlthub.com/blog/dlthub-clickhouse-ontology-agents" target="_blank">dltHub Ontology</a> を使用すると、データの読み込みと同時にビジネスコンテキストを生成し、ClickHouse のエージェントで活用できます。
