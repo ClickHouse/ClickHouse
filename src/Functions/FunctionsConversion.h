@@ -6581,6 +6581,18 @@ public:
 
     [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
     {
+        /// An accurate numeric cast checks the range before the date or time transform. It throws or returns `NULL`
+        /// for an unrepresentable value regardless of the overflow mode. See `createWrapper`.
+        if (cast_type != CastType::nonAccurate && setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
+            && !argument_types.empty())
+        {
+            const WhichDataType from(removeLowCardinalityAndNullable(argument_types[0]));
+            const WhichDataType to(removeLowCardinalityAndNullable(return_type));
+            if ((from.isInteger() || from.isFloat()) && to.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                return false;
+            if (from.isDecimal() && (to.isDateTime64() || to.isTime64()))
+                return false;
+        }
         return argument_types.empty() || conversionResultDependsOnSetting(setting, argument_types[0], return_type);
     }
 

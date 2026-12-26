@@ -773,6 +773,12 @@ bool conversionResultDependsOnSetting(
         { return is_text(type) || mayHoldAnyType(type) || isDateOrDate32(type) || isTime(type) || isTime64(type); });
 }
 
+static bool haveCorrespondingElements(const DataTypePtr & left, const DataTypePtr & right)
+{
+    return left->getTypeId() == right->getTypeId() && (isArray(left) || isTuple(left) || isMap(left))
+        && left->getNumberOfChildren() == right->getNumberOfChildren();
+}
+
 bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right)
 {
     /// Text compared with text is not parsed.
@@ -807,6 +813,17 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     /// `DateTime64` of a `Date32` and a `DateTime('UTC')`.
     if (setting == FunctionResultSetting(Setting::session_timezone))
     {
+        /// Compare corresponding fields before considering either direction of conversion. For example, two
+        /// `Tuple(Date, DateTime)` values compare dates with dates and timestamps with timestamps.
+        if (haveCorrespondingElements(left_type, right_type))
+        {
+            checkStackSize();
+            for (size_t i = 0; i < left_type->getNumberOfChildren(); ++i)
+                if (comparisonResultDependsOnSetting(setting, left_type->getChild(i), right_type->getChild(i)))
+                    return true;
+            return false;
+        }
+
         auto has_date = [](const IDataType & type) { return isDateOrDate32(type); };
         auto has_time = [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); };
         if ((anyInTypeTree(*left, has_date) && anyInTypeTree(*right, has_time)) || (anyInTypeTree(*right, has_date) && anyInTypeTree(*left, has_time)))
@@ -905,8 +922,7 @@ static bool convertsDateToTime(const DataTypePtr & argument, const DataTypePtr &
     if (isArray(to) && !isArray(from))
         return convertsDateToTime(from, to->getChild(0));
 
-    if (from->getTypeId() == to->getTypeId() && (isArray(to) || isTuple(to) || isMap(to))
-        && from->getNumberOfChildren() == to->getNumberOfChildren())
+    if (haveCorrespondingElements(from, to))
     {
         for (size_t i = 0; i < from->getNumberOfChildren(); ++i)
             if (convertsDateToTime(from->getChild(i), to->getChild(i)))

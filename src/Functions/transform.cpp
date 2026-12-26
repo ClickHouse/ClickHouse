@@ -21,7 +21,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
@@ -108,19 +107,16 @@ namespace
         explicit FunctionTransform(TransformCachePtr cache_) : cache(std::move(cache_)) {}
         FunctionTransform() = default;
 
-        /// `session_timezone`: a `Date` is compared with, or becomes, a time without an explicit time zone in the time zone of the session.
         [[nodiscard]] bool resultDependsOnSetting(
             const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
         {
             if (setting != FunctionResultSetting(Setting::session_timezone))
                 return true;
-            auto any_has = [&](const std::function<bool(const IDataType &)> & predicate)
-            {
-                return (result_type && anyInTypeTree(*result_type, predicate))
-                    || std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, predicate); });
-            };
-            return any_has([](const IDataType & type) { return isDateOrDate32(type); })
-                && any_has(hasImplicitTimeZone);
+            /// `initializeTransformCache` casts the lookup values to the type of `x`. Only the mapped values and
+            /// the default (`x` for three arguments) are converted to the common result type.
+            const auto & default_type = arguments.size() == 4 ? arguments[3] : arguments[0];
+            return conversionResultDependsOnSetting(setting, arguments[1]->getChild(0), arguments[0], /*creates_result_type=*/ false)
+                || commonTypeResultDependsOnSetting(setting, {arguments[2]->getChild(0), default_type}, result_type);
         }
 
         String getName() const override { return name; }
