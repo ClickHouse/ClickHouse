@@ -107,6 +107,22 @@ class TouchCommand : public IKeeperClientCommand
     [[nodiscard]] String getHelpMessage() const override { return "{} <path> -- Creates new node with an empty string as value. Doesn't throw an exception if the node already exists"; }
 };
 
+class IncrementCommand : public IKeeperClientCommand
+{
+    [[nodiscard]] String getName() const override { return "increment"; }
+
+    bool parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const override;
+
+    void execute(const ASTKeeperQuery * query, KeeperClientBase * client) const override;
+
+    [[nodiscard]] String getHelpMessage() const override
+    {
+        return "{} <path> [delta] [<placeholder> <path to create> [value]] -- Increments the number in the node by delta (default: 1) "
+               "and prints the new value. A node that does not exist is created, as if its value was 0. "
+               "With a placeholder, creates another node in the same transaction, with the new value instead of the placeholder in its path and value";
+    }
+};
+
 class GetCommand : public IKeeperClientCommand
 {
     [[nodiscard]] String getName() const override { return "get"; }
