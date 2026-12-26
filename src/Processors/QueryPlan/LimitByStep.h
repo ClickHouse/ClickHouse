@@ -64,6 +64,7 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
+    [[nodiscard]] const Settings & getSettings() const { return settings; }
     [[nodiscard]] size_t getGroupLength() const { return group_length; }
     [[nodiscard]] size_t getGroupOffset() const { return group_offset; }
     [[nodiscard]] const Names & getColumns() const { return columns; }

@@ -27,6 +27,7 @@
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
@@ -721,17 +722,22 @@ public:
 
             QueryPlan::Node * fragment_root = &partial_sorting_node;
 
+            /// `ORDER BY ... LIMIT n BY`: every replica keeps its first rows of each key, see `makeLocalLimitBy`.
+            if (const auto * limit_by = stack.size() >= 3 ? limitByAbove(stack.size() - 3) : nullptr)
+                if (auto * local_limit_by_node = makeLocalLimitBy(*limit_by, fragment_root, &sort_description))
+                    fragment_root = local_limit_by_node;
+
             /// The top-N is restated as a step: the sort's own limit is not applied to an in-order read with one stream.
             /// The offset is deliberately not shipped: it applies once, globally, above the merge. As a shard limit, it
             /// lets `rows_before_limit_at_least` count the rows of the local replica, all of them with `exact_rows_before_limit`.
             if (limit)
             {
                 auto & limit_node = nodes.emplace_back();
-                auto limit_step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), limit, 0, read_till_end);
+                auto limit_step = std::make_unique<LimitStep>(fragment_root->step->getOutputHeader(), limit, 0, read_till_end);
                 limit_step->markAsShardLimit();
                 limit_node.step = std::move(limit_step);
                 limit_node.step->setStepDescription("local top-N");
-                limit_node.children = {&partial_sorting_node};
+                limit_node.children = {fragment_root};
                 fragment_root = &limit_node;
             }
 
@@ -771,9 +777,62 @@ public:
             original_split_node->children = {&local_limit_node};
             return;
         }
+
+        /// `LIMIT n BY` without `ORDER BY` can keep any `n` rows of each key, so every replica keeps its first rows of each key,
+        /// see `makeLocalLimitBy`.
+        if (const auto * limit_by_step = typeid_cast<const LimitByStep *>(parent_step))
+        {
+            if (auto * local_limit_by_node = makeLocalLimitBy(*limit_by_step, original_split_node->children.front(), nullptr))
+                original_split_node->children = {local_limit_by_node};
+            return;
+        }
     }
 
 private:
+    /// Adds `LIMIT n + m BY` to the plan fragment above `child` for the query's `LIMIT n OFFSET m BY`, as query-based parallel
+    /// replicas do: each replica keeps its first `n + m` rows of each key, and these include every row of the key that the
+    /// query returns. The query's `LIMIT BY` stays on the initiator. `sort_description` is the order of the rows when the
+    /// `LIMIT BY` follows `ORDER BY`; a step that spills keeps it. Returns nullptr if `n + m` overflows or is zero, or if the
+    /// fragment does not return a column of the `LIMIT BY`.
+    QueryPlan::Node * makeLocalLimitBy(const LimitByStep & limit_by, QueryPlan::Node * child, const SortDescription * sort_description)
+    {
+        const UInt64 length = limit_by.getGroupLength();
+        const UInt64 offset = limit_by.getGroupOffset();
+        if (length > std::numeric_limits<UInt64>::max() - offset || length + offset == 0)
+            return nullptr;
+
+        const auto & header = child->step->getOutputHeader();
+        for (const auto & column : limit_by.getColumns())
+            if (!header->has(column))
+                return nullptr;
+
+        auto local_limit_by_step = std::make_unique<LimitByStep>(
+            header, limit_by.getSettings(), length + offset, 0, limit_by.getColumns(), limit_by.alwaysReadTillEnd());
+        if (sort_description)
+            local_limit_by_step->preserveInputOrder(*sort_description);
+
+        auto & local_limit_by_node = nodes.emplace_back();
+        local_limit_by_node.step = std::move(local_limit_by_step);
+        local_limit_by_node.step->setStepDescription("local LIMIT BY");
+        local_limit_by_node.children = {child};
+        return &local_limit_by_node;
+    }
+
+    /// The `LimitBy` of `ORDER BY ... LIMIT n BY`: the step of the frame `index`, or of the frame above it with an expression
+    /// in between.
+    [[nodiscard]] const LimitByStep * limitByAbove(size_t index) const
+    {
+        for (size_t i = 0; i < 2 && i <= index; ++i)
+        {
+            const auto * step = stack[index - i].node->step.get();
+            if (const auto * limit_by = typeid_cast<const LimitByStep *>(step))
+                return limit_by;
+            if (!typeid_cast<const ExpressionStep *>(step))
+                return nullptr;
+        }
+        return nullptr;
+    }
+
     /// The `Limit` of `GROUP BY ... ORDER BY ... LIMIT`: the node of the frame `index`, or of one of the two frames above it,
     /// with the sort and the expression in between.
     [[nodiscard]] QueryPlan::Node * limitAbove(size_t index) const
