@@ -8,10 +8,12 @@ k_default_null	Nullable(Int32)
 s	Nullable(String)
 u	Nullable(UInt8)
 a	Array(Int32)
-1	\N	\N	0	\N	7	\N	\N	\N	[]
-2	\N	\N	0	\N	7	\N	\N	\N	[]
+lc	LowCardinality(String)
+a_not_null	Array(Int32)
+1	\N	\N	0	\N	7	\N	\N	\N	[]		[]
+2	\N	\N	0	\N	7	\N	\N	\N	[]		[]
 k	Nullable(Int64)
-a	Array(Int32)
+a	Array(Int64)
 k_off	Nullable(Int64)
 k_off_not_null	Int64
 1	\N

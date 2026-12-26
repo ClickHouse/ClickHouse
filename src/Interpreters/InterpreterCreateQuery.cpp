@@ -108,6 +108,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/hasNullable.h>
 
@@ -707,6 +708,12 @@ ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & 
     return res;
 }
 
+bool InterpreterCreateQuery::isNullableByDefault(const DataTypePtr & type)
+{
+    /// Merges aggregate a `SimpleAggregateFunction` column only when it is the outermost type.
+    return type->canBeInsideNullable() && !typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName());
+}
+
 DataTypePtr InterpreterCreateQuery::getColumnType(
     const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version, const bool stored_definition)
 {
@@ -754,7 +761,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
                 column_type = makeNullable(column_type);
         }
     }
-    else if (make_columns_nullable)
+    else if (make_columns_nullable && isNullableByDefault(column_type))
     {
         column_type = makeNullable(column_type);
     }
@@ -982,7 +989,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             {
                 column.type = defaults_sample_block.getByName(column.name).type;
                 /// set nullability for case of column declaration w/o type but with default expression
-                if (col_decl.null_modifier.value_or(make_columns_nullable))
+                if (col_decl.null_modifier.value_or(make_columns_nullable && isNullableByDefault(column.type)))
                     column.type = makeNullable(column.type);
             }
 
