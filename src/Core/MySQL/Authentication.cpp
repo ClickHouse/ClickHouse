@@ -1,7 +1,6 @@
 #include <Access/Credentials.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/PacketsConnection.h>
-#include <Interpreters/Session.h>
 
 #include <Common/OpenSSLHelpers.h>
 #include <Common/logger_useful.h>
@@ -77,9 +76,9 @@ Native41::Native41(const String & password_, const String & scramble_)
         scramble[i] = static_cast<unsigned char>(password_sha1[i] ^ digest[i]);
 }
 
-void Native41::authenticate(
-    const String & user_name, Session & session, std::optional<String> auth_response,
-    std::shared_ptr<PacketEndpoint> packet_endpoint, bool, const Poco::Net::SocketAddress & address)
+std::unique_ptr<Credentials> Native41::readCredentials(
+    const String & user_name, std::optional<String> auth_response,
+    std::shared_ptr<PacketEndpoint> packet_endpoint, bool)
 {
     if (!auth_response)
     {
@@ -90,16 +89,13 @@ void Native41::authenticate(
     }
 
     if (auth_response->empty())
-    {
-        session.authenticate(user_name, "", address);
-        return;
-    }
+        return std::make_unique<BasicCredentials>(user_name, "");
 
     if (auth_response->size() != SHA_DIGEST_LENGTH)
         throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Wrong size of auth response. Expected: {} bytes, received: {} bytes.",
             std::to_string(SHA_DIGEST_LENGTH), std::to_string(auth_response->size()));
 
-    session.authenticate(MySQLNative41Credentials{user_name, scramble, *auth_response}, address);
+    return std::make_unique<MySQLNative41Credentials>(user_name, scramble, *auth_response);
 }
 
 #if USE_SSL
@@ -114,9 +110,9 @@ Sha256Password::Sha256Password(KeyPair & private_key_, LoggerPtr log_)
     scramble = generateScramble();
 }
 
-void Sha256Password::authenticate(
-    const String & user_name, Session & session, std::optional<String> auth_response,
-    std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection, const Poco::Net::SocketAddress & address)
+std::unique_ptr<Credentials> Sha256Password::readCredentials(
+    const String & user_name, std::optional<String> auth_response,
+    std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection)
 {
     if (!auth_response)
     {
@@ -216,7 +212,7 @@ void Sha256Password::authenticate(
         password.pop_back();
     }
 
-    session.authenticate(user_name, password, address);
+    return std::make_unique<BasicCredentials>(user_name, password);
 }
 
 #endif

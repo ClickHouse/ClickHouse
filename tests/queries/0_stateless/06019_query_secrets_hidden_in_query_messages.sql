@@ -1,7 +1,3 @@
--- Tags: no-fasttest
--- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
-
 -- A value the query text hides, like the key of `encrypt`, is hidden in the messages of the query too: an error can
 -- quote it. Other values of the query stay visible.
 SELECT encrypt('aes-128-ecb', 'x', 'SECRET_06019_KEY'), throwIf(1, 'echo SECRET_06019_KEY and visible_06019'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }

@@ -598,7 +598,8 @@ public:
     }
 
     [[nodiscard]] String dump() const;
-    static Field restoreFromDump(std::string_view dump_);
+    /// With `plain_string_fallback`, a string without a dump prefix is returned as is, but a malformed dump still throws.
+    static Field restoreFromDump(std::string_view dump_, bool plain_string_fallback = false);
 
     /// If this Field is a NumberLiteral, resolve it to a concrete numeric type
     /// (Float64 for decimal-looking strings, UInt128/Int128/etc for big integers).
