@@ -631,7 +631,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 return false;
             }
         }
-        common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), join_key_build_side.type, join_key_probe_side.type));
+        common_types.push_back(promoteBoolForComparison(std::move(common_type), {join_key_build_side.type, join_key_probe_side.type}));
     }
 
     const auto distinct_keys_hint = getBuildSideDistinctKeys(*join_step, optimization_settings);

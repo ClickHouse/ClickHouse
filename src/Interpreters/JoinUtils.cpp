@@ -11,14 +11,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/getMostSubtype.h>
-#include <DataTypes/transformTypesRecursively.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/TableJoin.h>
@@ -260,29 +258,6 @@ static bool hasOnlyIntegerLeaves(const DataTypePtr & type)
     }
 
     return isInteger(removeNullable(type));
-}
-
-DataTypePtr compareBoolKeysAsUInt8(DataTypePtr type, const DataTypePtr & left_type, const DataTypePtr & right_type)
-{
-    auto is_bool = [](const DataTypePtr & t) { return isBool(t) || isSimpleAggregateFunctionOfBool(*t); };
-    for (const auto & key_type : {left_type, right_type})
-    {
-        bool replaced = false;
-        auto result = replaceNestedTypesInPair(type, key_type,
-            [&](const DataTypePtr & leaf, const DataTypePtr & key_leaf) -> DataTypePtr
-            {
-                if (is_bool(leaf) && !is_bool(key_leaf) && leaf->equals(*key_leaf))
-                {
-                    replaced = true;
-                    return make_intrusive<DataTypeUInt8>();
-                }
-                return leaf;
-            },
-            /*left_is_common_type=*/ true);
-        if (replaced && result)
-            type = std::move(result);
-    }
-    return type;
 }
 
 DataTypePtr tryGetCommonSubtypeForJoinKeys(
