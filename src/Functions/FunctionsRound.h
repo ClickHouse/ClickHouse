@@ -305,19 +305,17 @@ private:
         const Float64 res = scale_mode == ScaleMode::Positive ? k / signed_scale : k * signed_scale;
 
         /// From 2^53 steps on, the neighbours of `val` are more than a step away, so `val` is one of these values.
-        /// `scale * 0x1p53` is exact, and this check does not wait for the division.
         const bool is_rounded = scale_mode == ScaleMode::Positive ? std::abs(scaled) < 0x1p53 : std::abs(val) < scale * 0x1p53;
         return is_rounded ? res : val;
     }
 
-    /// Whether `k / scale` (`k * scale` for a negative `N`), rounded to `Float64`, is above the argument of `floor`.
     static ALWAYS_INLINE bool isAbove(Float64 k, Float64 val, Float64 scale, [[maybe_unused]] Float64 signed_scale)
     {
 #if defined(__FMA__) || defined(__FP_FAST_FMA)
         if constexpr (scale_mode == ScaleMode::Positive)
         {
-            /// The same without a division: `k / scale` rounds to `val` or below if it exceeds `val` by at most half of the
-            /// last binary digit of `val`. The residual is exact when it is that small, and a tie is not possible.
+            /// `k / scale` rounds to `val` or below if it exceeds `val` by at most half of the last binary digit of `val`.
+            /// The residual is exact when it is that small, and a tie is not possible.
             const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
             return std::fma(val, signed_scale, -k) < -(power_of_two * (scale * 0x1p-53));
         }
