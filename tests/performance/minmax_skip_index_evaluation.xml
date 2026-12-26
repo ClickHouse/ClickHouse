@@ -9,7 +9,7 @@
             <name>bulk_settings</name>
             <values>
                 <value>SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0</value>
-                <value>SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, use_minmax_index_bulk_filtering = 1</value>
+                <value>SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0</value>
             </values>
         </substitution>
     </substitutions>

@@ -221,6 +221,10 @@ public:
     /// Whether `getPossibleGranules` can evaluate this condition, given that the index `supportsBulkFiltering`.
     [[nodiscard]] virtual bool supportsBulkFiltering() const { return true; }
 
+    /// Whether to evaluate the granules of a part with `getPossibleGranules`, given the number of granules of the index in
+    /// the part. A condition whose bulk evaluation has a fixed cost may prefer `mayBeTrueOnGranule` for a small part.
+    [[nodiscard]] virtual bool useBulkFilteringForPart(size_t /*num_index_granules*/) const { return supportsBulkFiltering(); }
+
     /// Whether bulk filtering stays as precise as `mayBeTrueOnGranule` with `use_skip_indexes_for_disjunctions`.
     /// `getPossibleGranules` does not report the partial results of the atoms, so a rejected granule is recorded
     /// with `reportBulkRejectedGranule` instead.

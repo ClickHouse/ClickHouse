@@ -3628,14 +3628,15 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         return {ranges, in_read_hints};
     }
 
-    /// Whether we should use a more optimal filtering.
-    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
-        && index_helper->supportsBulkFiltering()
-        && condition->supportsBulkFiltering()
-        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
-
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
+
+    /// Whether we should use a more optimal filtering. The decision depends on the whole part and not on the ranges
+    /// of this call, so that the calls for the tasks of one part agree.
+    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
+        && index_helper->supportsBulkFiltering()
+        && condition->useBulkFilteringForPart(index_granularity.getMarksCountForSkipIndex(skip_index_granularity))
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
     size_t marks_count = index_granularity.getMarksCountWithoutFinal();
 
     const auto & index_granularity_info = part_info->getIndexGranularityInfo();

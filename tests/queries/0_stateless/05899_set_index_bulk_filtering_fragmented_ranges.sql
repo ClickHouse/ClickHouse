@@ -5,6 +5,9 @@
 -- mark range. An earlier index leaves here 500 ranges of one granule each. The next index must
 -- still evaluate its condition a few times, not 500 times, and map the granules back to the right marks.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 SET use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, use_statistics_for_part_pruning = 0;
 SET use_skip_indexes_for_disjunctions = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0;
 

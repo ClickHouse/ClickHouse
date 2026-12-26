@@ -1,5 +1,8 @@
 -- A string bound longer than a `FixedString(N)` key must not throw `TOO_LARGE_STRING_SIZE` in bulk minmax filtering.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 DROP TABLE IF EXISTS t_minmax_fixed_string_long_bound;
 
 CREATE TABLE t_minmax_fixed_string_long_bound

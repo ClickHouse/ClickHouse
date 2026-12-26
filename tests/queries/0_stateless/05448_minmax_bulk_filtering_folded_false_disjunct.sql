@@ -5,6 +5,9 @@
 -- under an `OR` reports `false` into the partial-disjunction bitset. Bulk filtering must not be
 -- used for such an index, otherwise the bit stays `true` and the disjunction is not pruned.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 DROP TABLE IF EXISTS t_minmax_folded_false;
 
 CREATE TABLE t_minmax_folded_false

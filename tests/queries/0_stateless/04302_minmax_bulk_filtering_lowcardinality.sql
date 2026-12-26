@@ -4,6 +4,9 @@
 
 -- LowCardinality(Nullable(...)) minmax indexes must fall back to scalar evaluation without throwing.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 SET secondary_indices_enable_bulk_filtering = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET allow_suspicious_low_cardinality_types = 1;

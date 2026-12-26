@@ -7,6 +7,9 @@
 -- through the `NaN` handling, but upper bounds and equality did not, and reading `can_be_true` as a
 -- plain `ColumnUInt8` threw a logical error.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 SET allow_suspicious_low_cardinality_types = 1;
 -- The test runner randomizes both; either one can move the queries off the bulk path.
 SET secondary_indices_enable_bulk_filtering = 1;

@@ -73,6 +73,12 @@ public:
 
     [[nodiscard]] bool supportsBulkFiltering() const override;
 
+    /// Building the expression of the bulk evaluation costs more than evaluating a few granules one by one.
+    [[nodiscard]] bool useBulkFilteringForPart(size_t num_index_granules) const override
+    {
+        return num_index_granules >= min_granules_for_bulk_filtering && supportsBulkFiltering();
+    }
+
     /// Bulk omits per-leaf partial-disjunction bits. A rejected granule is reported with all owned leaves `false`,
     /// which excludes it in the final merge only when this index owns no leaf below an `OR` or a `NOT`.
     [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override { return condition.everyOwnedLeafIsUnderConjunctionsOnly(); }
@@ -89,6 +95,7 @@ private:
     /// Parts share the condition. Build the expression only when a reader requests bulk filtering.
     mutable std::once_flag init_minmax_actions;
     mutable ExpressionActionsPtr minmax_actions;
+    size_t min_granules_for_bulk_filtering = 0;
     DataTypes index_data_types;
     KeyCondition condition;
 };

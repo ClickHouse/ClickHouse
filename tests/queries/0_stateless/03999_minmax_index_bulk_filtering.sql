@@ -9,6 +9,9 @@
 --   * `use_skip_indexes_on_data_read = 1` moves skip-index evaluation out of
 --     `filterMarksUsingIndex` (where our bulk hook lives) and into data-read time.
 -- Pin both so the parity checks below actually exercise bulk.
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 SET secondary_indices_enable_bulk_filtering = 1;
 SET use_skip_indexes_on_data_read = 0;
 

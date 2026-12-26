@@ -7,6 +7,9 @@
 -- an absent value fits into a small memory limit. Reading `max_block_size` granules into one batch
 -- would read the whole index at once and exceed it.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 SET use_statistics_for_part_pruning = 0;
 
 DROP TABLE IF EXISTS t_set_bulk_memory;

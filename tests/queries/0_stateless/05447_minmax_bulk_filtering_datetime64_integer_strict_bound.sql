@@ -1,6 +1,9 @@
 -- Bulk minmax filtering of a strict comparison of a sub-second `DateTime64` key with an integer constant.
 -- `KeyCondition` steps the `Range` bound of such a comparison to a `Decimal256`, which must not reach the direct comparison.
 
+-- The parts of this test are small, so evaluate them in batches as well.
+SET minmax_index_bulk_filtering_min_granules = 0;
+
 DROP TABLE IF EXISTS t_minmax;
 
 CREATE TABLE t_minmax (time DateTime64(9, 'UTC'), INDEX idx_time time TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;

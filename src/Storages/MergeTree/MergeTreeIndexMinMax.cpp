@@ -42,6 +42,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool use_minmax_index_bulk_filtering;
+    extern const SettingsUInt64 minmax_index_bulk_filtering_min_granules;
 }
 
 
@@ -532,6 +533,7 @@ ExpressionActionsPtr tryBuildMinMaxActions(
 MergeTreeIndexConditionMinMax::MergeTreeIndexConditionMinMax(
     const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context_)
     : WithContext(context_)
+    , min_granules_for_bulk_filtering(context_->getSettingsRef()[Setting::minmax_index_bulk_filtering_min_granules])
     , index_data_types(index.data_types)
     , condition(buildCondition(index, filter_dag, context_))
 {
