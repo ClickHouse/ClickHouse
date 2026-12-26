@@ -785,7 +785,7 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1239,7 +1239,7 @@ static bool writeMetadataFiles(
                 persistent_table_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
             return getMetadataJSONObject(
-                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), latest.compression_method, std::nullopt);
+                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), std::nullopt);
         };
 
         if (!commitMetadataFile(
@@ -1359,7 +1359,8 @@ void validateSnapshotForMutation(
             log,
             manifest_list_entry,
             current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1467,7 +1468,7 @@ void mutate(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
         const bool write_statistics
             = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
@@ -1749,7 +1750,7 @@ void alter(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];
