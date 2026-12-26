@@ -49,6 +49,7 @@ SELECT concat(
     user_files_path, '/', currentDatabase(), '/05366_parquet_min_max_from_statistics_remote/') AS path
 FROM system.server_settings WHERE name = 'user_files_path';
 
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_iceberg (i Int64)
 ENGINE = IcebergLocal((SELECT path FROM iceberg_path), 'Parquet')
 SETTINGS iceberg_format_version = 2, allow_experimental_iceberg_compaction = 0;
