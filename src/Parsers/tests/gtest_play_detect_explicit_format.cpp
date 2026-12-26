@@ -342,7 +342,8 @@ std::string stripExplicitFormat(const std::string & query, const std::vector<Tok
 
 /// Faithful port of `detectIntoOutfile` from play.html: a real `INTO OUTFILE 'file'` clause is a
 /// `BareWord` `into` at bracket depth 0, immediately followed by a `BareWord` `outfile` and a
-/// string literal or a heredoc. The page sends such a query unframed and saves its result as a file.
+/// string literal, a heredoc or the `{` of a query parameter. The page sends such a query unframed and
+/// saves its result as a file.
 bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
 {
     const std::vector<Tok> tokens = tokensBeforeInlineInsertPayload(all_tokens);
@@ -362,7 +363,8 @@ bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
         else if (
             depth == 0 && t.type == DB::TokenType::BareWord && toLower(t.text) == "into"
             && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "outfile"
-            && (tokens[i + 2].type == DB::TokenType::StringLiteral || tokens[i + 2].type == DB::TokenType::HereDoc))
+            && (tokens[i + 2].type == DB::TokenType::StringLiteral || tokens[i + 2].type == DB::TokenType::HereDoc
+                || tokens[i + 2].type == DB::TokenType::OpeningCurlyBrace))
         {
             return true;
         }
@@ -609,6 +611,8 @@ TEST(PlayDetectIntoOutfile, RealClause)
     expectIntoOutfile("SELECT (1) INTO OUTFILE 'a.csv'", true);
     expectIntoOutfile("SELECT 1 INTO OUTFILE $$a.csv$$", true);
     expectIntoOutfile("SELECT 1 INTO OUTFILE $f$a.csv$f$", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE {f:String}", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE {f:String} TRUNCATE FORMAT CSV", true);
 }
 
 TEST(PlayDetectIntoOutfile, NotAClause)

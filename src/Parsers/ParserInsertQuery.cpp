@@ -11,6 +11,7 @@
 #include <Parsers/ParserWithElement.h>
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserSetQuery.h>
+#include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/InsertQuerySettingsPushDownVisitor.h>
 #include <Common/typeid_cast.h>
@@ -62,7 +63,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserIdentifier format_p;
     ParserList columns_p(std::make_unique<ParserInsertElement>(), std::make_unique<ParserToken>(TokenType::Comma), false);
     ParserFunction table_function_p{false, true};
-    ParserStringLiteral infile_name_p;
+    ParserStringAndSubstitution infile_name_p;
     ParserExpressionWithOptionalAlias exp_elem_p(false);
 
     /// create ASTPtr variables (result of parsing will be put in them).
@@ -160,11 +161,14 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     /// Check if file is a source of data. Without a file name, `FROM infile ...` is a SELECT from a table named `infile`.
+    /// An identifier there, also a `{name:Identifier}` query parameter, is the alias of that table.
     Pos before_from_infile = pos;
     if (s_from_infile.ignore(pos, expected))
     {
         /// Read file name to process it later
-        if (!infile_name_p.parse(pos, infile, expected))
+        Expected unused_expected;
+        if (ParserIdentifier(/*allow_query_parameter=*/ true).checkWithoutMoving(pos, unused_expected)
+            || !infile_name_p.parse(pos, infile, expected))
         {
             infile.reset();
             pos = before_from_infile;
@@ -604,7 +608,7 @@ The `async_insert` setting is ignored for queries with `RETURNING`.
 INSERT INTO [TABLE] [db.]table [(c1, c2, c3)] FROM INFILE file_name [COMPRESSION type] [SETTINGS ...] [FORMAT format_name]
 ```
 
-Use the syntax above to insert data from a file, or files, stored on the **client** side. `file_name` and `type` are string literals. Input file [format](/reference/formats/index) must be set in the `FORMAT` clause.
+Use the syntax above to insert data from a file, or files, stored on the **client** side. `file_name` is a string literal or a [query parameter](/concepts/features/interfaces/client#cli-queries-with-parameters) of type `String`, such as `{file:String}`. `type` is a string literal. Input file [format](/reference/formats/index) must be set in the `FORMAT` clause.
 
 Compressed files are supported. The compression type is detected by the extension of the file name. Or it can be explicitly specified in a `COMPRESSION` clause. Supported types are: `'none'`, `'gzip'`, `'deflate'`, `'br'`, `'xz'`, `'zstd'`, `'lz4'`, `'bz2'`, `'snappy'`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
 

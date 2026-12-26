@@ -23,6 +23,7 @@
 #include <Parsers/ParserShowIndexesQuery.h>
 #include <Parsers/ParserShowSettingQuery.h>
 #include <Parsers/ParserSnapshotQuery.h>
+#include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/ParserDescribeCacheQuery.h>
 #include <Parsers/Access/ParserCreateTokenQuery.h>
@@ -142,7 +143,8 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ParserKeyword s_into_outfile(Keyword::INTO_OUTFILE);
     if (s_into_outfile.ignore(pos, expected))
     {
-        ParserStringLiteral out_file_p;
+        /// A query parameter is substituted before the file name is read, see `ReplaceQueryParameterVisitor`.
+        ParserStringAndSubstitution out_file_p;
         if (!out_file_p.parse(pos, query_with_output.out_file, expected))
             return false;
 
@@ -306,7 +308,7 @@ Compressed files are supported. Compression type is detected by the extension of
 SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMPRESSION type [LEVEL level]]
 ```
 
-`file_name` and `type` are string literals. Supported compression types are: `'none'`, `'gzip'`, `'deflate'`, `'br'`, `'xz'`, `'zstd'`, `'lz4'`, `'bz2'`, `'snappy'`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
+`file_name` is a string literal or a [query parameter](/concepts/features/interfaces/client#cli-queries-with-parameters) of type `String`, such as `{file:String}`. `type` is a string literal. Supported compression types are: `'none'`, `'gzip'`, `'deflate'`, `'br'`, `'xz'`, `'zstd'`, `'lz4'`, `'bz2'`, `'snappy'`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
 
 `'gzip'` compression runs on up to `max_generic_compression_threads` threads, the number of CPU cores by default; set it to `1` to compress on one thread. The output remains a standard gzip stream readable by any decompressor; only the writing side is parallelized.
 

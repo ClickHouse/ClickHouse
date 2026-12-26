@@ -10,6 +10,7 @@
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -181,11 +182,13 @@ void ASTInsertQuery::readJSON(const Poco::JSON::Object & json)
     /// `AsynchronousInsertQueue` and `getReadBufferFromASTInsertQuery` later downcast these
     /// with `as<ASTLiteral &>()` and read them as strings, so a wrong node type or a
     /// non-string literal from malformed `clickhouse_json` must be rejected at the boundary.
-    child = r.readChildOfType<ASTLiteral>("infile");
+    /// `INFILE` can also be a query parameter. `ReplaceQueryParameterVisitor` checks that it becomes a string literal.
+    child = r.readChild("infile");
     if (child)
     {
-        if (child->as<ASTLiteral &>().value.getType() != Field::Types::String)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'infile' must be a string literal during AST JSON deserialization");
+        const auto * literal = child->as<ASTLiteral>();
+        if (!child->as<ASTQueryParameter>() && (!literal || literal->value.getType() != Field::Types::String))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'infile' must be a string literal or a query parameter during AST JSON deserialization");
         infile = child;
         children.push_back(infile);
     }
@@ -282,11 +285,8 @@ void ASTInsertQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
 
     if (infile)
     {
-        ostr
-            << " "
-            << "FROM INFILE"
-
-            << " " << quoteString(infile->as<ASTLiteral &>().value.safeGet<std::string>());
+        ostr << " FROM INFILE ";
+        infile->format(ostr, settings, state, frame);
         if (compression)
             ostr
                 << " "

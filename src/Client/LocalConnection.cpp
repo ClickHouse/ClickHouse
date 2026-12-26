@@ -22,6 +22,8 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFile.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
@@ -552,6 +554,11 @@ void LocalConnection::sendQuery(
         }
 
         const auto * insert = parsed_query->as<ASTInsertQuery>();
+
+        /// `executeQuery` substituted the query parameters in its own AST, not in this one.
+        if (insert && insert->infile && insert->infile->as<ASTQueryParameter>())
+            ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(parsed_query);
+
         if (insert && !insert->format.empty())
             current_format = insert->format;
         else if (insert && insert->infile)

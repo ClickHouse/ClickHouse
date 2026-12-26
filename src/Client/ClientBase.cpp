@@ -73,6 +73,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
@@ -413,6 +414,21 @@ void performAtomicRename(const DB::ASTPtr & parsed_query, const String & out_fil
             }
         }
     }
+}
+
+/// A current server substitutes the query parameters itself, but the client reads the file name of `INTO OUTFILE`
+/// and `FROM INFILE`. So when it is a parameter, they are substituted in the client's AST too, while the query text
+/// sent to the server keeps its placeholders and its comments.
+void replaceQueryParametersIfFileNameIsParameter(DB::ASTPtr & parsed_query, const DB::NameToNameMap & query_parameters)
+{
+    DB::ASTPtr file_name;
+    if (const auto * query_with_output = dynamic_cast<const DB::ASTQueryWithOutput *>(parsed_query.get()))
+        file_name = query_with_output->out_file;
+    else if (const auto * insert_query = parsed_query->as<DB::ASTInsertQuery>())
+        file_name = insert_query->infile;
+
+    if (file_name && file_name->as<DB::ASTQueryParameter>())
+        DB::ReplaceQueryParameterVisitor(query_parameters).visit(parsed_query);
 }
 
 }
@@ -2152,6 +2168,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         chassert(!query.empty());
     }
 
+    replaceQueryParametersIfFileNameIsParameter(parsed_query, query_parameters);
+
     if (allow_merge_tree_settings && parsed_query->as<ASTCreateQuery>())
     {
         /// Rewrite query if new settings were added.
@@ -3070,6 +3088,8 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             query = parsed_query->formatWithSecretsOneLine();
         chassert(!query.empty());
     }
+
+    replaceQueryParametersIfFileNameIsParameter(parsed_query, query_parameters);
 
     /// Process the query that requires transferring data blocks to the server.
     const auto & parsed_insert_query = parsed_query->as<ASTInsertQuery &>();
