@@ -40,3 +40,9 @@ SELECT 'text of 16 characters in a string column';
 INSERT INTO FUNCTION file(currentDatabase() || '_06445_text.orc', ORC, 'ip String, n String') SELECT '2001:db8::123:45', '1234567890123456';
 SELECT ip FROM file(currentDatabase() || '_06445_text.orc', ORC, 'ip LowCardinality(IPv6)');
 SELECT n FROM file(currentDatabase() || '_06445_text.orc', ORC, 'n LowCardinality(Int128)');
+
+SELECT 'text and values of another width in a binary column';
+INSERT INTO FUNCTION file(currentDatabase() || '_06445_binary_text.orc', ORC, 'ip String, n String') SELECT '::1', '123' SETTINGS output_format_orc_string_as_string = 0;
+SELECT ip FROM file(currentDatabase() || '_06445_binary_text.orc', ORC, 'ip LowCardinality(IPv6)');
+SELECT n FROM file(currentDatabase() || '_06445_binary_text.orc', ORC, 'n LowCardinality(Int128)'); -- { serverError INCORRECT_DATA }
+SELECT u256 FROM file(currentDatabase() || '_06445_types.orc', ORC, 'u256 LowCardinality(Nullable(Int128))'); -- { serverError INCORRECT_DATA }

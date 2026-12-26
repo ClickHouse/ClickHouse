@@ -33,3 +33,5 @@ containers
 text of 16 characters in a string column
 2001:db8::123:45
 1234567890123456
+text and values of another width in a binary column
+::1
