@@ -46,6 +46,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/transformTypesRecursively.h>
@@ -2851,6 +2852,30 @@ static bool fixedStringConstantLosesPadding(
     return !fixed_string_input_type || fixed_string_input_type->getN() < constant_bytes.size();
 }
 
+/// Whether converting a `Tuple` constant to `target_type` drops the padding of a `FixedString` element. Tuples compare
+/// element by element; an `Array` or a `Map` compares after both sides are cast to a common type.
+static bool tupleConstantLosesFixedStringPadding(const Field & value, const DataTypePtr & type, const DataTypePtr & target_type)
+{
+    const auto not_null_type = removeNullable(type);
+    const auto not_null_target_type = removeNullable(target_type);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(not_null_type.get());
+    const auto * target_tuple_type = typeid_cast<const DataTypeTuple *>(not_null_target_type.get());
+    if (value.isNull() || !tuple_type || !target_tuple_type)
+        return false;
+
+    const auto & elements = value.safeGet<Tuple>();
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        const auto & element_type = tuple_type->getElement(i);
+        const auto & target_element_type = target_tuple_type->getElement(i);
+        const bool is_fixed_string = !elements[i].isNull() && isFixedString(removeLowCardinalityAndNullable(element_type));
+        if (fixedStringConstantLosesPadding(elements[i], is_fixed_string, target_element_type)
+            || tupleConstantLosesFixedStringPadding(elements[i], element_type, target_element_type))
+            return true;
+    }
+    return false;
+}
+
 static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & column, const DataTypePtr & target_type);
 
 /// The values one step below and one step above each value of a `Decimal32` or `Decimal64` column, or nothing if a value is
@@ -3364,6 +3389,22 @@ static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & colum
         if (isQueryOuterGuardError(e.code()))
             throw;
         return nullptr;
+    }
+}
+
+
+/// Casts a constant with `castColumn`, which saturates some values that do not fit. Returns Null if the cast throws.
+static Field tryCastConstant(const Field & value, const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    try
+    {
+        return (*castColumn({from_type->createColumnConst(1, value), from_type, ""}, to_type))[0];
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return {};
     }
 }
 
@@ -7213,6 +7254,11 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 {
                     /// An unrepresentable constant cannot supply a comparison bound.
                     Field converted = tryConvertFieldToType(const_value, *common_type, const_type.get(), {});
+                    /// The comparison casts an `Object`, `convertFieldToType` keeps it as is: a bound is valid only if both agree.
+                    if (containsObjectType(*common_type)
+                        && (tupleConstantLosesFixedStringPadding(const_value, const_type, common_type)
+                            || converted != tryCastConstant(const_value, const_type, common_type)))
+                        return std::nullopt;
                     if (converted.isNull())
                         return std::nullopt;
 

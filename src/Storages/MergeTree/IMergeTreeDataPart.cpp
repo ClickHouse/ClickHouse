@@ -22,6 +22,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/hasNullable.h>
 #include <IO/HashingWriteBuffer.h>
@@ -228,11 +229,14 @@ void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType &
 Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
 {
     auto serialization = type.getDefaultSerialization();
+    const bool contains_object = containsObjectType(type);
     auto read_bound = [&]
     {
         Field bound;
         serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
         normalizeBoolFields(bound);
+        if (contains_object)
+            normalizeBoolFieldsInTypedPaths(bound, type.getPtr());
         // NULL_LAST
         if (bound.isNull())
             bound = POSITIVE_INFINITY;
