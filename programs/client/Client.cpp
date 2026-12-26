@@ -386,6 +386,14 @@ void Client::initialize(Poco::Util::Application & self)
             client_context->setSetting(name, config().getString(name));
     }
 
+    /// Read aliases last so command-line options and canonical config keys take precedence.
+    for (const auto alias : client_context->getSettingsRef().getAllAliasNames())
+    {
+        String name{alias};
+        if (config().has(name) && !client_context->getSettingsRef().isChanged(alias))
+            client_context->setSetting(name, config().getString(name));
+    }
+
     /// Set path for format schema files
     if (config().has("format_schema_path"))
         client_context->setFormatSchemaPath(pathToGenericString(fs::weakly_canonical(pathFromString(config().getString("format_schema_path")))));
