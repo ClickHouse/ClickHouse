@@ -7,8 +7,6 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/CommonParsers.h>
 
-#include <limits>
-
 namespace DB
 {
 namespace ErrorCodes
@@ -43,21 +41,17 @@ bool ParserJSONPathRange::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
             return false;
         }
 
-        std::pair<UInt32, UInt32> range_indices;
+        std::pair<UInt64, UInt64> range_indices;
         if (!number_p.parse(pos, number_ptr, expected))
         {
             return false;
         }
-        const auto begin = number_ptr->as<ASTLiteral>()->value.safeGet<UInt64>();
-        /// The exclusive end of a single index must also fit into UInt32.
-        if (begin >= std::numeric_limits<UInt32>::max())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "JSONPath array index {} is out of range", begin);
-        range_indices.first = static_cast<UInt32>(begin);
+        range_indices.first = number_ptr->as<ASTLiteral>()->value.safeGet<UInt64>();
 
         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingSquareBracket)
         {
             /// Single index case
-            range_indices.second = range_indices.first + 1;
+            range_indices.second = range_indices.first;
         }
         else if (pos->type == TokenType::BareWord)
         {
@@ -69,23 +63,24 @@ bool ParserJSONPathRange::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
             {
                 return false;
             }
-            const auto end = number_ptr->as<ASTLiteral>()->value.safeGet<UInt64>();
-            if (end > std::numeric_limits<UInt32>::max())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "JSONPath array range end {} is out of range", end);
-            range_indices.second = static_cast<UInt32>(end);
+            const Field & end_value = number_ptr->as<ASTLiteral>()->value;
+            if (end_value.getType() == Field::Types::Int64 && end_value.safeGet<Int64>() < 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "JSONPath array range end {} is negative", end_value.safeGet<Int64>());
+            const UInt64 end = end_value.safeGet<UInt64>();
+            if (range_indices.first >= end)
+            {
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Start of range must be less than end of range, however {} >= {}",
+                    range_indices.first,
+                    end);
+            }
+            /// The end of `a to b` is exclusive
+            range_indices.second = end - 1;
         }
         else
         {
             return false;
-        }
-
-        if (range_indices.first >= range_indices.second)
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Start of range must be greater than end of range, however {} >= {}",
-                range_indices.first,
-                range_indices.second);
         }
 
         range->ranges.push_back(std::move(range_indices));

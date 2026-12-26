@@ -57,7 +57,7 @@ struct PathStep
 
     Type type;
     String member_name;
-    UInt32 index = 0;
+    UInt64 index = 0;
 };
 
 using ParsedPath = VectorWithMemoryTracking<PathStep>;
@@ -358,10 +358,10 @@ ParsedPath parseJSONPath(const String & path, uint32_t parse_depth, uint32_t par
         const auto * range = typeid_cast<const ASTJSONPathRange *>(children[i].get());
         if (range && !range->is_star && range->ranges.size() == 1)
         {
-            const auto [begin, end] = range->ranges.front();
-            if (end > begin && end - begin == 1)
+            const auto [first, last] = range->ranges.front();
+            if (first == last)
             {
-                result.push_back({PathStep::Type::Index, {}, begin});
+                result.push_back({PathStep::Type::Index, {}, first});
                 continue;
             }
         }
