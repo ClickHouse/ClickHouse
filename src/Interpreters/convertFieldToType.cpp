@@ -35,6 +35,7 @@
 
 #include <Functions/DateTimeTransforms.h>
 
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/DateLUTImpl.h>
@@ -1984,14 +1985,31 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (src.isNull())
             return src;
 
+        /// A `Bool` alternative is a plain `ColumnUInt8`, so `ColumnVariant::insert` can put an integer `Field`
+        /// into it as a raw byte, and the alternative is chosen again whenever the returned `Field` is inserted.
+        /// So a `Bool` alternative is only a valid target for a `Bool` `Field`; any other value is converted.
+        const bool is_bool_field = src.getType() == Field::Types::Bool;
+
         /// If we have type hint and Variant contains such type, no need to convert field.
-        if (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
-            return src;
+        if (from_type_hint)
+        {
+            if (auto discr = type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
+            {
+                const auto & hinted_variant = type_variant->getVariant(*discr);
+                /// An untagged integer of a `Bool` source becomes a `Bool` `Field`, so that it is not taken by an
+                /// integer alternative.
+                if (!is_bool_field && isBool(hinted_variant))
+                    return convertFieldToType(src, *hinted_variant, nullptr, format_settings, strict, convert_inexact_floats);
+                return src;
+            }
+        }
 
         /// Create temporary column and check if we can insert this field to the variant.
-        /// If we can insert, no need to convert anything.
+        /// If we can insert, no need to convert anything - unless it would be stored in a `Bool` alternative.
         auto col = type_variant->createColumn();
-        if (col->tryInsert(src))
+        /// A non-`Bool` `Field` accepted by a `Bool` alternative is not returned as is: it goes to the conversion loop below.
+        if (col->tryInsert(src)
+            && (is_bool_field || !isBool(type_variant->getVariant(assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0)))))
         {
             /// A date or time `Field` is a plain number, so it can land in another date or time alternative
             /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
