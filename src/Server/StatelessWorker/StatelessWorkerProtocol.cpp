@@ -10,6 +10,7 @@
 #include <Formats/NativeWriter.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/Exception.h>
 
@@ -27,8 +28,10 @@ namespace ErrorCodes
 namespace
 {
 
+
 constexpr std::string_view COLLECTOR_LOGS = "logs";
 constexpr std::string_view COLLECTOR_QUERY_CONDITION_CACHE = "query_condition_cache";
+constexpr std::string_view COLLECTOR_QUERY_LOG = "query_log";
 
 constexpr std::string_view META_BEGIN_OFFSET = "begin_offset";
 constexpr std::string_view META_DROPPED_TOTAL = "dropped_total";
@@ -78,6 +81,8 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
             result.logs = true;
         else if (name == COLLECTOR_QUERY_CONDITION_CACHE)
             result.query_condition_cache = true;
+        else if (name == COLLECTOR_QUERY_LOG)
+            result.query_log = true;
         /// Any other name belongs to a collector this build does not have. A newer coordinator sent
         /// it; it learns from the missing payload that we did not collect it.
     }
@@ -97,11 +102,15 @@ String TaskCollectors::toString() const
         append(COLLECTOR_LOGS);
     if (query_condition_cache)
         append(COLLECTOR_QUERY_CONDITION_CACHE);
+    if (query_log)
+        append(COLLECTOR_QUERY_LOG);
     return result;
 }
 
-void DistributedQueryTaskStatus::write(WriteBuffer & out) const
+void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version) const
 {
+    /// Throws `BAD_ARGUMENTS` for a version this server does not know.
+    getDistributedExecutionFormats(formats_version);
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
@@ -110,14 +119,17 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out) const
         writeTaskLogsPayloadFrame(out, *logs);
     if (query_condition_cache_entries && !query_condition_cache_entries->empty())
         writeQueryConditionCachePayloadFrame(out, *query_condition_cache_entries);
+    if (query_log)
+        writeTaskQueryLogPayloadFrame(out, query_log_server_uuid, *query_log);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
-void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
+void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 formats_version)
 {
+    getDistributedExecutionFormats(formats_version);
     readStringBinary(status, in);
     readStringBinary(error_message, in);
-    progress.read(in, version);
+    progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     readIntBinary(error_code, in);
     forEachTaskStatusPayload(in);
 }
@@ -125,11 +137,29 @@ void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
 void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
 {
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
+    {
         logs = readTaskLogsPayload(payload);
+    }
     else if (tag == TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE)
     {
         query_condition_cache_entries = readQueryConditionCachePayload(payload);
         query_condition_cache_payload_bytes = payload.count();
+    }
+    else if (tag == TASK_STATUS_PAYLOAD_QUERY_LOG)
+    {
+        /// The rows are observability data: a payload this build cannot read, for example a column of a type it does
+        /// not know, must not fail the query. The rows are not written, and the coordinator reports why.
+        /// The rest of the frame is skipped by length.
+        try
+        {
+            auto query_log_payload = readTaskQueryLogPayload(payload);
+            query_log = std::make_shared<const Block>(std::move(query_log_payload.rows));
+            query_log_server_uuid = query_log_payload.server_uuid;
+        }
+        catch (...)
+        {
+            query_log_error = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+        }
     }
 }
 
@@ -167,6 +197,27 @@ void writeTaskLogsPayloadFrame(WriteBuffer & out, const TaskLogsPayload & logs)
     writeTaskLogsPayload(logs, payload);
     payload.finalize();
     writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_LOGS, payload.stringView());
+}
+
+void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const UUID & server_uuid, const Block & rows)
+{
+    WriteBufferFromOwnString payload;
+    writeUUIDBinary(server_uuid, payload);
+    writeNativeBlock(rows, payload);
+    payload.finalize();
+    writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_LOG, payload.stringView());
+}
+
+TaskQueryLogPayload readTaskQueryLogPayload(ReadBuffer & in)
+{
+    TaskQueryLogPayload result;
+    readUUIDBinary(result.server_uuid, in);
+    result.rows = readNativeBlock(in);
+    if (result.rows.rows() > MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Expected at most {} rows of system.query_log for a stateless worker task, got {}",
+            MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK, result.rows.rows());
+    return result;
 }
 
 void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out)
@@ -231,18 +282,18 @@ Strings readTaskIds(ReadBuffer & in)
     return task_ids;
 }
 
-void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
+void DistributedQueryTaskStatuses::write(WriteBuffer & out, UInt64 formats_version) const
 {
     writeStringBinary(query_known ? STATUSES_QUERY_KNOWN : STATUSES_QUERY_LOST, out);
     writeVarUInt(entries.size(), out);
     for (const auto & entry : entries)
     {
         writeStringBinary(entry.task_id, out);
-        entry.status.write(out);
+        entry.status.write(out, formats_version);
     }
 }
 
-void DistributedQueryTaskStatuses::read(ReadBuffer & in)
+void DistributedQueryTaskStatuses::read(ReadBuffer & in, UInt64 formats_version)
 {
     String state;
     readStringBinary(state, in);
@@ -253,7 +304,7 @@ void DistributedQueryTaskStatuses::read(ReadBuffer & in)
     for (auto & entry : entries)
     {
         readStringBinary(entry.task_id, in);
-        entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+        entry.status.read(in, formats_version);
     }
 }
 
