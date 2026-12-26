@@ -1325,10 +1325,22 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("dcount", rename("uniq", 1, 1));
         result.emplace("count_distinct", rename("uniqExact", 1, 1));
         /// Kusto selects by the first argument, but ClickHouse argMax/argMin select by the second.
-        result.emplace(
-            "arg_max", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMax", a[1], a[0]); }});
-        result.emplace(
-            "arg_min", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMin", a[1], a[0]); }});
+        /// The returned value is wrapped in a tuple, so a NULL in it does not make the -Null combinator skip the row.
+        const auto arg_min_max = [](std::string_view base)
+        {
+            return Entry{
+                2,
+                2,
+                [name = String(base)](const ASTs & arguments) -> ASTPtr
+                {
+                    return makeASTFunction(
+                        "tupleElement",
+                        makeASTFunction(name, makeASTFunction("tuple", arguments[1]), arguments[0]),
+                        lit(static_cast<UInt64>(1)));
+                }};
+        };
+        result.emplace("arg_max", arg_min_max("argMax"));
+        result.emplace("arg_min", arg_min_max("argMin"));
 
         /// The `*if` family: `sumif(value, predicate)` maps onto ClickHouse's `-If` combinator.
         const auto conditional = [](std::string_view base)

@@ -1757,6 +1757,13 @@ String KQLParser::defaultAggregateAlias(const ASTPtr & expression, size_t expres
         return {};
 
     const String name = Poco::toLower(original_name);
+
+    /// KQL arg_max/arg_min are translated to `tupleElement(argMax(tuple(value), selector), 1)`.
+    if ((name == "arg_max" || name == "arg_min") && function->name == "tupleElement" && function->arguments
+        && !function->arguments->children.empty())
+        if (const auto * nested = function->arguments->children.front()->as<ASTFunction>())
+            function = nested;
+
     const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
         || (name == "count_distinctif" && function->name == "uniqExactIf");
     const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
