@@ -1,0 +1,4 @@
+-- a part below the granted endpoint
+10	45
+-- a part whose files the server redirects to a directory that is not granted
+TOO_MANY_REDIRECTS
