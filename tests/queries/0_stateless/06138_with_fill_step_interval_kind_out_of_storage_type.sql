@@ -31,13 +31,14 @@ ORDER BY d WITH FILL STEP INTERVAL 23 HOUR; -- { serverError INVALID_WITH_FILL_E
 -- A single step of each kind below is longer than the whole range of the column, so no value between
 -- the two input rows can be reached and the result must be the two input rows alone. A step length
 -- that wrapped around would instead land inside the range and insert filled rows between them.
+-- A step over `Date` and `Date32` is a whole number of days.
 SELECT '-- Date: a minute step longer than the type fills nothing';
 SELECT d FROM (SELECT toDate('2020-01-01') + arrayJoin([0, 3]) AS d)
-ORDER BY d WITH FILL STEP INTERVAL 100000000000000000 MINUTE;
+ORDER BY d WITH FILL STEP INTERVAL 144000000000000000 MINUTE;
 
 SELECT '-- Date32: an hour step longer than the type fills nothing';
 SELECT d FROM (SELECT toDate32('2020-01-01') + arrayJoin([0, 3]) AS d)
-ORDER BY d WITH FILL STEP INTERVAL 1000000000000000 HOUR;
+ORDER BY d WITH FILL STEP INTERVAL 2400000000000000 HOUR;
 
 SELECT '-- DateTime: a millisecond step longer than the type fills nothing';
 SELECT t FROM (SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + arrayJoin([0, 3]) AS t)
