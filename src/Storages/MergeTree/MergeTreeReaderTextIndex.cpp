@@ -84,6 +84,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     , main_uncompressed_cache(main_reader_->uncompressed_cache)
     , main_columns_cache(main_reader_->columns_cache)
     , main_mark_cache(main_reader_->mark_cache)
+    , intersection_steps(columns_.size())
     , resolved_searches(columns_.size())
     , phrase_streams(columns_.size())
     , phrase_chunks(columns_.size())
@@ -105,8 +106,6 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
 
         search_queries.push_back(task_column_it->search_query);
     }
-
-    intersection_steps.resize(columns_.size());
 
     auto data_part = getDataPart();
     auto index_format = index_read_task.index.index->getDeserializedFormat(*data_part, index_read_task.index.index->getFileName());
@@ -140,16 +139,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
 void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_granule)
 {
     chassert(index_granule);
-    auto text_granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleText>(index_granule);
-
-    /// Cached intersections include the granule's analyzer postings. Every read task of a part sets the same granule again.
-    if (text_granule != granule)
-    {
-        for (auto & steps : intersection_steps)
-            steps.clear();
-    }
-
-    granule = std::move(text_granule);
+    granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleText>(index_granule);
     auto postings_codec = PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType());
 
     /// Lazy mode requires the per-segment block-index section (from `V1_WithCodec` onward) and
@@ -1110,6 +1100,7 @@ void MergeTreeReaderTextIndex::setPrecomputedGranule(const IndexGranulesMap & gr
         resetCursors();
         postings_blocks.clear();
         postings_streams.clear();
+        intersection_steps.assign(intersection_steps.size(), {});
         setIndexGranule(it->second);
     }
 }
