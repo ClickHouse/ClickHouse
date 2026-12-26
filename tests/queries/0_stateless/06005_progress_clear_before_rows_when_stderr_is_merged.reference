@@ -1,0 +1,4 @@
+stdout: progress rendered
+stdout: no rows mixed with progress
+INTO OUTFILE AND STDOUT: progress rendered
+INTO OUTFILE AND STDOUT: no rows mixed with progress
