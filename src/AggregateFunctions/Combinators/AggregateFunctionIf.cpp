@@ -109,6 +109,13 @@ public:
         return name;
     }
 
+    /// This adapter applies the condition itself and wraps the function below `-If`.
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        positions.push_back(num_arguments - 1);
+        this->nested_function->collectIfConditionPositions(positions);
+    }
+
     AggregateFunctionIfNullUnary(const String & name_, AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params)
         : Base(std::move(nested_function_), arguments, params)
         , num_arguments(arguments.size())

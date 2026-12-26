@@ -567,7 +567,10 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
-    [[nodiscard]] std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return this->argument_types.size(); }
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        nested_func->collectIfConditionPositions(positions);
+    }
 
     /// The arguments are passed to the nested function as is, so the nested function decides which of them may be a bare `NULL`.
     [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override

@@ -5,7 +5,6 @@
 #include <string_view>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionIf.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
@@ -89,18 +88,12 @@ private:
     /// combinator (nested functions with `is_window_function` set). Rows with a `NULL` key are skipped.
     bool key_is_nullable;
 
-    /// Whether the condition of one of the nested `-If`s is a bare `NULL` (`Nullable(Nothing)`): it rejects every row,
-    /// the same way as `AggregateFunctionIf` processes it, and its column is not a `ColumnUInt8`.
-    /// Declared before `nested_condition_positions`, whose initializer sets it.
+    /// A bare `NULL` condition rejects every row, even if an adapter has unwrapped it to `ColumnNothing`.
     bool nested_condition_only_null = false;
 
-    /// The positions among the arguments of this function of the conditions of the nested `-If`s, found through
-    /// the combinators that pass a prefix of their arguments to their nested functions (`groupBitAndIfSparkbar`,
-    /// `groupBitAndIfDistinctIfSparkbar`, `groupBitAndIfArgMinSparkbar`). A row whose condition is false does not
-    /// reach the innermost state, so it must not mark its bucket as occupied: an untouched nested state does not
-    /// necessarily produce zero (`groupBitAnd` returns all ones), and an occupied bucket with it would be rendered
-    /// and change the scale. The row is still passed to the nested function, which filters it out itself:
-    /// a combinator between `-Sparkbar` and the `-If` (`-ArgMin`) may still need to see it.
+    /// Positions of the nested `-If` conditions among the arguments of `-Sparkbar`.
+    /// Rejected rows do not mark the bucket as occupied, but still go to the nested function
+    /// because an intervening combinator like `-ArgMin` may need to see their keys.
     VectorWithMemoryTracking<size_t> nested_condition_positions;
 
     size_t align_of_data;
@@ -244,53 +237,14 @@ private:
         return {&nullable->getNestedColumn(), nullable->getNullMapRawDataOrZeros()};
     }
 
-    /// The positions of the conditions of the nested `-If`s, see `nested_condition_positions`.
-    /// Sets `only_null` if one of these conditions is a bare `NULL`.
-    static VectorWithMemoryTracking<size_t> findNestedConditionPositions(const IAggregateFunction & nested, bool & only_null)
-    {
-        VectorWithMemoryTracking<size_t> positions;
-        only_null = false;
-        for (const IAggregateFunction * function = &nested; function;)
-        {
-            const auto num_passed_arguments = function->getNumberOfArgumentsPassedToNestedFunction();
-            if (!num_passed_arguments)
-                break;
-            /// The condition is the last argument of `-If`. Every function in the chain receives a prefix of
-            /// the arguments of the nested function of `-Sparkbar`, which are its own arguments after the key.
-            if (typeid_cast<const AggregateFunctionIf *>(function))
-            {
-                /// The same check as in the constructor of `AggregateFunctionIf`.
-                if (function->getArgumentTypes().back()->onlyNull())
-                    only_null = true;
-                else
-                    positions.push_back(*num_passed_arguments + 1);
-            }
-            /// The nested function is owned by `function`, so the pointer stays valid.
-            function = function->getNestedFunction().get();
-        }
-        return positions;
-    }
-
-    /// Whether the row passes the conditions of all nested `-If`s.
+    /// Read the original condition columns. `ColumnNullable::getBool` treats `NULL` as false.
     bool passesNestedConditions(const IColumn ** columns, size_t row_num) const
     {
         if (nested_condition_only_null)
             return false;
         for (size_t pos : nested_condition_positions)
-        {
-            const IColumn * condition = columns[pos];
-            /// The condition of `-If` is `Nullable(UInt8)` for nested functions that handle `Nullable` arguments
-            /// themselves (`RESPECT NULLS`): the generic `Null` adapter is skipped for them, so the column stays
-            /// `Nullable` here. A `NULL` condition rejects the row, as in `AggregateFunctionIf`.
-            if (const auto * nullable = typeid_cast<const ColumnNullable *>(condition))
-            {
-                if (nullable->isNullAt(row_num))
-                    return false;
-                condition = &nullable->getNestedColumn();
-            }
-            if (!assert_cast<const ColumnUInt8 &>(*condition).getData()[row_num])
+            if (!columns[pos]->getBool(row_num))
                 return false;
-        }
         return true;
     }
 
@@ -418,7 +372,6 @@ public:
         , end_x{end_x_}
         , key_multiplier{key_multiplier_}
         , key_is_nullable{arguments[0]->isNullable()}
-        , nested_condition_positions{findNestedConditionPositions(*nested_function, nested_condition_only_null)}
         , align_of_data{nested_function->alignOfData()}
         , size_of_data{(nested_function->sizeOfData() + align_of_data - 1) / align_of_data * align_of_data}
     {
@@ -431,6 +384,13 @@ public:
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Parameter begin_x must be strictly less than end_x for aggregate function {}",
                 getName());
+
+        nested_function->collectIfConditionPositions(nested_condition_positions);
+        for (size_t & pos : nested_condition_positions)
+        {
+            ++pos; /// The first argument of `-Sparkbar` is the bucket key.
+            nested_condition_only_null |= arguments[pos]->onlyNull();
+        }
     }
 
     [[nodiscard]] String getName() const override

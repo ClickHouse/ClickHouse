@@ -361,7 +361,11 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
-    std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return num_arguments - 1; }
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        positions.push_back(num_arguments - 1);
+        nested_func->collectIfConditionPositions(positions);
+    }
 
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
     /// condition has an untouched nested state, whose value is 0 for the subadditive functions

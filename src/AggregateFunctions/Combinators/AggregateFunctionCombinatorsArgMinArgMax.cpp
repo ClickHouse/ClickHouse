@@ -316,7 +316,10 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
-    [[nodiscard]] std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const override { return key_col; }
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        nested_function->collectIfConditionPositions(positions);
+    }
 };
 
 template <bool isMin>

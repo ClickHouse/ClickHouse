@@ -618,13 +618,11 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
-    /** For a combinator that passes the first N of its arguments, at the same positions, to the nested
-      * function, returns N: all of them for `-Distinct`, `-OrDefault` and `-OrNull`, all but the last one
-      * (the condition or the key) for `-If`, `-ArgMin` and `-ArgMax`. For example, `-Sparkbar` looks through
-      * such combinators for nested `-If`s, so that the rows rejected by their conditions do not mark their
-      * buckets as occupied. Returns nothing for other functions.
-      */
-    virtual std::optional<size_t> getNumberOfArgumentsPassedToNestedFunction() const { return {}; }
+    /// Collect the positions of `-If` conditions that can be evaluated on this function's input rows.
+    /// Combinators and adapters that preserve the positions and values of the conditions pass the request
+    /// through. Stop at transformations such as `-Array` or `-Merge`, where the nested conditions are no
+    /// longer columns of the input. `-Sparkbar` uses these positions to keep rejected rows out of its scale.
+    virtual void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & /*positions*/) const {}
 
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an

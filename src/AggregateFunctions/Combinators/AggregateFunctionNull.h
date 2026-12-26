@@ -385,6 +385,11 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        nested_function->collectIfConditionPositions(positions);
+    }
+
     /// The arguments are passed to the nested function at the same positions, so the nested function decides
     /// which of them may be a bare `NULL`. This matters when the adapter is wrapped into another combinator
     /// (`-If`, `-State`, ...) that the `Null` combinator is applied to once more.

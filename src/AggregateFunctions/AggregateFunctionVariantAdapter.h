@@ -287,6 +287,12 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
+    /// The adapter converts `Variant` values, while `-If` requires a `UInt8` or `Nullable(UInt8)` condition.
+    void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & positions) const override
+    {
+        nested_function->collectIfConditionPositions(positions);
+    }
+
     /// The arguments are passed to the nested function at the same positions, and a bare `NULL` is not converted,
     /// so the nested function decides which of them may be a bare `NULL` (example: `sumSparkbarDistinct(NULL, variant)`).
     UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override
