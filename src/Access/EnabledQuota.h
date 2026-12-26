@@ -3,6 +3,7 @@
 #include <Access/Common/QuotaDefs.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
 #include <boost/container/flat_set.hpp>
@@ -26,6 +27,9 @@ struct QuotaUsage;
 /// Instances of `EnabledQuota` are used to track resource consumption.
 class EnabledQuota : public boost::noncopyable
 {
+private:
+    struct Intervals;
+
 public:
     struct Params
     {
@@ -71,6 +75,10 @@ public:
     /// an overflow of one counter does not leave the others underreported for the same chunk of work.
     void usedForQuery(UInt64 normalized_query_hash, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
 
+    /// Returns whether no quota governs this user/context, so there is nothing to track and nothing to check.
+    /// This is a single atomic flag maintained by `QuotaCache`, the one the tracking functions start with.
+    [[nodiscard]] bool isEmpty() const { return empty.load(); }
+
     /// Returns whether any of the governing quotas defines a limit over a profile event.
     /// This is a single atomic flag maintained by `QuotaCache`, so the check is cheap; callers
     /// use it to avoid taking a snapshot of the query's profile events counters when no quota
@@ -110,6 +118,30 @@ public:
 
     /// Returns whether any of the governing quotas is keyed by `normalized_query_hash`, i.e. whether its bucket depends on the query.
     bool isKeyedByNormalizedQueryHash() const;
+
+    /// The buckets of the governing quotas, ordered by address. A bucket holds the counters of one value of the key of
+    /// a quota, and it is shared by all the quota objects that charge it (see `QuotaCache::QuotaInfo::getOrBuildIntervals`),
+    /// so the buckets of the queries of different contexts can be compared: the quota objects of two contexts can differ
+    /// by what none of the governing quotas is keyed by (e.g. the client key under a quota keyed by the user name), and
+    /// still charge the same buckets.
+    using Buckets = VectorWithMemoryTracking<boost::shared_ptr<const Intervals>>;
+
+    /// Returns the buckets `usedForQuery` charges for the query with `normalized_query_hash`.
+    Buckets getBucketsForQuery(UInt64 normalized_query_hash) const;
+
+    /// Leaves in `buckets` only the ones that are also in `other`. Both are ordered by address, as `getBucketsForQuery` returns them.
+    static void intersectBuckets(Buckets & buckets, const Buckets & other);
+
+    /// Same as `usedForQuery`, but charges `buckets` (e.g. the buckets common to several queries, see `getBucketsForQuery`)
+    /// instead of the buckets of the governing quotas. This object only provides the user name for the exception.
+    void usedInBuckets(const Buckets & buckets, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
+
+    /// Same as `usedForQuery`, but does not charge the buckets in `excluded_buckets` (ordered by address, see `getBucketsForQuery`).
+    void usedForQueryOutsideBuckets(
+        UInt64 normalized_query_hash,
+        const Buckets & excluded_buckets,
+        std::initializer_list<std::pair<QuotaType, QuotaValue>> usages,
+        bool check_exceeded = true) const;
 
     /// Same as `checkExceeded(quota_type)`, but for `NORMALIZED_QUERY_HASH` quotas the check is
     /// performed against the intervals resolved for `normalized_query_hash`.

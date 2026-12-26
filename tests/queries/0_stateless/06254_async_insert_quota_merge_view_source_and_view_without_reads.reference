@@ -1,0 +1,9 @@
+remote table through merge
+rows:	2	22
+a	1
+b	1
+exhausted read_rows and views
+QUOTA_EXCEEDED
+simple rows:	2
+QUOTA_EXCEEDED
+reading rows:	0

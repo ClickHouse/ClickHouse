@@ -1,0 +1,10 @@
+the first flush reads the dictionary and exhausts the quota of both buckets
+rows:	2
+a	1
+b	1
+a synchronous insert is rejected
+QUOTA_EXCEEDED
+and so are the asynchronous inserts of the next flush
+rows:	2
+two failed inserts count two errors
+errors:	2

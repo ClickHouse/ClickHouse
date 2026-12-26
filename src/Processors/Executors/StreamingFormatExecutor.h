@@ -53,6 +53,12 @@ public:
     /// Releases currently accumulated columns.
     MutableColumns getResultColumns();
 
+    /// The size in bytes of the currently accumulated columns.
+    [[nodiscard]] size_t getResultBytes() const;
+
+    /// Removes from the accumulated columns the rows added by the last call of `execute`.
+    void rollbackLastExecute();
+
     /// Sets query parameters for input format if applicable.
     void setQueryParameters(const NameToNameMap & parameters);
 

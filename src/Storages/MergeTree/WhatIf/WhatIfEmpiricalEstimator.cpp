@@ -308,7 +308,7 @@ bool tryEstimateEmpirical(
             /// Tie the scan to the query so quota / speed / time limits apply
             pipeline.setProcessListElement(context->getProcessListElement());
             pipeline.setProgressCallback(context->getProgressCallback());
-            pipeline.setQuota(context->getQuota());
+            pipeline.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
             /// Carry the query hash so the empirical scan's `read_rows`/`read_bytes` are accounted to the
             /// query's own bucket under a `KEYED BY normalized_query_hash` quota, not the shared hash-0 one.
             pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
