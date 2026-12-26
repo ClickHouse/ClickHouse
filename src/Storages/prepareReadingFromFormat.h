@@ -150,7 +150,7 @@ namespace DB
         const PrepareReadingFromFormatHiveParams & hive_parameters = {});
 
     /// Returns columns_to_read from file.
-    Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns);
+    Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns, const ColumnsDescription * columns = nullptr);
 
     ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, const PrewhereInfoPtr & prewhere_info);
 
