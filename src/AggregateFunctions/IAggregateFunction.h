@@ -603,12 +603,26 @@ public:
     /// For most functions if one of arguments is always NULL, we return NULL (it's implemented in combinator Null),
     /// but in some functions we can want to process this argument somehow (for example condition argument in If combinator).
     /// This method returns the set of argument indexes that can be always NULL, they will be skipped in combinator Null.
-    virtual UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNull() const { return {}; }
+    virtual UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNull() const { return getArgumentsThatCanBeOnlyNullThroughCombinators(); }
+
+    /// The subset of `getArgumentsThatCanBeOnlyNull` that is preserved when the function is wrapped into another
+    /// combinator that passes the arguments to it at the same positions (`-If`, `-Distinct`, `-State`, `-OrNull`,
+    /// the `Null` adapter, ...). For example, every argument of `-Sparkbar` may be a bare `NULL` (the result is the
+    /// empty sparkbar), so `avgSparkbarIf(NULL, x, 1)` is a `String` as well. The condition of `-If` is not included:
+    /// a constant `NULL` condition under an outer combinator (`sumIfState(x, NULL)`, `countIfOrNull(x, NULL)`)
+    /// is folded into `nothing` by the `Null` combinator, see issue #113763.
+    virtual UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const { return {}; }
 
     /** Return the nested function if this is an Aggregate Function Combinator.
       * Otherwise return nullptr.
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
+
+    /// Collect the positions of `-If` conditions that can be evaluated on this function's input rows.
+    /// Combinators and adapters that preserve the positions and values of the conditions pass the request
+    /// through. Stop at transformations such as `-Array` or `-Merge`, where the nested conditions are no
+    /// longer columns of the input. `-Sparkbar` uses these positions to keep rejected rows out of its scale.
+    virtual void collectIfConditionPositions(VectorWithMemoryTracking<size_t> & /*positions*/) const {}
 
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an

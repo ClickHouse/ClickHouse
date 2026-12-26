@@ -56,6 +56,7 @@ function rejected()
         Tuple) echo "$1TupleState(tuple(number))" ;;
         ArgMin) echo "$1ArgMinState(number, number)" ;;
         ArgMax) echo "$1ArgMaxState(number, number)" ;;
+        Sparkbar) echo "$1SparkbarState(10, 0, 19)(number, number)" ;;
         SimpleState) echo "$1ArraySimpleState([number])" ;;
     esac
 }
@@ -160,6 +161,16 @@ function check_type()
                     else
                         echo "SELECT '$f', '$c', 'not constructible';"
                         echo "SELECT ${f}SimpleState(number) FROM numbers(20); -- { serverError BAD_ARGUMENTS }"
+                    fi
+                    ;;
+                Sparkbar)
+                    # `-Sparkbar` needs a numeric result of the nested function.
+                    if [ "$f" = groupUniqArray ]; then
+                        echo "SELECT '$f', '$c', 'not constructible';"
+                        echo "SELECT $(rejected "$f" "$c") FROM numbers(20); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }"
+                    else
+                        echo "SELECT '$f', '$c', toTypeName($(rejected "$f" "$c")), 'rejected' FROM $(rows "$f");"
+                        echo "SELECT intersectAggregations($(rejected "$f" "$c"), $(rejected "$f" "$c")) FROM $(rows "$f"); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }"
                     fi
                     ;;
                 ForEach|Distinct|Resample|OrNull|OrDefault|Map|Tuple|ArgMin|ArgMax)
