@@ -1,6 +1,7 @@
 #include <Processors/Transforms/ExtremesTransform.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
+#include <DataTypes/IDataType.h>
 #include <Common/NaNUtils.h>
 
 namespace DB
@@ -8,6 +9,7 @@ namespace DB
 
 ExtremesTransform::ExtremesTransform(SharedHeader header)
     : ISimpleTransform(header, header, true)
+    , is_comparable_column(getComparableColumnsMask(*header))
 {
     /// Port for Extremes.
     outputs.emplace_back(outputs.front().getHeader(), this);
@@ -55,7 +57,16 @@ void ExtremesTransform::work()
         ISimpleTransform::work();
 }
 
-void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
+std::vector<UInt8> getComparableColumnsMask(const Block & header)
+{
+    std::vector<UInt8> result;
+    result.reserve(header.columns());
+    for (const auto & column : header)
+        result.push_back(column.type->isComparable());
+    return result;
+}
+
+void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const std::vector<UInt8> & is_comparable_column)
 {
 
     if (chunk.getNumRows() == 0)
@@ -120,6 +131,13 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
                 extremes_columns[i] = IColumn::mutate(extremes_columns[i]->convertToFullColumnIfConst());
             }
 
+            /// Extremes of columns of non-comparable types (e.g. aggregate function states)
+            /// cannot be merged across chunks: comparing such values throws. Keep the values
+            /// obtained from the first chunk; for aggregate function states `getExtremes`
+            /// fills in default states, so the result is consistent with the single-chunk case.
+            if (!is_comparable_column[i])
+                continue;
+
             Field min_value = (*extremes_columns[i])[0];
             Field max_value = (*extremes_columns[i])[1];
 
@@ -153,7 +171,7 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
 
 void ExtremesTransform::transform(DB::Chunk & chunk)
 {
-    accumulateExtremes(extremes_columns, chunk);
+    accumulateExtremes(extremes_columns, chunk, is_comparable_column);
 }
 
 }
