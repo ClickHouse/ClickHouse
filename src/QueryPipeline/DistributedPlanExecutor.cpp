@@ -1523,17 +1523,18 @@ TaskToHostMap::TaskToHostMap(const DistributedQueryPlan & distributed_query_plan
     assignHostsForTasks(distributed_query_plan_);
 }
 
-size_t getCascadesPlanningNodeCount(ContextPtr context)
+size_t getCascadesPlanningNodeCount(ContextPtr context, bool execute_locally, size_t local_workers)
 {
+    /// Local execution runs in-process, not bound to a cluster; use the requested count when set. Both
+    /// values come from the plan: a subquery planned with its own `SETTINGS` runs locally on its own terms.
+    if (execute_locally && local_workers > 0)
+        return local_workers;
+
     /// Read the settings from the query context, which the allocation also uses, so a subquery's own
     /// `SETTINGS` cannot plan a different cluster or worker count than execution gets.
     const ContextPtr query_context = context->hasQueryContext() ? context->getQueryContext() : context;
     const auto & settings = query_context->getSettingsRef();
     const size_t requested_workers = settings[Setting::distributed_plan_workers_num];
-
-    /// Local execution runs in-process, not bound to a cluster; use the requested count when set.
-    if (settings[Setting::distributed_plan_execute_locally] && requested_workers > 0)
-        return requested_workers;
 
     /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
     /// cluster cannot be served, so reject it instead of silently running locally.

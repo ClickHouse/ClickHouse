@@ -162,10 +162,10 @@ namespace Setting
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
     extern const SettingsNonZeroUInt64 distributed_plan_min_rows_per_reader;
-    extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 distributed_plan_max_rows_to_broadcast;
     extern const SettingsBool distributed_plan_read_in_order;
+    extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsBool distributed_plan_prefer_replicas_over_workers;
     extern const SettingsBool distributed_plan_join_runtime_filters;
     extern const SettingsUInt64 join_runtime_bloom_filter_bytes;
@@ -407,6 +407,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// the decision on whether the plan is distributed at all.
     distributed_plan_fallback_to_local_execution = from[Setting::distributed_plan_fallback_to_local_execution];
     distributed_plan_execute_locally = from[Setting::distributed_plan_execute_locally];
+    distributed_plan_workers_num = from[Setting::distributed_plan_workers_num];
     distributed_execution_formats_version = from[Setting::distributed_execution_formats_version];
     distributed_plan_default_shuffle_join_bucket_count = from[Setting::distributed_plan_default_shuffle_join_bucket_count];
     distributed_plan_default_reader_bucket_count = from[Setting::distributed_plan_default_reader_bucket_count];
@@ -567,7 +568,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         /// Local execution runs in-process and needs no worker provider.
         if (distributed_plan_execute_locally)
         {
-            const size_t workers = from->getSettingsRef()[Setting::distributed_plan_workers_num];
+            const size_t workers = distributed_plan_workers_num;
             get_distributed_plan_worker_count = [workers] { return workers; };
         }
         else
@@ -577,7 +578,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
                 const auto context = weak_context.lock();
                 if (!context)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "The context of a distributed plan has expired");
-                return getCascadesPlanningNodeCount(context);
+                return getCascadesPlanningNodeCount(context, /*execute_locally=*/ false, /*local_workers=*/ 0);
             };
         }
     }

@@ -26,10 +26,11 @@
 namespace DB
 {
 
-/// Node count Cascades should plan for, matching the executor's worker source:
-/// `distributed_plan_workers_num` for local/Cloud-discovery execution, else the static worker
-/// cluster size. Returns 0 when no source is available, so the caller can reject distributed planning.
-size_t getCascadesPlanningNodeCount(ContextPtr context);
+/// Node count Cascades should plan for, matching the executor's worker source: `local_workers` for
+/// local execution, else the worker provider of the query. Returns 0 when no source is available, so
+/// the caller can reject distributed planning. `execute_locally` and `local_workers` are per-plan and
+/// so are parameters; the worker provider is per-query and is read from the query context.
+size_t getCascadesPlanningNodeCount(ContextPtr context, bool execute_locally, size_t local_workers);
 
 /// Network endpoint of a worker, resolved on the initiator from the cluster config (and
 /// server-level defaults). Both ports may differ per node so several workers can share a host.

@@ -219,6 +219,7 @@ struct QueryPlanOptimizationSettings
     ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
+    UInt64 distributed_plan_workers_num = 0;  /// Worker count this plan requested for local execution; 0 means unset
     UInt64 distributed_execution_formats_version = 0;
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
     bool distributed_plan_fallback_to_local_execution
