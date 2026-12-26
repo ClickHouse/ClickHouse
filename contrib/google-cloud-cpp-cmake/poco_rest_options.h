@@ -28,7 +28,8 @@ namespace ClickHouse
 /// So the transport builds the SDK's own `oauth2_internal::AuthorizedUserCredentials` from the triple
 /// instead, which is what makes the access token *refreshable* -- the refresh token is exchanged again
 /// whenever the cached access token nears expiry, so a long-lived disk, or a query outliving the first
-/// token, keeps working. When this option is set it supersedes `UnifiedCredentialsOption`.
+/// token, keeps working. When this option is set it supersedes `UnifiedCredentialsOption`, and the
+/// transport uses it only when the request has no non-empty `Authorization` value already.
 struct PocoRestAuthorizedUserOption
 {
     struct AuthorizedUser
