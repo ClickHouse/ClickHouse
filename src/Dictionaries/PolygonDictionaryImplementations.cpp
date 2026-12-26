@@ -7,8 +7,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Dictionaries/ClickHouseDictionarySource.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalLoader.h>
+#include <Common/CurrentThread.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 
@@ -22,6 +25,51 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// Throws when the loading is no longer needed, or when the query that started it is killed or exceeds its time limit.
+std::function<void()> makeGridBuildCancellationCheck()
+{
+    auto loading_check = ExternalLoader::getLoadingCancellationCheck();
+    if (!CurrentThread::getGroup())
+        return loading_check;
+
+    return [loading_stop_check = std::move(loading_check)]
+    {
+        loading_stop_check();
+
+        /// Runs for every candidate polygon on all threads of the build: look the query up at most once per period on each thread.
+        static constexpr UInt64 query_check_period_ns = 10'000'000;
+        thread_local UInt32 calls_until_clock = 0;
+        if (calls_until_clock)
+        {
+            --calls_until_clock;
+            return;
+        }
+        calls_until_clock = 7;
+        thread_local UInt64 next_query_check_ns = 0;
+        const UInt64 now_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        if (now_ns < next_query_check_ns)
+            return;
+        next_query_check_ns = now_ns + query_check_period_ns;
+
+        if (const auto check = makeCancellationCheck("polygon dictionary grid build"))
+            check();
+    };
+}
+
+template <class Grid>
+void logReducedGridDepth(const IPolygonDictionary & dictionary, const Grid & grid, size_t max_depth)
+{
+    if (grid.getMaxDepth() < max_depth)
+        LOG_INFO(getLogger("PolygonDictionary"),
+            "The grid index of {} is built with MAX_DEPTH {} instead of {}: a deeper grid takes more than {} times the memory of the polygons",
+            dictionary.getFullName(), grid.getMaxDepth(), max_depth, Grid::kMaxBytesPerPolygonByte);
+}
+
 }
 
 PolygonDictionarySimple::PolygonDictionarySimple(
@@ -66,10 +114,10 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         DictionarySourcePtr source_ptr_,
         const DictionaryLifetime dict_lifetime_,
         Configuration configuration_,
-        int min_intersections_,
-        int max_depth_)
+        size_t min_intersections_,
+        size_t max_depth_)
         : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-          grid(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
+          grid(min_intersections_, max_depth_, polygons, makeGridBuildCancellationCheck()),
           min_intersections(min_intersections_),
           max_depth(max_depth_)
 {
@@ -81,6 +129,7 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         buckets.emplace_back(single);
     }
     calculateBytesAllocated();
+    logReducedGridDepth(*this, grid, max_depth);
 }
 
 std::shared_ptr<IExternalLoadable> PolygonDictionaryIndexEach::clone() const
@@ -136,11 +185,12 @@ PolygonDictionaryIndexCell::PolygonDictionaryIndexCell(
     size_t min_intersections_,
     size_t max_depth_)
     : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-      index(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
+      index(min_intersections_, max_depth_, polygons, makeGridBuildCancellationCheck()),
       min_intersections(min_intersections_),
       max_depth(max_depth_)
 {
     calculateBytesAllocated();
+    logReducedGridDepth(*this, index, max_depth);
 }
 
 std::shared_ptr<IExternalLoadable> PolygonDictionaryIndexCell::clone() const
@@ -378,7 +428,7 @@ There are 3 types of [in-memory storage](/reference/statements/create/dictionary
 | Layout | Description |
 |---|---|
 | `POLYGON_SIMPLE` | Naive implementation. A linear pass through all polygons is made for each query, checking membership without additional indexes. |
-| `POLYGON_INDEX_EACH` | A separate index is built for each polygon, allowing fast membership checks in most cases (optimized for geographical regions). A grid is superimposed on the area, recursively dividing cells into 16 equal parts. Division stops when recursion depth reaches `MAX_DEPTH` or a cell crosses no more than `MIN_INTERSECTIONS` polygons. |
+| `POLYGON_INDEX_EACH` | A separate index is built for each polygon, allowing fast membership checks in most cases (optimized for geographical regions). A grid is superimposed on the area, recursively dividing cells into 16 equal parts. Division stops when recursion depth reaches `MAX_DEPTH` or a cell crosses no more than `MIN_INTERSECTIONS` polygons. Since version 27.1, a grid that would take more than 64 times the memory of the polygons is built with the deepest smaller `MAX_DEPTH` that fits, or with `MAX_DEPTH 0` (a single cell) when none does. |
 | `POLYGON_INDEX_CELL` | Also creates the grid described above with the same options. For each leaf cell, an index is built on all polygon pieces that fall into it, allowing fast query responses. |
 | `POLYGON` | Synonym for `POLYGON_INDEX_CELL`. |
 

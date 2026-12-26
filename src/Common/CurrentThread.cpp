@@ -141,6 +141,17 @@ ContextPtr CurrentThread::tryGetQueryContext()
     return current_thread->tryGetQueryContext();
 }
 
+bool CurrentThread::isQueryContext(const ContextWeakPtr & context)
+{
+    if (unlikely(!current_thread))
+    {
+        const ContextWeakPtr no_context;
+        return !context.owner_before(no_context) && !no_context.owner_before(context);
+    }
+
+    return current_thread->isQueryContext(context);
+}
+
 MemoryPressureMonitor & CurrentThread::getMemoryPressureMonitor()
 {
     if (auto group = getGroup())

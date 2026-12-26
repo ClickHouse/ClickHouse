@@ -1,0 +1,10 @@
+any	1	1	1	1	1	1
+first position	1	1
+first index	2	2
+all positions	[0,1]	[0,1]
+not found	0	0
+like	3
+like	3
+ilike	3
+ilike	3
+rewritten	1

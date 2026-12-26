@@ -1,0 +1,16 @@
+dist	TOO_DEEP_AST	local
+dist ok
+42
+0	1
+dist_batch ok
+dist_batch ok
+42
+0	1
+dist_remote	TOO_DEEP_AST	remote
+dist_remote ok
+42
+0	1
+dist_remote_batch ok
+dist_remote_batch ok
+42
+0	1

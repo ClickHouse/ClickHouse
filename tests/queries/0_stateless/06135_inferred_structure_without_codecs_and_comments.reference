@@ -1,0 +1,12 @@
+before	b	s		
+before	d	s		
+before	m	s		
+before	r	s		
+before	src	s	CODEC(ZSTD(5))	payload
+copy before	0
+after	b	s		
+after	d	s		
+after	m	s		
+after	r	s		
+after	src	s	CODEC(ZSTD(5))	payload
+copy after	0

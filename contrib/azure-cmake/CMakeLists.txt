@@ -46,6 +46,9 @@ file(GLOB AZURE_SDK_UNIFIED_SRC
     ${AZURE_SDK_SRC}
 )
 
+# The reader and writer are implemented in src/IO/AzureBlobStorage/XML.cpp.
+list(REMOVE_ITEM AZURE_SDK_UNIFIED_SRC "${AZURE_SDK_LIBRARY_DIR}/storage/azure-storage-common/src/xml_wrapper.cpp")
+
 add_library(_azure_sdk ${AZURE_SDK_UNIFIED_SRC})
 
 # `Azure::Core::_internal::Environment::GetVariable`, the function through which the SDK reads the `AZURE_*` variables
@@ -61,8 +64,6 @@ target_compile_definitions(_azure_sdk PRIVATE BUILD_TRANSPORT_CUSTOM_ADAPTER)
 if (TARGET OpenSSL::SSL)
     target_link_libraries(_azure_sdk PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 endif()
-
-target_link_libraries(_azure_sdk PRIVATE ch_contrib::libxml2)
 
 target_include_directories(_azure_sdk SYSTEM BEFORE PUBLIC ${AZURE_SDK_INCLUDES})
 

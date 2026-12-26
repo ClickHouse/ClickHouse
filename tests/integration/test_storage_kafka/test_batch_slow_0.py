@@ -345,13 +345,6 @@ def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator
 
     expected_rows_count = raw_expected.count("\n")
     result_checker = lambda res: res.count("\n") == expected_rows_count
-    res = instance.query_with_retry(
-        f"SELECT * FROM test.kafka_data_{list(all_formats.keys())[-1]}_mv;",
-        retry_count=30,
-        sleep_time=1,
-        check_callback=result_checker,
-    )
-    assert result_checker(res)
 
     for format_name, format_opts in list(all_formats.items()):
         logging.debug(f"Checking {format_name}")
@@ -360,10 +353,13 @@ def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator
         offsets = (
             [1, 2, 3] if format_opts.get("supports_empty_value", False) else [0, 1, 2]
         )
-        result = instance.query(
+        result = instance.query_with_retry(
             "SELECT * FROM test.kafka_data_{format_name}_mv;".format(
                 format_name=format_name
-            )
+            ),
+            retry_count=30,
+            sleep_time=1,
+            check_callback=result_checker,
         )
         expected = raw_expected.format(
             topic_name=topic_name,

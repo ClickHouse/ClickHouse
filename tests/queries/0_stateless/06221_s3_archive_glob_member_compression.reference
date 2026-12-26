@@ -1,0 +1,10 @@
+a.csv	1	a
+a.csv	2	b
+b.csv.gz	3	c
+b.csv.gz	4	d
+a.csv	1	a
+a.csv	2	b
+b.csv.gz	3	c
+b.csv.gz	4	d
+3,c
+4,d

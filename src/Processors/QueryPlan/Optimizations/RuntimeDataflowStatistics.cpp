@@ -77,6 +77,12 @@ void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistic
     stats_cache->set(key, std::make_shared<RuntimeDataflowStatistics>(stats));
 }
 
+bool RuntimeDataflowStatisticsCache::addReceived(size_t key, RuntimeDataflowStatistics stats)
+{
+    /// Not `getOrSet`: it releases the lock around the loader and then stores over what `update` set meanwhile.
+    return stats_cache->setIfAbsent(key, std::make_shared<RuntimeDataflowStatistics>(stats));
+}
+
 void RuntimeDataflowStatisticsBlock::addReadRangesRegistry(ReadRangesRegistry * registry)
 {
     std::lock_guard lock(read_ranges_registries_mutex);
@@ -318,7 +324,7 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(Aggregat
     /// Then we will spend a lot of time serializing it, and the overhead will be too high.
     if (variant.type == AggregatedDataVariants::Type::without_key
         && std::ranges::any_of(
-            variant.aggregator->getParams().aggregates, [](auto agg_func) { return !agg_func.function->hasTrivialDestructor(); }))
+            variant.aggregator->getParams().aggregates, [](const auto & agg_func) { return !agg_func.function->hasTrivialDestructor(); }))
     {
         markUnsupportedCase();
         return;
