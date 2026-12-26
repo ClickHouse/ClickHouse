@@ -1,0 +1,90 @@
+-- Tags: no-parallel-replicas
+-- no-parallel-replicas: the check at the end reads the counters from the row of each query.
+
+-- A predicate that a text index does not answer in a part is computed from the text column in PREWHERE. It runs at the place
+-- where it would be without the direct read from the index, so it reads the text only for the rows that passed cheaper conditions.
+
+SET use_skip_indexes = 1;
+SET max_rows_to_read = 0; -- the limit disables `use_skip_indexes_on_data_read`
+SET query_plan_direct_read_from_text_index = 1;
+SET use_text_index_like_evaluation_by_dictionary_scan = 1;
+-- Abandon the dictionary scan on the first token with a non-embedded posting list.
+SET text_index_like_max_postings_to_read = 0;
+SET use_text_index_pattern_bypass_cache = 0;
+-- Never use the index for phrases.
+SET text_index_hint_max_selectivity = 0;
+SET use_query_condition_cache = 0;
+SET optimize_move_to_prewhere = 1;
+SET allow_reorder_prewhere_conditions = 1;
+SET enable_multiple_prewhere_read_steps = 1;
+SET use_statistics = 0;
+SET max_threads = 1;
+SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS tab_partial;
+
+-- `k = 1` and the word `first` only in the first granule.
+CREATE TABLE tab
+(
+    id UInt64,
+    k UInt8,
+    s String,
+    body String,
+    INDEX idx(s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0, allow_experimental_text_index_phrase_search = 1;
+
+INSERT INTO tab SELECT number, if(number < 100, 1, 2), concat('token', toString(number % 100), if(number < 100, ' first', ' other'), ' payload word'), randomPrintableASCII(300) FROM numbers(10000);
+
+-- The index is built only in the second part, which has one granule.
+CREATE TABLE tab_partial (id UInt64, k UInt8, s String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES tab_partial;
+INSERT INTO tab_partial SELECT id, k, s FROM tab;
+ALTER TABLE tab_partial ADD INDEX idx(s) TYPE text(tokenizer = splitByNonAlpha);
+INSERT INTO tab_partial SELECT id, k, s FROM tab ORDER BY id LIMIT 100;
+
+SELECT 'part without the index';
+SELECT count() FROM tab_partial WHERE hasToken(s, 'payload') AND k = 1 SETTINGS use_skip_indexes_on_data_read = 0, log_comment = 'absent 0';
+SELECT count() FROM tab_partial WHERE hasToken(s, 'payload') AND k = 1 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = 'absent 1';
+SELECT count() FROM tab_partial WHERE hasToken(s, 'payload') AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes_on_data_read = 1, log_comment = 'absent scan';
+
+SELECT 'pattern';
+SELECT count() FROM tab WHERE s LIKE '%token4%' AND k = 1 SETTINGS use_skip_indexes_on_data_read = 0, log_comment = 'like 0';
+SELECT count() FROM tab WHERE s LIKE '%token4%' AND k = 1 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = 'like 1';
+SELECT count() FROM tab WHERE s LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes_on_data_read = 1, log_comment = 'like scan';
+
+SELECT 'phrase';
+SELECT count() FROM tab WHERE hasPhrase(s, 'payload word') AND k = 1 SETTINGS use_skip_indexes_on_data_read = 0, log_comment = 'phrase 0';
+SELECT count() FROM tab WHERE hasPhrase(s, 'payload word') AND k = 1 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = 'phrase 1';
+SELECT count() FROM tab WHERE hasPhrase(s, 'payload word') AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes_on_data_read = 1, log_comment = 'phrase scan';
+
+SELECT 'pattern before a wider column';
+SELECT count() FROM tab WHERE body LIKE '%a%' AND s LIKE '%first%' SETTINGS use_skip_indexes_on_data_read = 0, log_comment = 'wide 0' FORMAT Null;
+SELECT count() FROM tab WHERE body LIKE '%a%' AND s LIKE '%first%' SETTINGS use_skip_indexes_on_data_read = 1, log_comment = 'wide 1' FORMAT Null;
+SELECT count() FROM tab WHERE body LIKE '%a%' AND s LIKE '%first%' SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes_on_data_read = 1, log_comment = 'wide scan' FORMAT Null;
+
+SELECT 'PREWHERE of the user keeps its order';
+SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS use_skip_indexes_on_data_read = 0, log_comment = 'user 0';
+SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = 'user 1';
+SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes_on_data_read = 1, log_comment = 'user scan';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT
+    log_comment,
+    ProfileEvents['TextIndexDirectReadFallbackColumns'],
+    ProfileEvents['TextIndexPhraseFallbacks'],
+    ProfileEvents['RowsReadByPrewhereReaders'],
+    ProfileEvents['RowsReadByMainReader']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND match(log_comment, '^(absent|like|phrase|wide|user) (0|1|scan)$')
+ORDER BY log_comment;
+
+DROP TABLE tab;
+DROP TABLE tab_partial;

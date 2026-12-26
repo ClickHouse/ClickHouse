@@ -2,10 +2,13 @@
 #include <mutex>
 #include <Storages/MergeTree/MergeTreeReadRangesRefiner.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -84,6 +87,8 @@ public:
     /// refiner: see refineReadRanges calls in getTask of the concrete pools.
     void setReadRangesRefiner(MergeTreeReadRangesRefinerPtr refiner) { ranges_refiner = std::move(refiner); }
 
+    void computeTextIndexColumnsInTask(MergeTreeReadTask & task, const NameSet & columns) override;
+
 protected:
     /// Initialized in constructor
     const StorageSnapshotPtr storage_snapshot;
@@ -104,7 +109,17 @@ protected:
     const PatchJoinCachePtr patch_join_cache;
     const Block header;
 
-    MergeTreeReadTaskInfo buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const;
+    /// `alter_conversions` are computed if null; `part_prewhere` replaces the PREWHERE of the pool if set.
+    MergeTreeReadTaskInfo buildReadTaskInfo(
+        const RangesInDataPart & part_with_ranges,
+        const Settings & settings,
+        AlterConversionsPtr alter_conversions = nullptr,
+        PartPrewherePtr part_prewhere = nullptr) const;
+
+    AlterConversionsPtr getAlterConversionsForPart(const DataPartPtr & data_part) const;
+
+    /// Returns null if the PREWHERE cannot be rewritten, then the part is read with the PREWHERE of the pool.
+    std::shared_ptr<PartPrewhere> buildPartPrewhere(PartPrewhereRewriter && rewriter, IndexReadTasks part_index_read_tasks) const;
 
     /// Stage the columns cache write estimate of one part - the uncompressed size of the columns
     /// its readers can write to the cache (result, prewhere, mutation and patch-part columns),
@@ -122,8 +137,8 @@ protected:
     /// read only when a task is cut.
     void commitColumnsCacheWriteEstimate() const;
 
-    /// The body of the above, run exactly once under `columns_cache_estimate_committed`.
-    void chargeStagedColumnsCacheWriteEstimate() const;
+    /// Adds `estimated_bytes` to the query-wide estimate, see above.
+    void chargeColumnsCacheWriteEstimate(size_t estimated_bytes, size_t estimate_budget) const;
 
     void fillPerPartInfos(const Settings & settings);
     std::vector<size_t> getPerPartSumMarks() const;
@@ -199,6 +214,28 @@ private:
         MarkRangesPtr patch_maps_source;
         std::vector<MarkRangesPtr> actual_patch_maps;
     };
+
+    /// The uncompressed size of the columns that the readers of the part can write to the columns cache.
+    size_t estimateColumnsCacheWriteBytes(
+        const RangesInDataPart & part_with_ranges, const MergeTreeReadTaskInfo & read_task_info, const Settings & settings) const;
+
+    std::shared_ptr<PartPrewhere> makePartPrewhere(
+        PrewhereInfoPtr part_prewhere_info, Names part_column_names, IndexReadTasks part_index_read_tasks) const;
+
+    /// The PREWHERE of the parts where the virtual columns `columns` of text indexes are computed by their predicates.
+    std::shared_ptr<PartPrewhere> buildPartPrewhereWithTextIndexPredicates(const NameSet & columns) const;
+    /// The same, cached. Returns null if there are no columns.
+    PartPrewherePtr getPartPrewhereWithTextIndexPredicates(const NameSet & columns);
+    void reportTextIndexPredicates(const IMergeTreeDataPartInfoForReader & part_info, const NameSet & columns) const;
+
+    /// The info to create readers with: `read_info` or the one that `computeTextIndexColumnsInTask` replaced it with.
+    MergeTreeReadTaskInfoPtr getActualInfo(const MergeTreeReadTaskInfoPtr & read_info) const;
+
+    mutable std::mutex text_index_predicates_mutex;
+    /// Results of `buildPartPrewhereWithTextIndexPredicates` by the sorted names of columns.
+    MapWithMemoryTracking<Names, PartPrewherePtr> part_prewheres_with_text_index_predicates TSA_GUARDED_BY(text_index_predicates_mutex);
+    /// Infos of `computeTextIndexColumnsInTask` by the position of the part in the pool.
+    UnorderedMapWithMemoryTracking<size_t, MergeTreeReadTaskInfoPtr> infos_with_text_index_predicates TSA_GUARDED_BY(text_index_predicates_mutex);
 
     void recordDroppedRanges(const MergeTreeReadTaskInfo & info, MarkRanges cut, MarkRanges refined) const;
 

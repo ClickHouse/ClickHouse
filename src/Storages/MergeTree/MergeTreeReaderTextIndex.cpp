@@ -11,8 +11,6 @@
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionActions.h>
-#include <Interpreters/inplaceBlockConversions.h>
 #include <Common/logger_useful.h>
 #include <Columns/ColumnsNumber.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -25,7 +23,6 @@ namespace ProfileEvents
 {
     extern const Event TextIndexReaderTotalMicroseconds;
     extern const Event TextIndexFilledFromFoldedPostings;
-    extern const Event TextIndexPhraseFallbacks;
 }
 
 namespace DB
@@ -63,9 +60,6 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     , index_read_task(std::move(index_read_task_))
     , can_read_incomplete_granules(main_reader_->canReadIncompleteGranules())
     , condition_text(std::dynamic_pointer_cast<MergeTreeIndexConditionText>(index_read_task.index.condition_template->generateUnsubstituted()))
-    , main_uncompressed_cache(main_reader_->uncompressed_cache)
-    , main_columns_cache(main_reader_->columns_cache)
-    , main_mark_cache(main_reader_->mark_cache)
     , resolved_searches(columns_.size())
     , phrase_streams(columns_.size())
     , phrase_chunks(columns_.size())
@@ -131,129 +125,39 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && !condition_text->hasSearchPatterns();
 
     postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
+
+    const auto hint_max_selectivity = static_cast<double>(condition_text->getContext()->getSettingsRef()[Setting::text_index_hint_max_selectivity]);
     column_sources.clear();
+    for (const auto & search_query : search_queries)
+        column_sources.push_back(granule->getAnalyzer().getColumnSource(*search_query, data_part_info_for_read->getRowCount(), hint_max_selectivity));
 }
 
-void MergeTreeReaderTextIndex::initializeFallbackReader()
+NameSet MergeTreeReaderTextIndex::getColumnsToCompute()
 {
-    if (fallback_initialized)
-        return;
-
-    fallback_initialized = true;
-
-    /// Check if any virtual column may need a fallback path:
-    /// - Pattern queries (LIKE): fallback when dictionary scan is abandoned.
-    /// - Phrase queries (hasPhrase with Exact mode): fallback when estimated cardinality is too high
-    ///   and reading position data would be slower than evaluating directly.
-    /// Only exact direct read needs it: a hint keeps the original predicate, so it can just be always true.
-    auto needs_fallback_for_query = [](const auto & search_query)
+    auto may_need_predicate = [](const auto & search_query)
     {
-        if (!search_query || search_query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
-            return false;
-
-        return !search_query->getPatterns().empty() || search_query->getSearchMode() == TextSearchMode::Phrase;
+        return search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact
+            && (!search_query->getPatterns().empty() || search_query->getSearchMode() == TextSearchMode::Phrase);
     };
 
-    if (std::ranges::none_of(search_queries, needs_fallback_for_query))
-        return;
+    if (std::ranges::none_of(search_queries, may_need_predicate))
+        return {};
 
-    /// Build a fallback evaluation path. Compile each virtual column's default expression
-    /// (the original search predicate) and determine the required physical columns from it.
-    /// Used when:
-    /// - The dictionary scan is cut short (LIKE pattern queries).
-    /// - Phrase search cardinality is too high (cheaper to evaluate hasPhrase on physical data).
-    auto context_copy = createContextForDefaultExpressions();
-    auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+    /// The granule is not set in the distributed index analysis.
+    if (!granule)
+        readGranule();
 
-    /// Build a header block containing all physical columns (column type only, no data).
-    /// evaluateMissingDefaults passes this to createExpressionsAnalyzer, which creates
-    /// a StorageDummy from it — StorageDummy requires at least one column, so the header
-    /// must be non-empty.
-    Block physical_header;
-    for (const auto & phys_col : storage_snapshot->metadata->getColumns().getAllPhysical())
-        physical_header.insert({phys_col.type->createColumn(), phys_col.type, phys_col.name});
-
-    NameSet fallback_columns_set;
-    for (size_t i = 0; i < columns_to_read.size(); ++i)
-    {
-        const auto & column = columns_to_read[i];
-        const auto & search_query = search_queries[i];
-        if (!needs_fallback_for_query(search_query))
-            continue;
-
-        /// Compile the virtual column's default expression (the original search predicate).
-        /// We pass a header with all physical columns so that createExpressionsAnalyzer
-        /// can build a non-empty StorageDummy (it requires at least one column).
-        NamesAndTypesList need_col{{column.name, column.type}};
-        auto dag = DB::evaluateMissingDefaults(physical_header, need_col, combined_columns, context_copy);
-        if (!dag)
-            continue;
-
-        dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-        auto actions = std::make_shared<ExpressionActions>(
-            std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
-
-        /// Collect the physical columns this expression requires.
-        /// A required subcolumn is a plain name here; the snapshot gives the subcolumn pair the reader needs.
-        for (const auto & req : actions->getRequiredColumnsWithTypes())
-        {
-            if (fallback_columns_set.insert(req.name).second)
-                fallback_columns_list.push_back(
-                    storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), req.name));
-        }
-
-        fallback_expressions.emplace(column.name, std::move(actions));
-    }
-
-    if (!fallback_columns_list.empty())
-    {
-        /// The physical columns of the fallback expression are discovered here, long after
-        /// `MergeTreeReadPoolBase` sized the query's columns cache write estimate over the
-        /// columns of the read task. Writing them to the cache would therefore write bytes no
-        /// budget accounted for, so the fallback reader only reads from the cache (entries an
-        /// ordinary reader of the same columns put there) and never writes to it.
-        auto fallback_settings = settings;
-        fallback_settings.enable_columns_cache_writes = false;
-
-        fallback_reader = createMergeTreeReader(
-            data_part_info_for_read,
-            fallback_columns_list,
-            storage_snapshot,
-            storage_settings,
-            all_mark_ranges,
-            /*virtual_fields=*/{},
-            main_uncompressed_cache,
-            main_columns_cache,
-            main_mark_cache,
-            /*deserialization_prefixes_cache=*/nullptr,
-            fallback_settings,
-            /*avg_value_size_hints=*/{},
-            /*profile_callback=*/{});
-
-        /// Pass on what this reader was given before the fallback reader existed.
-        if (read_request_map)
-            fallback_reader->updateReadRequestMap(read_request_map);
-        if (read_ranges_registry)
-            fallback_reader->setReadRangesRegistry(read_ranges_registry);
-    }
-}
-
-void MergeTreeReaderTextIndex::updateReadRequestMap(MarkRangesPtr request_map)
-{
-    IMergeTreeReader::updateReadRequestMap(request_map);
-    /// Only the fallback reader reads the part's data. The index streams count index granules or tokens, not data marks.
-    if (fallback_reader)
-        fallback_reader->updateReadRequestMap(std::move(request_map));
+    NameSet result;
+    size_t i = 0;
+    for (const auto & column : columns_to_read)
+        if (column_sources[i++] == TextIndexColumnSource::Predicate)
+            result.insert(column.name);
+    return result;
 }
 
 void MergeTreeReaderTextIndex::updateAllMarkRanges(const MarkRanges & ranges)
 {
     IMergeTreeReader::updateAllMarkRanges(ranges);
-
-    if (fallback_reader)
-    {
-        fallback_reader->updateAllMarkRanges(ranges);
-    }
 
     if (!ranges.empty())
     {
@@ -294,39 +198,6 @@ void MergeTreeReaderTextIndex::readGranule()
     setIndexGranule(std::move(granule_ptr));
 }
 
-void MergeTreeReaderTextIndex::initializeColumnSources()
-{
-    const auto & analyzer = granule->getAnalyzer();
-    const size_t num_rows_in_part = data_part_info_for_read->getRowCount();
-    const auto hint_max_selectivity = static_cast<double>(condition_text->getContext()->getSettingsRef()[Setting::text_index_hint_max_selectivity]);
-
-    column_sources.reserve(columns_to_read.size());
-    for (size_t i = 0; i < columns_to_read.size(); ++i)
-    {
-        const auto & column_name = columns_to_read[i].name;
-        const auto & search_query = search_queries[i];
-        auto source = analyzer.getColumnSource(*search_query, num_rows_in_part, hint_max_selectivity);
-
-        if (source == TextIndexColumnSource::Predicate)
-        {
-            initializeFallbackReader();
-            const bool has_fallback = fallback_reader && fallback_expressions.contains(column_name);
-
-            /// The posting lists found for a pattern are incomplete, but those of a phrase can still be read.
-            if (!has_fallback && !search_query->getPatterns().empty())
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "The fallback reader or expression for pattern virtual column '{}' is not initialized", column_name);
-
-            if (!has_fallback)
-                source = TextIndexColumnSource::Postings;
-            else if (search_query->getSearchMode() == TextSearchMode::Phrase)
-                ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
-        }
-
-        column_sources.push_back(source);
-    }
-}
-
 PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info)
 {
     if (!(token_info.header & PostingsSerialization::Flags::IsCompressed))
@@ -349,7 +220,7 @@ void MergeTreeReaderTextIndex::initializePositionsFile()
 
 size_t MergeTreeReaderTextIndex::readRows(
     size_t from_mark,
-    size_t current_range_last_mark,
+    size_t /*current_range_last_mark*/,
     bool continue_reading,
     size_t max_rows_to_read,
     MutableColumns & res_columns, Columns & /* shared_columns */)
@@ -407,30 +278,11 @@ size_t MergeTreeReaderTextIndex::readRows(
         initializePositionsFile();
     }
 
-    if (column_sources.empty() && max_rows_to_read > 0)
-        initializeColumnSources();
-
-    /// If any column needs the fallback evaluation, read the physical columns upfront.
-    /// We pass the same mark/continue_reading/offset arguments so the fallback reader stays
-    /// in sync with the text-index reader across multiple readRows calls.
-    Block fallback_block;
-    if (max_rows_to_read > 0 && std::ranges::contains(column_sources, TextIndexColumnSource::Predicate))
-    {
-        MutableColumns fallback_cols(fallback_columns_list.size());
-        Columns fallback_shared_cols(fallback_columns_list.size());
-        fallback_reader->readRows(from_mark, current_range_last_mark, continue_reading, max_rows_to_read, fallback_cols, fallback_shared_cols);
-        size_t col_idx = 0;
-        for (const auto & col_name_type : fallback_columns_list)
-        {
-            ColumnPtr col = fallback_cols[col_idx] ? std::move(fallback_cols[col_idx]) : fallback_shared_cols[col_idx];
-            if (!col)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
-                    index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
-            fallback_block.insert({col, col_name_type.type, col_name_type.name});
-            ++col_idx;
-        }
-    }
+    if (max_rows_to_read > 0)
+        if (auto it = std::ranges::find(column_sources, TextIndexColumnSource::Predicate); it != column_sources.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Text index '{}' cannot fill column '{}' in part '{}', it must be computed by its predicate",
+                index_read_task.index.index->index.name, columns_to_read[it - column_sources.begin()].name, data_part_info_for_read->getPartName());
 
     std::optional<size_t> last_processed_mark;
 
@@ -460,7 +312,7 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             /// Filled once for all rows read, after the loop.
-            if (getFoldedPostings(i) || column_sources[i] == TextIndexColumnSource::Predicate)
+            if (getFoldedPostings(i))
                 continue;
 
             auto & column_mutable = *res_columns[i];
@@ -508,20 +360,6 @@ size_t MergeTreeReaderTextIndex::readRows(
             if (const auto * folded_postings = getFoldedPostings(i))
             {
                 fillColumnFromPostings(*res_columns[i], *folded_postings, from_row - read_rows, read_rows);
-            }
-            else if (column_sources[i] == TextIndexColumnSource::Predicate)
-            {
-                /// Evaluated once for all rows read, as a slice of the physical columns per mark would copy them,
-                /// and one column at a time, so that only one result is alive.
-                auto result = evaluateFallback(columns_to_read[i].name, fallback_block);
-                const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
-                if (read_rows > result_data.size())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback evaluation of the text index returned {} rows, but rows [0, {}) are needed",
-                        result_data.size(), read_rows);
-
-                auto & column_data = assert_cast<ColumnUInt8 &>(*res_columns[i]).getData();
-                column_data.insert(result_data.begin(), result_data.begin() + read_rows);
             }
         }
     }
@@ -753,7 +591,7 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
 const PostingList * MergeTreeReaderTextIndex::getFoldedPostings(size_t column_idx) const
 {
     const auto source = column_sources[column_idx];
-    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate)
+    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue)
         return nullptr;
 
     const auto & search_query = search_queries[column_idx];
@@ -923,22 +761,6 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
         for (const auto * it = std::lower_bound(matching.begin(), matching.end(), row_offset); it != matching.end() && *it < end; ++it)
             out[*it - row_offset] = 1;
     }
-}
-
-ColumnPtr MergeTreeReaderTextIndex::evaluateFallback(const String & column_name, const Block & physical_block) const
-{
-    auto it = fallback_expressions.find(column_name);
-    chassert(it != fallback_expressions.end());
-
-    /// Execute the virtual column's default expression (the original search predicate) on a shallow copy of the block.
-    /// After execution the block contains both the physical columns and the computed virtual column.
-    Block block = physical_block;
-    it->second->execute(block);
-
-    /// The predicate result can be sparse/const (inputs may be sparse), so make it full before the dense cast.
-    auto result = block.getByName(column_name).column->convertToFullIfWrapped();
-    chassert(result->size() == physical_block.rows());
-    return result;
 }
 
 void MergeTreeReaderTextIndex::setPrecomputedGranule(const IndexGranulesMap & granules)

@@ -25,6 +25,10 @@ public:
     /// to get required task. E.g. it may be number of thread in case of Default reading type or an index of a part in case of InOrder/InReverseOrder reading type.
     virtual MergeTreeReadTaskPtr getTask(size_t task_idx, MergeTreeReadTask * previous_task) = 0;
     virtual void profileFeedback(ReadBufferFromFileBase::ProfileInfo info) = 0;
+
+    /// Changes a task that is not being read yet, and the next tasks of its part, to compute the virtual columns `columns` of
+    /// text indexes by the predicates that they replaced in the query.
+    virtual void computeTextIndexColumnsInTask(MergeTreeReadTask & task, const NameSet & columns) = 0;
 };
 
 using MergeTreeReadPoolPtr = std::shared_ptr<IMergeTreeReadPool>;

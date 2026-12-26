@@ -558,6 +558,9 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
     if (!current_task.getReadersChain().isInitialized())
     {
         auto index_read_result = current_task.readIndexes(merge_tree_index_build_context);
+        if (auto columns = current_task.getTextIndexColumnsToCompute(index_read_result); !columns.empty())
+            pool->computeTextIndexColumnsInTask(current_task, columns);
+
         current_task.initializeReadersChain(
             prewhere_actions, std::move(index_read_result), lazy_materializing_rows,
             read_steps_performance_counters, reader_settings.collect_predicate_statistics);
