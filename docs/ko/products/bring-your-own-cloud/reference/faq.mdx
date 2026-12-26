@@ -55,7 +55,7 @@ doc_type: 'reference'
 ### 컴퓨트 및 스케일링 {#compute}
 
 <Accordion title="단일 BYOC 인프라에서 여러 서비스를 생성할 수 있습니까?">
-  예. 인프라(Kubernetes 클러스터 포함)는 클라우드 계정/프로젝트/subscription 및 리전 조합별로 한 번만 프로비저닝하면 되며, 해당 리전에서 생성하는 모든 서비스가 이를 공유합니다.
+  예. 인프라(Kubernetes 클러스터 포함)는 클라우드 계정/프로젝트/구독 및 리전 조합별로 한 번만 프로비저닝하면 되며, 해당 리전에서 생성하는 모든 서비스가 이를 공유합니다.
 </Accordion>
 
 <Accordion title="BYOC는 어느 리전을 지원합니까?">
@@ -69,7 +69,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="BYOC는 자동 스케일링을 지원합니까?">
-  서비스 수준의 수평 자동 스케일링 및 수직 자동 확장은 기능 플래그로 제어됩니다. 자동 수평 스케일링은 자동 스케일링이 활성화된 배포에서만 사용할 수 있으며, 각 레플리카의 크기는 고정한 채 구성된 한도 내에서 레플리카 수를 조정합니다. 수직 자동 확장은 조직에 대해 활성화된 경우에만 사용할 수 있습니다. 해당 배포에서의 사용 가능 여부는 지원에 문의하여 확인하십시오. 현재는 콘솔을 통한 수동 수직 및 수평 스케일링, 예측 가능한 부하 패턴을 위한 예약 스케일링, 간헐적인 워크로드를 위한 자동 유휴 전환 및 재시작, 인프라 수준의 자동 노드 그룹 스케일링을 사용할 수 있습니다. 노드를 직접 관리할 필요는 없습니다. ClickHouse Keeper는 ClickHouse에서 모니터링하고 스케일링합니다.
+  서비스 수준의 수직 자동 스케일링은 로드맵에 포함되어 있습니다. 현재는 콘솔을 통한 수동 수직 및 수평 스케일링, 예측 가능한 부하 패턴을 위한 예약 스케일링, 간헐적인 워크로드를 위한 자동 유휴 전환 및 재시작, 인프라 수준의 자동 노드 그룹 스케일링을 사용할 수 있습니다. 노드를 직접 관리할 필요는 없습니다. ClickHouse Keeper는 ClickHouse에서 모니터링하고 스케일링합니다.
 </Accordion>
 
 <Accordion title="BYOC는 어떤 인스턴스 유형에서 실행됩니까? 인스턴스 패밀리를 변경할 수 있습니까?">
@@ -89,27 +89,27 @@ doc_type: 'reference'
 <Accordion title="설치 중 부여된 권한을 제한하거나 취소할 수 있습니까?">
   AWS와 GCP에서는 처음부터 권한 부여 범위를 줄일 수 있습니다. 온보딩 아티팩트는 매개변수화되어 있으므로 자체 VPC를 사용할 때 VPC 네트워크 토폴로지 관리 권한을 제외할 수 있습니다(CloudFormation의 `IncludeVPCWritePermissions`, Terraform 모듈의 `include_vpc_write_permissions`). GCP에서는 이 설정으로 토폴로지 관리 권한만 제한됩니다. ClickHouse는 Private Service Connect 서비스 연결 및 수신 주소 등 VPC 내에서 소유한 네트워킹 리소스에 대한 쓰기 액세스는 유지합니다. Private Service Connect NAT 서브넷은 여기에 포함되지 않습니다. BYO-VPC에서는 private link를 활성화하기 전에 [직접 생성](/ko/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)해야 합니다. AWS에서는 지원팀을 통해 활성화되는 비공개 프리뷰에서 IAM 역할을 직접 관리할 수도 있으며(`IncludeIAMWritePermissions=false`, [고객 관리형 IAM 역할](/ko/products/bring-your-own-cloud/onboarding/customization-aws) 참조), 교차 계정 역할은 혼동된 대리인(confused deputy) 액세스를 방지하기 위해 external ID로 보호됩니다. Azure에서는 현재 온보딩 모듈이 범위 지정 매개변수 없이 subscription 범위의 고정 역할을 부여합니다. 모든 클라우드에서 일부 권한은 특정 기능에만 필요하므로 해당 기능을 사용하지 않을 예정이라면 제거할 수 있습니다. 아티팩트에서 제공하는 범위보다 더 권한을 제한해야 한다면 지원팀에 문의하십시오.
 
-  프로비저닝 후 관리 아이덴티티의 권한을 임의로 제거하지 마십시오. ClickHouse는 인프라를 지속적으로 리컨실리에이션하므로 권한이 누락되면 프로비저닝, 업그레이드 및 지원에 문제가 발생합니다. 부여된 권한을 변경하거나 완전히 오프보딩하려면 지원팀과 협의하십시오(아래의 서비스 해제 관련 질문 참조).
+  프로비저닝 후 관리 아이덴티티의 권한을 임의로 제거하지 마십시오. ClickHouse는 인프라를 지속적으로 조정하므로 권한이 누락되면 프로비저닝, 업그레이드 및 지원에 문제가 발생합니다. 부여된 권한을 변경하거나 완전히 오프보딩하려면 지원팀과 협의하십시오(아래의 서비스 해제 관련 질문 참조).
 </Accordion>
 
 <Accordion title="ClickHouse는 당사 클라우드 계정에서 정확히 무엇을 할 수 있습니까? 보안 팀에서 권한을 검토할 수 있습니까?">
-  [권한 참고 자료](/ko/products/bring-your-own-cloud/reference/privilege)에서는 AWS, GCP, Azure의 모든 역할과 아이덴티티 및 그 용도를 개괄적으로 설명합니다. 온보딩(부트스트랩) 아이덴티티의 정확한 정책 범위는 게시된 아티팩트인 [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) 및 [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding), [GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding), [Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding)용 Terraform 모듈로 정의되며, 보안 팀에서 직접 감사할 수 있습니다. 온보딩 후 ClickHouse가 생성하는 추가 아이덴티티(컨트롤러 역할, 서비스 계정, 관리형 아이덴티티)는 권한 참고 자료에 공급자별로 설명되어 있습니다. 이러한 아이덴티티는 계정 내에 있으므로 클라우드 콘솔에서 실제 정책을 검사하고 CloudTrail 또는 GCP/Azure의 해당 서비스에서 생성 및 사용 내역을 확인할 수 있습니다. AWS에서는 관리 역할의 대부분의 쓰기 권한이 `clickhouse-cloud-*` 등의 리소스 태그와 이름 접두사로 범위가 지정되므로 일반적으로 생성하지 않은 리소스를 수정할 수 없습니다(일부 EC2 작업은 태그로 범위를 지정할 수 없음). 또한 **데이터 버킷에 대한 객체 수준 액세스 권한이 없습니다**. 객체 액세스는 ClickHouse 워크로드로 범위가 지정된 클러스터 내 아이덴티티로 제한됩니다. GCP와 Azure에서는 온보딩 아이덴티티가 대신 프로젝트 또는 subscription 범위의 권한을 보유합니다. 전용 프로젝트 또는 subscription을 강력히 권장하는 이유 중 하나입니다. 읽기 권한은 지속적인 리컨실리에이션에 필요하므로 더 넓은 범위를 가집니다.
+  [권한 참고 자료](/ko/products/bring-your-own-cloud/reference/privilege)에서는 AWS, GCP, Azure의 모든 역할과 아이덴티티 및 그 용도를 개괄적으로 설명합니다. 온보딩(부트스트랩) 아이덴티티의 정확한 정책 범위는 게시된 아티팩트인 [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) 및 [Terraform modules](https://github.com/ClickHouse/terraform-byoc-onboarding)로 정의되며, 보안 팀에서 직접 감사할 수 있습니다. 온보딩 후 ClickHouse가 생성하는 추가 아이덴티티(컨트롤러 역할, 서비스 계정, 관리형 아이덴티티)는 권한 참고 자료에 공급자별로 설명되어 있습니다. 이러한 아이덴티티는 계정 내에 있으므로 클라우드 콘솔에서 실제 정책을 검사하고 CloudTrail 또는 GCP/Azure의 해당 서비스에서 생성 및 사용 내역을 확인할 수 있습니다. AWS에서는 관리 역할의 대부분의 쓰기 권한이 `clickhouse-cloud-*` 등의 리소스 태그와 이름 접두사로 범위가 지정되므로 일반적으로 생성하지 않은 리소스를 수정할 수 없습니다(일부 EC2 작업은 태그로 범위를 지정할 수 없음). 또한 **데이터 버킷에 대한 객체 수준 액세스 권한이 없습니다**. 객체 액세스는 ClickHouse 워크로드로 범위가 지정된 클러스터 내 아이덴티티로 제한됩니다. GCP와 Azure에서는 온보딩 아이덴티티가 대신 프로젝트 또는 subscription 범위의 권한을 보유합니다. 전용 프로젝트 또는 subscription을 강력히 권장하는 이유 중 하나입니다. 읽기 권한은 지속적인 조정에 필요하므로 더 넓은 범위를 가집니다.
 </Accordion>
 
 <Accordion title="ClickHouse 직원은 당사 환경과 데이터에 어떤 액세스 권한을 가집니까?">
-  기본적으로 데이터에 대한 액세스 권한은 없습니다. 문제 해결을 위해 엔지니어는 내부 적시 에스컬레이션 절차를 거쳐야 합니다. 액세스는 시간 제한 및 인증서 기반이며, `system.*` 테이블(고객 데이터 테이블 제외)로 제한됩니다. 또한 모든 액세스는 기록되고 보안 팀의 감사를 받습니다. ClickHouse 엔지니어가 실행한 모든 쿼리는 자체 `system.query_log`에서 확인할 수 있습니다. 인프라 진단을 위해 동일한 승인 기반 에스컬레이션을 통해 Tailscale로 Kubernetes API 서버 및 클러스터 내 모니터링 스택에 대한 시간 제한 액세스를 부여할 수도 있습니다. 데이터 액세스 모델은 [ClickHouse data access](/ko/products/bring-your-own-cloud/reference/clickhouse-data-access)를, 연결 모델은 [네트워크 보안](/ko/products/bring-your-own-cloud/reference/network-security)을 참조하십시오.
+  기본적으로 데이터에 대한 액세스 권한은 없습니다. 문제 해결을 위해 엔지니어는 내부 적시 에스컬레이션 절차를 거쳐야 합니다. 액세스는 시간 제한 및 인증서 기반이며, `system.*` 테이블(고객 데이터 테이블 제외)로 제한됩니다. 또한 모든 액세스는 기록되고 보안 팀의 감사를 받습니다. ClickHouse 엔지니어가 실행한 모든 쿼리는 자체 `system.query_log`에서 확인할 수 있습니다. 인프라 진단을 위해 동일한 승인 기반 에스컬레이션을 통해 Tailscale로 Kubernetes API server 및 클러스터 내 모니터링 스택에 대한 시간 제한 액세스를 부여할 수도 있습니다. 데이터 액세스 모델은 [ClickHouse data access](/ko/products/bring-your-own-cloud/reference/clickhouse-data-access)를, 연결 모델은 [네트워크 보안](/ko/products/bring-your-own-cloud/reference/network-security)을 참조하십시오.
 </Accordion>
 
 <Accordion title="문제 해결을 위해 ClickHouse 엔지니어가 고객 인프라에 액세스할 수 있도록 하는 향후 보안 제어 방안을 고려하고 있습니까?">
   예. 고객이 엔지니어의 클러스터 액세스를 승인할 수 있는 고객 제어 메커니즘을 구현하는 방안이 로드맵에 있습니다. 현재 엔지니어는 클러스터에 대한 적시 액세스 권한을 얻으려면 내부 에스컬레이션 절차를 거쳐야 합니다. 이 과정은 기록되고 보안 팀의 감사를 받습니다.
 </Accordion>
 
-<Accordion title="계정 외부로 전송되는 데이터는 무엇입니까?">
-  운영 메타데이터만 전송됩니다. 여기에는 서비스 및 백업 상태 이벤트, 과금용 사용량 메트릭, 알림이 포함됩니다. 데이터, 백업, 로그, 모니터링 데이터는 모두 계정 내에 유지됩니다. 아웃바운드 흐름의 전체 목록은 [네트워크 보안](/ko/products/bring-your-own-cloud/reference/network-security)을 참조하십시오.
+<Accordion title="당사 계정에서 어떤 데이터가 외부로 전송됩니까?">
+  서비스 및 백업 상태 이벤트, 청구용 사용량 메트릭, 알림 알림 등 운영 메타데이터만 전송됩니다. 데이터, 백업, 로그 및 모니터링 데이터는 계정 내에 유지됩니다. 전체 아웃바운드 흐름 목록은 [네트워크 보안](/ko/products/bring-your-own-cloud/reference/network-security)을 참조하십시오.
 </Accordion>
 
 <Accordion title="ClickHouse 컨트롤 플레인은 계정 내 Kubernetes API에 어떻게 연결됩니까? Tailscale이 필요합니까?">
-  기본적으로 Kubernetes API 엔드포인트는 공개되어 있으며, 접근을 제한하는 방식은 클라우드마다 다릅니다. AWS에서는 ClickHouse의 NAT IP 주소만 포함된 IP 허용 목록으로 제한되며, 이 기본 설정을 사용하는 동안에는 컨트롤 플레인이 클러스터를 관리하는 데 필요하므로 ClickHouse 허용 목록 항목을 제거하지 마십시오. GCP와 Azure에서는 IP 허용 목록 대신 클라우드 IAM으로 제한됩니다([Kubernetes API 서버 노출](/ko/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) 참조). ClickHouse 팀과 협의하여 엔드포인트를 비공개 전용 접근으로 전환할 수도 있습니다. AWS에서는 VPC Lattice를 사용하고(비공개 EKS 접근을 위한 Tailscale은 지원 중단됨), Azure에서는 Private Link를 사용합니다. GCP에서는 관리 서비스와 배포 도구가 기본적으로 IP 허용 목록이 아닌 IAM(`container.clusters.connect`)으로 인증되는 DNS 기반 엔드포인트를 사용하며, 퍼블릭 IP 엔드포인트는 활성화된 상태로 유지되지만 ClickHouse 관리용 아웃바운드 트래픽 IP 범위에서만 접근할 수 있도록 제한됩니다. 프라이빗 모드로 전환하면 퍼블릭 IP 엔드포인트가 비활성화되고, 모니터링 및 엔지니어 문제 해결만 Tailscale로 이전됩니다. 자세한 내용은 [구성](/ko/products/bring-your-own-cloud/configuration/configurations)을 참조하십시오. 이는 Kubernetes API에만 적용됩니다. 클라우드 제공업체 API 호출(예: AWS의 EKS 및 EC2)은 교차 계정 역할 수임을 통해 ClickHouse Cloud 네트워크에서 시작되며, Tailscale을 통해 라우팅할 수 없습니다. 자세한 내용은 [클라우드 제공업체 API와 Kubernetes API 비교](/ko/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api)를 참조하십시오.
+  기본적으로 Kubernetes API 엔드포인트는 공개되어 있으며, 접근을 제한하는 방식은 클라우드마다 다릅니다. AWS에서는 ClickHouse의 NAT IP 주소만 포함된 IP 허용 목록으로 제한되며, 이 기본 설정을 사용하는 동안에는 컨트롤 플레인이 클러스터를 관리하는 데 필요하므로 ClickHouse 허용 목록 항목을 제거하지 마십시오. GCP와 Azure에서는 IP 허용 목록 대신 클라우드 IAM으로 제한됩니다([Kubernetes API 서버 노출](/ko/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure) 참조). ClickHouse 팀과 협의하여 엔드포인트를 비공개 전용 접근으로 전환할 수도 있습니다. AWS에서는 VPC Lattice를 사용하고(비공개 EKS 접근을 위한 Tailscale은 지원 중단됨), Azure에서는 Private Link를 사용합니다. GCP에서 퍼블릭 IP 엔드포인트를 비활성화하면 관리 접근은 VPC 네트워크 외부에 있는 IAM 인증 기반 DNS 엔드포인트를 통해 이루어지며, 배포 도구, 모니터링 및 문제 해결에는 Tailscale이 사용됩니다. 자세한 내용은 [구성](/ko/products/bring-your-own-cloud/configuration/configurations)을 참조하십시오. 이는 Kubernetes API에만 적용됩니다. 클라우드 제공업체 API 호출(예: AWS의 EKS 및 EC2)은 교차 계정 역할 수임을 통해 ClickHouse Cloud 네트워크에서 시작되며, Tailscale을 통해 라우팅할 수 없습니다. 자세한 내용은 [클라우드 제공업체 API와 Kubernetes API 비교](/ko/products/bring-your-own-cloud/reference/network-security#cloud-api-vs-kubernetes-api)를 참조하십시오.
 </Accordion>
 
 <Accordion title="BYOC 네트워크와 객체 스토리지 간 네트워크 통신은 어떻게 이루어집니까?">
@@ -126,12 +126,12 @@ doc_type: 'reference'
   네트워크 내부에서 클러스터 내 통신은 포트 9000의 네이티브 프로토콜, 포트 8123의 HTTP, 복제 및 분산 쿼리를 위한 포트 9009의 서버 간 통신을 사용합니다. 이러한 내부 포트와 ClickHouse Keeper 포트는 어떤 로드 밸런서에도 노출되지 않습니다.
 </Accordion>
 
-<Accordion title="서비스 엔드포인트가 공용 인터넷에 노출됩니까? 프라이빗 전용으로 운영할 수 있습니까?">
-  ClickHouse 관리형 VPC를 사용하면 각 서비스에 기본적으로 IP 액세스 목록으로 보호되는 퍼블릭 로드 밸런서가 제공되며, 사용자 네트워크 및 피어링된 네트워크에서 접근할 수 있는 프라이빗 로드 밸런서를 ClickHouse Cloud 콘솔에서 추가로 활성화할 수 있습니다([Load Balancers](/ko/products/bring-your-own-cloud/configuration/configurations#load-balancers) 참조). 고객 관리형 VPC를 사용하면 기본값이 반대로 적용되어 프라이빗 로드 밸런서만 활성화됩니다. IP 필터링은 인그레스 프록시 계층에서 적용되므로, 스캔 시 로드 밸런서 포트가 열려 있는 것으로 보일 수 있지만 목록에 없는 소스의 연결은 거부됩니다. 퍼블릭 엔드포인트에 의존하는 항목이 더 이상 없으면 퍼블릭 엔드포인트를 완전히 비활성화할 수 있습니다. 콘솔의 [Connection via 셀렉터](/ko/products/bring-your-own-cloud/configuration/connect#connection-via)에는 서비스에 활성화된 각 연결 경로의 엔드포인트가 표시됩니다. 자세한 내용은 [연결](/ko/products/bring-your-own-cloud/configuration/connect)을 참조하십시오.
+<Accordion title="서비스 엔드포인트가 공용 인터넷에 노출됩니까? 비공개 전용으로 전환할 수 있습니까?">
+  ClickHouse 관리형 VPC에서는 각 서비스에 기본적으로 IP 접근 목록으로 보호되는 퍼블릭 로드 밸런서가 제공됩니다. 네트워크 및 피어링된 네트워크에서 접근할 수 있는 프라이빗 로드 밸런서는 ClickHouse Cloud 콘솔에서 추가로 활성화할 수 있습니다([Load Balancers](/ko/products/bring-your-own-cloud/configuration/configurations#load-balancers) 참조). 고객 관리형 VPC에서는 기본값이 반대이며 프라이빗 로드 밸런서만 활성화됩니다. IP 필터링은 인그레스 프록시 계층에서 적용되므로 스캔 시 로드 밸런서 포트가 열려 있는 것처럼 보일 수 있지만, 목록에 없는 소스의 연결은 거부됩니다. 더 이상 이에 의존하는 항목이 없으면 퍼블릭 엔드포인트를 완전히 비활성화할 수 있습니다. 콘솔의 [Connection via 셀렉터](/ko/products/bring-your-own-cloud/configuration/connect#connection-via)에는 서비스에 활성화된 각 연결 경로의 엔드포인트가 표시됩니다. 자세한 내용은 [연결](/ko/products/bring-your-own-cloud/configuration/connect)을 참조하십시오.
 </Accordion>
 
 <Accordion title="자체 DNS 도메인을 사용하거나 자체 TLS 인증서를 가져올 수 있습니까?">
-  현재는 지원되지 않습니다. 서비스 엔드포인트는 ClickHouse에서 관리하는 인증서와 함께 `clickhouse-byoc.com` 도메인 아래에 프로비저닝됩니다.
+  현재는 지원하지 않습니다. 서비스 엔드포인트는 ClickHouse 관리형 인증서와 함께 `clickhouse-byoc.com` 도메인 아래에 프로비저닝됩니다.
 </Accordion>
 
 <Accordion title="AWS PrivateLink, GCP Private Service Connect 또는 Azure Private Link는 어떻게 설정합니까?">
@@ -142,7 +142,7 @@ doc_type: 'reference'
   예. 하지만 콘솔의 **Enable private link** 토글은 동일 리전 소비자에만 적용됩니다. AWS는 기본적으로 엔드포인트 서비스의 리전 간 액세스를 비활성화하며, ClickHouse 콘솔에서는 이를 관리하지 않습니다. 엔드포인트 서비스는 BYOC 계정에 있으므로 직접 활성화해야 합니다. AWS 콘솔에서 엔드포인트 서비스의 **Supported regions** 목록에 소비자 리전을 추가한 다음, 소비자 측에서 리전 간 옵션을 사용하여 엔드포인트를 생성하십시오. ClickHouse는 이러한 값을 변경하거나 재설정하지 않습니다. 자세한 단계는 [PrivateLink 설정 가이드](/ko/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)를 참조하십시오. AWS 리전 간 데이터 전송 요금이 적용됩니다.
 </Accordion>
 
-<Accordion title="방화벽 또는 아웃바운드 트래픽 규칙에서 허용해야 하는 엔드포인트 목록이 있습니까?">
+<Accordion title="방화벽 또는 egress 규칙에서 허용해야 하는 엔드포인트 목록이 있습니까?">
   공개된 단일 엔드포인트 목록은 없습니다. 클러스터에는 클라우드 제공업체 API에 대한 프라이빗 액세스뿐 아니라 작동하는 아웃바운드 인터넷 액세스(직접 또는 NAT를 통해)도 필요합니다. [네트워크 연결 요구 사항](/ko/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity)을 참조하십시오. 네트워크 정책상 명시적인 목록이 필요하다면 지원팀에 문의하여 설정을 검토하십시오.
 </Accordion>
 
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="고객 관리형 암호화 키(CMEK)를 지원합니까?">
-  예. BYOC는 AWS, GCP, Azure에서 투명한 데이터 암호화(Transparent Data Encryption, TDE)를 지원하며, TDE의 기본 키를 직접 관리하는 키(CMEK)로 교체할 수 있습니다. 모든 키는 사용자의 클라우드 계정에 보관됩니다. TDE는 서비스를 생성할 때 활성화됩니다. TDE를 사용하지 않으면 저장된 데이터는 클라우드 제공업체 관리형 키로 암호화됩니다. [데이터 암호화](/ko/products/bring-your-own-cloud/reference/encryption)를 참조하십시오.
+  현재 BYOC에서는 지원하지 않습니다. 저장된 데이터는 클라우드 제공업체 관리형 키로 암호화됩니다. 현재 계획된 기능 목록은 [개요](/ko/products/cloud/guides/infrastructure/deployment-options/byoc/overview)를 참조하십시오.
 </Accordion>
 
 ### 업그레이드 및 유지 관리 {#upgrades-and-maintenance}
@@ -161,7 +161,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="Kubernetes 업그레이드는 누가 담당하며, 어떤 영향이 있나요?">
-  ClickHouse가 제공업체의 지원 종료일 전에 Kubernetes 업그레이드를 선제적으로 수행합니다. 컨트롤 플레인 업그레이드는 사용자에게 영향을 주지 않습니다. 노드 그룹 업그레이드는 make-before-break 방식으로 노드를 하나씩 순차적으로 진행되므로, 파드 재시작 시 짧은 연결 재설정이 발생할 수 있지만 데이터 손실은 없습니다. [운영](/ko/products/bring-your-own-cloud/configuration/operations)을 참조하십시오.
+  ClickHouse가 제공업체의 지원 종료일 전에 Kubernetes 업그레이드를 선제적으로 수행하고, 지원팀을 통해 유지 관리 기간을 조율합니다. 제어 플레인 업그레이드는 사용자에게 영향을 주지 않습니다. 노드 그룹 업그레이드는 make-before-break 방식으로 노드를 하나씩 순차적으로 진행되므로, 파드 재시작 시 짧은 연결 재설정이 발생할 수 있지만 데이터 손실은 없습니다. [운영](/ko/products/bring-your-own-cloud/configuration/operations)을 참조하십시오.
 </Accordion>
 
 ### 백업 및 재해 복구 {#backups-and-disaster-recovery}

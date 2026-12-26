@@ -115,11 +115,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-العدد الأقصى لأنوية CPU وفقًا لـ CGroups: القيمة الدنيا بين ناتج قسمة حصة CPU على دورتها الزمنية، وعدد وحدات CPU في الـ cpuset الفعّال.
-
-### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
-
-مقدار الذاكرة المستخدمة لذاكرة التخزين المؤقت للصفحات غير النشطة والمدعومة بالملفات، بالبايتات، ضمن مجموعة cgroup نفسها التي تُقرأ منها قيمة CGroupMemoryUsed. وهذه ذاكرة قابلة للاسترداد، إذ يمكن للنواة تحريرها عند حدوث ضغط الذاكرة. ويحسب Kubernetes وcAdvisor حجم مجموعة العمل (WSS) بطرح هذه القيمة من استخدام الذاكرة الخام لمجموعة cgroup (‏memory.current في cgroup v2، وmemory.usage&#95;in&#95;bytes في cgroup v1). ويُلاحظ أن CGroupMemoryUsed لا يمثل ذلك الاستخدام الخام، لأنه يستثني أصلاً ذاكرة التخزين المؤقت للصفحات المدعومة بالملفات. وتطابق هذه القيمة القيمةَ التي يستخدمها كيوبليت للحاوية في cgroup v2، وكذلك في cgroup v1 عندما يعمل الخادم داخل حاوية تكون فيها نقطة ربط وحدة تحكم الذاكرة هي مجموعة cgroup الخاصة بالحاوية نفسها. أما في cgroup v1، فتُقرأ القيمة من جذر نقطة ربط وحدة تحكم الذاكرة، ولذلك إذا كان الخادم يعمل على المضيف ضمن مجموعة cgroup متداخلة من الإصدار v1، فإن القيمة تشمل التسلسل الهرمي بأكمله أسفل ذلك الجذر، لا مجموعة cgroup الخاصة بالخادم وحدها. ولا يتوفر هذا المقياس عندما لا تكشف النواة عن هذه الإحصائية في memory.stat.
+العدد الأقصى لأنوية CPU وفقًا لـ CGroups.
 
 ### CGroupMemoryTotal {#cgroupmemorytotal}
 
@@ -165,37 +161,9 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 العدد التقديري للكائنات الثنائية الكبيرة المُدرجة في قائمة انتظار الإزالة من تخزين كائنات القرص (قائمة الانتظار الخاصة بالكائنات المحذوفة لدى مدير الكائنات الثنائية الكبيرة)، والمفهرسة حسب اسم القرص. تُبلغ الأقراص التي لا تدعم تكرار الكائنات الثنائية الكبيرة بالقيمة 0.
 
-### DictionaryFailedCount {#dictionaryfailedcount}
-
-عدد القواميس التي تكون حاليًا في حالة فشل (بما في ذلك الحالة الانتقالية FAILED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadedCount {#dictionaryloadedcount}
-
-عدد القواميس الموجودة حاليًا في الحالة المحمّلة (بما في ذلك الحالة الانتقالية LOADED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadingCount {#dictionaryloadingcount}
-
-عدد القواميس التي يجري تحميلها حاليًا للمرة الأولى (لا يشمل إعادة تحميل القواميس المحمّلة مسبقًا أو التي فشل تحميلها).
-
-### DictionaryMaxQueryCount {#dictionarymaxquerycount}
-
-القيمة القصوى لعدد الاستعلامات من بين القواميس المحمّلة، ويُحتسب العدد منذ آخر تحميل لكل قاموس.
-
 ### DictionaryMaxUpdateDelay {#dictionarymaxupdatedelay}
 
 الحد الأقصى للتأخير (بالثواني) في تحديث القاموس
-
-### DictionaryTotalBytesAllocated {#dictionarytotalbytesallocated}
-
-إجمالي البايتات المخصّصة لجميع القواميس المحمّلة حاليًا (مجموع قيم `getBytesAllocated` لكل مثيل من مثيلات القواميس).
-
-### DictionaryTotalCount {#dictionarytotalcount}
-
-إجمالي عدد القواميس المعروفة لدى الخادم (بصرف النظر عن حالة تحميلها).
-
-### DictionaryTotalElementCount {#dictionarytotalelementcount}
-
-إجمالي عدد المفاتيح المخزَّنة في جميع القواميس المحمَّلة حاليًا.
 
 ### DictionaryTotalFailedUpdates {#dictionarytotalfailedupdates}
 
@@ -451,7 +419,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-إجمالي البايتات النشطة عبر مجموعة مخصصة من ساحات ذاكرة `jemalloc` لـ `MergeTree` (بعدد `jemalloc.mergetree_arena.count` من الساحات). تحتفظ هذه الساحة بحالة الجداول طويلة الأمد، لجميع المحركات وليس لـ`MergeTree` وحده: كائن التخزين وبياناته الوصفية كما يبنيها `StorageFactory::get`، وفي حالة `MergeTree` تحتفظ أيضًا بالبيانات الوصفية لكل جزء (`SerializationInfoByName`، وشجرة `MergeTreeDataPartChecksums`، وذاكرة التخزين المؤقت لأحجام الأعمدة الفرعية في كل `IMergeTreeDataPart`، وخرائط `ColumnSize`/`IndexSize` لكل جزء، و`MinMaxIndex`، و`VersionMetadataOnDisk`، وكائن `MergeTreeDataPart{Compact,Wide}` نفسه)، والبيانات الوصفية المشتركة بين أجزاء الجدول (`NamesAndTypesList`، و`column_name_to_position`، وخريطة `serializations` و`ColumnsSubstreams`، راجع `SharedPartColumns.h`) بالإضافة إلى البيانات الوصفية لكل جدول (نسخ `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` التي يهيئها `setProperties`، وتجميع `serialization_hints`، و`shared_part_columns_cache`). تسهم في ذلك كلٌّ من الأجزاء النشطة والأجزاء القديمة المعلّقة بانتظار التنظيف. وهي منفصلة عن ساحة ذاكرة التخزين المؤقت وساحة التجميع الفوري. ويُعدّ العمودان لكل جزء `system.parts.primary_key_bytes_in_memory[_allocated]` و`system.parts.index_granularity_bytes_in_memory[_allocated]` مجموعتين فرعيتين من هذا metric (عندما تكون قيمهما غير صفرية). يُخصَّص الفهرس الأساسي هنا حتى عندما يكون مملوكًا لـ`PrimaryIndexCache` (وذلك مقصود: إذ قد تفشل إعادة نقله عند حد ذاكرة التخزين المؤقت بعد أن يكون الجزء قد تم تثبيته بالفعل)، لذا يتداخل `PrimaryIndexCacheBytes` مع هذا metric.
+إجمالي البايتات النشطة عبر مجمع ساحة `MergeTree` المخصّصة ضمن `jemalloc` (بعدد `jemalloc.mergetree_arena.count` من الساحات). تحتفظ هذه الساحة بحالة الجداول طويلة الأمد، لجميع المحركات وليس لـ`MergeTree` وحده: كائن التخزين وبياناته الوصفية كما يبنيها `StorageFactory::get`، وفي حالة `MergeTree` تحتفظ أيضًا بالبيانات الوصفية لكل جزء (`SerializationInfoByName`، وشجرة `MergeTreeDataPartChecksums`، ومفوّضات `Poco::LRUCache<String, ColumnSize>` داخل كل `IMergeTreeDataPart`، وخرائط `ColumnSize`/`IndexSize` لكل جزء، و`MinMaxIndex`، و`VersionMetadataOnDisk`، وكائن `MergeTreeDataPart{Compact,Wide}` نفسه)، والبيانات الوصفية المشتركة بين أجزاء الجدول (`NamesAndTypesList`، و`column_name_to_position`، وخريطة `serializations` و`ColumnsSubstreams`، راجع `SharedPartColumns.h`) بالإضافة إلى البيانات الوصفية لكل جدول (نسخ `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` التي يهيئها `setProperties`، وتجميع `serialization_hints`، و`shared_part_columns_cache`). تسهم في ذلك كلٌّ من الأجزاء النشطة والأجزاء القديمة المعلّقة بانتظار التنظيف. وهي منفصلة عن ساحة cache وساحة التجميع الفوري. ويُعدّ العمودان لكل جزء `system.parts.primary_key_bytes_in_memory[_allocated]` و`system.parts.index_granularity_bytes_in_memory[_allocated]` مجموعتين فرعيتين من هذا metric (عندما تكون قيمهما غير صفرية). يُخصَّص الفهرس الأساسي هنا حتى عندما يكون مملوكًا لـ`PrimaryIndexCache` (وذلك مقصود: إذ قد تفشل إعادة نقله عند حد cache بعد أن يكون الجزء قد تم تثبيته بالفعل)، لذا يتداخل `PrimaryIndexCacheBytes` مع هذا metric.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -575,7 +543,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-الذاكرة التي تشغلها ذاكرة التخزين المؤقت الموجودة في الذاكرة لأحدث السجلات: إدخال السجل نفسها بالإضافة إلى عبء التخصيص الإضافي لكل مُدخل. هذه هي القيمة المحدودة بـ `latest_logs_cache_size_threshold`، والتي يتم تجاهلها للسجلات المضغوطة (`compress_logs`)
+الذاكرة التي تشغلها ذاكرة التخزين المؤقت الموجودة في الذاكرة لأحدث السجلات: إدخال السجل نفسها بالإضافة إلى تكلفة التخصيص الإضافية لكل مُدخل. هذه هي القيمة المحدودة بـ `latest_logs_cache_size_threshold`
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

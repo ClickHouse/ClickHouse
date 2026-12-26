@@ -6,56 +6,95 @@
 
 #include <GPU/GPUMemory.h>
 #include <GPU/GPUResources.cuh>
+#include <GPU/GPUTypes.cuh>
 
-#include <memory>
+#include <cstddef>
+#include <span>
+#include <string_view>
 #include <vector>
 
 namespace DB::GPU
 {
 
-class CompressedHostColumn;
-
-/// What nvcomp says of the blocks it expanded, in pinned memory of the host, which the device fills once it is done.
-class DecompressionStatuses
+struct CompressedBlock
 {
-public:
-    /// Once the device is done with the stream they were expanded on: throws unless every block expanded as its header
-    /// says.
-    void check() const;
-
-private:
-    friend class DecompressionBatch;
-
-    /// The blocks of a codec: the bytes each expands to, by its header, and what nvcomp says of them.
-    struct Codec
-    {
-        std::vector<size_t> decompressed_bytes;
-        /// The arguments of the call of nvcomp, which the device reads, and the bytes and the status of each block.
-        PinnedBuffer arguments;
-        PinnedBuffer results;
-    };
-
-    std::vector<Codec> codecs;
+    size_t offset = 0;
+    size_t compressed_bytes = 0;
+    size_t decompressed_bytes = 0;
 };
 
-/// Expands compressed columns on the device, on one stream: `add` sends the blocks of each column there, and `expand`
-/// expands all of them at once, with a call of nvcomp per codec.
+size_t decompressedBytesOf(std::span<const CompressedBlock> blocks);
+
+struct CompressedPiece
+{
+    const char * device_compressed = nullptr;
+    size_t compressed_bytes = 0;
+    std::span<const CompressedBlock> blocks;
+    cudaEvent_t uploaded = nullptr;
+};
+
+/// One batched nvcomp call on the decompression stream, shared by both decompressors. Only the codecs of `GPUCodec`
+/// are expanded on the device; `codecOf` gives nothing for the others, whose columns are read decompressed by the CPU
+/// and sent through `ColumnUploadPipe` instead.
 class DecompressionBatch
 {
 public:
-    explicit DecompressionBatch(cuda::stream_ref stream);
-    ~DecompressionBatch();
+    void launch(GPUCodec codec, std::span<const CompressedPiece> pieces, char * destination);
 
-    /// Sends the blocks of `column` to the device, to expand to `destination`: `column.expandedBytes()` bytes of device
-    /// memory of the stream. `column` is read by the device until the stream is done with what is queued there now.
-    void add(const CompressedHostColumn & column, char * destination);
+    void wait();
 
-    /// Expands what was added, on the stream, and does not wait for it. The statuses are filled once the stream is done.
-    DecompressionStatuses expand();
+    void waitAndCheck();
 
 private:
-    struct State;
-    std::unique_ptr<State> state;
+    PinnedBuffer host_arguments;
+    PinnedBuffer host_results;
+
+    DeviceBuffer device_arguments{GPUResources::get().decompression};
+    DeviceBuffer device_results{GPUResources::get().decompression};
+    DeviceBuffer device_temp{GPUResources::get().decompression};
+
+    EventPtr destination_ready = createEvent();
+    EventPtr expanded = createEvent();
+    std::vector<size_t> expected_bytes;
+};
+
+/// Both decompressors expand into a device buffer of the caller, which keeps it, and clears or frees it, as any other of
+/// its own. They differ only in when the bytes are there: `SyncDecompressor` blocks until they are, and
+/// `AsyncDecompressor` returns at once and they are there when its `wait` returns. Until then, the buffer must live
+/// and must not be read, written or grown.
+
+/// Uploads compressed bytes from the host and expands them into the caller's device buffer, blocking until done.
+class SyncDecompressor
+{
+public:
+    void decompress(GPUCodec codec, std::string_view host_compressed, std::span<const CompressedBlock> blocks, char * device_destination);
+
+private:
+    DecompressionBatch batch;
+    DeviceBuffer device_compressed{GPUResources::get().decompression};
+};
+
+/// Expands already uploaded pieces into the caller's device buffer without blocking: `launch` queues the work, and
+/// `wait` blocks until it is done. The destructor waits as well, but the caller must still keep the buffer until then.
+class AsyncDecompressor
+{
+public:
+    AsyncDecompressor() = default;
+    ~AsyncDecompressor();
+
+    AsyncDecompressor(AsyncDecompressor && other) noexcept;
+
+    AsyncDecompressor(const AsyncDecompressor &) = delete;
+    AsyncDecompressor & operator=(const AsyncDecompressor &) = delete;
+    AsyncDecompressor & operator=(AsyncDecompressor &&) = delete;
+
+    void launch(GPUCodec codec, std::span<const CompressedPiece> pieces, char * device_destination);
+
+    void wait();
+
+private:
+    DecompressionBatch batch;
+    bool in_flight = false;
 };
 
 }

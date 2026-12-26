@@ -73,9 +73,6 @@ public:
         const PartitionWriteGuard & guard, const MergeTreeTransactionPtr & txn, const StagedWrite & staged) = 0;
 };
 
-/// Throws SUPPORT_IS_DISABLED if `current` is set: a unique-key write commits under its own transaction.
-void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
-
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
 
@@ -93,8 +90,8 @@ public:
 
     /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction, returning the csn of the commit point.
     /// Throws ABORTED if a lost commit reply resolves to a rollback, or if the partition has an unresolved part:
-    /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is
-    /// killed or ended by shutdown.
+    /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if a lost reply is still
+    /// unresolved at shutdown.
     ///
     /// Commit wait involve:
     /// - commits in flight: writers holding the partition guard;

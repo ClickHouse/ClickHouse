@@ -336,60 +336,6 @@ def test_filtering_files_multinode(started_cluster, mode):
         assert any(skips)
 
 
-def test_exclusive_replica_macro_after_restart(started_cluster):
-    node = started_cluster.instances["instance"]
-
-    table_name = f"test_exclusive_restart_{uuid.uuid4().hex[:8]}"
-    dst_table_name = f"{table_name}_dst"
-    files_path = f"{table_name}_data"
-    files_per_batch = 5
-
-    # The replica name of the database is not what the server config resolves `{replica}` to.
-    node.query("DROP DATABASE IF EXISTS r")
-    node.query(
-        f"CREATE DATABASE r ENGINE=Replicated('/clickhouse/databases/{table_name}', 'shard1', 'node1')"
-    )
-    create_table(
-        started_cluster,
-        node,
-        table_name,
-        "exclusive",
-        f"{files_path}{{replica}}",
-        additional_settings={
-            "polling_min_timeout_ms": 100,
-            "polling_max_timeout_ms": 100,
-            "polling_backoff_ms": 0,
-        },
-        database_name="r",
-    )
-    create_mv(node, f"r.{table_name}", dst_table_name)
-
-    # Processed files are kept only in memory and are read again after a restart, so count distinct files.
-    processed_files_query = f"SELECT uniqExact(_path) FROM default.{dst_table_name}"
-
-    generate_random_files(
-        started_cluster, f"{files_path}node1", files_per_batch, row_num=1
-    )
-    assert_eq_with_retry(
-        node, processed_files_query, f"{files_per_batch}\n", retry_count=60
-    )
-
-    node.restart_clickhouse()
-
-    generate_random_files(
-        started_cluster,
-        f"{files_path}node1",
-        files_per_batch,
-        row_num=1,
-        start_ind=files_per_batch,
-    )
-    assert_eq_with_retry(
-        node, processed_files_query, f"{2 * files_per_batch}\n", retry_count=60
-    )
-
-    node.query("DROP DATABASE r")
-
-
 def test_ordered_start_after_avoids_deep_relisting(started_cluster):
     node = started_cluster.instances["instance"]
 

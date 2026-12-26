@@ -17,24 +17,6 @@ import { CloudOnlyBadge } from "/snippets/fr/components/CloudOnlyBadge/CloudOnly
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de combiner les lignes ayant la même clé dans l’agrégateur adaptatif lorsque toutes les fonctions d’agrégation sont argMax, argMin, max ou min sur la même colonne."}]}]} />
-
-Permet à l’agrégateur adaptatif (voir `enable_adaptive_aggregator`) de fusionner en une seule ligne les lignes de même clé qui arrivent à faible intervalle, lorsque toutes les fonctions d’agrégation sont `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` sur la même colonne de type integer, `Decimal32`, `Decimal64`, date, heure, `Enum` ou `IPv4`, éventuellement accompagnées de `any` et `count`. Les requêtes de déduplication telles que `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consomment alors moins de mémoire et s’exécutent souvent plus rapidement, surtout lorsque la table est triée par clé ou par date. Les résultats sont identiques, à deux exceptions près : la ligne renvoyée par `argMax` ou `argMin` parmi plusieurs lignes ayant la même valeur de tri, et la ligne dont `any` tire sa valeur, qui peut être celle sélectionnée par `argMax` ou `argMin`. Quoi qu’il en soit, l’agrégation parallèle ne garantit ni l’une ni l’autre.
-
-## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre permettant de maintenir gelées les tables locales de l'agrégateur adaptatif, quelle que soit la répétition des clés mises en tampon, en ignorant tout verdict de dégel mémorisé dans les statistiques de la table de hachage."}]}]} />
-
-Désactive le mécanisme de dégel par fil d’exécution de l&#39;agrégateur adaptatif (voir `enable_adaptive_aggregator`). Par défaut, un fil d’exécution dont les enregistrements en attente répètent sans cesse les mêmes clés peut dégeler sa table et reprendre une agrégation ordinaire. Lorsqu&#39;au moins la moitié des fils d’exécution gelés se dégèlent, ce verdict est mémorisé dans les statistiques de la table de hachage (`collect_hash_table_stats_during_aggregation`), afin que les exécutions ultérieures de la requête n&#39;utilisent pas l&#39;agrégateur adaptatif. Une requête de la forme `GROUP BY ... ORDER BY count() DESC LIMIT n` ne fusionne que les groupes susceptibles de figurer en tête du classement (élagage top-K). Elle mémorise son verdict indépendamment de la même agrégation sans `LIMIT`. Si `count()` est son seul agrégat, un fil d’exécution maintient également sa table gelée tant que l&#39;élagage devrait écarter la plupart des lignes que la table met en tampon.
-
-Lorsque ce paramètre est activé, la répétition des clés mises en tampon ne dégèle pas la table, et tout verdict mémorisé est ignoré. Les paramètres d&#39;agrégation externe permettent toujours d&#39;écrire sur disque une table gelée qui grossit et de la remplacer par une nouvelle table d&#39;apprentissage.
-
 ## adaptive_aggregator_freeze_threshold {#adaptive_aggregator_freeze_threshold}
 
 <SettingsInfoBlock type="UInt64" default_value="16384" />
@@ -47,17 +29,15 @@ Nombre de clés à partir duquel l’agrégateur adaptatif fige la table de hach
 
 <SettingsInfoBlock type="UInt64" default_value="4194304" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "4194304"},{"label": "Nouveau paramètre limitant, en octets, les tables locales gelées de l’agrégateur adaptatif : la première limite atteinte entre celle-ci et le seuil du nombre de clés s’applique ; 0 désactive la limite en octets."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "4194304"},{"label": "Nouveau paramètre limitant, en octets, les tables locales figées de l’agrégateur adaptatif : la première limite atteinte entre celle-ci et le seuil du nombre de clés s’applique ; 0 désactive la limite en octets."}]}]} />
 
-Taille de mémoire à partir de laquelle l’agrégateur adaptatif gèle la table de hachage locale d’un fil d’exécution (voir `enable_adaptive_aggregator`). Une table est gelée lorsque cette valeur ou `adaptive_aggregator_freeze_threshold` est atteinte en premier. La taille correspond au tampon de table de hachage de la table locale, vérifié entre les blocs : les cellules parcourues par chaque lookup, qui contiennent les clés (des références aux octets des clés de type string) et les pointeurs vers les états d’agrégation, ou les états eux-mêmes lorsqu’ils sont stockés de manière intégrée. La limite en octets est importante lorsque les cellules sont volumineuses : le seul seuil du nombre de clés permettrait à ces tables de dépasser la capacité des caches CPU. La mémoire des états d’agrégation n’est pas comptabilisée, car elle croît par l’intermédiaire des clés que la table contient déjà, ce que le gel n’empêche pas. Avec la valeur par défaut, les tables dont les clés sont de taille habituelle continuent d’être gelées en fonction du nombre de clés. 0 désactive la limite en octets ; c’est alors le seuil du nombre de clés qui s’applique.
+Taille de mémoire à partir de laquelle l’agrégateur adaptatif fige la table de hachage locale d’un thread (voir `enable_adaptive_aggregator`). Une table est figée lorsque cette valeur ou `adaptive_aggregator_freeze_threshold` est atteinte en premier. La taille correspond aux octets effectivement alloués par la table locale (son tampon de table de hachage et ses arènes), vérifiés entre les blocs. La limite en octets est importante lorsque les clés ou les états d’agrégation sont volumineux : le seul seuil du nombre de clés permettrait à ces tables de dépasser la capacité des caches CPU. Avec la valeur par défaut, les tables dont les clés et les états sont de taille habituelle continuent d’être figées en fonction du nombre de clés. 0 désactive la limite en octets ; seul le seuil du nombre de clés s’applique alors.
 
 ## add_http_cors_header {#add_http_cors_header}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-Ajoute l’en-tête `Access-Control-Allow-Origin: *` aux réponses de l’interface HTTP, afin que les applications web servies depuis une autre origine puissent lire les résultats de la requête dans un navigateur.
-
-L’en-tête n’est ajouté que si la requête contient l’en-tête `Origin` et que le paramètre de configuration du serveur `http_options_response` n’est pas défini. Ce paramètre étant lu dans les paramètres de l’utilisateur authentifié, l’en-tête n’est pas ajouté aux réponses des requêtes dont l’authentification échoue.
+Écrit un en-tête CORS HTTP supplémentaire.
 
 ## analyze_index_with_multiple_key_columns_per_condition {#analyze_index_with_multiple_key_columns_per_condition}
 
@@ -172,7 +152,7 @@ Délai d’expiration, en secondes, d’une requête Arrow Flight individuelle. 
 
 <SettingsInfoBlock type="UInt64" default_value="120000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "120000"},{"label": "Effectue une nouvelle tentative pour les requêtes S3 de sauvegarde et de restauration après l’expiration d’un jeton ; 0 rétablit le comportement précédent."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "120000"},{"label": "La modification a été rétroportée vers la version 26.8 et y est consignée."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "120000"},{"label": "Effectue une nouvelle tentative pour les requêtes S3 de sauvegarde et de restauration après l’expiration d’un jeton ; 0 rétablit le comportement précédent."}]}]} />
 
 Durée maximale, en millisecondes, pendant laquelle une requête S3 fait l’objet d’une nouvelle tentative lorsque sa réponse indique `ExpiredToken` au cours d’une sauvegarde ou d’une restauration. Les nouvelles tentatives s’arrêtent également une fois la limite `backup_restore_s3_retry_attempts` atteinte. La valeur zéro désactive ces nouvelles tentatives. Les réponses `HEAD` d’AWS S3 n’exposent qu’un statut HTTP générique : ces nouvelles tentatives ne s’appliquent donc pas aux requêtes de métadonnées `HEAD`.
 
@@ -229,7 +209,7 @@ Valide les sommes de contrôle lors de la lecture. Ce paramètre est activé par
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "Nouveau paramètre permettant d’appliquer une compression générique au corps de la réponse."}]}]} />
 
-Applique une compression générique au corps de la réponse, par exemple `compression=gz`. Notez que ce paramètre est indépendant de `Content-Encoding` (compression HTTP) et de l’ancien paramètre `compress` (compression native de ClickHouse). Pour les requêtes par chemin qui produisent une réponse, indiquer une extension de fichier compressé dans le chemin d’URL produit le même effet. Pour un téléversement HTTP `PUT` par chemin, le suffixe de compression décrit en revanche le corps de la requête, qui est décompressé avant l’insertion.
+Applique une compression générique au corps de la réponse, par exemple `compression=gz`. Notez que ce paramètre est indépendant de `Content-Encoding` (compression HTTP) et de l’ancien paramètre `compress` (compression native de ClickHouse). Indiquer une extension de fichier compressé dans le chemin d’URL produit le même effet.
 
 Il s’agit d’un paramètre de l’interface HTTP qui définit la forme de la réponse : il est pris en compte avant l’exécution de la requête (les tampons de réponse sont configurés à l’avance). Il doit donc être fourni via le paramètre d’URL HTTP, l’extension de fichier du chemin d’URL ou un profil utilisateur, et non via une clause `SETTINGS` dans la requête (où il n’a aucun effet et est rejeté).
 
@@ -273,7 +253,7 @@ Le nombre maximal de tentatives de connexion à effectuer avec chaque réplique 
 
 Lorsqu&#39;elle est définie sur `true`, une requête `SELECT` est convertie en forme normale conjonctive (CNF). Dans certains cas, réécrire une requête en CNF peut accélérer son exécution (voir cette [issue GitHub](https://github.com/ClickHouse/ClickHouse/issues/11749) pour plus d&#39;explications).
 
-Par exemple, notez que la requête `SELECT` suivante n&#39;est pas modifiée (comportement par défaut) :
+Par exemple, notez que la requête `SELECT` suivante n&#39;est pas modifiée (comportement par défaut) :
 
 ```sql
 EXPLAIN SYNTAX
@@ -287,7 +267,7 @@ WHERE ((x >= 1) AND (x <= 5)) OR ((x >= 10) AND (x <= 15))
 SETTINGS convert_query_to_cnf = false;
 ```
 
-Le résultat est :
+Le résultat est :
 
 ```response
 ┌─explain────────────────────────────────────────────────────────┐
@@ -303,7 +283,7 @@ Le résultat est :
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Définissons `convert_query_to_cnf` à `true` et voyons ce qui change :
+Définissons `convert_query_to_cnf` à `true` et voyons ce qui change :
 
 ```sql
 EXPLAIN SYNTAX
@@ -317,7 +297,7 @@ WHERE ((x >= 1) AND (x <= 5)) OR ((x >= 10) AND (x <= 15))
 SETTINGS convert_query_to_cnf = true;
 ```
 
-Notez que la clause `WHERE` est réécrite en CNF, mais le jeu de résultats reste identique : la logique booléenne est inchangée.
+Notez que la clause `WHERE` est réécrite en CNF, mais le jeu de résultats reste identique : la logique booléenne est inchangée.
 
 ```response
 ┌─explain───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
@@ -333,7 +313,7 @@ Notez que la clause `WHERE` est réécrite en CNF, mais le jeu de résultats res
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Valeurs possibles : true, false
+Valeurs possibles : true, false
 
 ## count_matches_stop_at_empty_match {#count_matches_stop_at_empty_match}
 
@@ -428,9 +408,9 @@ Détermine le dialecte utilisé pour analyser la requête.
 Valeurs prises en charge :
 
 * `clickhouse` (par défaut) — ClickHouse SQL standard.
-* `kusto` — Kusto Query Language. Nécessite le paramètre bêta `enable_kusto_dialect`.
-* `prql` — PRQL. Nécessite le paramètre expérimental `enable_prql_dialect`.
-* `polyglot` — convertit le SQL provenant d&#39;autres dialectes (MySQL, PostgreSQL, etc.) en ClickHouse SQL. Nécessite le paramètre expérimental `enable_polyglot_dialect`.
+* `kusto` — Kusto Query Language. Nécessite le paramètre bêta `allow_experimental_kusto_dialect`.
+* `prql` — PRQL. Nécessite le paramètre expérimental `allow_experimental_prql_dialect`.
+* `polyglot` — convertit le SQL provenant d&#39;autres dialectes (MySQL, PostgreSQL, etc.) en ClickHouse SQL. Nécessite le paramètre expérimental `allow_experimental_polyglot_dialect`.
 * `promql` — PromQL (langage de requêtes Prometheus) évalué sur une table TimeSeries, configurée à l&#39;aide des paramètres `promql_database`, `promql_table` et `promql_evaluation_time`.
 * `clickhouse_json` — au lieu d&#39;un texte SQL, la requête est interprétée comme un AST JSON (la sortie de `parseQueryToJSON`). La requête `SET` reste reconnue sous sa forme habituelle afin de pouvoir rétablir le dialecte. Nécessite le paramètre expérimental `enable_json_ast_dialect`.
 * `logsql` — LogsQL, le langage de requêtes de log de VictoriaLogs, traduit en requêtes `SELECT` sur la table de log configurée à l&#39;aide des paramètres `logsql_database` et `logsql_table`. Nécessite le paramètre expérimental `enable_logsql_dialect`.
@@ -469,27 +449,6 @@ Valeurs possibles :
 Améliore les requêtes FINAL en évitant les fusions entre partitions différentes.
 
 Lorsqu’il est activé, lors des requêtes SELECT FINAL, les parts provenant de partitions différentes ne sont pas fusionnées entre elles. La fusion s’effectue uniquement au sein de chaque partition. Cela peut considérablement améliorer les performances des requêtes sur les tables partitionnées.
-
-## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` et `REPLACE PARTITION` sur une table `MergeTree` conservent les parts retirées pendant `old_parts_lifetime` secondes au lieu de les supprimer immédiatement"}]}]} />
-
-Si ce paramètre est activé, les requêtes suivantes suppriment immédiatement du disque les parts qu’elles retirent :
-
-* `DROP PARTITION` et `DROP PART`
-* `DETACH PARTITION` et `DETACH PART`
-* `REPLACE PARTITION`
-
-Cela s’applique aux tables `MergeTree` non répliquées. Les tables répliquées suppriment toujours les parts immédiatement, tout comme `REPLACE PARTITION` sur une table créée avec la syntaxe déconseillée `MergeTree(date_column, ...)`.
-
-Dans le cas contraire, les parts retirées deviennent inactives et sont supprimées au bout de `old_parts_lifetime` secondes, comme les parts sources d’une fusion. Les requêtes en cours d’exécution et les lecteurs disposant d’une liste de parts obsolète peuvent encore les lire.
-
-Valeurs possibles :
-
-* 0 - Les parts retirées sont supprimées au bout de `old_parts_lifetime` secondes.
-* 1 - Les parts retirées sont supprimées immédiatement.
 
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
@@ -649,8 +608,6 @@ Stratégie de partitionnement par défaut pour les moteurs de type fichier. S’
 <SettingsInfoBlock type="UInt64" default_value="200" />
 
 Nombre maximal de prefetches. Zéro signifie qu&#39;il n&#39;y a pas de limite. Il est toutefois recommandé d&#39;utiliser le paramètre `filesystem_prefetches_max_memory_usage` si vous souhaitez limiter le nombre de prefetches.
-
-Cela s&#39;applique également aux fusions et aux mutations.
 
 ## filter {#filter}
 
@@ -911,36 +868,6 @@ La fonction &#39;h3ToGeo&#39; renvoie (lon, lat) si la valeur est true, sinon (l
 
 Délai d’expiration, en millisecondes, pour la réception du paquet Hello des répliques lors de la négociation initiale.
 
-## hash_join_layout {#hash_join_layout}
-
-<SettingsInfoBlock type="HashJoinLayout" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "Nouveau paramètre permettant de forcer la disposition d’une Jointure par hachage. Avec `auto`, elle reste déterminée par `parallel_hash_join_threshold`."}]}]} />
-
-Détermine la manière dont une Jointure par hachage `INNER`, `LEFT`, `RIGHT` ou `FULL` construit sa table de hachage.
-Avec `auto`, la valeur par défaut, le planificateur choisit la disposition à l’aide de `parallel_hash_join_threshold` ; définissez `serial` ou `parallel` pour en imposer une.
-
-Valeurs possibles :
-
-* `auto` — `parallel_hash_join_threshold` décide, en fonction du nombre estimé de lignes de la table de droite. Consultez ce paramètre pour le cas d’une jointure sans estimation.
-* `serial` — la table de hachage est constituée d’une seule part, remplie par un seul fil d’exécution, quelle que soit l’estimation.
-* `parallel` — la table de hachage est divisée en parts remplies simultanément par jusqu’à `max_threads` fils d’exécution (un seul fil d’exécution avec `max_threads = 1`), quelle que soit l’estimation. Une Jointure par hachage Grace divise alors également la table de hachage d’un bucket qu’elle charge depuis le disque, et les flux du pipeline de requête qui joignent ce bucket le chargent ensemble, sur un maximum de `max_threads` fils d’exécution. La jointure ne démarre aucun fil d’exécution pour cela : le chargement s’exécute sur les fils d’exécution de la requête, comme le reste du pipeline. En présence d’une limite de mémoire, cela nécessite davantage de mémoire qu’un chargement sur un seul fil d’exécution.
-
-  Une Jointure par hachage Grace charge toujours un bucket sur un seul fil d’exécution lorsque :
-
-  * la jointure s’exécute dans un seul flux, comme avec `max_threads = 1`.
-  * les données du côté droit du bucket forment une seule part. Une part se termine après le bloc qui lui fait atteindre 8 Mio ; ainsi, un bucket de moins de 8 Mio constitue une seule part, de même qu’un bucket écrit sous la forme d’un seul bloc.
-  * `max_bytes_in_join` est défini, ou `legacy_join_size_limits_trigger_spilling` est activé.
-  * la table de hachage divisée vide occuperait plus d’un quart du seuil de déversement sur disque (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).
-
-Certaines jointures construisent toujours une seule part, quelle que soit la valeur :
-
-* les jointures d’autres types, comme `CROSS` ;
-* une jointure avec une table `Join` ou un stockage clé-valeur à droite ;
-* chaque bucket d’une Jointure par hachage Grace, à l’exception des buckets que `parallel` charge sur plusieurs fils d’exécution ;
-* la Jointure par hachage par laquelle commence `join_algorithm = 'auto'` lorsque la jointure ne peut pas déverser sur disque (par exemple lorsque `max_bytes_before_external_join` et `max_bytes_ratio_before_external_join` valent tous deux `0`) et peut basculer à la place vers une jointure par fusion partielle ;
-* chaque jointure par shard de `query_plan_join_shard_by_pk_ranges`.
-
 ## hedged_connection_timeout_ms {#hedged_connection_timeout_ms}
 
 <SettingsInfoBlock type="Millisecondes" default_value="50" />
@@ -991,9 +918,9 @@ Valeurs possibles :
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
 
-Si ce paramètre est activé, `SHUFFLE` est injecté dans les requêtes SELECT sans clause ORDER BY.
+Si ce paramètre est activé, &#39;ORDER BY rand()&#39; est injecté dans les requêtes SELECT sans clause ORDER BY.
 S&#39;applique uniquement à une profondeur de sous-requête = 0. Les sous-requêtes et INSERT INTO ... SELECT ne sont pas affectés.
-Si la structure de premier niveau est UNION, `SHUFFLE` est injecté indépendamment dans chacune des branches.
+Si la structure de premier niveau est UNION, &#39;ORDER BY rand()&#39; est injecté indépendamment dans chacune des branches.
 Utile uniquement pour les tests et le développement (l&#39;absence de ORDER BY est une source de résultats de requête non déterministes).
 
 ## input_format {#input_format}
@@ -1025,24 +952,6 @@ Remplit les tuples nommés uniquement à partir d’objets JSON, dans la famille
 Ce paramètre s’applique au JSON transmis sous forme de string. L’extraction depuis une colonne de type de données `JSON` n’est pas concernée, qu’il s’agisse de chemins typés ou non typés : elle lit les sous-colonnes de la colonne au lieu d’analyser un document JSON, et n’atteint donc jamais le code régi par ce paramètre. Les *colonnes* de tuples nommés dans les formats d’entrée JSON relèvent d’un paramètre distinct, [input&#95;format&#95;json&#95;named&#95;tuples&#95;as&#95;objects](/fr/reference/settings/formats/input-format#input_format_json_named_tuples_as_objects) ; le présent paramètre ne concerne que les fonctions d’extraction.
 
 Désactivé par défaut.
-
-## json_extract_use_cast_string_to_date_time_mode {#json_extract_use_cast_string_to_date_time_mode}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "`JSONExtract` analyse les valeurs `DateTime` selon `cast_string_to_date_time_mode` au lieu de `date_time_input_format`. Définir `compatibility` sur une version antérieure à 26.8 rétablit le comportement précédent."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "1"},{"label": "Nouveau paramètre permettant de choisir si la famille `JSONExtract` analyse les valeurs `DateTime` selon `cast_string_to_date_time_mode` (depuis 26.8) ou selon `date_time_input_format` (avant 26.8)."}]}]} />
-
-Détermine le paramètre suivi par la famille de fonctions `JSONExtract` lors de l&#39;analyse d&#39;une chaîne JSON en `DateTime` ou `DateTime64`. Lorsqu&#39;il est activé, le mode d&#39;analyse est déterminé par [cast&#95;string&#95;to&#95;date&#95;time&#95;mode](/fr/reference/settings/session-settings/cast-string#cast_string_to_date_time_mode), de manière cohérente avec `CAST`. Lorsqu&#39;il est désactivé, il est déterminé par [date&#95;time&#95;input&#95;format](/fr/reference/settings/formats/date-time#date_time_input_format), comme avant la version 26.8.
-
-Lorsque le parseur choisi ne parvient pas à lire la valeur, la fonction renvoie la valeur par défaut du type (`1970-01-01 00:00:00`) sans lever d&#39;erreur : une incohérence entre les deux paramètres modifie donc silencieusement les valeurs extraites.
-
-## json_use_optimized_type_conversion {#json_use_optimized_type_conversion}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant d’activer une conversion optimisée d’un type JSON vers un autre type JSON, qui évite une sérialisation et une analyse complètes lorsque seul un sous-ensemble de chemins change."}]}]} />
-
-Lorsque ce paramètre est activé, les conversions entre types JSON dotés de paramètres différents (chemins typés, règles d’exclusion) passent par un chemin d’exécution optimisé : les sous-colonnes inchangées sont réutilisées par pointeur et CAST n’est appliqué qu’aux chemins modifiés. On évite ainsi le pipeline complet de sérialisation en string puis d’analyse de cette string. Désactivez-le pour forcer la conversion legacy (format + analyse) pour toutes les modifications de type JSON.
 
 ## kill_throw_if_noop {#kill_throw_if_noop}
 
@@ -1391,14 +1300,6 @@ a   Tuple(
 
 Priorité de la requête. 1 - la plus élevée ; plus la valeur est grande, plus la priorité est faible ; 0 - ne pas utiliser de priorités.
 
-## pulsar_max_wait_ms {#pulsar_max_wait_ms}
-
-<SettingsInfoBlock type="Milliseconds" default_value="5000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Nouveau paramètre pour le moteur de stockage Pulsar : délai d’attente de lecture depuis Pulsar avant une nouvelle tentative."}]}]} />
-
-Délai d’attente de lecture depuis Pulsar avant une nouvelle tentative.
-
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1419,11 +1320,9 @@ Par défaut, avec une précision de 1, le vecteur de référence conserve sa ple
 
 ## query_condition_cache_time_condition_grid_factor {#query_condition_cache_time_condition_grid_factor}
 
-<ExperimentalBadge />
-
 <SettingsInfoBlock type="Float" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre expérimental : pas de la grille utilisé pour dériver des conditions déterministes à partir de conditions portant sur l'heure actuelle dans le cache des conditions de requête, exprimé en fraction de la distance entre la constante temporelle et l'heure actuelle."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre : pas de la grille utilisé pour dériver des conditions déterministes à partir de conditions portant sur l'heure actuelle dans le cache des conditions de requête, exprimé en fraction de la distance entre la constante temporelle et l'heure actuelle."}]}]} />
 
 Pour les conditions portant sur l&#39;heure actuelle dans le [cache des conditions de requête](/fr/concepts/features/performance/caches/query-condition-cache) des tables `MergeTree` (voir [`use_query_condition_cache_for_time_conditions`](/fr/reference/settings/session-settings/use-query#use_query_condition_cache_for_time_conditions)) : taille de la grille à laquelle les constantes temporelles sont arrondies, exprimée en fraction de la distance entre la constante et l&#39;heure actuelle. Par exemple, avec le facteur par défaut de 1,0, la constante de `WHERE time >= now() - INTERVAL 10 DAY` est arrondie à une grille d&#39;un jour (plafonnée à un jour), et celle de `WHERE time >= now() - INTERVAL 1 HOUR` à une grille d&#39;une heure.
 
@@ -1505,9 +1404,9 @@ Nombre minimal d’octets requis pour qu’une lecture distante (URL, S3) effect
 
 * **Valeur par défaut :** Chaîne vide
 
-Ce paramètre permet de spécifier un motif de renommage pour les fichiers traités par la fonction de table `file`. Lorsque cette option est définie, tous les fichiers lus par la fonction de table `file` sont renommés selon le motif spécifié et ses marqueurs de substitution, uniquement si leur traitement a réussi.
+Ce paramètre permet de spécifier un modèle de renommage pour les fichiers traités par la fonction de table `file`. Lorsque cette option est définie, tous les fichiers lus par la fonction de table `file` sont renommés selon le modèle spécifié et ses marqueurs de substitution, uniquement si leur traitement a réussi.
 
-Le renommage constitue une écriture sur la source : une requête qui lit les fichiers avec cette option définie nécessite donc le privilège `WRITE ON FILE` en plus de `READ ON FILE`, et est refusée en mode readonly (`readonly` supérieur à 0, ce qu’implique toute requête HTTP GET). `DESCRIBE` ne construit pas le pipeline de lecture des données qui effectue le renommage : aucune de ces deux restrictions ne s’y applique donc.
+Le renommage constitue une écriture sur la source : une requête qui lit les fichiers avec cette option définie nécessite donc le privilège `WRITE ON FILE` en plus de `READ ON FILE`. `DESCRIBE` ne construit pas le pipeline de lecture des données qui effectue le renommage, et ne nécessite donc que `READ ON FILE`.
 
 ### Marqueurs de substitution {#placeholders}
 
@@ -1905,74 +1804,57 @@ ni les fonctions explicites `intDiv`, `divideDecimal` et `divideOrNull`.
 Ce choix est consigné dans le SQL nouvellement soumis, avant que les expressions ne soient stockées dans les métadonnées de table, les vues, les fonctions SQL ou les mutations.
 Les définitions existantes et les requêtes `ATTACH` conservent leur sémantique de division d’origine, quelle que soit la valeur de ce paramètre.
 
-## sql_security_view_isolation {#sql_security_view_isolation}
-
-<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nouveau paramètre"}]}]} />
-
-Détermine ce qu&#39;une vue `SQL SECURITY DEFINER` ou `NONE`, qui masque des lignes à l&#39;utilisateur qui la lit, reprend de la requête de cet utilisateur.
-
-Valeurs possibles :
-
-* `opaque` — Rien. La vue est lue en entier, puis les conditions de la requête sont appliquées à son ensemble de résultats.
-* `key_lookup` — Les conditions de la forme `column = constant` et `column IN (constants)`, si `column` est une colonne de la clé primaire ou de la clé de partition de la table `MergeTree` lue par la vue. Ces conditions sont appliquées à l&#39;intérieur de la vue.
-
-`key_lookup` sacrifie l&#39;isolation au profit des performances. À partir de la quantité de données lue par une requête, l&#39;utilisateur peut déduire si les lignes masquées par la vue contiennent une valeur donnée d&#39;une colonne de clé. N&#39;utilisez pas cette valeur si les valeurs des colonnes de clé sont confidentielles.
-
-La valeur définie par l&#39;utilisateur qui lit la vue est ignorée. Le paramètre n&#39;est pris en compte que dans les paramètres du créateur (definer) de la vue, ou dans le profil par défaut pour une vue `SQL SECURITY NONE`.
-
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 
 <VersionHistory
   rows={[
-  {
-    id: "row-1",
-    items: [
-      { label: "26.9" },
-      { label: "10000" },
-      {
-        label:
-          "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
-      }
-    ]
-  },
-  {
-    id: "row-2",
-    items: [
-      { label: "26.8" },
-      { label: "10000" },
-      {
-        label:
-          "Nouveau paramètre qui limite le coût de l'estimation de la sélectivité de `IN` avec un grand ensemble : au-delà de cette limite, l'estimateur utilise la taille de l'ensemble et sa plage englobante plutôt que les plages exactes. La valeur précédente est délibérément égale à la nouvelle, afin que `compatibility` avec une version antérieure conserve la limite au lieu de rétablir l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête."
-      }
-    ]
-  },
-  {
-    id: "row-3",
-    items: [
-      { label: "26.7" },
-      { label: "10000" },
-      {
-        label:
-          "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
-      }
-    ]
-  },
-  {
-    id: "row-4",
-    items: [
-      { label: "26.6" },
-      { label: "10000" },
-      {
-        label:
-          "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
-      }
-    ]
-  }
-  ]}
+{
+  id: "row-1",
+  items: [
+    { label: "26.9" },
+    { label: "10000" },
+    {
+      label:
+        "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
+    }
+  ]
+},
+{
+  id: "row-2",
+  items: [
+    { label: "26.8" },
+    { label: "10000" },
+    {
+      label:
+        "Nouveau paramètre qui limite le coût de l'estimation de la sélectivité de `IN` avec un grand ensemble : au-delà de cette limite, l'estimateur utilise la taille de l'ensemble et sa plage englobante plutôt que les plages exactes. La valeur précédente est délibérément égale à la nouvelle, afin que `compatibility` avec une version antérieure conserve la limite au lieu de rétablir l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête."
+    }
+  ]
+},
+{
+  id: "row-3",
+  items: [
+    { label: "26.7" },
+    { label: "10000" },
+    {
+      label:
+        "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
+    }
+  ]
+},
+{
+  id: "row-4",
+  items: [
+    { label: "26.6" },
+    { label: "10000" },
+    {
+      label:
+        "La limite du coût de l'estimation de la sélectivité de `IN` avec un grand ensemble est conservée avec `compatibility` pour une version antérieure : la valeur précédente est délibérément égale à la nouvelle, afin que l'estimation non plafonnée, qui pouvait ajouter des centaines de millisecondes à la planification d'une seule requête, ne soit pas rétablie."
+    }
+  ]
+}
+]}
 />
 
 La taille maximale de l&#39;ensemble situé à droite de l&#39;opérateur `IN` pour laquelle l&#39;estimateur de sélectivité détermine les plages exactes couvertes par l&#39;ensemble. Cette opération nécessite un `Field` par élément, un tri et une sonde de statistiques par élément, ce qui, pour un grand ensemble, représente la majeure partie de la planification de la requête. Au-delà de cette limite, l&#39;estimateur détermine plutôt la sélectivité à partir de la taille de l&#39;ensemble et de sa plage englobante, en un seul parcours linéaire de l&#39;ensemble, sans tri ni sondes de statistiques par élément. Zéro signifie qu&#39;il n&#39;y a pas de limite.
@@ -2017,29 +1899,10 @@ Lit dans la table d’échantillons récents d’une table [TimeSeries](/fr/refe
 
 ## timeout_before_checking_execution_speed {#timeout_before_checking_execution_speed}
 
-<SettingsInfoBlock type="Seconds" default_value="10" />
+<SettingsInfoBlock type="Secondes" default_value="10" />
 
 Vérifie que la vitesse d&#39;exécution n&#39;est pas trop faible (pas inférieure à `min_execution_speed`),
 une fois le délai spécifié en secondes écoulé.
-
-Si ce paramètre est défini sur `0`, les limites de vitesse d&#39;exécution sont vérifiées dès le début de la requête,
-mais [`max_estimated_execution_time`](/fr/reference/settings/session-settings/max#max_estimated_execution_time)
-n&#39;est jamais vérifié.
-
-## to_start_of_interval_preserves_argument_type {#to_start_of_interval_preserves_argument_type}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "La fonction `toStartOfInterval` renvoie une valeur du même type que son argument au lieu d’un type déterminé par l’unité de l’intervalle, ce qui faisait déborder les valeurs situées hors de la plage du type plus restreint"}]}]} />
-
-Fait en sorte que la fonction `toStartOfInterval` (ainsi que ses alias `time_bucket` et `date_bin`) renvoie une valeur du même type que son premier argument :
-`Date` pour `Date`, `Date32` pour `Date32`, `DateTime` pour `DateTime` et `DateTime64` avec la même scale pour `DateTime64`, quelle que soit l’unité de l’intervalle.
-La seule exception concerne une unité inférieure à la seconde plus fine que la scale d’un argument `DateTime64`, par exemple `INTERVAL 1500 MILLISECOND` pour un `DateTime64(0)` : le résultat prend alors la scale de l’unité, car la scale de l’argument ne permet pas de représenter les bornes des intervalles.
-
-Valeurs possibles :
-
-* `1` — Le résultat a le type du premier argument. Le paramètre `enable_extended_results_for_datetime_functions` est sans effet sur la fonction.
-* `0` — Comportement hérité : le type de résultat dépend de l’unité de l’intervalle. Les unités `WEEK` et supérieures produisent un `Date`, les unités de `DAY` à `SECOND` produisent un `DateTime`, et les unités inférieures à la seconde produisent un `DateTime64` avec la scale de l’unité (pour les arguments `Date32` et `DateTime64`, on obtient `Date32` et `DateTime64` au lieu de `Date` et `DateTime` lorsque `enable_extended_results_for_datetime_functions = 1`). Une valeur qui dépasse la plage du type de résultat plus restreint déborde : par exemple, `toStartOfInterval(toDate32('1900-01-01'), INTERVAL 1 DAY)` renvoie `2036-02-07 06:28:16`. Ce comportement concerne la surcharge sans `origin`. La surcharge avec `origin` conserve le type de l’argument même avec le comportement hérité, à ceci près que, pour un argument `DateTime64` et une unité inférieure à la seconde, le résultat prend la scale de l’unité.
 
 ## transfer_overflow_mode {#transfer_overflow_mode}
 
@@ -2119,19 +1982,6 @@ Résultat :
 
 Parcourir les données gelées (répertoire shadow) en plus des données réelles de la table lors de l&#39;interrogation de system.remote&#95;data&#95;paths
 
-## truncate_removes_parts_immediately {#truncate_removes_parts_immediately}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. Un `TRUNCATE` sur une table `MergeTree` conserve les parts supprimées pendant `old_parts_lifetime` secondes au lieu de les supprimer immédiatement"}]}]} />
-
-Lorsque ce paramètre est activé, un `TRUNCATE` sur une table `MergeTree` non répliquée supprime immédiatement du disque les parts tronquées. Dans le cas contraire, elles deviennent inactives et sont supprimées au bout de `old_parts_lifetime` secondes, comme les parts sources d’une fusion, afin que les requêtes en cours d’exécution et les lecteurs disposant d’une liste de parts obsolète puissent encore les lire. Les tables Replicated suppriment toujours les parts immédiatement.
-
-Valeurs possibles :
-
-* 0 - Les parts tronquées sont supprimées au bout de `old_parts_lifetime` secondes.
-* 1 - Les parts tronquées sont supprimées immédiatement.
-
 ## union_default_mode {#union_default_mode}
 
 Définit un mode de combinaison des résultats des requêtes `SELECT`. Ce paramètre n&#39;est utilisé que lorsqu&#39;il est employé avec [UNION](/fr/reference/statements/select/union) sans préciser explicitement `UNION ALL` ou `UNION DISTINCT`.
@@ -2168,23 +2018,7 @@ contrôle ce qui se passe pour les lignes dont le type réel est incompatible av
 
 <SettingsInfoBlock type="TransactionsWaitCSNMode" default_value="wait_unknown" />
 
-Ce que `COMMIT` attend :
-
-* `wait_commit` : la requête de validation. Si son issue est inconnue (perte de la connexion à Keeper), `COMMIT` lève `UNKNOWN_STATUS_OF_TRANSACTION`.
-* `wait_unknown` : attend également l’issue d’une validation dont le statut est inconnu.
-* `wait_visible` : attend également qu’une nouvelle transaction sur cette réplique voie les modifications, pendant au plus `wait_changes_become_visible_timeout_ms` ; au-delà, `COMMIT` lève `TIMEOUT_EXCEEDED`, bien que la transaction soit validée.
-
-## wait_changes_become_visible_timeout_ms {#wait_changes_become_visible_timeout_ms}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="UInt64" default_value="10000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "10000"},{"label": "Nouveau paramètre limitant la durée pendant laquelle `SYSTEM SYNC TRANSACTION LOG`, `BACKUP` et `COMMIT` attendent que les commits deviennent visibles sur cette réplique."}]}]} />
-
-Durée pendant laquelle `SYSTEM SYNC TRANSACTION LOG`, le `BACKUP` d&#39;une table comportant des transactions et `COMMIT` avec
-`wait_changes_become_visible_after_commit_mode = 'wait_visible'` attendent que les commits soient visibles pour une nouvelle
-transaction sur cette réplique. Une fois ce délai écoulé, ils lèvent l&#39;exception `TIMEOUT_EXCEEDED`.
+Attendre que les modifications validées deviennent réellement visibles dans le snapshot le plus récent
 
 ## weight {#weight}
 
@@ -2193,21 +2027,6 @@ transaction sur cette réplique. Une fois ce délai écoulé, ils lèvent l&#39;
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre de requête : poids de planification de base d'une requête au sein de sa charge de travail, utilisé par le planificateur de charge de travail `fair`."}]}]} />
 
 Poids de planification de base de la requête au sein de sa charge de travail, utilisé par le planificateur de charge de travail `fair` (voir le paramètre de charge de travail `scheduler`). Lorsque plusieurs requêtes sont en concurrence au sein d&#39;une même charge de travail, celles dont le poids est plus élevé obtiennent une part proportionnellement plus importante d&#39;une ressource partagée dans le temps (CPU, IO). Ce paramètre est ignoré par le planificateur par défaut `fifo`. Une valeur négative ou nulle (`<= 0`) n&#39;a pas de sens pour le partage équitable et est remplacée par la valeur par défaut `1.0`.
-
-## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
-
-<SettingsInfoBlock type="UInt64" default_value="1000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nouveau paramètre. Les fonctions d’agrégation sur de longs cadres de fenêtre glissante sont calculées à partir d’états d’agrégation partiels fusionnés."}]}]} />
-
-Taille minimale du cadre de fenêtre, en lignes, à partir de laquelle une fonction d’agrégation sur un cadre dont le début est mobile, par exemple `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`, est calculée à partir d’états d’agrégation partiels fusionnés, au lieu de réagréger toutes les lignes du cadre pour chaque ligne. Le coût par ligne n’augmente ainsi plus avec la taille du cadre.
-
-Ce paramètre s’applique aux fonctions d’agrégation dont l’état est petit et de taille fixe, comme `sum`, `avg`, `min`, `max` ou `stddevPop` sur des nombres. Les autres fonctions, les cadres commençant à `UNBOUNDED PRECEDING` et les cadres plus courts sont calculés comme auparavant. Les résultats des fonctions sur des valeurs à virgule flottante peuvent différer sur les derniers chiffres, comme entre un `GROUP BY` exécuté sur un seul fil d’exécution et sur plusieurs.
-
-Valeurs possibles :
-
-* 0 — Désactivé.
-* Un entier positif — Taille minimale du cadre, en lignes, à partir de laquelle le calcul s’effectue à partir d’états d’agrégation partiels.
 
 ## workload {#workload}
 
@@ -2254,7 +2073,7 @@ Priorité de planification de la requête au sein de sa charge de travail, utili
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Nouveau paramètre."}]}]} />
 
-Écrit les chemins complets (y compris s3://) dans les fichiers de métadonnées Iceberg. Les tables créées dans une base de données `DataLakeCatalog` utilisent toujours des chemins complets.
+Écrit les chemins complets (y compris s3://) dans les fichiers de métadonnées Iceberg.
 
 ## zstd_window_log_max {#zstd_window_log_max}
 

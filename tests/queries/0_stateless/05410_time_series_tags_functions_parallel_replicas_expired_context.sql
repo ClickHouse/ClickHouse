@@ -27,10 +27,6 @@ SETTINGS enable_parallel_replicas = 0;
 INSERT INTO t_tags VALUES (1), (2), (3);
 INSERT INTO t_ranges VALUES (1), (2), (3);
 
--- The test covers the local plan of query-based parallel replicas, which is built from a copy of the query tree.
--- Plan-based parallel replicas builds it from the plan, and keeps a query with the functions over time series tags
--- local (https://github.com/ClickHouse/ClickHouse/issues/136090), so the queries below would not use parallel replicas.
-SET parallel_replicas_plan_based = 0;
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1, automatic_parallel_replicas_mode = 0,
     parallel_replicas_prefer_local_replica = 1, max_execution_time_leaf = 0;

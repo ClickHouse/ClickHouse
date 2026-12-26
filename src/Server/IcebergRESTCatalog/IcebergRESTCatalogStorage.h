@@ -18,8 +18,7 @@ namespace IcebergRESTCatalog
 /// Metadata files with many snapshots reach tens of megabytes.
 constexpr size_t MAX_METADATA_FILE_SIZE = 64_MiB;
 
-/// Codec of a metadata file by its name, such as `v1-<uuid>.gz.metadata.json`. The codec sits before `.metadata.json`.
-/// Old tables have it at the end: `.metadata.json.gz`.
+/// Codec of a metadata file by its name, such as `v1-<uuid>.gz.metadata.json`. The codec sits before `.metadata.json`, not at the end.
 CompressionMethod getMetadataFileCompressionMethod(const String & path);
 
 /// Throws `LIMIT_EXCEEDED` if the decompressed content is larger than `MAX_METADATA_FILE_SIZE`.

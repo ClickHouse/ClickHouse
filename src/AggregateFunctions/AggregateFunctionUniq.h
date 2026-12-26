@@ -269,10 +269,6 @@ struct IsUniquesHashSet<UniquesHashSet<Hash>> : std::true_type
 {
 };
 
-/// The sets that implement `intersect`: `UniquesHashSet`, `UniqExactSet` and `ThetaSketchData`, but not HyperLogLog.
-template <typename Set>
-concept IntersectableSet = requires(Set & lhs, const Set & rhs) { lhs.intersect(rhs); };
-
 /** Hash function for uniq.
   */
 template <typename T, typename ColumnType>
@@ -939,20 +935,6 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (detail::IntersectableSet<typename Data::Set>)
-        {
-            auto & set = this->data(place).set;
-            set.intersect(this->data(rhs).set);
-            return set.size() > 0;
-        }
-        else
-            return IAggregateFunction::intersect(place, rhs, arena);
-    }
-
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
     [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
@@ -1227,20 +1209,6 @@ public:
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).set.merge(this->data(rhs).set);
-    }
-
-    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        if constexpr (detail::IntersectableSet<typename Data::Set>)
-        {
-            auto & set = this->data(place).set;
-            set.intersect(this->data(rhs).set);
-            return set.size() > 0;
-        }
-        else
-            return IAggregateFunction::intersect(place, rhs, arena);
     }
 
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }

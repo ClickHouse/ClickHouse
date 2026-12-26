@@ -17,7 +17,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
@@ -34,7 +33,6 @@
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>
-#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -452,16 +450,10 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
     result_column_name = expression->getColumnName();
-    ExpressionAnalyzer analyzer(expression, syntax_result, context);
-    actions_on_literals = analyzer.getActions(false);
+    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
-
-    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
-    if (analyzer.getPreparedSets()->hasSubqueries())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 
@@ -628,7 +620,6 @@ bool ConstantExpressionTemplate::tryParseExpression(
     return true;
 }
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
 bool ConstantExpressionTemplate::parseLiteralAndAssertType(
     ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings)
 {

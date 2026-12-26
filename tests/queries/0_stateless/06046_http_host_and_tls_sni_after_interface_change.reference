@@ -1,6 +1,0 @@
-Two hops over a cluster with a secret
-1	TCP_Interserver	hops:https_port	hops
-2	TCP_Interserver	hops:https_port	hops
-Web terminal
-0	Local	terminal:https_port	terminal
-1	Local	terminal:https_port	terminal

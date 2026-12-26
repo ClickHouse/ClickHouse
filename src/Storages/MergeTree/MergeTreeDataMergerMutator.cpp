@@ -156,10 +156,7 @@ std::string convertMergeConstraintsToString(const MergeConstraints & constraints
     {
         if (i != 0)
             res += ", ";
-        res += fmt::format("(max bytes: {}, max rows: {}", constraints[i].max_size_bytes, constraints[i].max_size_rows);
-        if (constraints[i].max_parts != std::numeric_limits<size_t>::max())
-            res += fmt::format(", max parts: {}", constraints[i].max_parts);
-        res += ")";
+        res += fmt::format("(max bytes: {}, max rows: {})", constraints[i].max_size_bytes, constraints[i].max_size_rows);
     }
     res += "]";
     return res;
@@ -323,7 +320,7 @@ PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
                 partition_id, convertMergeConstraintsToString(selector.merge_constraints), ranges_in_partition.size());
     }
 
-    if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, selector.merge_constraints[0].max_parts, context, settings, partitions_stats, log); !best.empty())
+    if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, context, settings, partitions_stats, log); !best.empty())
         partitions_hint.insert(std::move(best));
 
     LOG_TRACE(log,
@@ -379,15 +376,15 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
         return merge_choices;
     }
 
-    if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, selector.merge_constraints[0].max_parts, context, settings, partitions_stats, log); !best.empty())
+    if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, context, settings, partitions_stats, log); !best.empty())
     {
         return selectAllPartsToMergeWithinPartition(
             metadata_snapshot,
             parts_collector,
             merge_predicate,
             /*partition_id=*/best,
-            /*force_full_partition_merge=*/true,
-            /*skip_merged_partition=*/true);
+            /*final=*/true,
+            /*optimize_skip_merged_partitions=*/true);
     }
 
     return std::unexpected(SelectMergeFailure{
@@ -401,8 +398,8 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     const PartsCollectorPtr & parts_collector,
     const MergePredicatePtr & merge_predicate,
     const String & partition_id,
-    bool force_full_partition_merge,
-    bool skip_merged_partition)
+    bool final,
+    bool optimize_skip_merged_partitions)
 {
     /// time is not important in this context, since the parts will not be passed through the merge selector.
     const time_t current_time = std::time(nullptr);
@@ -427,7 +424,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
         });
     }
 
-    if (!force_full_partition_merge && parts.size() == 1)
+    if (!final && parts.size() == 1)
     {
         return std::unexpected(SelectMergeFailure{
             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
@@ -435,9 +432,9 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
         });
     }
 
-    /// If force_full_partition_merge, skip_merged_partition is true and we have only one part in partition with level > 0
+    /// If final, optimize_skip_merged_partitions is true and we have only one part in partition with level > 0
     /// than we don't select it to merge. But if there are some expired TTL then merge is needed
-    if (force_full_partition_merge && skip_merged_partition && parts.size() == 1)
+    if (final && optimize_skip_merged_partitions && parts.size() == 1)
     {
         const PartProperties & part = parts.front();
 
@@ -492,7 +489,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     auto patch_parts = apply_patch_parts ? merge_predicate->getPatchesToApplyOnMerge(parts) : PartsRange{};
 
     LOG_TRACE(log, "Selected {} parts from {} to {}. Will apply {} patch parts", parts.size(), parts.front().name, parts.back().name, patch_parts.size());
-    return MergeSelectorChoices{{std::move(parts), std::move(patch_parts), MergeType::Regular, MergeCoverage::FullPartition}};
+    return MergeSelectorChoices{{std::move(parts), std::move(patch_parts), MergeType::Regular, final}};
 }
 
 /// parts should be sorted.
@@ -770,7 +767,6 @@ std::unordered_map<String, PartitionStatistics> calculateStatisticsForPartitions
 
 String getBestPartitionToOptimizeEntire(
     size_t max_total_size_to_merge,
-    size_t max_parts_to_merge,
     const ContextPtr & context,
     const MergeTreeSettingsPtr & settings,
     const std::unordered_map<String, PartitionStatistics> & stats,
@@ -795,11 +791,6 @@ String getBestPartitionToOptimizeEntire(
     const auto is_partition_invalid = [&](const PartitionStatistics & partition)
     {
         if (partition.part_count == 1)
-            return true;
-
-        /// The width cap is derived from the memory limit (see `merge_memory_estimate_per_source_part_column`): merging
-        /// more parts than that at once is expected to fail with `MEMORY_LIMIT_EXCEEDED` and to be selected again and again.
-        if (partition.part_count > max_parts_to_merge)
             return true;
 
         if (!max_total_size_to_merge || !(*settings)[MergeTreeSetting::enable_max_bytes_limit_for_min_age_to_force_merge])

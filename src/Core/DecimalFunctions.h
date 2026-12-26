@@ -34,7 +34,6 @@ template <> inline constexpr size_t max_precision<DateTime64> = 18;
 template <> inline constexpr size_t max_precision<Time64> = 18;
 template <> inline constexpr size_t max_precision<Decimal128> = 38;
 template <> inline constexpr size_t max_precision<Decimal256> = 76;
-template <> inline constexpr size_t max_precision<Decimal512> = 153;
 
 template <typename T>
 inline auto scaleMultiplier(UInt32 scale)
@@ -47,8 +46,6 @@ inline auto scaleMultiplier(UInt32 scale)
         return common::exp10_i128(scale);
     else if constexpr (std::is_same_v<T, Int256> || std::is_same_v<T, Decimal256>)
         return common::exp10_i256(scale);
-    else if constexpr (std::is_same_v<T, Int512> || std::is_same_v<T, Decimal512>)
-        return common::exp10_i512(scale);
 }
 
 
@@ -397,7 +394,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
                 if constexpr (throw_exception)
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
                 else
-                    return ReturnType(false);
+                    return ReturnType(true);
             }
         }
 
@@ -417,7 +414,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
             else
-                return ReturnType(false);
+                return ReturnType(true);
         }
 
         result = static_cast<CastTo>(whole);
@@ -455,6 +452,18 @@ bool convertsToFloatExactly(const DecimalType & decimal, UInt32 scale)
     const Float64 restored_ticks = std::round(static_cast<Float64>(convertTo<To>(decimal, scale)) * multiplier);
     NativeType restored{};
     return accurate::convertNumeric(restored_ticks, restored) && restored == decimal.value;
+}
+
+/// Converts a decimal to another decimal.
+template <is_decimal To, typename DecimalType>
+To convertTo(UInt32 to_scale, const DecimalType & decimal, UInt32 scale)
+{
+    if (to_scale > scale)
+        return decimal.template convertTo<To>().value * scaleMultiplier<To>(to_scale - scale);
+    else if (to_scale < scale)
+        return decimal.template convertTo<To>().value / DecimalUtils::scaleMultiplier<To>(scale - to_scale);
+    else
+        return decimal.template convertTo<To>();
 }
 
 template <bool is_multiply, bool is_division, typename T, typename U, template <typename> typename DecimalType>

@@ -7,7 +7,6 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
@@ -29,6 +28,8 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/MemoryTracker.h>
 #include <Common/typeid_cast.h>
+
+#include <Core/BlockNameMap.h>
 
 #include <base/FnTraits.h>
 #include <algorithm>
@@ -131,7 +132,7 @@ bool canBeExecutedByEnabledAlgorithm(const JoinSettings & join_settings, JoinKin
             case JoinAlgorithm::DIRECT:
                 /// Only over a key-value right table, and only for the strictness it already has.
                 break;
-            case JoinAlgorithm::INEQUALITY:
+            case JoinAlgorithm::IE_JOIN:
                 /// Only for an inequality `ON` condition, which no rewrite introduces.
                 break;
             case JoinAlgorithm::DEFAULT:
@@ -820,8 +821,7 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (const auto & key_name : key_columns_names)
     {
-        /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
+        ColumnPtr key_col = materializeColumn(block, key_name);
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     auto selector = hashToSelector(hash, sharder);
@@ -904,29 +904,27 @@ bool hasNonJoinedBlocks(const TableJoin & table_join)
     return hasNonJoinedBlocks(table_join.kind(), table_join.strictness());
 }
 
-ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)
+ColumnPtr filterWithBlanks(ColumnPtr src_column, const IColumn::Filter & filter, bool inverse_filter, const DataTypePtr & default_type)
 {
     ColumnPtr column = src_column->convertToFullColumnIfConst();
     MutableColumnPtr mut_column = column->cloneEmpty();
     mut_column->reserve(column->size());
 
-    MutableColumnPtr default_row;
     if (default_type && !default_type->isDefaultInsertTrivial())
     {
         /// `mut_column` keeps the wrapper of `column` (e.g. `ColumnReplicated`), so the type default is built unwrapped.
-        default_row = default_type->createColumn();
+        auto default_row = default_type->createColumn();
         default_type->insertDefaultInto(*default_row);
+        for (size_t row = 0; row < filter.size(); ++row)
+        {
+            if (static_cast<bool>(filter[row]) != inverse_filter)
+                mut_column->insertFrom(*column, row);
+            else
+                mut_column->insertFrom(*default_row, 0);
+        }
     }
     else
-    {
-        default_row = column->cloneEmpty();
-        default_row->insertDefault();
-    }
-
-    if (inverse_filter)
-        mut_column->insertFromEither(*default_row, true, *column, false, filter);
-    else
-        mut_column->insertFromEither(*column, false, *default_row, true, filter);
+        mut_column->insertFromOrDefaults(*column, filter, inverse_filter);
 
     return mut_column;
 }
@@ -958,7 +956,7 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
 
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
+    for (const auto & [right_name, right_pos] : getNamesToIndexesMap(saved_block_sample))
     {
         String column_name(right_name);
         if (table_join.getStorageJoin())

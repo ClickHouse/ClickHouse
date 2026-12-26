@@ -70,13 +70,8 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
     /// We might need to consult the keeper for authoritative CSN later
     auto component_guard = Coordination::setCurrentComponent("DeleteBitmapStore::readBitmap");
 
-    /// Held for the whole read: a force-detach of the part can erase its entry meanwhile.
-    const auto entry = findEntry(part_info);
-    if (!entry)
-        return {std::make_shared<DeleteBitmap>(), 0};
-
-    const auto csns = versionsUpTo(*entry, snapshot_csn);
-    if (csns.empty())
+    const auto versions = versionsUpTo(part_info, snapshot_csn);
+    if (versions.empty())
         return {std::make_shared<DeleteBitmap>(), 0};
 
     const auto part = findPart(part_info);
@@ -87,11 +82,10 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
 
     /// The newest visible version names the union: a delta is never rewritten and the set below a
     /// csn only grows by appending, so one csn identifies one union for the life of the part.
-    const CSN newest = csns.back();
+    const CSN newest = versions.back().csn;
 
     auto load = [&]
     {
-        const auto versions = pinVersions(part_info, *entry, csns);
         auto united = std::make_shared<DeleteBitmap>();
 
         if (cache && versions.size() > 1)
@@ -119,7 +113,7 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
         return {load(), newest};
 
     const auto key = DeleteBitmapCache::makeKey(
-        part->getDeleteBitmapCacheIdentity(), newest, csns.size());
+        part->getDeleteBitmapCacheIdentity(), newest, versions.size());
     auto [ptr, _loaded] = cache->getOrSet(key, load);
     return {std::move(ptr), newest};
 }
@@ -269,10 +263,11 @@ void DeleteBitmapStore::resolveUnknownVersions(PartEntry & entry) const
         /// With no entry mutex held: this takes the parts lock, and `grabOldParts` reaches the
         /// same entry the other way round.
         const auto holder = findPart(holder_info);
-        /// Not Active or Outdated: cleanup took it, or it is still loading. Its kills are carried,
-        /// at a known csn, by the merge result that replaced it.
         if (!holder)
-            continue;
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Part {} is indexed as holding a delete bitmap but is in neither Active nor "
+                "Outdated, so the kills in that bitmap cannot be resolved",
+                holder_info.getPartNameV1());
 
         const auto own = resolveOwnVersion(holder);
         if (!own)
@@ -305,46 +300,48 @@ DeleteBitmapStore::resolveOwnVersion(const DataPartPtr & holder)
     return Version{csn, holder, /*carried=*/false};
 }
 
-std::vector<CSN> DeleteBitmapStore::versionsUpTo(PartEntry & entry, CSN snapshot_csn) const
+std::vector<DeleteBitmapStore::Version>
+DeleteBitmapStore::versionsUpTo(const MergeTreePartInfo & part, CSN snapshot_csn) const
 {
-    resolveUnknownVersions(entry);
+    const auto entry = findEntry(part);
+    if (!entry)
+        return {};
 
-    std::vector<CSN> csns;
+    resolveUnknownVersions(*entry);
+
+    std::vector<HeldBy> visible;
     {
-        std::lock_guard lock(entry.mutex);
-        const auto end = std::upper_bound(entry.inward.begin(), entry.inward.end(), snapshot_csn, ByCsn{});
-        for (auto it = entry.inward.begin(); it != end; ++it)
-            if (csns.empty() || csns.back() != it->csn)
-                csns.push_back(it->csn);
+        std::lock_guard lock(entry->mutex);
+        const auto above = std::upper_bound(entry->inward.begin(), entry->inward.end(), snapshot_csn, ByCsn{});
+        visible.assign(entry->inward.begin(), above);
     }
 
-    return csns;
-}
-
-std::vector<DeleteBitmapStore::Version>
-DeleteBitmapStore::pinVersions(const MergeTreePartInfo & part, PartEntry & entry, const std::vector<CSN> & csns) const
-{
-    /// The links and the parts under one lock
-    const auto parts_lock = data.readLockParts();
-    std::lock_guard lock(entry.mutex);
     std::vector<Version> versions;
-    for (const CSN csn : csns)
+    for (size_t i = 0; i < visible.size();)
     {
-        Version version{csn, nullptr, /*carried=*/false};
-        const auto [first, last] = std::equal_range(entry.inward.begin(), entry.inward.end(), csn, ByCsn{});
-        for (auto it = first; it != last && !version.held_in; ++it)
+        /// Repeated CSNs are grouped together; any holder of the same CSN will do.
+        size_t end = i;
+        while (end < visible.size() && visible[end].csn == visible[i].csn)
+            ++end;
+
+        DataPartPtr holder;
+        const HeldBy * resolved = nullptr;
+        for (size_t k = i; k < end && !holder; ++k)
         {
-            version.held_in = data.getPartIfExistsUnlocked(it->holder, RESOLVABLE_STATES, parts_lock);
-            version.carried = it->carried;
+            holder = findPart(visible[k].holder);
+            resolved = &visible[k];
         }
 
-        if (!version.held_in)
+        if (!holder)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Every part indexed as holding version {} of the delete bitmap of part {} is in "
                 "neither Active nor Outdated, so the kills in it cannot be resolved",
-                csn, part.getPartNameV1());
-        versions.push_back(std::move(version));
+                visible[i].csn, part.getPartNameV1());
+
+        versions.push_back(Version{resolved->csn, holder, resolved->carried});
+        i = end;
     }
+
     return versions;
 }
 

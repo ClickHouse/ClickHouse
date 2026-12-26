@@ -3,8 +3,6 @@
 #include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 
-#include <absl/functional/function_ref.h>
-
 namespace DB
 {
 
@@ -100,7 +98,7 @@ public:
     static bool deserializeOffsetsBinaryBulk(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
     static size_t deserializeOffsetsBinaryBulkAndGetNestedLimit(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
 
-    static void readArraySafe(IColumn & column, absl::FunctionRef<void()> read_func);
+    static void readArraySafe(IColumn & column, std::function<void()> && read_func);
 
     struct SubcolumnCreator : public ISubcolumnCreator
     {
@@ -110,7 +108,7 @@ public:
 
         [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
         [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override;
-        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
+        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev) const override;
     };
 
     const SerializationPtr & getNestedSerialization() const { return nested; }

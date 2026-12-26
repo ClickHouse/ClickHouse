@@ -30,7 +30,7 @@ Les opérations suivantes sur les [partitions](/fr/reference/engines/table-engin
 
 {/* */}
 
-## DETACH PARTITION|PART {#detach-partitionpart}
+## DETACH PARTITION|PART
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
@@ -38,7 +38,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 
 Déplace toutes les données de la partition spécifiée vers le répertoire `detached`. Le serveur oublie cette partition de données détachée comme si elle n’existait pas. Le serveur n’aura pas connaissance de ces données tant que vous n’aurez pas exécuté la requête [ATTACH](#attach-partitionpart).
 
-Exemple :
+Exemple :
 
 ```sql
 ALTER TABLE mt DETACH PARTITION '2020-11-21';
@@ -49,30 +49,28 @@ Découvrez comment définir l’expression de partition dans la section [Comment
 
 Une fois la requête exécutée, vous pouvez faire ce que vous voulez des données dans le répertoire `detached` — les supprimer du système de fichiers ou simplement les laisser.
 
-Pour les tables `MergeTree` non répliquées, les parties de données d’origine restent également sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
+Cette requête est répliquée : elle déplace les données vers le répertoire `detached` sur toutes les répliques. Notez que vous ne pouvez exécuter cette requête que sur une réplique leader. Pour savoir si une réplique est leader, exécutez la requête `SELECT` sur la table [system.replicas](/fr/reference/system-tables/replicas). Sinon, il est plus simple d’effectuer une requête `DETACH` sur toutes les répliques : toutes les répliques renvoient une exception, sauf les répliques leader (car plusieurs leaders sont autorisés).
 
-Cette requête est répliquée : elle déplace les données vers le répertoire `detached` sur toutes les répliques. Notez que vous ne pouvez exécuter cette requête que sur une réplique leader. Pour savoir si une réplique est leader, exécutez la requête `SELECT` sur la table [system.replicas](/fr/reference/system-tables/replicas). Sinon, il est plus simple d’effectuer une requête `DETACH` sur toutes les répliques : toutes les répliques lèvent une exception, sauf les répliques leader (car plusieurs leaders sont autorisés).
-
-## DROP PARTITION|PART {#drop-partitionpart}
+## DROP PARTITION|PART
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Supprime la partition spécifiée de la table. Pour les tables `MergeTree` non répliquées, les parties de données supprimées restent sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
+Supprime la partition spécifiée de la table. Cette requête marque la partition comme inactive et supprime complètement les données au bout d’environ 10 minutes.
 
 Pour en savoir plus sur la définition de l’expression de partition, consultez la section [Comment définir l’expression de partition](#how-to-set-partition-expression).
 
-La requête est répliquée : elle supprime les données sur toutes les répliques.
+La requête est répliquée : elle supprime les données sur toutes les répliques.
 
-Exemple :
+Exemple :
 
 ```sql
 ALTER TABLE mt DROP PARTITION '2020-11-21';
 ALTER TABLE mt DROP PART 'all_4_4_0';
 ```
 
-## DROP DETACHED PARTITION|PART {#drop-detached-partitionpart}
+## DROP DETACHED PARTITION|PART
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|partition_expr
@@ -81,7 +79,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|par
 Supprime la partie spécifiée, ou toutes les parties de la partition spécifiée, de `detached`.
 Pour en savoir plus sur la définition de l’expression de partition, consultez la section [Comment définir l’expression de partition](#how-to-set-partition-expression).
 
-## FORGET PARTITION {#forget-partition}
+## FORGET PARTITION
 
 ```sql
 ALTER TABLE table_name FORGET PARTITION partition_expr
@@ -97,7 +95,7 @@ Exemple :
 ALTER TABLE mt FORGET PARTITION '20201121';
 ```
 
-## ATTACH PARTITION|PART {#attach-partitionpart}
+## ATTACH PARTITION|PART
 
 ```sql
 ALTER TABLE table_name ATTACH PARTITION|PART partition_expr
@@ -120,7 +118,7 @@ S’il n’existe aucune part avec les checksums corrects, les données sont té
 
 Vous pouvez placer des données dans le répertoire `detached` sur une réplique et utiliser la requête `ALTER ... ATTACH` pour les ajouter à la table sur toutes les répliques.
 
-## ATTACH PARTITION FROM {#attach-partition-from}
+## ATTACH PARTITION FROM
 
 ```sql
 ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM table1
@@ -136,36 +134,12 @@ Notez que :
 Pour que la requête s’exécute avec succès, les conditions suivantes doivent être remplies :
 
 * Les deux tables doivent avoir la même structure.
-* Les deux tables doivent avoir la même clé ORDER BY et la même clé primaire.
-* Les deux tables doivent avoir la même clé de partition, ou la clé de partition de `table1` doit être plus granulaire ; voir [Tables avec des clés de partition différentes](#attach-partition-from-different-partition-keys).
+* Les deux tables doivent avoir la même clé de partition, la même clé ORDER BY et la même clé primaire.
 * Les deux tables doivent avoir la même politique de stockage.
 * Si la partie de données source a une granularité d’index non adaptative, les deux tables doivent avoir la même valeur d’`index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, si bien que la valeur de la table de destination est utilisée pour interpréter ses marks.
 * La table de destination doit inclure tous les index et toutes les projections de la table source. Si le paramètre `enforce_index_structure_match_on_partition_manipulation` est activé pour la table de destination, les index et les projections doivent être identiques. Sinon, la table de destination peut contenir un surensemble des index et projections de la table source.
 
-### Tables avec des clés de partition différentes {#attach-partition-from-different-partition-keys}
-
-La clé de partition de `table1` peut différer de celle de `table2` si elle est plus granulaire : toutes les lignes d’une partition de `table1` appartiennent alors à une seule partition de `table2`. Par exemple, une partition d’une table définie avec `PARTITION BY toDate(time)` peut être attachée à une table définie avec `PARTITION BY toYYYYMM(time)`, ou à une table sans clé de partition. Les données ne sont pas réécrites, tout comme lorsque la clé de partition est identique.
-
-Dans ce cas, `partition_expr` est une partition de `table1`, et la partition de `table2` est déterminée par les données :
-
-```sql
-CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
-CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
-
-INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
-
--- The data is attached to the partition `202611` of the table `monthly`.
-ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
-```
-
-ClickHouse ne lit pas les données pour déterminer la partition de `table2`. Il utilise les valeurs minimum et maximum des colonnes de la clé de partition, qui sont stockées dans chaque partie de données. La requête est exécutée si chaque expression de la clé de partition de `table2` correspond à l&#39;un des cas suivants :
-
-* Une expression portant sur des colonnes qui n&#39;ont qu&#39;une seule valeur dans la partition de `table1`. Elle peut contenir n&#39;importe quelle fonction. Par exemple, `PARTITION BY date` dans `table1` et `PARTITION BY toYYYYMM(date)` dans `table2`, ou `PARTITION BY (region, date)` dans `table1` et `PARTITION BY cityHash64(region) % 16` dans `table2`.
-* Une colonne passée à des fonctions monotones sur la plage de ses valeurs dans la partition de `table1` et qui renvoient la même valeur aux deux extrémités de cette plage. C&#39;est le cas par exemple de `toYYYYMM`, `toStartOfMonth`, `toDate` et `intDiv`. Par exemple, `PARTITION BY toDate(time)` dans `table1` et `PARTITION BY toYYYYMM(time)` dans `table2`.
-
-Dans le cas contraire, la requête lève une exception, même si toutes les lignes de la partition appartiennent à une seule partition de `table2`. En particulier, la clé de partition de `table2` ne peut utiliser que les colonnes utilisées par la clé de partition de `table1`. Ces colonnes doivent être d&#39;un type entier ou de type `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` ou `IPv6`, éventuellement encapsulé dans `LowCardinality`. Les colonnes de types à virgule flottante et `Nullable` ne sont pas prises en charge.
-
-## REPLACE PARTITION {#replace-partition}
+## REPLACE PARTITION
 
 ```sql
 ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM table1
@@ -177,7 +151,6 @@ Notez que :
 
 * Les données ne seront pas supprimées de `table1`.
 * `table1` peut être une table temporaire.
-* Pour les tables `MergeTree` non répliquées, les parties de données remplacées de `table2` restent sur le disque en tant que parties de données inactives pendant `old_parts_lifetime` secondes. Utilisez `SETTINGS drop_partition_removes_parts_immediately = 1` pour les supprimer immédiatement.
 
 Pour que la requête s&#39;exécute correctement, les conditions suivantes doivent être remplies :
 
@@ -187,7 +160,7 @@ Pour que la requête s&#39;exécute correctement, les conditions suivantes doive
 * Si la partie de données source a une granularité d&#39;index non adaptative, les deux tables doivent avoir la même valeur d&#39;`index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, la valeur de la table de destination est donc utilisée pour interpréter ses marks.
 * La table de destination doit inclure tous les index et toutes les projections de la table source. Si le paramètre `enforce_index_structure_match_on_partition_manipulation` est activé dans la table de destination, les index et les projections doivent être identiques. Sinon, la table de destination peut avoir un surensemble des index et des projections de la table source.
 
-## MOVE PARTITION TO TABLE {#move-partition-to-table}
+## MOVE PARTITION TO TABLE
 
 ```sql
 ALTER TABLE table_source [ON CLUSTER cluster] MOVE PARTITION partition_expr TO TABLE table_dest
@@ -198,14 +171,13 @@ Cette requête déplace la partition de données de `table_source` vers `table_d
 Pour que la requête s&#39;exécute correctement, les conditions suivantes doivent être remplies :
 
 * Les deux tables doivent avoir la même structure.
-* Les deux tables doivent avoir la même clé ORDER BY et la même clé primaire.
-* Les deux tables doivent avoir la même clé de partition, ou la clé de partition de `table_source` doit être plus granulaire. Les conditions sont les mêmes que pour [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). Par exemple, une partition d’une table définie avec `PARTITION BY toDate(time)` peut être déplacée vers une table définie avec `PARTITION BY toYYYYMM(time)`.
+* Les deux tables doivent avoir la même clé de partition, la même clé ORDER BY et la même clé primaire.
 * Les deux tables doivent avoir la même politique de stockage.
 * Les deux tables doivent appartenir à la même famille de moteurs (répliquée ou non répliquée).
 * Si la partie de données source utilise une granularité d’index non adaptative, les deux tables doivent avoir la même valeur de `index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, la valeur de la table de destination est donc utilisée pour interpréter ses marks.
 * La table de destination doit inclure tous les index et toutes les projections de la table source. Si le paramètre `enforce_index_structure_match_on_partition_manipulation` est activé pour la table de destination, les index et les projections doivent être identiques. Sinon, la table de destination peut contenir un surensemble des index et projections de la table source.
 
-## CLEAR COLUMN IN PARTITION {#clear-column-in-partition}
+## CLEAR COLUMN IN PARTITION
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR COLUMN column_name IN PARTITION partition_expr
@@ -219,7 +191,7 @@ Exemple :
 ALTER TABLE visits CLEAR COLUMN hour in PARTITION 201902
 ```
 
-## FREEZE PARTITION {#freeze-partition}
+## FREEZE PARTITION
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] FREEZE [PARTITION partition_expr] [WITH NAME 'backup_name']
@@ -263,7 +235,7 @@ La requête traite les parties en parallèle ; le nombre de threads est régulé
 
 Pour plus d’informations sur les sauvegardes et la restauration des données, consultez la section [&quot;Sauvegarde et restauration dans ClickHouse&quot;](/fr/concepts/features/backup-restore/overview).
 
-## UNFREEZE PARTITION {#unfreeze-partition}
+## UNFREEZE PARTITION
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] UNFREEZE [PARTITION 'part_expr'] WITH NAME 'backup_name'
@@ -271,7 +243,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] UNFREEZE [PARTITION 'part_expr'] WIT
 
 Supprime du disque les partitions `frozen` portant le nom spécifié. Si la clause `PARTITION` est omise, la requête supprime la sauvegarde de toutes les partitions d’un seul coup.
 
-## CLEAR INDEX IN PARTITION {#clear-index-in-partition}
+## CLEAR INDEX IN PARTITION
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION partition_expr
@@ -279,7 +251,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION 
 
 La requête fonctionne comme `CLEAR COLUMN`, mais elle réinitialise un index au lieu des données d’une colonne.
 
-## FETCH PARTITION|PART {#fetch-partitionpart}
+## FETCH PARTITION|PART
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] FETCH PARTITION|PART partition_expr FROM 'path-in-zookeeper'
@@ -317,7 +289,7 @@ Avant la récupération, le système vérifie que la partition existe et que la 
 
 Bien que la requête s&#39;appelle `ALTER TABLE`, elle ne modifie pas la structure de la table et ne change pas immédiatement les données disponibles dans la table.
 
-## MOVE PARTITION|PART {#move-partitionpart}
+## MOVE PARTITION|PART
 
 Déplace des partitions ou des parties de données vers un autre volume ou disque pour les tables utilisant le moteur `MergeTree`. Voir [Utilisation de plusieurs périphériques de bloc pour le stockage des données](/fr/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-multiple-volumes).
 
@@ -338,7 +310,7 @@ ALTER TABLE hits MOVE PART '20190301_14343_16206_438' TO VOLUME 'slow'
 ALTER TABLE hits MOVE PARTITION '2019-09-01' TO DISK 'fast_ssd'
 ```
 
-## UPDATE IN PARTITION {#update-in-partition}
+## UPDATE IN PARTITION
 
 Manipule les données de la partition spécifiée qui correspondent à l’expression de filtrage indiquée. Cette opération est implémentée sous forme de [mutation](/fr/reference/statements/alter/index#mutations).
 
@@ -348,7 +320,7 @@ Syntaxe :
 ALTER TABLE [db.]table [ON CLUSTER cluster] UPDATE column1 = expr1 [, ...] [IN PARTITION partition_expr] WHERE filter_expr
 ```
 
-### Exemple {#example}
+### Exemple
 
 ```sql
 -- using partition name
@@ -358,11 +330,11 @@ ALTER TABLE mt UPDATE x = x + 1 IN PARTITION 2 WHERE p = 2;
 ALTER TABLE mt UPDATE x = x + 1 IN PARTITION ID '2' WHERE p = 2;
 ```
 
-### Voir aussi {#see-also}
+### Voir aussi
 
 * [UPDATE](/fr/reference/statements/alter/partition#update-in-partition)
 
-## DELETE IN PARTITION {#delete-in-partition}
+## DELETE IN PARTITION
 
 Supprime les données de la partition spécifiée qui correspondent à l&#39;expression de filtrage indiquée. Cette opération est implémentée sous forme de [mutation](/fr/reference/statements/alter/index#mutations).
 
@@ -372,7 +344,7 @@ Syntaxe :
 ALTER TABLE [db.]table [ON CLUSTER cluster] DELETE [IN PARTITION partition_expr] WHERE filter_expr
 ```
 
-### Exemple {#example-1}
+### Exemple
 
 ```sql
 -- using partition name
@@ -382,24 +354,22 @@ ALTER TABLE mt DELETE IN PARTITION 2 WHERE p = 2;
 ALTER TABLE mt DELETE IN PARTITION ID '2' WHERE p = 2;
 ```
 
-## REWRITE PARTS {#rewrite-parts}
+## REWRITE PARTS
 
 Cette opération réécrira les parties de données à partir de zéro, en appliquant tous les nouveaux paramètres. Cela se justifie, car les paramètres au niveau de la table, comme `use_const_adaptive_granularity`, ne sont par défaut appliqués qu’aux parties de données nouvellement écrites.
 
-Le kind de sérialisation de chaque colonne (`Sparse` ou `Default`) est de nouveau déterminé à partir des nombres d’occurrences de valeurs par défaut stockés dans la partie de données, comme lors des fusions. Si la même mutation modifie également les données ou matérialise un index, des statistiques ou une projection (par exemple un `UPDATE`, un `MATERIALIZE INDEX` ou une mise à jour légère en attente), la partie de données conserve ses kinds de sérialisation. Une partie de données qui ne dispose pas de ces nombres d’occurrences, par exemple une partie de données écrite avec `ratio_of_defaults_for_sparse_serialization = 1`, les obtient lors de la première réécriture. C’est ensuite une seconde réécriture qui détermine ses kinds de sérialisation.
-
-### Exemple {#example-rewrite-parts}
+### Exemple
 
 ```sql
 ALTER TABLE mt REWRITE PARTS;
 ALTER TABLE mt REWRITE PARTS IN PARTITION 2;
 ```
 
-### Voir aussi {#see-also-1}
+### Voir aussi
 
 * [DELETE](/fr/reference/statements/alter/delete)
 
-## Comment définir l’expression de partition {#how-to-set-partition-expression}
+## Comment définir l’expression de partition
 
 Vous pouvez spécifier l’expression de partition dans les requêtes `ALTER ... PARTITION` de différentes manières :
 

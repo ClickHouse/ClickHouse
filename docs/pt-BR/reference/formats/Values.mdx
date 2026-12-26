@@ -15,7 +15,9 @@ doc_type: 'guide'
 | ------- | ----- | ----- |
 | ✔       | ✔     |       |
 
-## Descrição {#description}
+<div id="description">
+  ## Descrição
+</div>
 
 O formato `Values` imprime cada linha entre colchetes.
 
@@ -36,9 +38,13 @@ O conjunto mínimo de caracteres que você precisa escapar ao passar dados no fo
 
 Este é o formato usado em `INSERT INTO t VALUES ...`, mas você também pode usá-lo para formatar resultados de consulta.
 
-## Exemplo de uso {#example-usage}
+<div id="example-usage">
+  ## Exemplo de uso
+</div>
 
-### Inserindo dados {#inserting-data}
+<div id="inserting-data">
+  ### Inserindo dados
+</div>
 
 O formato `Values` é o usado por `INSERT`, então qualquer instrução `INSERT ... VALUES`
 já o utiliza. A cláusula `FORMAT Values` pode ser especificada explicitamente, e as
@@ -61,7 +67,9 @@ SELECT * FROM t ORDER BY id;
 └────┴──────┴─────────┘
 ```
 
-### Usando expressões na entrada {#using-expressions}
+<div id="using-expressions">
+  ### Usando expressões na entrada
+</div>
 
 Ao contrário da maioria dos formatos de entrada, `Values` pode avaliar expressões SQL em cada campo,
 em vez de aceitar apenas literais. Isso é controlado por
@@ -84,22 +92,9 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-Uma expressão é avaliada com os direitos de acesso do usuário que executa a consulta,
-da mesma forma que seria se estivesse escrita na própria consulta. Por exemplo, uma subconsulta nos
-dados só pode ler as tabelas que esse usuário tem permissão para ler.
-
-Um motor de tabela de streaming ([Kafka](/pt-BR/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/pt-BR/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/pt-BR/reference/engines/table-engines/integrations/nats),
-[S3Queue](/pt-BR/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/pt-BR/reference/engines/table-engines/special/filelog) e similares) consome os
-dados por conta própria quando alimenta visões materializadas, e não há nenhum usuário cujos direitos de acesso
-possam ser aplicados. O mesmo vale para a origem de um [dicionário](/pt-BR/reference/statements/create/dictionary)
-(um arquivo, a resposta de um servidor HTTP, a saída de um comando). Expressões nunca são
-interpretadas nesses dados, independentemente das configurações: apenas literais são aceitos, e um
-valor que não seja um literal gera um erro de análise sintática.
-
-### Seleção de dados {#selecting-data}
+<div id="selecting-data">
+  ### Seleção de dados
+</div>
 
 O formato `Values` também pode ser usado para formatar resultados de consulta. Números são
 escritos sem aspas, arrays em `[]` e strings e datas entre aspas simples;
@@ -114,7 +109,9 @@ SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
 (1,'O\'Reilly',NULL)
 ```
 
-## Configurações de formato {#format-settings}
+<div id="format-settings">
+  ## Configurações de formato
+</div>
 
 | Configuração                                                                                                                                          | Descrição                                                                                                                                                                                                                          | Padrão |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |

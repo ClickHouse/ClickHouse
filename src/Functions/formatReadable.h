@@ -53,7 +53,7 @@ public:
         };
 
         FunctionArgumentDescriptors optional_arguments{
-            {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8"},
+            {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isColumnConst, "const UInt8"},
         };
 
         validateFunctionArguments(getName(), arguments, mandatory_arguments, optional_arguments);

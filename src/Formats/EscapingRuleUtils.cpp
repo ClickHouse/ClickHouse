@@ -471,7 +471,7 @@ DataTypePtr getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule escap
     }
 }
 
-DataTypes getDefaultDataTypeForEscapingRules(const VectorWithMemoryTracking<FormatSettings::EscapingRule> & escaping_rules)
+DataTypes getDefaultDataTypeForEscapingRules(const std::vector<FormatSettings::EscapingRule> & escaping_rules)
 {
     DataTypes data_types;
     for (const auto & rule : escaping_rules)
@@ -482,7 +482,7 @@ DataTypes getDefaultDataTypeForEscapingRules(const VectorWithMemoryTracking<Form
 String getAdditionalFormatInfoForAllRowBasedFormats(const FormatSettings & settings)
 {
     return fmt::format(
-        "schema_inference_hints={}, max_rows_to_read_for_schema_inference={}, max_bytes_to_read_for_schema_inference={}, schema_inference_make_columns_nullable={}, schema_inference_allow_nullable_tuple_type={}, date_time_input_format={}, input_format_try_infer_variants={}, max_parser_depth={}, input_format_skip_duplicated_fields={}, input_format_column_name_matching_mode={}",
+        "schema_inference_hints={}, max_rows_to_read_for_schema_inference={}, max_bytes_to_read_for_schema_inference={}, schema_inference_make_columns_nullable={}, schema_inference_allow_nullable_tuple_type={}, date_time_input_format={}, input_format_try_infer_variants={}, max_parser_depth={}",
         settings.schema_inference_hints,
         settings.max_rows_to_read_for_schema_inference,
         settings.max_bytes_to_read_for_schema_inference,
@@ -490,9 +490,7 @@ String getAdditionalFormatInfoForAllRowBasedFormats(const FormatSettings & setti
         settings.schema_inference_allow_nullable_tuple_type,
         settings.date_time_input_format,
         settings.try_infer_variant,
-        settings.max_parser_depth,
-        settings.skip_duplicated_fields,
-        settings.input_format_column_matching_case_sensitivity);
+        settings.max_parser_depth);
 }
 
 String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, FormatSettings::EscapingRule escaping_rule)
@@ -524,7 +522,7 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
             result += fmt::format(
                 ", use_best_effort_in_schema_inference={}, bool_true_representation={}, bool_false_representation={},"
                 " null_representation={}, delimiter={}, tuple_delimiter={}, try_infer_numbers_from_strings={}, try_infer_strings_from_quoted_tuples={},"
-                " input_format_try_infer_exponent_floats={}, allow_single_quotes={}, allow_double_quotes={}, allow_cr_end_of_line={}, trim_whitespaces={}",
+                " input_format_try_infer_exponent_floats={}",
                 settings.csv.use_best_effort_in_schema_inference,
                 settings.bool_true_representation,
                 settings.bool_false_representation,
@@ -533,13 +531,7 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
                 settings.csv.tuple_delimiter,
                 settings.csv.try_infer_numbers_from_strings,
                 settings.csv.try_infer_strings_from_quoted_tuples,
-                settings.try_infer_exponent_floats,
-                /// These decide how a CSV field is read (where it ends, which quotes it may have, whether it is trimmed)
-                /// in every format that uses the CSV escaping rule (CSV, CustomSeparated, Template), so they belong to the shared key.
-                settings.csv.allow_single_quotes,
-                settings.csv.allow_double_quotes,
-                settings.csv.allow_cr_end_of_line,
-                settings.csv.trim_whitespaces);
+                settings.try_infer_exponent_floats);
             break;
         case FormatSettings::EscapingRule::Quoted:
             result += fmt::format(

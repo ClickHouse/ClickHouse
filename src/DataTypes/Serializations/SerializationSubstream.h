@@ -182,34 +182,14 @@ struct SerializationSubstream
     };
 
     /// Types of substreams that can have arbitrary name.
-    static constexpr bool isNamedType(Type type)
-    {
-        switch (type)
-        {
-            case StringSizes:
-            case InlinedStringSizes:
-            case TupleElement:
-            case NamedOffsets:
-            case NamedNullMap:
-            case NamedVariantDiscriminators:
-            case QuantizedCodes:
-            case ProductQuantizationCodebook:
-            case MapKeyValue:
-            case ObjectDistinctPaths:
-            case ObjectSubObject:
-            case ObjectCombinedPath:
-                return true;
-            default:
-                return false;
-        }
-    }
+    static const std::set<Type> named_types;
 
     Type type = Type::Regular;
 
     /// The name of a variant element type.
     String variant_element_name;
 
-    /// Name of substream for a type for which `isNamedType` is true.
+    /// Name of substream for type from 'named_types'.
     String name_of_substream;
 
     /// Path name for Object type elements.

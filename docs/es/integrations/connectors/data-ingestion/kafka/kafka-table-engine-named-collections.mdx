@@ -93,7 +93,7 @@ Añade la siguiente sección al archivo `config.xml` de ClickHouse:
 
 1. Ajusta las direcciones de Kafka y la configuración relacionada según la configuración de tu clúster de Kafka.
 2. La sección anterior a `<kafka>` contiene los parámetros del motor Kafka de ClickHouse. Para ver la lista completa de parámetros, consulta [parámetros del motor Kafka ](/es/reference/engines/table-engines/integrations/kafka).
-3. La sección dentro de `<kafka>` contiene opciones adicionales de configuración de Kafka. Para ver más opciones, consulta la [configuración del cliente de Kafka](/es/reference/engines/table-engines/integrations/kafka#configuration).
+3. La sección dentro de `<kafka>` contiene opciones adicionales de configuración de Kafka. Para ver más opciones, consulta la [configuración de librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md).
 4. Este ejemplo usa el protocolo de seguridad `SASL_SSL` y el mecanismo `PLAIN`. Ajusta estos valores según la configuración de tu clúster de Kafka.
 
 ## Creación de tablas y bases de datos {#creating-tables-and-databases}

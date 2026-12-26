@@ -741,8 +741,7 @@ static Coordination::Error preprocess(
 
     KeeperNodeStats new_parent_stats = parent_node->stats;
 
-    /// The visit order differs between replicas, so the result must depend only on the subtree size and its set of nodes.
-    bool has_node_without_delete_permission = false;
+    Coordination::Error error = Coordination::Error::ZNOTEMPTY;
     std::deque<std::pair<std::string, typename Storage::UncommittedNodeRef>> nodes_to_remove;
     bool visited_all = storage.nodes.visitUncommittedRecursive(zk_request.path, zk_request.remove_nodes_limit,
             [&](std::string_view path, typename Storage::UncommittedNodeRef && uncommitted_ref)
@@ -753,17 +752,16 @@ static Coordination::Error preprocess(
                 ///  to defer these calls until after unlocking the mutex.)
 
                 if (check_acl && !storage.checkACL(uncommitted_ref.get()->stats.acl_id, Coordination::ACL::Delete, session_id, /*committed=*/false))
-                    has_node_without_delete_permission = true;
-                else
-                    nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
+                {
+                    error = Coordination::Error::ZNOAUTH;
+                    return false;
+                }
+                nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
                 return true;
             });
 
     if (!visited_all)
-        return Coordination::Error::ZNOTEMPTY;
-
-    if (has_node_without_delete_permission)
-        return Coordination::Error::ZNOAUTH;
+        return error;
 
     if (nodes_to_remove.empty())
         /// The node doesn't exist. Don't update parent.
@@ -982,14 +980,14 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 
 /// CHECK WATCHES Request ///
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t session_id, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t /*session_id*/, bool /*check_acl*/)
 {
     ProfileEvents::increment(ProfileEvents::KeeperCheckWatchRequest);
     auto response = zk_request.makeResponse();
 
     if (!magic_enum::enum_contains(zk_request.type))
         response->error = Coordination::Error::ZBADARGUMENTS;
-    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type, session_id))
+    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type))
         response->error = Coordination::Error::ZNOWATCHER;
     return response;
 }
@@ -2165,13 +2163,8 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
 
     KeeperResponsesForSessions results;
 
-    /// Do not use `operator[]` here: it would insert the session with zero timeout if it is unknown
-    /// (e.g. already closed), resurrecting a ghost session that is immediately expired.
     if (session_id >= 0)
-    {
-        if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
-            session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
-    }
+        session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
 
     if (zk_request->getOpNum() == Coordination::OpNum::Close) /// Close request is special
     {
@@ -2379,16 +2372,9 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         results[request_idx] = KeeperResponseForSession{session_id, nullptr, zk_request};
 
         /// Bump session expiry times along the way.
-        /// Only known sessions are bumped: local requests do not go through Raft, so they must not
-        /// add entries to `session_and_timeout` (e.g. for a session that is not yet committed on a
-        /// lagging follower, or one that is already closed).
         if (session_id != prev_session_id)
         {
-            if (session_id >= 0)
-            {
-                if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
-                    session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
-            }
+            session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
             prev_session_id = session_id;
         }
 

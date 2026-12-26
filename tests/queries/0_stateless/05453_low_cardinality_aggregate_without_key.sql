@@ -1,13 +1,11 @@
 -- Tags: no-fasttest
 -- no-fasttest: uniqTheta is not in the fast test build
 
--- Disable force_primary_key_reverse_order: groupUniqArray(N) depends on the row order, which must match the insertion order of the `Memory` table
-SET force_primary_key_reverse_order = 0;
-
 -- Without GROUP BY, the functions that ignore repeated values add each value of a LowCardinality argument once:
 -- the results must be the same as for the same rows in ordinary columns.
 
-SET allow_suspicious_low_cardinality_types = 1, max_threads = 1;
+-- count_distinct_optimization would rewrite a lone uniqExact to a GROUP BY.
+SET allow_suspicious_low_cardinality_types = 1, max_threads = 1, count_distinct_optimization = 0;
 
 DROP VIEW IF EXISTS agg_lc;
 DROP VIEW IF EXISTS agg_mem;

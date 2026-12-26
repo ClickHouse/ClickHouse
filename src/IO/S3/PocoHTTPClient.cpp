@@ -137,28 +137,6 @@ String encodeRequestPath(const String & path)
     return encoded;
 }
 
-String reencodeRequestPath(std::string_view encoded_path)
-{
-    String encoded;
-    String segment;
-    size_t pos = 0;
-    while (true)
-    {
-        const size_t end = std::min(encoded_path.find('/', pos), encoded_path.size());
-
-        /// Inside a segment a slash is one more character to encode.
-        segment.clear();
-        Poco::URI::decode(encoded_path.substr(pos, end - pos), segment);
-        Poco::URI::encode(segment, "?#:;+@&=%/", encoded);
-
-        if (end == encoded_path.size())
-            break;
-        encoded += '/';
-        pos = end + 1;
-    }
-    return encoded;
-}
-
 PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
     std::function<ProxyConfiguration()> per_request_configuration_,
     std::string_view force_region_,
@@ -301,19 +279,7 @@ PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_c
        .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
        .withTCPKeepAliveTimeout(Poco::Timespan(
            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))),
-    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter()),
-    /// A client of the AWS SDK can ask not to follow redirects, as the clients of Amazon Bedrock do.
-    /// A request that is redirected is repeated at the new location with all of its headers, the
-    /// `Authorization` one included, and the new location can be a connection without TLS: an API key
-    /// that is sent as a bearer token only over TLS would get there. So for such a client a redirect
-    /// is an error, and nothing is sent to its location.
-    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS),
-    /// The timeouts are the ones that this configuration asks for. The adaptive timeouts are a setting of the
-    /// clients that ClickHouse makes for S3: they cut the first attempt of a request short, at durations that
-    /// are chosen for the requests of S3 (half a second for the response to a `GET`, 30 seconds for the one to
-    /// a `POST`), and leave the rest to the retries. A model of Amazon Bedrock can take longer than that to
-    /// answer: its request would be given up and sent again while the model still works on the first one.
-    s3_use_adaptive_timeouts(false)
+    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter())
 {
 }
 
@@ -701,13 +667,9 @@ void PocoHTTPClient::makeRequestInternalImpl(
               * In order to successfully execute a request, a path must be exact representation
               * of decoded path used by `AWSAuthSigner`.
               * Therefore we shall encode some symbols "manually" to fit the signatures.
-              *
-              * The path is taken as the SDK has encoded it, not from `target_uri`, which keeps it decoded:
-              * a slash that the SDK has encoded (`%2F`) belongs to a path segment, such as the ARN of a model
-              * of Amazon Bedrock, and the signature is made for the path where it is encoded.
               */
 
-            std::string path_and_query = reencodeRequestPath(Poco::URI(std::string(uri), /*enable_url_encoding=*/ false).getPath());
+            std::string path_and_query = encodeRequestPath(target_uri.getPath());
             std::string_view query = target_uri.getRawQuery();
 
             if (!query.empty())

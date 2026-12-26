@@ -13,9 +13,6 @@
 #include <optional>
 #include <set>
 #include <utility>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -77,13 +74,13 @@ enum class UnnestKind : uint8_t
 /// The scope is the token index of the opening parenthesis of the innermost
 /// enclosing subquery (or SIZE_MAX at the top level), so that a nested
 /// subquery or CTE reusing the same table alias is not affected.
-using JoinedUnnestAliases = MapWithMemoryTracking<std::pair<size_t, String>, SetWithMemoryTracking<String>>;
+using JoinedUnnestAliases = std::map<std::pair<size_t, String>, std::set<String>>;
 
 class Translator
 {
 public:
     Translator(
-        const VectorWithMemoryTracking<Token> & tokens_,
+        const std::vector<Token> & tokens_,
         const char * source_begin_,
         const char * source_end_,
         JoinedUnnestAliases known_unnest_aliases_ = {})
@@ -95,7 +92,7 @@ public:
         /// For every token, the opening parenthesis of the innermost enclosing
         /// subquery: a '(' immediately followed by SELECT, WITH or VALUES.
         enclosing_subquery_scope.resize(tokens.size(), TOP_LEVEL_SCOPE);
-        VectorWithMemoryTracking<size_t> scope_stack{TOP_LEVEL_SCOPE};
+        std::vector<size_t> scope_stack{TOP_LEVEL_SCOPE};
         for (size_t j = 0; j < tokens.size(); ++j)
         {
             if (tokens[j].type == TokenType::ClosingRoundBracket && scope_stack.size() > 1)
@@ -144,7 +141,7 @@ public:
     }
 
 private:
-    const VectorWithMemoryTracking<Token> & tokens;
+    const std::vector<Token> & tokens;
     [[maybe_unused]] const char * source_begin;
     [[maybe_unused]] const char * source_end;
 
@@ -158,7 +155,7 @@ private:
     JoinedUnnestAliases known_unnest_aliases;
 
     static constexpr size_t TOP_LEVEL_SCOPE = std::numeric_limits<size_t>::max();
-    VectorWithMemoryTracking<size_t> enclosing_subquery_scope;
+    std::vector<size_t> enclosing_subquery_scope;
 
     [[noreturn]] void throwNotSupported(const Token & token, std::string_view what, std::string_view hint) const
     {
@@ -305,9 +302,9 @@ private:
     }
 
     /// Splits the token range (typically the inside of parentheses) at top-level commas.
-    [[nodiscard]] VectorWithMemoryTracking<std::pair<size_t, size_t>> splitTopLevelCommas(size_t begin_idx, size_t end_idx) const
+    [[nodiscard]] std::vector<std::pair<size_t, size_t>> splitTopLevelCommas(size_t begin_idx, size_t end_idx) const
     {
-        VectorWithMemoryTracking<std::pair<size_t, size_t>> parts;
+        std::vector<std::pair<size_t, size_t>> parts;
         size_t depth = 0;
         size_t part_begin = begin_idx;
         for (size_t j = begin_idx; j < end_idx; ++j)
@@ -842,7 +839,7 @@ private:
         String text(literal.begin + 1, literal.size() - 2);
 
         /// Split into date, time and an optional zone part.
-        VectorWithMemoryTracking<String> parts;
+        std::vector<String> parts;
         size_t start = 0;
         while (start < text.size())
         {
@@ -1510,7 +1507,7 @@ private:
         if (close == tokens.size())
             throwNotSupported(unnest_token, "UNNEST with unbalanced parentheses", "");
 
-        VectorWithMemoryTracking<String> args;
+        std::vector<String> args;
         for (const auto & [arg_begin, arg_end] : splitTopLevelCommas(open + 1, close))
             args.push_back(translateSubRange(arg_begin, arg_end, /*type_context=*/ false));
 
@@ -1527,7 +1524,7 @@ private:
         }
 
         String table_alias;
-        VectorWithMemoryTracking<String> columns;
+        std::vector<String> columns;
         {
             size_t k = j;
             bool has_as = isKeywordAt(k, "AS");
@@ -1640,7 +1637,7 @@ private:
         };
 
         /// One array per unnested column, all of the same length.
-        VectorWithMemoryTracking<String> unnested;
+        std::vector<String> unnested;
         if (is_map)
         {
             unnested.push_back("mapKeys(" + args[0] + ")");
@@ -1667,7 +1664,7 @@ private:
                 unnested.push_back("arrayMap(__trino_z -> (__trino_z)." + std::to_string(k + 1) + ", " + zip + ")");
         }
 
-        VectorWithMemoryTracking<String> items;
+        std::vector<String> items;
         for (size_t k = 0; k < unnested.size(); ++k)
             items.push_back(nullable_if_left(unnested[k]) + " AS " + columns[k]);
         if (with_ordinality)
@@ -1684,8 +1681,8 @@ private:
 
     /// FROM UNNEST(...) with no table on the left: translated into a subquery.
     void emitStandaloneUnnest(
-        const VectorWithMemoryTracking<String> & args,
-        const VectorWithMemoryTracking<String> & columns,
+        const std::vector<String> & args,
+        const std::vector<String> & columns,
         bool with_ordinality,
         bool is_map,
         const String & table_alias)
@@ -1699,7 +1696,7 @@ private:
         else
         {
             String zip;
-            VectorWithMemoryTracking<String> column_expressions;
+            std::vector<String> column_expressions;
 
             if (is_map)
             {
@@ -1926,7 +1923,7 @@ private:
 
 }
 
-std::optional<String> translateTrinoSyntax(const VectorWithMemoryTracking<Token> & tokens, const char * begin, const char * end)
+std::optional<String> translateTrinoSyntax(const std::vector<Token> & tokens, const char * begin, const char * end)
 {
     Translator translator(tokens, begin, end);
     std::optional<String> result = translator.run();

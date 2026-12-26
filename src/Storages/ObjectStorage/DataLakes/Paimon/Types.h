@@ -1,6 +1,5 @@
 #pragma once
 
-#include <charconv>
 #include <memory>
 #include <utility>
 #include <Core/ColumnWithTypeAndName.h>
@@ -121,14 +120,6 @@ struct DataType
                 {
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "not found precision: {}", type_);
                 }
-                auto parse_number = [&type_](const char * first, const char * last)
-                {
-                    size_t value = 0;
-                    auto [ptr, ec] = std::from_chars(first, last, value);
-                    if (ec != std::errc{} || ptr != last)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "precision is out of range: {}", type_);
-                    return value;
-                };
                 std::vector<size_t> precision_infos;
                 String precision_str = type_.substr(start + 1, end - start - 1);
                 const char * token_start = nullptr;
@@ -155,7 +146,7 @@ struct DataType
                     {
                         if (token_start && p > token_start)
                         {
-                            precision_infos.emplace_back(parse_number(token_start, p));
+                            precision_infos.emplace_back(std::stoul(String(token_start, p - token_start)));
                             LOG_TEST(&Poco::Logger::get("parse_precision"), "precision_infos back {}", precision_infos.back());
                             token_start = nullptr;
                         }
@@ -163,10 +154,8 @@ struct DataType
                 }
                 if (token_start && p > token_start)
                 {
-                    precision_infos.emplace_back(parse_number(token_start, p));
+                    precision_infos.emplace_back(std::stoul(String(token_start, p - token_start)));
                 }
-                if (precision_infos.empty())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "not found precision: {}", type_);
                 return precision_infos;
             };
 

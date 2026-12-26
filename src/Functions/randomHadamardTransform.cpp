@@ -170,7 +170,7 @@ public:
 private:
     template <typename In, typename Compute, typename Out>
     static ColumnPtr run(
-        const IColumn & nested, ColumnArray::OffsetsView offsets, size_t rows, UInt64 seed, size_t fixed_out_dims)
+        const IColumn & nested, const ColumnArray::Offsets & offsets, size_t rows, UInt64 seed, size_t fixed_out_dims)
     {
         using Mask = SignMask<Compute>;
 

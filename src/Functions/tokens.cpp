@@ -4,7 +4,6 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
-#include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -158,10 +157,7 @@ private:
     {
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
-
-        /// Tokens that are disjoint substrings of the rows fit into the input chars; n-grams may need more.
-        if constexpr (TokensTraits::mode == TokensMode::Plain && std::is_same_v<StringColumnType, ColumnString>)
-            column_result.getChars().reserve_exact(column_input.getChars().size());
+        size_t tokens_count = 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -177,29 +173,20 @@ private:
                 while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
                 {
                     column_result.insertData(token.data(), token.size());
+                    ++tokens_count;
                 }
             }
             else
             {
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
-                    if (token_len <= 16)
-                    {
-                        /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
-                        auto & chars = column_result.getChars();
-                        const size_t new_size = chars.size() + token_len;
-                        chars.resize(new_size);
-                        if (token_len)
-                            memcpySmallAllowReadWriteOverflow15(chars.data() + new_size - token_len, token_start, token_len);
-                        column_result.getOffsets().push_back(new_size);
-                    }
-                    else
-                        column_result.insertData(token_start, token_len);
+                    column_result.insertData(token_start, token_len);
+                    ++tokens_count;
                     return false;
                 });
             }
 
-            offsets_data[i] = column_result.size();
+            offsets_data[i] = tokens_count;
         }
     }
 
@@ -271,7 +258,7 @@ public:
 
         if (arguments.size() > 1)
         {
-            optional_args.emplace_back("tokenizer", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+            optional_args.emplace_back("tokenizer", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
             validateFunctionArguments(name, {arguments[arg_value], arguments[arg_tokenizer]}, mandatory_args, optional_args);
 
             if (arguments.size() == 3)
@@ -279,19 +266,19 @@ public:
                 const std::string tokenizer{arguments[arg_tokenizer].column->getDataAt(0)};
 
                 if (tokenizer == NgramsTokenizer::getExternalName())
-                    optional_args.emplace_back("ngrams", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                    optional_args.emplace_back("ngrams", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                 else if (tokenizer == SplitByStringTokenizer::getExternalName())
-                    optional_args.emplace_back("separators", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), &isConstArgumentColumn, "const Array");
+                    optional_args.emplace_back("separators", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), isColumnConst, "const Array");
                 else if (tokenizer == SplitByRegexpTokenizer::getExternalName())
-                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
 #if USE_JIEBA
                 else if (tokenizer == ChineseTokenizer::getExternalName())
                     optional_args.emplace_back(
-                        "granularity", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "String");
+                        "granularity", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "String");
 #endif
 #if USE_ICU
                 else if (tokenizer == IcuTokenizer::getExternalName())
-                    optional_args.emplace_back("locale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
+                    optional_args.emplace_back("locale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
 #endif
             }
             else if (arguments.size() == 4 || arguments.size() == 5)
@@ -300,15 +287,15 @@ public:
 
                 if (arguments.size() == 4 && tokenizer == SplitByRegexpTokenizer::getExternalName())
                 {
-                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String");
-                    optional_args.emplace_back("match_tokens", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), &isConstArgumentColumn, "const Bool");
+                    optional_args.emplace_back("regexp", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String");
+                    optional_args.emplace_back("match_tokens", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), isColumnConst, "const Bool");
                 }
                 else if (tokenizer == SparseGramsTokenizer::getExternalName())
                 {
-                    optional_args.emplace_back("min_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
-                    optional_args.emplace_back("max_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                    optional_args.emplace_back("min_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
+                    optional_args.emplace_back("max_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                     if (arguments.size() == 5)
-                        optional_args.emplace_back("min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8");
+                        optional_args.emplace_back("min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8");
                 }
             }
         }

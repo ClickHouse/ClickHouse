@@ -15,9 +15,8 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
+#include <arrow/type.h>
 #include <fmt/ranges.h>
-
-#include <algorithm>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
@@ -27,7 +26,6 @@ namespace ProfileEvents
 {
 extern const Event VortexFilterPushdownConjunctsPushed;
 extern const Event VortexFilterPushdownConjunctsDropped;
-extern const Event VortexTopKFilterPushdown;
 }
 
 namespace DB
@@ -54,7 +52,7 @@ namespace
 /// the full WHERE afterwards.
 VortexExpressionPtr buildFilter(
     const Block & header,
-    const ArrowIPC::ArrowSchema & file_schema,
+    const arrow::Schema & file_schema,
     const FormatFilterInfo & filter_info,
     const FormatSettings & format_settings,
     VortexScanPlan & plan)
@@ -111,7 +109,7 @@ VortexExpressionPtr buildFilter(
             continue;
         ++plan.filter_conjuncts_pushed;
         if (filter)
-            filter = buildVortexExpression(vortex_ffi_expr_and, filter.get(), expression.get());
+            filter = VortexExpressionPtr(vortex_ffi_expr_and(filter.get(), expression.get()));
         else
             filter = std::move(expression);
     }
@@ -123,7 +121,7 @@ VortexExpressionPtr buildFilter(
 
 VortexScanPlan planVortexScan(
     const Block & header,
-    const ArrowIPC::ArrowSchema & file_schema,
+    const arrow::Schema & file_schema,
     const FormatFilterInfo * filter_info,
     const FormatSettings & format_settings,
     const LoggerPtr & log)
@@ -133,13 +131,12 @@ VortexScanPlan planVortexScan(
     /// Request the header's columns that the file actually has; the rest are filled with default
     /// values, and if none is left there is no scan at all, only a row count.
     ///
-    /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
+    /// A header entry can also name a subcolumn, `name.sub`, which `ArrowColumnToCHColumn` can only
     /// extract once the whole field `name` has been read - hence the second name per column.
     UnorderedSetWithMemoryTracking<std::string> added_column_names;
     auto add_column_name = [&](const std::string & name)
     {
-        const bool in_file = std::ranges::any_of(file_schema.fields, [&](const auto & field) { return field.name == name; });
-        if (in_file && added_column_names.emplace(name).second)
+        if (file_schema.GetFieldByName(name) && added_column_names.emplace(name).second)
             plan.column_names.push_back(name);
     };
     for (const auto & column : header)
@@ -151,24 +148,12 @@ VortexScanPlan planVortexScan(
     if (filter_info)
         plan.rows_to_read = filter_info->rows_to_read.get();
 
-    const bool push_down = !plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info;
-    if (push_down && filter_info->filter_actions_dag)
+    if (!plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info && filter_info->hasFilter())
     {
         plan.filter = buildFilter(header, file_schema, *filter_info, format_settings, plan);
         ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
         ProfileEvents::increment(
             ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
-    }
-
-    if (push_down && filter_info->top_k_filter)
-    {
-        /// The threshold is a value of the sort column's type, no string is parsed.
-        VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
-        if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
-        {
-            ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
-            plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
-        }
     }
 
     LOG_TEST(

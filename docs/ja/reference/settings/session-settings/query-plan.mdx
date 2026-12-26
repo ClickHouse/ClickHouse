@@ -19,13 +19,13 @@ import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "最終集約の出力に LIMIT n 付きの ORDER BY を適用し、バケットごとの選択が正確であることを証明できる場合に、各二段階バケットの上位 n グループのみをマテリアライズする実行計画最適化を切り替える新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "最終集約の出力に LIMIT n 付きの ORDER BY を適用し、バケットごとの選択が正確であることを証明できる場合に、各二段階バケットの上位 n グループのみをマテリアライズするプラン最適化を切り替える新しい設定。"}]}]} />
 
-最終集約の出力に `LIMIT n` 付きの `ORDER BY` を適用し、実行計画によってバケットごとの選択が正確であることを証明できる場合に、集約の最終マージまたは最終変換時に各二段階バケットの上位 n グループのみを保持するクエリ実行計画レベルの最適化を切り替えます。結果は正確です。自身のバケットで上位 n に入らないグループには、グローバルでは少なくとも n 個のグループが先行するため、グローバルの top n に入ることはありません。
+最終集約の出力に `LIMIT n` 付きの `ORDER BY` を適用し、プランによってバケットごとの選択が正確であることを証明できる場合に、集約の最終マージまたは最終変換時に各二段階バケットの上位 n グループのみを保持するクエリプランレベルの最適化を切り替えます。結果は正確です。自身のバケットで上位 n に入らないグループには、グローバルでは少なくとも n 個のグループが先行するため、グローバルの top n に入ることはありません。
 
-`count` または `uniqExact` で並べ替える場合、この最適化は最終変換時にそれらのカウントに基づいて上位グループを選択できます。また、結果が比較可能なその他の集約関数 (例: `COLLATE` を伴わない `sum`、`avg`、`uniq`、`max`) で並べ替える場合は、その集約関数の最終化された結果に基づいて選択できます。これは、LIMIT と OFFSET の合計が 50 以下の場合はすべてのバケットで行われ、50 を超える場合は LIMIT と OFFSET の合計の 64 倍以上のグループを保持するバケットでのみ行われます。部分状態からマージ済みの値の範囲を見積もれる集約関数については、代わりにしきい値マージ (Fagin&#39;s Threshold Algorithm) を使用でき、上位 n に到達し得ないグループのマージをスキップします。対応するのは、`count`、結果が `UInt64` となる符号なし整数の `sum` (`UInt8` から `UInt64` の引数。`UInt128` などの幅の広い符号なし整数は対象外)、降順の `uniqExact`、および整数、日付、日時、Decimal、Enum の型に対する降順の `max` と昇順の `min` です (浮動小数点、`UUID`、`IPv4`、`IPv6`、`String`、`FixedString`、およびその他の型は対象外)。`If` および `Null` コンビネータを使用する場合、しきい値マージが維持されるのは `count`、符号なしの `sum`、`uniqExact` に限られ、かつ結果が NULL許容でない場合のみです (例: `countIf`、非 `Nullable` 引数の `sumIf`、`Nullable` 引数の `uniqExact`)。`Nullable` 引数の `sum` および `sumIf` (結果が `Nullable` になるもの)、`maxIf`、`minIf`、`Nullable` 引数の `max` または `min` では通常のマージが使用されます。アルゴリズムは、集約関数、クエリの形状、部分状態の分布に応じて自動的に選択されます。
+`count` で並べ替える場合、この最適化は最終変換時に上位グループを選択できます。部分状態からマージ済みの値の範囲を見積もれる集約関数については、代わりにしきい値マージ (Fagin&#39;s Threshold Algorithm) を使用でき、上位 n に到達し得ないグループのマージをスキップします。対応するのは、`count`、結果が `UInt64` となる符号なし整数の `sum` (`UInt8` から `UInt64` の引数。`UInt128` などの幅の広い符号なし整数は対象外)、降順の `uniqExact`、および整数、日付、日時、Decimal、Enum の型に対する降順の `max` と昇順の `min` です (浮動小数点、`UUID`、`IPv4`、`IPv6`、`String`、`FixedString`、およびその他の型は対象外)。`If` および `Null` コンビネータを使用する場合、しきい値マージが維持されるのは `count`、符号なしの `sum`、`uniqExact` に限られ、かつ結果が NULL許容でない場合のみです (例: `countIf`、非 `Nullable` 引数の `sumIf`、`Nullable` 引数の `uniqExact`)。`Nullable` 引数の `sum` および `sumIf` (結果が `Nullable` になるもの)、`maxIf`、`minIf`、`Nullable` 引数の `max` または `min` では通常のマージが使用されます。アルゴリズムは、集約関数、クエリの形状、部分状態の分布に応じて自動的に選択されます。
 
-バケットの上位 n に入らないグループは最終化されず (ただし、最終化された結果に基づいて選択する場合の、順位付けに用いる集約関数は除く)、しきい値マージではマージも行われません。したがって、これは単なるパフォーマンス向けのトグルではありません。上位 n に到達し得ないグループについては、クエリ内の他の集約関数がマージまたは最終化されなくなる場合があります。そのため、こうしたグループでの集約関数のマージまたは最終化中に例外を発生させていたクエリが、代わりに行を返すようになる場合があります。この設定を 0 にすると、従来の動作が維持されます。
+バケットの上位 n に入らないグループはマージも最終化も行われないため、これは単なるパフォーマンス向けのトグルではありません。上位 n に到達し得ないグループについては、クエリ内の他の集約関数もマージおよび最終化されなくなります。そのため、こうしたグループでの集約関数のマージまたは最終化中に例外を発生させていたクエリが、代わりに行を返すようになる場合があります。この設定を 0 にすると、従来の動作が維持されます。
 
 設定 [query&#95;plan&#95;enable&#95;optimizations](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
 
@@ -184,46 +184,6 @@ EXPLAIN PLAN で、元のクエリで指定された別名ではなく、内部�
   これは開発者がデバッグ目的でのみ使用すべき、上級者向けの設定です。この設定は将来、後方互換性のない変更が加えられたり、削除されたりする可能性があります。
 </Note>
 
-## query_plan_join_multiway_merge {#query_plan_join_multiway_merge}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
-
-キーが互いに等しい `full_sorting_merge` の内部結合からなる部分木を、2 入力の結合を組み合わせたツリーとしてではなく、すべての入力をまとめた 1 つのマージ結合として実行します。各入力はキー順に 1 回だけ読み取られ、各カラムは結果に 1 回だけコピーされます。
-
-strictness が `ALL` で、条件が 1 つの `INNER` 結合に適用されます。`query_plan_join_shard_by_pk_ranges` を併用すると、結合は対象となるすべてのテーブルの主キー範囲に基づいて分割されます。
-
-## query_plan_join_order_use_interesting_orders {#query_plan_join_order_use_interesting_orders}
-
-<BetaBadge />
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "この変更は 26.10 にバックポートされ、そちらに記録されています。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "新しい設定。デフォルトで有効。DPsub 結合順序アルゴリズムが、入力のソート順に基づいてハッシュ結合とソートマージ結合のいずれかを選択します。"}]}]} />
-
-`dpsub` 結合順序アルゴリズムにのみ影響します。この設定により、`dpsub` は結合対象テーブルのソート順を考慮するようになります。具体的には、各内部等価結合についてコストに基づいてハッシュ結合と `full_sorting_merge` のいずれかを選択し、さらに後続の結合で利用可能な結合キーで結果がソートされている部分実行計画を保持します。
-
-入力が結合キーでソート済みとみなされるのは、`optimize_read_in_order` によって `MergeTree` テーブルからそのキーの順序で読み取れる場合、またはその入力がそのキーによる `full_sorting_merge` 結合の結果である場合です。`full_sorting_merge` で実行すると選択された結合では、まず `full_sorting_merge` が試行され、`join_algorithm` のリストがフォールバックとして使用されます。この選択が行われるのは `join_algorithm` がデフォルト値の場合のみです。それ以外のリストは優先度リストとして扱われ、そのまま使用されます。`enable_join_transitive_predicates` を有効にする必要があります。
-
-## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
-
-2 つの `MergeTree` テーブルが結合キーに対する同一の関数でパーティション分割されている場合 (例えば両方とも `PARTITION BY toYYYYMM(date)` で、`ON l.date = r.date` で結合される場合)、2 つのテーブルの JOIN をパーティション単位で実行します。この場合、結合キーが等しい行は両方のテーブルで同じ ID を持つパーティションに含まれます。そのため、キーのハッシュに基づいて行を分散させる必要がなく、各パーティショングループはそれぞれ専用の小さなハッシュテーブルを使って、専用のストリーム内で結合されます。結果行を生成し得ないパーティションは読み取られません。例えば `INNER JOIN` の場合、片方のテーブルにしか存在しないパーティションがこれに該当します。
-
-パーティションは最大 `max_threads` 個のグループに分割され、各グループの読み取りと結合はそれぞれ 1 つのスレッドで行われます。そのため、読み取り対象のパーティション数が `max_threads` より少ない場合、結合に使用されるスレッド数は通常より少なくなります。
-
-ディスクへスピルする可能性のある結合 (`max_bytes_before_external_join` および `max_bytes_ratio_before_external_join` を参照) は、グループ単位でスピルします。しきい値は各グループに均等に配分されます。各グループは自身の右側が割り当て分に達した時点で外部結合に切り替わり、他のグループはメモリ上に留まります。各グループの割り当て分は最低 1 MiB ですが、しきい値全体がこれより小さい場合はしきい値全体が割り当てられます。
-
-`hash` および `parallel_hash` アルゴリズムと、等価条件からなる選言肢が 1 つだけの `INNER`、`LEFT`、`RIGHT`、`FULL` 結合でサポートされています。パーティションキーの各要素は、結合キーである 1 つのカラムの関数である必要があります。次の場合には適用されません: パーティションキーが floating-point カラムや明示的なタイムゾーンを持たない `DateTime` に依存している場合、または `Int8` や `Int16` カラムに関数を適用している場合 (パーツの書き込み時点ではそのカラムが `Enum` であった可能性があるため)、そして、パーツ内の値から現在のパーティションキーで求められるパーティションとは異なるパーティションに属するパーツを含むテーブルの場合です。最後のケースは、パーティションキー カラムに対して `ALTER TABLE ... MODIFY COLUMN` を実行した後に発生する可能性があります。
-
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -302,10 +262,11 @@ strictness が `ALL` で、条件が 1 つの `INNER` 結合に適用されま�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "arrayJoin 関数を実際の ARRAY JOIN ステップに変換する新しい最適化。デフォルトでは無効。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "query_plan_lower_array_join_function をデフォルトで有効化。"}]}]} />
 
-`arrayJoin` 関数を `ARRAY JOIN` 句と同じ方法、すなわちクエリプラン内の独立した `ARRAY JOIN` ステップとして実行します。無効の場合は、以前のバージョンと同様に、関数はそれを含む式の内部で計算されます。
+式内の `arrayJoin` 関数を実際の `ARRAY JOIN` ステップに変換するクエリプランレベルの最適化を有効または無効にします。これにより、遅延実行レプリケーションやフィルタ融合を含む、`ARRAY JOIN` 句と同じ実行機構で処理されます。
+設定 [query&#95;plan&#95;enable&#95;optimizations](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
 
 <Note>
-  これは開発者によるデバッグ目的に限って使用すべき、上級者向け設定です。この設定は今後、後方互換性のない変更が加えられたり、削除されたりする可能性があります。
+  これは開発者によるデバッグ目的に限って使用すべき、上級者向けの設定です。この設定は今後、後方互換性のない変更が加えられたり、削除されたりする可能性があります。
 </Note>
 
 ## query_plan_max_limit_for_join_lazy_indexing {#query_plan_max_limit_for_join_lazy_indexing}
@@ -363,7 +324,7 @@ aggregate projection matcher (および、`IN` 句の Set を比較する必要�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "500"},{"label": "新しい設定"}]}]} />
 
-クエリプランステップの説明の最大長 (バイト単位) です。これより長い説明は、表示されるすべての箇所でこの長さに切り詰められます。
+EXPLAIN PLAN におけるステップの説明の最大長。
 
 ## query_plan_merge_expression_into_join {#query_plan_merge_expression_into_join}
 
@@ -403,9 +364,7 @@ JOIN 順序の最適化時に、式を JOIN ステップにマージできるよ
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.7"},{"label": "0"},{"label": "クエリプラン内のフィルタをマージできるようにします"}]}, {"id": "row-2","items": [{"label": "24.11"},{"label": "1"},{"label": "クエリプラン内のフィルタをマージできるようにします。これは、アナライザで filter-push-down を適切にサポートするために必要です。"}]}]} />
 
-クエリプラン内で連続するフィルタの処理ステップを 1 つにマージできるようにします。マージ済みの条件に対して短絡評価を維持するため、`AND` チェーンに対するフィルタは、条件ごとに 1 つずつの連続したフィルタとして実行されます。
-
-これは、アナライザで filter push-down を正しく機能させるために必要です。マージは、`query_plan_enable_optimizations` が有効な場合にのみ適用されます。
+クエリプラン内のフィルタをマージできるようにします。
 
 ## query_plan_min_columns_for_join_lazy_indexing {#query_plan_min_columns_for_join_lazy_indexing}
 
@@ -430,14 +389,14 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 <SettingsInfoBlock type="JoinOrderAlgorithm" default_value="dpsub,greedy" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "dpsub,greedy"},{"label": "この変更は 26.10 にバックポートされており、変更内容は 26.10 に記載されています。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "dpsub,greedy"},{"label": "`dpsub` がデフォルトの結合順序アルゴリズムになりました。relation が 12 個を超えるクエリでは `greedy` にフォールバックします。"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "greedy"},{"label": "新しい実験的な設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "dpsub,greedy"},{"label": "`dpsub` がデフォルトの JOIN 順序アルゴリズムになりました。relation が 12 個を超えるクエリでは `greedy` にフォールバックします。"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "greedy"},{"label": "新しい実験的な設定"}]}]} />
 
-クエリプランの最適化時に試行する結合順序アルゴリズムを指定します。利用可能なアルゴリズムは次のとおりです。
+クエリプランの最適化時に試行する JOIN 順序アルゴリズムを指定します。利用可能なアルゴリズムは次のとおりです。
 
-* &#39;greedy&#39; - 基本的な貪欲アルゴリズムです。高速に動作しますが、最適な結合順序にならない場合があります
-* &#39;dpsize&#39; - 現時点では INNER 結合のみに対応する DPsize アルゴリズムを実装します。考えられるすべての結合順序を検討して最適なものを見つけますが、テーブル数や結合述語が多いクエリでは遅くなることがあります。
-* &#39;dpsub&#39; - INNER 結合と INNER 結合以外の結合の両方に対応する DPsub アルゴリズムを実装します。考えられるすべての結合順序を検討して最適なものを見つけます。relation が 12 個以下のクエリにのみ適用され、それを超える場合はリスト内の次のアルゴリズムに処理を譲ります。
-* &#39;dphyp&#39; - 現時点では INNER 結合のみに対応する DPhyp (ハイパーグラフ分割による動的計画法) アルゴリズムを実装します。`dpsize` と同じ探索空間を調べますが、連結された部分グラフのペアだけを列挙するため、クロス積を考慮しない代わりに、スパースな結合グラフでは中間結合の数を減らせます
+* &#39;greedy&#39; - 基本的な貪欲アルゴリズムです。高速に動作しますが、最適な JOIN 順序にならない場合があります
+* &#39;dpsize&#39; - 現時点では INNER JOIN のみに対応する DPsize アルゴリズムを実装します。考えられるすべての JOIN 順序を検討して最適なものを見つけますが、テーブル数や JOIN 述語が多いクエリでは遅くなることがあります。
+* &#39;dpsub&#39; - INNER JOIN と INNER JOIN 以外の JOIN の両方に対応する DPsub アルゴリズムを実装します。考えられるすべての JOIN 順序を検討して最適なものを見つけます。relation が 12 個以下のクエリにのみ適用され、それを超える場合はリスト内の次のアルゴリズムに処理を譲ります。
+* &#39;dphyp&#39; - 現時点では INNER JOIN のみに対応する DPhyp (ハイパーグラフ分割による動的計画法) アルゴリズムを実装します。`dpsize` と同じ探索空間を調べますが、連結された部分グラフのペアだけを列挙するため、クロス積を考慮しない代わりに、スパースな JOIN グラフでは中間 JOIN の数を減らせます
   複数のアルゴリズムは、たとえば `dphyp,greedy` のようにカンマ区切りのリストで指定できます。指定した順に試行され、あるアルゴリズムでクエリを処理できない場合 (たとえば relation が多すぎる場合や非連結なコンポーネントがある場合) は、フォールバックとして次のアルゴリズムが使用されます。
 
 ## query_plan_optimize_join_order_conflict_detector {#query_plan_optimize_join_order_conflict_detector}
@@ -446,7 +405,7 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 <SettingsInfoBlock type="JoinOrderConflictDetector" default_value="c" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": ""},{"label": "DPsub JOIN 順序アルゴリズムにおいて結合順序の変更の妥当性を判定する conflict detector を選択する新しい設定。`a` は（正しいが不完全な）CD-A、`c` は（正しく完全な）CD-C、空の場合はいずれも使用しません。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "c"},{"label": "この変更は 26.10 にバックポートされ、そちらに記録されています。"}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "c"},{"label": "DPsub JOIN 順序アルゴリズムにおいて結合順序の変更の妥当性を判定する conflict detector を選択する新しい設定。`a` は（正しいが不完全な）CD-A、`c` は（正しく完全な）CD-C、空の場合はいずれも使用しません。デフォルトは CD-C で、`query_plan_optimize_join_order_algorithm` のデフォルト値 `dpsub` と組み合わせることで、semi JOIN および anti JOIN も並べ替えの対象になります。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": ""},{"label": "DPsub JOIN 順序アルゴリズムにおいて結合順序の変更の妥当性を判定する conflict detector を選択する新しい設定。`a` は（正しいが不完全な）CD-A、`c` は（正しく完全な）CD-C、空の場合はいずれも使用しません。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "c"},{"label": "DPsub JOIN 順序アルゴリズムにおいて結合順序の変更の妥当性を判定する conflict detector を選択する新しい設定。`a` は（正しいが不完全な）CD-A、`c` は（正しく完全な）CD-C、空の場合はいずれも使用しません。デフォルトは CD-C で、`query_plan_optimize_join_order_algorithm` のデフォルト値 `dpsub` と組み合わせることで、semi JOIN および anti JOIN も並べ替えの対象になります。"}]}]} />
 
 `dpsub` JOIN 順序アルゴリズムにのみ影響します。DPsub がどの結合順序の変更を有効とみなすかを判定するために使用する conflict detector を選択します。指定できる値は次のとおりです。
 
@@ -501,9 +460,7 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.4"},{"label": "1"},{"label": "遅延マテリアライゼーションの最適化でクエリプランを使用するための新しい設定を追加"}]}]} />
 
-`ORDER BY ... LIMIT n` クエリに対して遅延マテリアライゼーションの最適化を有効にします。ソートやフィルタリングに不要なカラムは、読み取ったすべての行ではなく、`LIMIT` 適用後に残る `n` 行についてのみ読み取られます。これにより、列数の多いテーブルに対する上位 N 件クエリで読み取るデータ量を削減できます。
-
-`n` が `query_plan_max_limit_for_lazy_materialization` より大きい場合、または `LIMIT ... WITH TIES` を使用する場合、この最適化は適用されません。
+遅延マテリアライゼーションの最適化でクエリプランを使用します。
 
 ## query_plan_optimize_lazy_materialization_for_file {#query_plan_optimize_lazy_materialization_for_file}
 
@@ -511,7 +468,7 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "`file` テーブル関数および `File` テーブルエンジンでローカル Parquet ファイルを読み取る `ORDER BY ... LIMIT n` クエリで遅延マテリアライゼーションを使用するための新しい設定。"}]}]} />
 
-`file` テーブル関数および `File` テーブルエンジンを使用してローカル Parquet ファイルおよび Vortex ファイルを読み取る際に、遅延マテリアライゼーションの最適化を使用します。`ORDER BY ... LIMIT n` クエリでは、ソートとフィルタリングに不要なカラムは、`LIMIT` 後に残る `n` 行に対してのみ読み取られます。`query_plan_optimize_lazy_materialization` が有効な場合にのみ有効です。
+`file` テーブル関数および `File` テーブルエンジンを使用してローカル Parquet ファイルを読み取る際に、遅延マテリアライゼーションの最適化を使用します。`ORDER BY ... LIMIT n` クエリでは、ソートとフィルタリングに不要なカラムは、`LIMIT` 後に残る `n` 行に対してのみ読み取られます。`query_plan_optimize_lazy_materialization` が有効な場合にのみ有効です。
 
 ## query_plan_optimize_lazy_materialization_for_object_storage {#query_plan_optimize_lazy_materialization_for_object_storage}
 
@@ -519,17 +476,17 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "オブジェクトストレージから Parquet ファイル（Iceberg テーブルを含む）を読み取る `ORDER BY ... LIMIT n` クエリで遅延マテリアライゼーションを使用するための新しい設定。"}]}]} />
 
-オブジェクトストレージから Parquet および Vortex ファイル (Iceberg テーブルを含む) を読み取る際に、遅延マテリアライゼーションの最適化を使用します。`ORDER BY ... LIMIT n` クエリでは、ソートやフィルタリングに不要なカラムは、`LIMIT` の結果として残った `n` 行についてのみ読み取られます。`query_plan_optimize_lazy_materialization` が有効な場合にのみ有効です。
+オブジェクトストレージから Parquet ファイル (Iceberg テーブルを含む) を読み取る際に、遅延マテリアライゼーションの最適化を使用します。`ORDER BY ... LIMIT n` クエリでは、ソートやフィルタリングに不要なカラムは、`LIMIT` の結果として残った `n` 行についてのみ読み取られます。`query_plan_optimize_lazy_materialization` が有効な場合にのみ有効です。
 
 ## query_plan_propagate_predicate_across_join {#query_plan_propagate_predicate_across_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "等価結合キーをまたいでフィルタの conjunct を持ち上げ、両側で主キーの pruning が発火するようにする新しい設定。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "1"},{"label": "統計情報に基づいて行グループをスキップする Parquet の読み取りでも、整数、Date、Decimal のカラムにフィルタの conjunct をコピーするようになりました。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "等価結合キーをまたいでフィルターの conjunct を持ち上げ、両側で主キーの pruning が発火するようにする新しい設定。"}]}]} />
 
-等価結合の一方の側にあるフィルタの conjunct を、等価キーの substitution によってもう一方の側へコピーするクエリプランレベルの最適化を切り替えます。これにより、もう一方の側の主キー / 索引の pruning でその conjunct を利用できるようになります。
+等価結合の一方の側にあるフィルターの conjunct を、等価キーの substitution によってもう一方の側へコピーするクエリプランレベルの最適化を切り替えます。これにより、もう一方の側の主キー / 索引の pruning でその conjunct を利用できるようになります。
 
-この最適化が適用されるのは、フィルタと読み取りが式ステップおよびフィルタステップのみを挟んで結合と隔てられており、かつコピー対象の conjunct が定数(定数の集合を用いた `IN` を含む)と、`MergeTree` の読み取りの主キーカラム、または `Parquet` の読み取り(`file`、`url`、データレイクではないオブジェクトストレージ)のカラムのいずれかを比較している場合です。後者のカラムは、デフォルト式を持たない 64 ビット以下の整数型、`Date`、`Date32`、または `Decimal` 型であり、かつ読み取り時に min/max 統計情報によって行グループをスキップできるものに限ります。ネストされた結合の下や `DISTINCT` の下にある述語、および 2 つのキーカラム同士の比較は対象外です。これらはもう一方の側で pruning に利用できず、コピーしても処理が増えるだけだからです。
+この最適化が適用されるのは、フィルターと `MergeTree` の読み取りが式ステップおよびフィルターステップのみを挟んで join と隔てられており、かつコピー対象の conjunct が主キーカラムと定数を比較している場合(定数の Set を用いた `IN` を含む)です。ネストされた join の下や `DISTINCT` の下にある述語、および 2 つのキーカラム同士の比較は対象外です。これらはもう一方の側で主キーの pruning に利用できず、コピーしても処理が増えるだけだからです。
 
 `query_plan_enable_optimizations` が 1 の場合にのみ有効になります。
 
@@ -548,21 +505,6 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 * 0 - 無効
 * 1 - 有効
-
-## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`ORDER BY ... LIMIT BY ... LIMIT` クエリにおいて、各ソート済みストリームから `LIMIT BY` が返す行数が `LIMIT` に達した時点で、そのストリームの読み取りを停止できるようにする新しい設定です。"}]}]} />
-
-[query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ja/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) が適用される `ORDER BY ... LIMIT BY ... LIMIT` クエリでは、あるソート済みストリームのみから `LIMIT BY` が返す行数が `LIMIT` と `OFFSET` の合計に達した時点で、そのストリームの読み取りを停止します。そのストリームの残りの行はすべてそれらの行よりも後ろにソートされるため、結果に含まれることはありません。
-
-[query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ja/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) 設定が 1 の場合にのみ有効です。
-
-設定可能な値:
-
-* 0 - 無効化
-* 1 - 有効化
 
 ## query_plan_push_down_volume_reducing_functions {#query_plan_push_down_volume_reducing_functions}
 
@@ -661,14 +603,6 @@ JOIN演算において左テーブルからの順序に従った読み取りを�
 * 0 - 無効
 * 1 - 有効
 
-## query_plan_remove_unused_joins {#query_plan_remove_unused_joins}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "相手側が読み取られず、保持される側の各行を厳密に1回出力する `LEFT` または `RIGHT` `JOIN` を削除するための新しい設定。"}]}]} />
-
-相手側のカラムが一切読み取られず、かつ保持される側の各行を厳密に1回出力する場合に、`LEFT` または `RIGHT` `JOIN` を削除します。対象となるのは、`ANY` 結合、または相手側が結合キーについて重複のない結合です。後者の例としては、結合キーに対して `GROUP BY` または `DISTINCT` を適用したサブクエリや、パーティションキーを持たず、その `UNIQUE KEY` が結合キーに包含されるテーブルが挙げられます。この場合、相手側は一切読み取られません。
-
 ## query_plan_replace_always_true_filter {#query_plan_replace_always_true_filter}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -681,21 +615,21 @@ JOIN演算において左テーブルからの順序に従った読み取りを�
 
 **別名**: `optimize_read_in_window_order`
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "再びデフォルトで有効化されました。ソート処理がマージ済みストリームを `PARTITION BY` カラムで分散するようになったため、ウィンドウ関数が並列に実行されます。これは別名 `optimize_read_in_window_order` にも適用されます。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "このロジックはデフォルトで無効化されています。これは別名 `optimize_read_in_window_order` にも適用されます。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "0"},{"label": "このロジックはデフォルトで無効です。これは別名 `optimize_read_in_window_order` にも適用されます。"}]}]} />
 
 ウィンドウ関数のソート時にストレージのソート順を利用する、クエリプランレベルの最適化をトグルします。
 設定 [`query_plan_enable_optimizations`](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
 
 <Note>
-  これは上級者向け設定であり、開発者がデバッグ目的でのみ使用してください。この設定は将来、後方互換性のない形で変更されたり、削除されたりする可能性があります。
+  これは上級者向けの設定であり、開発者がデバッグ目的でのみ使用してください。この設定は将来、後方互換性のない形で変更されたり、削除されたりする可能性があります。
 </Note>
 
 設定可能な値:
 
-* 0 - 無効化
-* 1 - 有効化
+* 0 - 無効
+* 1 - 有効
 
 ## query_plan_short_circuit_constant_false_join {#query_plan_short_circuit_constant_false_join}
 
@@ -729,20 +663,6 @@ JOIN演算において左テーブルからの順序に従った読み取りを�
 
 クエリプランで、転置テキスト索引から構築されるフィルタリングに対するヒント (追加の述語) を追加できるようにします。
 
-## query_plan_top_k_through_array_join {#query_plan_top_k_through_array_join}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "ソートキーが展開されたカラムに依存しない場合に、件数制限付きのソートを `ARRAY JOIN` の下に移動する新しい設定。"}]}]} />
-
-ソートキーが結合されたカラムを読み取らない場合に、`ORDER BY ... LIMIT n` を `ARRAY JOIN` の下に移動するクエリプランレベルの最適化を有効または無効にします。内部 `ARRAY JOIN` の場合、この最適化では移動したソートの下にフィルタも追加されます。配列がすべて空である行は出力を生成しないため、このフィルタによって除去されます。
-設定 [query&#95;plan&#95;enable&#95;optimizations](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
-
-設定可能な値:
-
-* 0 - 無効化
-* 1 - 有効化
-
 ## query_plan_top_k_through_join {#query_plan_top_k_through_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -767,29 +687,7 @@ JOIN演算において左テーブルからの順序に従った読み取りを�
 この設定は、[`query_plan_enable_optimizations`](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
 
 <Note>
-  これは上級者向け設定であり、開発者がデバッグ目的でのみ使用することを想定しています。この設定は今後、後方互換性のない形で変更されたり、削除されたりする可能性があります。
-</Note>
-
-設定可能な値:
-
-* 0 - 無効
-* 1 - 有効
-
-## query_plan_use_shuffle_for_order_by_rand {#query_plan_use_shuffle_for_order_by_rand}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "`ORDER BY rand()` を、行をソートする代わりにシャッフルして実行する新しい設定。"}]}]} />
-
-`ORDER BY rand()` および `ORDER BY rand64()` を、行をソートする代わりに (`SHUFFLE` 句と同じ方法で) シャッフルして実行するクエリプランレベルの最適化を切り替えます。
-これにより、処理時間は O(n * log(n)) ではなく O(n) になります。
-結果の分布は変わりません。`rand()` カラムの値は、ソート順に並んだ別のランダムな値に置換されます。
-`rand()` の値が他の式で使用されておらず、かつ `LIMIT` が指定されているか外部ソートが無効になっている場合に適用されます
-(シャッフルはディスクにスピルしないため) 。
-この設定は、[`query_plan_enable_optimizations`](/ja/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) が 1 の場合にのみ有効です。
-
-<Note>
-  これは上級者向け設定であり、開発者がデバッグ目的でのみ使用することを想定しています。この設定は今後、後方互換性のない形で変更されたり、削除されたりする可能性があります。
+  これはエキスパート向けの設定であり、開発者がデバッグ目的でのみ使用することを想定しています。この設定は今後、後方互換性のない形で変更されたり、削除されたりする可能性があります。
 </Note>
 
 設定可能な値:
