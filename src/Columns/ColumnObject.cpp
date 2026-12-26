@@ -17,6 +17,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 
 #include <atomic>
 
@@ -26,6 +27,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
@@ -1385,7 +1387,7 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
         num_paths += !column->isNullAt(n);
 
     char * pos = arena.allocContinue(sizeof(size_t), begin);
-    memcpy(pos, &num_paths, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, num_paths);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t)};
 
     auto dynamic_paths_it = sorted_dynamic_paths.begin();
@@ -1427,9 +1429,9 @@ void ColumnObject::serializePathAndValueIntoArena(DB::Arena & arena, const char 
     size_t value_size = value.size();
     size_t path_size = path.size();
     char * pos = arena.allocContinue(sizeof(size_t) + path_size + sizeof(size_t) + value_size, begin);
-    memcpy(pos, &path_size, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, path_size);
     memcpy(pos + sizeof(size_t), path.data(), path_size);
-    memcpy(pos + sizeof(size_t) + path_size, &value_size, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos + sizeof(size_t) + path_size, value_size);
     memcpy(pos + sizeof(size_t) + path_size + sizeof(size_t), value.data(), value_size);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t) + path_size + sizeof(size_t) + value_size};
 }
@@ -2903,7 +2905,7 @@ int ColumnObject::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_d
     return 1;
 }
 
-void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
+void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset, bool native_format)
 {
     if (dynamic_paths.empty())
         return;
@@ -2991,7 +2993,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
                 deserializeValueFromSharedData(shared_data_values, j, *new_it->second);
             }
             /// Situation when both values in dynamic path and shared data are non-NULL should not be possible
-            /// and we cannot repair it anyhow. Throw logical error exception in this case.
+            /// and we cannot repair it anyhow. Throw an exception in this case.
             else
             {
                 auto value = shared_data_values->getDataAt(j);
@@ -3001,7 +3003,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
                 {
                     auto type_from_dynamic_path = dynamic_paths_ptrs.find(path)->second->getTypeAt(i);
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
+                        native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
                         "Path {} is present both in dynamic paths and shared data and has two non-null values at the row {}. "
                         "Value type in dynamic paths: {}. Value type in shared data: {}",
                         path,

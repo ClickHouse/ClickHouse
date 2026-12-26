@@ -1500,8 +1500,8 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
     ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksDecoded, block_filter->getNumSelectedBlocks());
     ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksSkipped, block_filter->getNumSkippedBlocks());
 
-    /// With no skipped blocks the posting list is whole, the same as `readPostingsBlock` caches.
-    if (block_filter->getNumSkippedBlocks() == 0)
+    /// The whole posting list is the same as `readPostingsBlock` caches.
+    if (block_filter->isWholeListSelected())
         postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
 
     return postings;

@@ -11241,8 +11241,18 @@ void StorageReplicatedMergeTree::onActionLockRemove(StorageActionBlockType actio
 bool StorageReplicatedMergeTree::waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::waitForProcessingQueue");
+    auto zookeeper = getZooKeeperAndAssertNotStaticStorage();
+    if (is_readonly)
+    {
+        /// Note that we need to check shutdown_prepared_called, not shutdown_called, since the table will be marked as readonly
+        /// after calling StorageReplicatedMergeTree::flushAndPrepareForShutdown().
+        if (shutdown_prepared_called)
+            throw Exception(ErrorCodes::ABORTED, "Shutdown is called for table");
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path);
+    }
+
     /// Let's fetch new log entries firstly
-    queue.pullLogsToQueue(getZooKeeperAndAssertNotReadonly(), {}, ReplicatedMergeTreeQueue::SYNC);
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
     if (sync_mode == SyncReplicaMode::PULL)
         return true;

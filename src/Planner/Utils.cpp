@@ -3,6 +3,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -30,6 +31,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -72,6 +74,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsSeconds max_estimated_execution_time;
@@ -402,6 +405,72 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+/// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
+/// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
+NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const ContextPtr & context)
+{
+    NameSet called_functions;
+    std::vector<ASTFunction *> aliased_lambdas;
+
+    ASTs nodes_to_visit = scope_nodes;
+    while (!nodes_to_visit.empty())
+    {
+        auto node = std::move(nodes_to_visit.back());
+        nodes_to_visit.pop_back();
+        if (!node)
+            continue;
+
+        if (const auto * table_expression = node->as<ASTTableExpression>())
+        {
+            /// The text inside a table function can be unresolved, e.g. a query in `view` that calls its own lambda.
+            nodes_to_visit.push_back(table_expression->subquery);
+            continue;
+        }
+
+        if (const auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
+        {
+            auto operands_context = ApplyWithSubqueryVisitor::getSetOperationContext(
+                select_with_union->list_of_selects->children, select_with_union->settings_ast, context);
+            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(select_with_union->children, operands_context));
+            continue;
+        }
+
+        if (const auto * select = node->as<ASTSelectQuery>())
+        {
+            auto select_context = ApplyWithSubqueryVisitor::getSubqueryContext(select->settings(), context);
+            auto functions_called_in_select = stripAliasesOfLambdasNamedLikeFunctions(select->children, select_context);
+            if (select_context->getSettingsRef()[Setting::enable_global_with_statement])
+                called_functions.merge(functions_called_in_select);
+            continue;
+        }
+
+        if (auto * function = node->as<ASTFunction>())
+        {
+            if (function->isLambdaFunction())
+            {
+                if (!function->alias.empty())
+                    aliased_lambdas.push_back(function);
+
+                /// The first argument is the list of parameters in the form `tuple(x)`, it is not a call.
+                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({function->arguments->children.back()}, context));
+                continue;
+            }
+
+            /// Window functions are not looked up among lambdas.
+            if (!function->isWindowFunction())
+                called_functions.insert(function->name);
+        }
+
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+
+    for (auto * lambda : aliased_lambdas)
+        if (called_functions.contains(lambda->alias))
+            lambda->setAlias({});
+
+    return called_functions;
+}
+
 }
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
@@ -413,6 +482,7 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
     deduplicateProjectionAliasesRecursive(ast);
+    stripAliasesOfLambdasNamedLikeFunctions(ast->children, query_node->as<QueryNode &>().getContext());
 
     return ast;
 }

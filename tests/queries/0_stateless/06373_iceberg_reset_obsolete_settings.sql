@@ -2,6 +2,7 @@
 -- Tag no-fasttest: requires `IcebergLocal` (USE_AVRO)
 -- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET use_iceberg_metadata_files_cache = 0;
 SET iceberg_delete_data_on_drop = 1;

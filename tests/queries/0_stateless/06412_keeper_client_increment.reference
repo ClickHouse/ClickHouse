@@ -1,0 +1,48 @@
+A node that does not exist is created as if its value was 0, so the first value is 1
+1
+2
+3
+3
+A node with a number that was created by something else
+-1
+0
+1
+A node with something else is not changed
+Bad arguments
+abc
+The parent of the node must exist
+No node
+The new value is in the path and in the value of a node that is created by the same transaction
+4
+the value is 4
+5
+1
+The value is not allocated if the transaction fails
+Node exists
+5
+created before
+A placeholder that is shorter than the longest value is refused
+must be from 20 to 256 bytes long
+5
+The delta: several numbers are allocated, and the new value is the last of them
+5
+10
+11
+21
+1
+must be at least 1
+21
+The nodes
+by_five
+counter
+last-21
+node-4
+node-5
+node-6
+number
+text
+Concurrent transactions get different values, one after another
+The values are from 1 to 40
+The nodes are from 1 to 40
+the value is 40
+40
