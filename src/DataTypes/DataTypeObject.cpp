@@ -33,6 +33,7 @@
 #include <Parsers/ASTObjectTypeArgument.h>
 #include <Parsers/ASTNameTypePair.h>
 #include <Formats/JSONExtractTree.h>
+#include <Formats/JSONUtils.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
@@ -106,7 +107,7 @@ DataTypeObject::DataTypeObject(
     {
         for (const auto & path_to_skip : paths_to_skip)
         {
-            if (typed_path.starts_with(path_to_skip))
+            if (JSONUtils::matchesSkipPath(typed_path, path_to_skip))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and matches the SKIP path prefix '{}'", typed_path, type->getName(), path_to_skip);
         }
 

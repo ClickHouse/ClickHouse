@@ -6,6 +6,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Formats/JSONUtils.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -920,7 +921,7 @@ private:
 
         for (const auto & skip : object_type.getPathsToSkip())
         {
-            if (path.starts_with(skip))
+            if (JSONUtils::matchesSkipPath(path, skip))
                 return true;
         }
 
