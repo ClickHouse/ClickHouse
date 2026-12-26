@@ -1373,11 +1373,8 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
         return;
 
     std::unordered_map<String, String> type_mapping;
-    if (allow_geo_parser)
-    {
-        type_mapping[f_geography] = f_binary;
-        type_mapping[f_geometry] = f_binary;
-    }
+    type_mapping[f_geography] = f_binary;
+    type_mapping[f_geometry] = f_binary;
 
     Poco::JSON::Object::Ptr registered_schema;
     {
@@ -1568,7 +1565,7 @@ NamesAndTypesList IcebergSchemaProcessor::tryGetFieldsCharacteristics(Int32 sche
     return fields;
 }
 
-DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, bool allow_geo_parser, const String & timezone_for_timestamptz)
+DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, const String & timezone_for_timestamptz)
 {
     /// Parameterized primitive type strings (decimal(P, S), fixed[N], geography(...)) can be
     /// serialized with different inner whitespace across metadata files. Canonicalize by removing
@@ -1606,8 +1603,6 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
 
     if (type_name.starts_with(f_geometry) || type_name.starts_with(f_geography))
     {
-        if (!allow_geo_parser)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Using geometry/geography types is not allowed without enabled allow_geo_types_in_iceberg flag");
         if (auto violation = findGeoTypeViolation(type_name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *violation);
         return DataTypeFactory::instance().get("Geometry");
@@ -1707,7 +1702,7 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
     if (type.isString())
     {
         const String & type_name = type.extract<String>();
-        auto data_type = getSimpleType(type_name, allow_geo_parser, timezone_for_timestamptz);
+        auto data_type = getSimpleType(type_name, timezone_for_timestamptz);
         if (required && data_type->onlyNull())
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -2400,7 +2395,7 @@ ColumnMapper::IcebergInitialDefaults
 IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr schema)
 {
     ColumnMapper::IcebergInitialDefaults result;
-    IcebergSchemaProcessor processor(/*allow_geo_parser_=*/true);
+    IcebergSchemaProcessor processor;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto field = schema->getObject(i);

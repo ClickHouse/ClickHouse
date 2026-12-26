@@ -58,7 +58,7 @@ inline std::optional<OpenedIcebergMetadata> openIcebergMetadata(const String & j
     IcebergPathResolver path_resolver(
         location, table_root, BlobStorageDescription{.type_name = "s3", .namespace_name = "bucket", .allow_foreign_namespaces = true});
     /// `UTC` is the default of `iceberg_timezone_for_timestamptz`.
-    auto schema_processor = std::make_shared<IcebergSchemaProcessor>(/* allow_geo_parser_ */ true, "UTC");
+    auto schema_processor = std::make_shared<IcebergSchemaProcessor>("UTC");
 
     IcebergSchemaProcessor::checkTableSchemas(*metadata);
     const Int32 schema_id = IcebergMetadata::parseTableSchema(metadata, *schema_processor);

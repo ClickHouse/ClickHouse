@@ -77,11 +77,6 @@ namespace DB::ErrorCodes
     extern const int TABLE_ALREADY_EXISTS;
 }
 
-namespace DB::Setting
-{
-    extern const SettingsBool allow_geo_types_in_iceberg;
-}
-
 namespace DB::FailPoints
 {
     extern const char check_database_datalake_negative[];
@@ -1969,9 +1964,7 @@ bool RestCatalog::getTableMetadataImpl(
 
     if (result.requiresSchema())
     {
-        const bool allow_geo_parser
-            = getContext()->getSettingsRef()[DB::Setting::allow_geo_types_in_iceberg].value;
-        auto schema_processor = DB::Iceberg::IcebergSchemaProcessor(allow_geo_parser);
+        auto schema_processor = DB::Iceberg::IcebergSchemaProcessor();
         DB::Iceberg::IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
         auto id = DB::IcebergMetadata::parseTableSchema(metadata_object, schema_processor);
         auto schema = schema_processor.getClickHouseTableSchemaById(id);

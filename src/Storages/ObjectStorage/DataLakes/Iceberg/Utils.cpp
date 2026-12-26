@@ -1988,7 +1988,7 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
                 transform_and_column_pairs.size());
 
         /// Resolves columns and struct fields nested in them, but nothing inside a list or a map.
-        IcebergSchemaProcessor schema_processor(/*allow_geo_parser=*/ true);
+        IcebergSchemaProcessor schema_processor;
         schema_processor.addIcebergTableSchema(schema_representation);
 
         Poco::JSON::Array::Ptr sorting_fields = new Poco::JSON::Array;
