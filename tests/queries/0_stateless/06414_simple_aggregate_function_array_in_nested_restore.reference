@@ -1,0 +1,5 @@
+1
+1	[1,2]	[10,20]	0
+k	UInt32
+n.a	SimpleAggregateFunction(max, Array(UInt64))
+x	UInt8

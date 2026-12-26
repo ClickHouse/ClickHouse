@@ -1,0 +1,21 @@
+same function, aggregating	1	[1,2]	['a','b']	[3]	[NULL]	[(1,'a'),(2,'b'),(3,'c')]
+same function, aggregating	2	[5]	['e']	[5]	['e']	[(5,'e')]
+same function after alter	1	[3]	[0]
+same function after alter	2	[5]	[0]
+same function, summing	1	[1,2]	['a','b']	[3]	[NULL]	[(1,'a'),(2,'b'),(3,'c')]
+same function, summing	2	[5]	['e']	[5]	['e']	[(5,'e')]
+same function, coalescing	1	[1,2]	['a','b']	[3]	[NULL]	[(1,'a'),(2,'b'),(3,'c')]
+same function, coalescing	2	[5]	['e']	[5]	['e']	[(5,'e')]
+own sizes	1	[1,2]	[20]
+map	1	[1,2]	[10,20]
+whole	1	[(3,30)]
+alias	1	[1,2]	[1,2]
+not array	1	[1,2]	3
+replacing	1	[2,3]	[20,30]
+alone	1	[1,2]	[10]
+alone after alter	1	[1,2]	[10]	0
+k	UInt32
+n.a	SimpleAggregateFunction(groupArrayArray, Array(UInt64))
+m.b	Array(UInt64)
+x	UInt8
+alter own sizes	1	2	[1,2]	[10]
