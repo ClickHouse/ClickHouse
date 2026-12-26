@@ -42,3 +42,6 @@ IN a table expression, not allowed: ReadFromURL 6
 IN a table expression of a subquery, not allowed: ReadFromURL 6
 Lambda shadowing IN, not allowed: ReadFromURL 4
 IN a Set table, not allowed: ReadFromCluster 4
+IN an Alias of a Set table, not allowed: ReadFromCluster 4
+IN a column named as a table that the user cannot see, not allowed: ReadFromCluster
+SQL UDFs referring to each other twice, not allowed: ReadFromCluster 6

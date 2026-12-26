@@ -9,6 +9,7 @@
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
@@ -20,7 +21,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
-#include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -261,16 +261,14 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
                 if (!is_lambda)
                 {
                     /// The body of a SQL user-defined function is expanded only while resolving, so it may hide an `IN`.
-                    std::unordered_set<String> functions_in_expansion;
-                    visitSQLUserDefinedFunction(function_name, functions_in_expansion);
+                    visitSQLUserDefinedFunction(function_name);
                 }
 
                 if (isFunctionComposition(function_node))
                 {
                     for (const auto & argument : arguments)
                     {
-                        std::unordered_set<String> functions_in_expansion;
-                        visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument), functions_in_expansion);
+                        visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument));
                     }
                 }
                 else if (arguments.size() >= 2)
@@ -278,8 +276,7 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
                     auto reference = getSQLUserDefinedFunctionReference(arguments[0]);
                     if (!reference.empty() && isHigherOrderFunction(function_name))
                     {
-                        std::unordered_set<String> functions_in_expansion;
-                        visitSQLUserDefinedFunction(reference, functions_in_expansion);
+                        visitSQLUserDefinedFunction(reference);
                     }
                 }
             }
@@ -322,9 +319,16 @@ bool TableFunctionsWithClusterAlternativesVisitor::needChildVisit(const QueryTre
     /// is used (see `visitAliasedExpression`), but its tables and subqueries count anyway.
     if (const auto * query = parent->as<QueryNode>(); query && child == query->getWithNode())
     {
+        for (const auto & with_node : query->getWith().getNodes())
+        {
+            if (const auto * cte_query = with_node->as<QueryNode>(); cte_query && cte_query->isCTE())
+                table_expression_names->insert(cte_query->getCTEName());
+            else if (const auto * cte_union = with_node->as<UnionNode>(); cte_union && cte_union->isCTE())
+                table_expression_names->insert(cte_union->getCTEName());
+        }
+
         TableFunctionsWithClusterAlternativesVisitor with_visitor(*this, /*first_scope=*/ 0);
-        /// The aliases it follows must still be followed where they are used.
-        with_visitor.visited_aliased_expressions = std::make_shared<NodeSet>();
+        with_visitor.analyze_in = false;
         with_visitor.visit(child);
         merge(with_visitor, /*with_in=*/ false);
         return false;
@@ -512,27 +516,39 @@ bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier &
     storage_id = identifier_context->tryResolveStorageID(storage_id);
     if (storage_id.empty())
         return false;
-    /// `IN` a `Set` table uses its set, which is not built from a subquery (see `CollectSets`).
     auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, identifier_context);
-    return storage && !castStorage<StorageSet>(storage, DeferredTable::Load);
+    if (!storage)
+        return false;
+    /// The analyzer resolves the identifier to a table that the user cannot see only to throw (see
+    /// `IdentifierResolver::tryResolveTableIdentifier`), so such a table counts as missing: neither its existence nor its
+    /// engine may change the plan.
+    if (storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+    {
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(identifier_context, false);
+        auto storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, identifier_context);
+        if (!IdentifierResolver::hasAccessToTableMetadata(storage, storage_id, storage_snapshot, identifier_context))
+            return false;
+    }
+    /// `IN` a `Set` table, or an `Alias` of one, uses its set, which is not built from a subquery (see `CollectSets`). Its
+    /// access is checked while resolving.
+    return !getSetStorageFromTable(storage);
 }
 
 /// Account for `IN` and `EXISTS` with a subquery in the body of the SQL user-defined function `function_name`, which
 /// appear once it is expanded.
-void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(
-    const String & function_name, std::unordered_set<String> & functions_in_expansion)
+void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(const String & function_name)
 {
+    /// The body is visited once in the scopes of this visitor, as it brings in the same `IN` wherever it is called. This
+    /// also stops a recursive call, which is rejected when the body is expanded.
+    if (function_name.empty() || !visited_sql_user_defined_functions.insert(function_name).second)
+        return;
     auto lambda_arguments = tryGetSQLUserDefinedFunctionLambdaArguments(function_name);
     if (!lambda_arguments)
-        return;
-    /// A recursive call is rejected when the body is expanded.
-    if (!functions_in_expansion.insert(function_name).second)
         return;
 
     /// The arguments of the call are resolved before they are bound to the parameters, so a subquery argument is a
     /// scalar subquery, and a parameter on the right side of `IN` is never a set built from a subquery.
-    visitSQLUserDefinedFunctionBody(lambda_arguments->children.at(1), getParameterNames(lambda_arguments), functions_in_expansion);
-    functions_in_expansion.erase(function_name);
+    visitSQLUserDefinedFunctionBody(lambda_arguments->children.at(1), getParameterNames(lambda_arguments));
 }
 
 /// A scalar subquery in the body is executed before the query is sent to the replicas, so only a subquery on the right
@@ -540,7 +556,7 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(
 /// inside the scope of the call, so an identifier other than a parameter may be an alias of the query, and so may be a
 /// function name.
 void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBody(
-    const ASTPtr & ast, const NameSet & parameter_names, std::unordered_set<String> & functions_in_expansion)
+    const ASTPtr & ast, const NameSet & parameter_names)
 {
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
@@ -557,7 +573,7 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBo
             /// A nested lambda, whose parameters are bound to values as well.
             NameSet lambda_parameter_names = parameter_names;
             lambda_parameter_names.merge(getParameterNames(function->arguments));
-            visitSQLUserDefinedFunctionBody(arguments->children[1], lambda_parameter_names, functions_in_expansion);
+            visitSQLUserDefinedFunctionBody(arguments->children[1], lambda_parameter_names);
             return;
         }
 
@@ -575,24 +591,24 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBo
         else
         {
             if (!is_lambda)
-                visitSQLUserDefinedFunction(function->name, functions_in_expansion);
+                visitSQLUserDefinedFunction(function->name);
 
             if (arguments && function->name == function_composition_name && function->isOperator())
             {
                 for (const auto & argument : arguments->children)
-                    visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument, parameter_names), functions_in_expansion);
+                    visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument, parameter_names));
             }
             else if (arguments && arguments->children.size() >= 2)
             {
                 auto reference = getSQLUserDefinedFunctionReference(arguments->children[0], parameter_names);
                 if (!reference.empty() && isHigherOrderFunction(function->name))
-                    visitSQLUserDefinedFunction(reference, functions_in_expansion);
+                    visitSQLUserDefinedFunction(reference);
             }
         }
     }
 
     for (const auto & child : ast->children)
-        visitSQLUserDefinedFunctionBody(child, parameter_names, functions_in_expansion);
+        visitSQLUserDefinedFunctionBody(child, parameter_names);
 }
 
 /// The same as above, in the body of a SQL user-defined function.

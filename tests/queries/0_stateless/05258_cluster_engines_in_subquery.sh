@@ -125,3 +125,21 @@ echo "Lambda shadowing IN, not allowed: $(run "WITH (x, s) -> x IN in_set AS glo
 # `IN` a `Set` table uses its set, which is not built from a subquery.
 $CLICKHOUSE_CLIENT -q "CREATE TABLE prepared_set (x UInt64) ENGINE = Set; INSERT INTO prepared_set VALUES (1), (3);" --multiquery
 echo "IN a Set table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN prepared_set" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE prepared_set_alias ENGINE = Alias(prepared_set)"
+echo "IN an Alias of a Set table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN prepared_set_alias" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# A table that the user cannot see does not change the plan: here the identifier is the array column `in_set` of the
+# table expression named as the database.
+PROBE_USER="probe_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $PROBE_USER; CREATE USER $PROBE_USER IDENTIFIED WITH no_password; GRANT URL, CREATE TEMPORARY TABLE ON *.* TO $PROBE_USER;" --multiquery
+COLUMN_URL="url('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+n,+%5Bnumber%5D+AS+in_set+FROM+numbers(4)', TSV, 'n UInt64, in_set Array(UInt64)')"
+echo "IN a column named as a table that the user cannot see, not allowed: $($CLICKHOUSE_CLIENT --user "$PROBE_USER" -q "EXPLAIN SELECT sum(n) FROM $COLUMN_URL AS ${CLICKHOUSE_DATABASE} WHERE n IN ${CLICKHOUSE_DATABASE}.in_set SETTINGS $SETTINGS, enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0" 2>&1 | grep -oE -m1 'ReadFrom(URL|Cluster)|Code: [0-9]+')"
+$CLICKHOUSE_CLIENT -q "DROP USER $PROBE_USER"
+# The body of a SQL user-defined function is visited once, so references to it do not multiply the work.
+for i in $(seq 0 23); do
+    $CLICKHOUSE_CLIENT -q "CREATE FUNCTION dag_${i}_${CLICKHOUSE_DATABASE} AS x -> arrayExists(dag_$((i + 1))_${CLICKHOUSE_DATABASE}, [x]) OR arrayExists(dag_$((i + 1))_${CLICKHOUSE_DATABASE}, [x])"
+done
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION dag_24_${CLICKHOUSE_DATABASE} AS x -> x = 1"
+echo "SQL UDFs referring to each other twice, not allowed: $(run "SELECT sum(n) FROM $URL WHERE (WITH dag_0_${CLICKHOUSE_DATABASE}(1) AS unused SELECT 1)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+for i in $(seq 0 24); do
+    $CLICKHOUSE_CLIENT -q "DROP FUNCTION dag_${i}_${CLICKHOUSE_DATABASE}"
+done
