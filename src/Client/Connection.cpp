@@ -1340,6 +1340,8 @@ void Connection::sendQueryPlan(const QueryPlan & query_plan)
     }
     else
     {
+        /// The only write of a plan below the version of this server. The initiator has not optimized this plan, so only
+        /// the planner can make a step that an older peer cannot read. `serialize` throws `SUPPORT_IS_DISABLED` for it.
         const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
         writeVarUInt(Protocol::Client::QueryPlan, *out);
         query_plan.serialize(*out, choice);

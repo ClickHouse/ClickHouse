@@ -4,7 +4,7 @@
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -43,8 +43,8 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     {
         if (auto join_ptr = physical->getJoin())
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            return JoinSemantics{table_join.kind(), table_join.strictness()};
+            const auto & join_spec = join_ptr->getJoinSpec();
+            return JoinSemantics{join_spec.kind, join_spec.strictness};
         }
         return {};
     }
@@ -383,9 +383,9 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// `read_in_order_through_join` must be enabled for the second pass to apply at all.
     ///
     /// We also require `join_swap_table` to be explicitly `false`. The kind and strictness
-    /// we see now are from the logical (or not-yet-optimized physical) join; `optimizeJoinLegacy`
-    /// runs later and can swap `LEFT` to `RIGHT` (via `TableJoin::swapSides`) when the swap is
-    /// allowed by setting and the left side is smaller. After the swap, `optimizeReadInOrder`
+    /// we see now are from the logical join; `optimizeJoinLogical` runs later and can swap
+    /// `LEFT` to `RIGHT` when the swap is allowed by setting and the left side is smaller.
+    /// After the swap, `optimizeReadInOrder`
     /// rejects the join (`isInnerOrLeft(JoinKind::Right)` is false), so deferring would silently
     /// disable both optimizations. Only when the user (or test harness) has pinned the setting
     /// off is the join side stable enough to commit to the deferral.

@@ -772,14 +772,15 @@ static QueryPlan buildIntersectOrExceptDistinctAsJoin(
     const auto & right_header = query_plans[1]->getCurrentHeader();
 
     JoinExpressionActions join_expression_actions(*left_header, *right_header);
+    const auto inputs = join_expression_actions.inputsByRelation({left_header, right_header});
     VectorWithMemoryTracking<JoinActionRef> predicates;
     predicates.reserve(num_columns);
     std::vector<const ActionsDAG::Node *> output_nodes;
     output_nodes.reserve(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        auto left = join_expression_actions.findNode(left_header->getByPosition(i).name, /*is_input=*/ true);
-        auto right = join_expression_actions.findNode(right_header->getByPosition(i).name, /*is_input=*/ true);
+        JoinActionRef left(inputs[0].at(i), join_expression_actions);
+        JoinActionRef right(inputs[1].at(i), join_expression_actions);
         predicates.push_back(JoinActionRef::transform({left, right}, JoinActionRef::AddFunction(JoinConditionOperator::NullSafeEquals)));
         output_nodes.push_back(left.getNode());
     }

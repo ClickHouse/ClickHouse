@@ -8,6 +8,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/SetSpillable.h>
 #include <Processors/Chunk.h>
@@ -52,24 +53,6 @@ const char * toString(InequalityJoinKind kind);
 /// algorithm: the first condition defines the L1 order, the second the L2 order.
 using InequalityJoinConditions = std::array<InequalityJoinCondition, 2>;
 
-/// A residual JOIN ON condition beyond the two inequalities, evaluated per candidate pair:
-/// a single-output boolean expression over columns of both inputs. A pair matches only when
-/// both inequalities hold AND the residual passes (a NULL result counts as failed).
-struct InequalityJoinResidualCondition
-{
-    /// Where a required column of `actions` comes from: the input (0 = left, 1 = right)
-    /// and the column's position in that input's header.
-    struct Source
-    {
-        size_t side = 0;
-        size_t position = 0;
-    };
-
-    ExpressionActionsPtr actions;
-    /// One entry per required column of `actions`, in `getRequiredColumnsWithTypes` order.
-    VectorWithMemoryTracking<Source> inputs;
-};
-
 /*
  * Joins two fully materialized streams by two inequality conditions
  * `left.x op1 right.x AND left.y op2 right.y` with the InequalityJoin algorithm
@@ -88,7 +71,7 @@ public:
     InequalityJoinAlgorithm(
         InequalityJoinKind kind_,
         const InequalityJoinConditions & conditions_,
-        std::optional<InequalityJoinResidualCondition> residual_,
+        std::optional<BoundJoinPredicate> residual_,
         bool inputs_sorted_by_first_key_,
         const SharedHeaders & input_headers_,
         const SizeLimits & size_limits_,
@@ -262,8 +245,9 @@ private:
         bool strict = false;
     };
     std::array<KeyOrder, 2> key_order;
-    /// The residual ON condition gating candidate pairs, if any.
-    std::optional<InequalityJoinResidualCondition> residual;
+    /// The residual ON condition gating candidate pairs, if any: the ON conjuncts beyond the two inequalities.
+    /// A pair matches only when both inequalities hold and the residual passes. A NULL result does not pass.
+    std::optional<BoundJoinPredicate> residual;
     SetSpillables set_spillables;
     const std::atomic<bool> * is_cancelled = nullptr;
     /// Header of the residual's input columns (in its required-columns order) and the
@@ -388,7 +372,7 @@ public:
     InequalityJoinTransform(
         InequalityJoinKind kind,
         const InequalityJoinConditions & conditions,
-        std::optional<InequalityJoinResidualCondition> residual,
+        std::optional<BoundJoinPredicate> residual,
         bool inputs_sorted_by_first_key,
         SharedHeaders & input_headers,
         SharedHeader output_header,

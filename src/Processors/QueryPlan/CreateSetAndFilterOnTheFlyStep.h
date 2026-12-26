@@ -37,8 +37,6 @@ public:
 
     [[nodiscard]] SetWithStatePtr getSet() const { return own_set; }
 
-    [[nodiscard]] bool isColumnPartOfSetKey(const String & column_name) const;
-
     /// Set for another stream.
     void setFiltering(SetWithStatePtr filtering_set_) { filtering_set = filtering_set_; }
 

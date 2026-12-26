@@ -17,14 +17,14 @@ Header: c UInt8
         b UInt8
   Join (JOIN FillRightFirst)
   Header: __table1.c UInt8
-          __table1.a UInt8
-          __table1.a UInt8
-          __table3.b UInt8
-          __table3.b UInt8
+          __join_left_1 UInt8
+          __join_left_2 UInt8
+          __join_right_1 UInt8
+          __join_right_2 UInt8
     Expression ((Left Pre Join Actions + (Change column names to column identifiers + Project names)))
     Header: __table1.c UInt8
-            __table1.a UInt8
-            __table1.a UInt8
+            __join_left_1 UInt8
+            __join_left_2 UInt8
       Sorting (Sorting for ORDER BY)
       Header: 1_UInt8 UInt8
               42_UInt8 UInt8
@@ -39,8 +39,8 @@ Header: c UInt8
               Header: dummy UInt8
     Expression ((Right Pre Join Actions + (Change column names to column identifiers + Project names)))
     Header: __table3.c UInt8
-            __table3.b UInt8
-            __table3.b UInt8
+            __join_right_1 UInt8
+            __join_right_2 UInt8
       Sorting (Sorting for ORDER BY)
       Header: 2_UInt8 UInt8
               41_UInt8 UInt8
@@ -64,16 +64,16 @@ Header: a UInt8
         c UInt8
   Join (JOIN FillRightFirst)
   Header: __table1.a UInt8
-          __table1.b UInt8
-          __table1.c UInt8
-          __table1.b UInt8
-          __table1.c UInt8
+          __join_left_1 UInt8
+          __join_left_2 UInt8
+          __join_left_3 UInt8
+          __join_left_4 UInt8
     Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
     Header: __table1.a UInt8
-            __table1.b UInt8
-            __table1.c UInt8
-            __table1.b UInt8
-            __table1.c UInt8
+            __join_left_1 UInt8
+            __join_left_2 UInt8
+            __join_left_3 UInt8
+            __join_left_4 UInt8
       ReadFromSystemOne
       Header: dummy UInt8
     Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
@@ -100,29 +100,29 @@ Header: k UInt8
             __table3.b2 String
       Join (JOIN FillRightFirst)
       Header: __table1.k UInt8
-              __table1.a1 String
-              __table1.b1 String
-              __table1.a1 String
-              __table1.b1 String
-              __table3.k UInt8
-              __table3.k UInt8
-              __table3.a2 String
+              __join_left_1 String
+              __join_left_2 String
+              __join_left_3 String
+              __join_left_4 String
+              __join_right_0 UInt8
+              __join_right_1 String
               __table3.b2 String
-              __table3.a2 String
+              __join_right_3 String
+              __join_right_4 UInt8
         Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
         Header: __table1.k UInt8
-                __table1.a1 String
-                __table1.b1 String
-                __table1.a1 String
-                __table1.b1 String
+                __join_left_1 String
+                __join_left_2 String
+                __join_left_3 String
+                __join_left_4 String
           ReadFromSystemOne
           Header: dummy UInt8
         Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-        Header: __table3.k UInt8
-                __table3.k UInt8
-                __table3.a2 String
+        Header: __join_right_0 UInt8
+                __join_right_1 String
                 __table3.b2 String
-                __table3.a2 String
+                __join_right_3 String
+                __join_right_4 UInt8
           ReadFromSystemOne
           Header: dummy UInt8
 #############################################
@@ -221,10 +221,10 @@ Header: k UInt8
       Header: __table1.k UInt8
               __table1.a1 String
               __table1.b1 String
-              __table3.k UInt8
-              __table3.k UInt8
+              __join_right_0 UInt8
               __table3.a2 String
               __table3.b2 String
+              __join_right_3 UInt8
         Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
         Header: __table1.k UInt8
                 __table1.a1 String
@@ -232,9 +232,9 @@ Header: k UInt8
           ReadFromSystemOne
           Header: dummy UInt8
         Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-        Header: __table3.k UInt8
-                __table3.k UInt8
+        Header: __join_right_0 UInt8
                 __table3.a2 String
                 __table3.b2 String
+                __join_right_3 UInt8
           ReadFromSystemOne
           Header: dummy UInt8

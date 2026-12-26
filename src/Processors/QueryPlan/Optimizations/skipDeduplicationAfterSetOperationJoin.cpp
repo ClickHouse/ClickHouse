@@ -1,5 +1,5 @@
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -27,8 +27,8 @@ void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node)
     if (!join_step)
         return;
 
-    const auto & table_join = join_step->getJoin()->getTableJoin();
-    if (table_join.setOperation() == JoinSetOperation::ExceptDistinct && table_join.kind() == JoinKind::Right)
+    const auto & join_spec = join_step->getJoin()->getJoinSpec();
+    if (join_spec.set_operation == JoinSetOperation::ExceptDistinct && join_spec.kind == JoinKind::Right)
         distinct->skipDeduplication();
 }
 

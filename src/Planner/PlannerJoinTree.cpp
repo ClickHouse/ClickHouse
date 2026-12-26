@@ -105,7 +105,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinOperator.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 
@@ -3931,7 +3931,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         prepared_join = {};
     /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
     /// so that filters are pushed down to it.
-    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
+    if (prepared_join.storage_key_value && !isJoinAlgorithmEnabled(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
     if (prepared_join)
     {

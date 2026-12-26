@@ -1357,9 +1357,17 @@ void processAndOptimizeTextIndexFunctions(
             continue;
         }
 
+        /// The read step builds its new header from names, so the names connect the filter to that header.
+        if (read_from_merge_tree_step && filter_step && it == walk_begin && !filter_step->readsByNames())
+        {
+            update_source_columns(filter_step->getExpression());
+            continue;
+        }
+
         if (read_from_merge_tree_step && filter_step && it == walk_begin)
         {
-            ActionsDAG & filter_dag = filter_step->getExpression();
+            /// The rewrite edits a copy: the step gets it only when something changed.
+            ActionsDAG filter_dag = filter_step->getExpression().clone();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
                 *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
@@ -1370,7 +1378,7 @@ void processAndOptimizeTextIndexFunctions(
 
             bool removes_filter_column = filter_step->removesFilterColumn();
             auto new_filter_column_name = result_filter_node->result_name;
-            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
+            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), std::move(filter_dag), new_filter_column_name, removes_filter_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_filter_step->setStepDescription(*step);
             node->step = std::move(new_filter_step);
@@ -1378,22 +1386,24 @@ void processAndOptimizeTextIndexFunctions(
         }
 
         /// Inject-only rewrite: a merged postprocessor DAG reads only the indexed column, so inputs and output names are unchanged -- reuse the step's input header.
-        ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
+        ActionsDAG dag = (filter_step ? filter_step->getExpression() : expression_step->getExpression()).clone();
         bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, source_columns);
         update_source_columns(dag);
         if (!is_rewritten)
             continue;
 
+        /// The rewrite keeps the inputs and the places of the outputs, so each input reads the same column.
         const SharedHeader & input_header = step->getInputHeaders().front();
         QueryPlanStepPtr new_step;
         if (filter_step)
         {
-            auto new_filter_step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+            auto new_filter_step = std::make_unique<FilterStep>(
+                input_header, BoundActions{std::move(dag), filter_step->getInputPositions()}, filter_step->getFilterOutput(), filter_step->removesFilterColumn());
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_step = std::move(new_filter_step);
         }
         else
-            new_step = std::make_unique<ExpressionStep>(input_header, dag.clone());
+            new_step = std::make_unique<ExpressionStep>(input_header, BoundActions{std::move(dag), expression_step->getInputPositions()});
         new_step->setStepDescription(*step);
         node->step = std::move(new_step);
     }

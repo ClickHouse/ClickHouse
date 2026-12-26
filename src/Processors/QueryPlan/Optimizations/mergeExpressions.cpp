@@ -21,20 +21,7 @@ static String mergeStepDescriptions(std::string_view parent, std::string_view ch
     return fmt::format("({} + {})", parent, child);
 }
 
-static void removeFromOutputs(ActionsDAG & dag, const ActionsDAG::Node & node)
-{
-    auto & outputs = dag.getOutputs();
-    for (size_t i = 0; i < outputs.size(); ++i)
-    {
-        if (&node == outputs[i])
-        {
-            outputs.erase(outputs.begin() + i);
-            return;
-        }
-    }
-}
-
-/// `ActionsDAG::merge` turns a node with a known constant result into a constant, while evaluating that node can give a full column.
+/// `removeUnusedActions` after the merge turns a node with a known constant result into a constant, while evaluating that node can give a full column.
 static bool hasNodesToFold(const ActionsDAG & dag)
 {
     return std::ranges::any_of(dag.getNodes(), [](const auto & node) { return node.column && !node.children.empty(); });
@@ -56,8 +43,8 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
 
     if (parent_expr && child_expr)
     {
-        auto & child_actions = child_expr->getExpression();
-        auto & parent_actions = parent_expr->getExpression();
+        const auto & child_actions = child_expr->getExpression();
+        const auto & parent_actions = parent_expr->getExpression();
 
         /// We cannot combine actions with arrayJoin and stateful function because we not always can reorder them.
         /// Example: select rowNumberInBlock() from (select arrayJoin([1, 2]))
@@ -70,6 +57,10 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
+        const auto input_header = child_expr->getInputHeaders().front();
+        if (!canMergeBoundActions(child_expr->getBoundExpression(), *input_header, parent_expr->getBoundExpression()))
+            return 0;
+
         /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt or its header is stale.
         /// Only the DAGs before the merge show the latter: the merge can remove the nodes that make a header stale.
         const bool reuse_parent_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader()
@@ -77,11 +68,13 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && !hasNodesToFold(child_actions) && !hasNodesToFold(parent_actions);
         auto parent_output_header = parent_expr->getOutputHeader();
 
-        auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));
+        auto merged = mergeBoundActions(child_expr->takeExpression(), *input_header, parent_expr->takeExpression());
+        /// Some actions could become unused. Do not drop inputs to preserve the header.
+        merged.dag.removeUnusedActions(false);
 
         auto expr = reuse_parent_header
-            ? std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged), std::move(parent_output_header))
-            : std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged));
+            ? std::make_unique<ExpressionStep>(input_header, std::move(merged), std::move(parent_output_header))
+            : std::make_unique<ExpressionStep>(input_header, std::move(merged));
         expr->setStepDescription(mergeStepDescriptions(parent_expr->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
 
         parent_node->step = std::move(expr);
@@ -90,8 +83,8 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
     }
     if (parent_filter && child_expr)
     {
-        auto & child_actions = child_expr->getExpression();
-        auto & parent_actions = parent_filter->getExpression();
+        const auto & child_actions = child_expr->getExpression();
+        const auto & parent_actions = parent_filter->getExpression();
 
         /// Same as for the expression step above: a stateful or non-deterministic filter must not be
         /// computed before the `arrayJoin` replicates the rows it applies to.
@@ -99,16 +92,24 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
-        auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));
+        const auto input_header = child_expr->getInputHeaders().front();
+        if (!canMergeBoundActions(child_expr->getBoundExpression(), *input_header, parent_filter->getBoundExpression()))
+            return 0;
+
+        /// The outputs of the parent are the first outputs of the merged expression.
+        const size_t filter_output = parent_filter->getFilterOutput();
+        auto merged = mergeBoundActions(child_expr->takeExpression(), *input_header, parent_filter->takeExpression());
+        /// Some actions could become unused. Do not drop inputs to preserve the header.
+        merged.dag.removeUnusedActions(false);
         /// merge can drag materialize wrappers from a UNION child into the filter (#78166); folding through
         /// them is left to the `FilterStep` constructor below, which does it after `deduplicateSubtrees` -
         /// a fold before dedup could have its masked-secret constant replaced by an equal plain one
-        merged.deduplicateSubtrees();
+        merged.dag.deduplicateSubtrees();
 
         auto filter = std::make_unique<FilterStep>(
-            child_expr->getInputHeaders().front(),
+            input_header,
             std::move(merged),
-            parent_filter->getFilterColumnName(),
+            filter_output,
             parent_filter->removesFilterColumn());
         filter->setOptimizeConstantColumnsAfterFilter(parent_filter->getOptimizeConstantColumnsAfterFilter());
         filter->setStepDescription(mergeStepDescriptions(parent_filter->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
@@ -135,37 +136,41 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
 
     if (parent_filter && child_filter)
     {
-        auto & child_actions = child_filter->getExpression();
-        auto & parent_actions = parent_filter->getExpression();
-
         /// A stateful function of the parent filter must see only the rows that passed the child filter.
         /// A filter with a stateful function is not split, so the parent's expressions would run on the rows the child filter removes.
-        if (child_actions.hasArrayJoin() || child_actions.hasStatefulFunctions() || parent_actions.hasStatefulFunctions())
+        if (child_filter->getExpression().hasArrayJoin() || child_filter->getExpression().hasStatefulFunctions()
+            || parent_filter->getExpression().hasStatefulFunctions())
             return 0;
 
-        const auto & child_filter_node = child_actions.findInOutputs(child_filter->getFilterColumnName());
+        const auto input_header = child_filter->getInputHeaders().front();
+        std::optional<size_t> removed_child_output;
         if (child_filter->removesFilterColumn())
-            removeFromOutputs(child_actions, child_filter_node);
+            removed_child_output = child_filter->getFilterOutput();
 
-        child_actions.mergeInplace(std::move(parent_actions));
+        if (!canMergeBoundActions(child_filter->getBoundExpression(), *input_header, parent_filter->getBoundExpression(), removed_child_output))
+            return 0;
 
-        const auto & parent_filter_node = child_actions.findInOutputs(parent_filter->getFilterColumnName());
+        const auto * child_filter_node = &child_filter->getFilterNode();
+        auto child_actions = child_filter->takeExpression();
+        if (removed_child_output)
+            child_actions.dag.getOutputs().erase(child_actions.dag.getOutputs().begin() + *removed_child_output);
+
+        /// The outputs of the parent are the first outputs of the merged expression.
+        const size_t parent_filter_output = parent_filter->getFilterOutput();
+        auto merged = mergeBoundActions(std::move(child_actions), *input_header, parent_filter->takeExpression());
+
+        auto & outputs = merged.dag.getOutputs();
+        const auto * parent_filter_node = outputs[parent_filter_output];
         if (parent_filter->removesFilterColumn())
-            removeFromOutputs(child_actions, parent_filter_node);
+            outputs.erase(outputs.begin() + parent_filter_output);
 
         FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
-        const auto & condition = child_actions.addFunction(func_builder_and, {&child_filter_node, &parent_filter_node}, {});
-        auto & outputs = child_actions.getOutputs();
+        const auto & condition = merged.dag.addFunction(func_builder_and, {child_filter_node, parent_filter_node}, {});
         outputs.insert(outputs.begin(), &condition);
-        /// condition name may be changed by deduplicateSubtrees
-        auto condition_name = condition.result_name;
 
-        child_actions.deduplicateSubtrees();
+        merged.dag.deduplicateSubtrees();
 
-        auto filter = std::make_unique<FilterStep>(child_filter->getInputHeaders().front(),
-                                                   std::move(child_actions),
-                                                   condition_name,
-                                                   true);
+        auto filter = std::make_unique<FilterStep>(input_header, std::move(merged), /*filter_output_=*/ 0, /*remove_filter_column_=*/ true);
         filter->setOptimizeConstantColumnsAfterFilter(FilterStep::combineOptimizeConstantColumnsAfterFilter(
             parent_filter->getOptimizeConstantColumnsAfterFilter(), child_filter->getOptimizeConstantColumnsAfterFilter()));
         filter->setStepDescription(mergeStepDescriptions(parent_filter->getStepDescription(), child_filter->getStepDescription()), settings.max_step_description_length);
@@ -185,15 +190,13 @@ size_t tryReplaceAlwaysTrueFilter(QueryPlan::Node * node, QueryPlan::Nodes &, co
     if (!filter || !filter->removesFilterColumn())
         return 0;
 
-    auto & dag = filter->getExpression();
-    const auto & filter_column_name = filter->getFilterColumnName();
-    const auto & filter_node = dag.findInOutputs(filter_column_name);
+    const auto & filter_node = filter->getFilterNode();
     if (filter_node.type != ActionsDAG::ActionType::COLUMN || !ConstantFilterDescription(*filter_node.column).always_true)
         return 0;
 
-    dag.removeUnusedResult(filter_column_name);
-    dag.removeUnusedActions(false, false);
-    auto expression = std::make_unique<ExpressionStep>(filter->getInputHeaders().front(), std::move(dag));
+    auto actions = filter->takeExpressionWithoutFilter();
+    actions.dag.removeUnusedActions(false, false);
+    auto expression = std::make_unique<ExpressionStep>(filter->getInputHeaders().front(), std::move(actions));
     expression->setStepDescription(*filter);
     node->step = std::move(expression);
     return 1;

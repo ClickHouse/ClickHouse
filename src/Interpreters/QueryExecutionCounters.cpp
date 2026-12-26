@@ -2,7 +2,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Common/CurrentThread.h>
 
 #include <fmt/format.h>
@@ -77,8 +77,8 @@ void QueryExecutionCounters::addExecutedJoin(const IJoin & join)
 
 void QueryExecutionCounters::addExecutedJoin(const IJoin & join, std::string_view algorithm)
 {
-    const auto & table_join = join.getTableJoin();
-    addExecutedJoin(table_join.kind(), table_join.strictness(), algorithm);
+    const auto & parameters = join.getParameters();
+    addExecutedJoin(parameters.spec->kind, parameters.spec->strictness, algorithm);
 }
 
 void QueryExecutionCounters::addExecutedJoin(JoinKind kind, JoinStrictness strictness, std::string_view algorithm)

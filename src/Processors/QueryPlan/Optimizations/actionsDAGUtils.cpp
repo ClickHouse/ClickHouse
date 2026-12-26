@@ -19,7 +19,9 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
+#include <ranges>
 #include <stack>
+#include <fmt/ranges.h>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -911,35 +913,33 @@ ColumnsWithTypeAndName getFunctionArgumentColumns(const ActionsDAG::Node & node)
     return arguments;
 }
 
-HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
 {
-    /// Input positions are pushed in reverse so that the front-most one is taken first, which pairs the
-    /// n-th input of a name with the n-th header column of that name.
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> name_to_inputs;
-    for (size_t position = inputs.size(); position != 0; --position)
-        name_to_inputs[inputs[position - 1]->result_name].push_back(position - 1);
+    const auto input_positions = ActionsDAG::bindInputsByNames(inputs, header);
 
     HeaderColumnsToInputs result;
     result.read_by.resize(header.columns(), HeaderColumnsToInputs::passes_through);
-
-    size_t read_columns = 0;
-    for (size_t position = 0; position < header.columns(); ++position)
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        auto it = name_to_inputs.find(header.getByPosition(position).name);
-        if (it == name_to_inputs.end() || it->second.empty())
-            continue;
+        if (!input_positions[index])
+            return {};
 
-        result.read_by[position] = it->second.back();
-        it->second.pop_back();
-        ++read_columns;
+        result.read_by[*input_positions[index]] = index;
     }
 
-    if (read_columns != inputs.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The header [{}] has a column for only {} of the DAG's {} inputs",
-            header.dumpNames(), read_columns, inputs.size());
-
     return result;
+}
+
+HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+{
+    auto result = tryMapHeaderColumnsToInputs(inputs, header);
+    if (!result)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The header [{}] has no column for some of the DAG's inputs [{}]",
+            header.dumpNames(),
+            fmt::join(inputs | std::views::transform([](const auto * input) -> const String & { return input->result_name; }), ", "));
+
+    return std::move(*result);
 }
 
 bool isInjectiveFunction(const ActionsDAG::Node * node)

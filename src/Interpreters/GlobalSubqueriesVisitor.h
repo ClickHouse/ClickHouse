@@ -9,8 +9,6 @@ namespace DB
 
 class ASTSelectQuery;
 class ASTFunction;
-struct ASTTablesInSelectQueryElement;
-class TableJoin;
 
 struct TemporaryTableHolder;
 using TemporaryTablesMapping = std::map<String, std::shared_ptr<TemporaryTableHolder>>;
@@ -29,7 +27,6 @@ public:
         TemporaryTablesMapping & external_tables;
         PreparedSetsPtr prepared_sets;
         bool & has_global_subqueries;
-        TableJoin * table_join;
 
         Data(
             ContextPtr context_,
@@ -38,8 +35,7 @@ public:
             bool is_explain_,
             TemporaryTablesMapping & tables,
             PreparedSetsPtr prepared_sets_,
-            bool & has_global_subqueries_,
-            TableJoin * table_join_)
+            bool & has_global_subqueries_)
             : WithContext(context_)
             , subquery_depth(subquery_depth_)
             , is_remote(is_remote_)
@@ -47,18 +43,15 @@ public:
             , external_tables(tables)
             , prepared_sets(prepared_sets_)
             , has_global_subqueries(has_global_subqueries_)
-            , table_join(table_join_)
         {
         }
 
-        void addExternalStorage(ASTPtr & ast, const Names & required_columns, bool set_alias = false);
+        void addExternalStorage(ASTPtr & ast);
     };
 
     static void visit(ASTPtr & ast, Data & data)
     {
         if (auto * t = ast->as<ASTFunction>())
-            visit(*t, ast, data);
-        if (auto * t = ast->as<ASTTablesInSelectQueryElement>())
             visit(*t, ast, data);
     }
 
@@ -71,9 +64,6 @@ public:
 private:
     /// GLOBAL IN
     static void visit(ASTFunction & func, ASTPtr &, Data & data);
-
-    /// GLOBAL JOIN
-    static void visit(ASTTablesInSelectQueryElement & table_elem, ASTPtr &, Data & data);
 };
 
 /// Converts GLOBAL subqueries to external tables; Puts them into the external_tables dictionary: name -> StoragePtr.

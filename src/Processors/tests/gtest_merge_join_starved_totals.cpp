@@ -4,8 +4,8 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromChunks.h>
@@ -44,20 +44,24 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     auto left_header = keyHeader("lk");
     auto right_header = keyHeader("rk");
 
-    Settings settings;
-    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->getTableJoin().kind = JoinKind::Full;
-    table_join->getTableJoin().strictness = JoinStrictness::All;
-    table_join->addDisjunct();
-    table_join->getClauses().back().addKey("lk", "rk", /*null_safe_comparison=*/false);
-    table_join->setColumnsFromJoinedTable(right_header->getNamesAndTypesList(), {"lk"}, "", left_header->getNamesAndTypesList());
-    /// `rk` is a required right key, so the join emits it and the result can be compared per row.
-    table_join->setColumnsAddedByJoin(right_header->getNamesAndTypesList());
+    auto join_spec = std::make_shared<JoinSpec>();
+    join_spec->left_header = left_header;
+    join_spec->right_header = right_header;
+    join_spec->result_header = std::make_shared<const Block>(Block{left_header->getByPosition(0), right_header->getByPosition(0)});
+    join_spec->kind = JoinKind::Full;
+    join_spec->strictness = JoinStrictness::All;
+    join_spec->clauses.emplace_back().keys.push_back({.left = 0, .right = 0, .null_safe = false});
+    /// The join returns `rk`, so the result can be compared per row.
+    join_spec->outputs = {{JoinTableSide::Left, 0}, {JoinTableSide::Right, 0}};
+    join_spec->validate();
 
-    auto join = std::make_shared<MergeJoin>(table_join, right_header);
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(join_spec);
+    parameters->settings = JoinSettings(Settings{}, JoinAnalyzeMode::None);
 
-    auto shared_output_header
-        = std::make_shared<const Block>(JoiningTransform::transformHeader(*left_header, join));
+    auto join = std::make_shared<MergeJoin>(parameters, right_header);
+
+    auto shared_output_header = std::make_shared<const Block>(join->getResultHeader());
 
     /// Right side: real rows plus a totals port that finishes without pushing anything.
     auto right_source = keySource("rk", right_keys);

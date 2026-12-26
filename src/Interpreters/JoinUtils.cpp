@@ -21,7 +21,7 @@
 #include <DataTypes/transformTypesRecursively.h>
 
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 #include <IO/WriteHelpers.h>
 
@@ -40,9 +40,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int LOGICAL_ERROR;
-    extern const int TYPE_MISMATCH;
 }
 
 namespace
@@ -164,69 +162,60 @@ Int64 getCurrentQueryMemoryUsage()
     return 0;
 }
 
+/// Gives `column` the representation that the join stores for `sample_column`.
+static void materializeColumnFromRightBlock(ColumnWithTypeAndName & column, const ColumnWithTypeAndName & sample_column)
+{
+    /// There's no optimization for right side const columns. Remove constness if any.
+    column.column = column.column->convertToFullColumnIfConst();
+    auto actual_column = column.column;
+
+    /// We support replicated columns on the right side.
+    const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
+    /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
+    /// reference to this `ColumnReplicated` and free the indexes it owns.
+    ColumnPtr replicated_indexes;
+    if (replicated_column)
+    {
+        replicated_indexes = replicated_column->getIndexesColumn();
+        actual_column = replicated_column->getNestedColumn();
+    }
+
+    /// Sparse columns are not supported on the right side.
+    actual_column = recursiveRemoveSparse(actual_column);
+
+    if (actual_column->lowCardinality() && !sample_column.column->lowCardinality())
+    {
+        actual_column = actual_column->convertToFullColumnIfLowCardinality();
+        column.type = removeLowCardinality(column.type);
+    }
+
+    column.column = actual_column;
+
+    if (sample_column.column->isNullable())
+        JoinCommon::convertColumnToNullable(column);
+
+    if (replicated_indexes)
+        column.column = ColumnReplicated::create(column.column, replicated_indexes);
+}
+
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
 {
-    std::unordered_map<std::string_view, std::vector<ColumnWithTypeAndName *>> block_index;
-    for (auto & column : block)
-        block_index[column.name].push_back(&column);
+    if (block.columns() != sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The right block [{}] of a join does not have the columns of its header [{}]", block.dumpNames(), sample_block.dumpNames());
 
-    for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
-    {
-        for (auto * column_ptr : block_index[sample_column.name])
-        {
-            auto & column = *column_ptr;
-
-            /// There's no optimization for right side const columns. Remove constness if any.
-            column.column = column.column->convertToFullColumnIfConst();
-            auto actual_column = column.column;
-
-            /// We support replicated columns on the right side.
-            const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
-            /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
-            /// reference to this `ColumnReplicated` and free the indexes it owns.
-            ColumnPtr replicated_indexes;
-            if (replicated_column)
-            {
-                replicated_indexes = replicated_column->getIndexesColumn();
-                actual_column = replicated_column->getNestedColumn();
-            }
-
-            /// Sparse columns are not supported on the right side.
-            actual_column = recursiveRemoveSparse(actual_column);
-
-            if (actual_column->lowCardinality() && !sample_column.column->lowCardinality())
-            {
-                actual_column = actual_column->convertToFullColumnIfLowCardinality();
-                column.type = removeLowCardinality(column.type);
-            }
-
-            column.column = actual_column;
-
-            if (sample_column.column->isNullable())
-                JoinCommon::convertColumnToNullable(column);
-
-            if (replicated_indexes)
-                column.column = ColumnReplicated::create(column.column, replicated_indexes);
-        }
-    }
+    for (size_t i = 0; i < sample_block.columns(); ++i)
+        materializeColumnFromRightBlock(block.getByPosition(i), sample_block.getByPosition(i));
 
     return block;
 }
 
-void changeLowCardinalityInplace(ColumnWithTypeAndName & column)
+Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions)
 {
-    if (column.type->lowCardinality())
-    {
-        column.type = recursiveRemoveLowCardinality(column.type);
-        column.column = column.column->convertToFullColumnIfLowCardinality();
-    }
-    else
-    {
-        column.type = make_intrusive<DataTypeLowCardinality>(column.type);
-        MutableColumnPtr lc = column.type->createColumn();
-        typeid_cast<ColumnLowCardinality &>(*lc).insertRangeFromFullColumn(*column.column, 0, column.column->size());
-        column.column = std::move(lc);
-    }
+    for (size_t i = 0; i < sample_block.columns(); ++i)
+        materializeColumnFromRightBlock(block.getByPosition(block_positions[i]), sample_block.getByPosition(i));
+
+    return block;
 }
 
 /// Mirrors `validateNestedTypesForAccurateCastOrNull` in CastOverloadResolver.cpp: `accurateCastOrNull`
@@ -523,48 +512,25 @@ static ColumnPtr materializeColumn(const ColumnPtr & column)
     return recursiveRemoveLowCardinality(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
 }
 
-ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names)
-{
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(names.size());
-
-    for (const auto & column_name : names)
-    {
-        auto & column = block.getByName(column_name).column;
-        column = materializeColumn(column);
-        ptrs.push_back(column.get());
-    }
-
-    return ptrs;
-}
-
-ColumnPtr materializeColumn(const Block & block, const String & column_name)
-{
-    const auto & src_column = block.getByName(column_name).column;
-    return materializeColumn(src_column);
-}
-
-Columns materializeColumns(const Block & block, const Names & names)
+Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
-    materialized.reserve(names.size());
+    materialized.reserve(positions.size());
 
-    for (const auto & column_name : names)
-    {
-        materialized.emplace_back(materializeColumn(block, column_name));
-    }
+    for (size_t position : positions)
+        materialized.emplace_back(materializeColumn(block.getByPosition(position).column));
 
     return materialized;
 }
 
-Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names)
+Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
-    materialized.reserve(names.size());
+    materialized.reserve(positions.size());
 
-    for (const auto & column_name : names)
+    for (size_t position : positions)
     {
-        const auto & column = block.getByName(column_name).column;
+        const auto & column = block.getByPosition(position).column;
         ColumnPtr prepared = removeSpecialRepresentations(column->convertToFullColumnIfConst());
 
 
@@ -593,33 +559,14 @@ ColumnRawPtrs getRawPointers(const Columns & columns)
     return ptrs;
 }
 
-void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys)
+ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions)
 {
-    for (const auto & column_name : lowcard_keys)
-    {
-        if (!block.has(column_name))
-            continue;
-        if (auto & col = block.getByName(column_name); !col.type->lowCardinality())
-            JoinCommon::changeLowCardinalityInplace(col);
-    }
-
-    for (size_t i = 0; i < block.columns(); ++i)
-    {
-        auto & col = block.getByPosition(i);
-        if (col.type->lowCardinality() && col.column && !col.column->lowCardinality())
-            col.column = changeLowCardinality(col.column, col.type->createColumn());
-    }
-}
-
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names)
-{
-    size_t keys_size = key_names.size();
+    size_t keys_size = key_positions.size();
     ColumnRawPtrs key_columns(keys_size);
 
     for (size_t i = 0; i < keys_size; ++i)
     {
-        const String & column_name = key_names[i];
-        key_columns[i] = block_keys.getByName(column_name).column.get();
+        key_columns[i] = block_keys.getByPosition(key_positions[i]).column.get();
 
         /// We will join only keys, where all components are not NULL.
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*key_columns[i]))
@@ -632,51 +579,9 @@ ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_nam
     return key_columns;
 }
 
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
-                      const Block & block_right, const Names & key_names_right)
+DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type)
 {
-    size_t keys_size = key_names_left.size();
-
-    for (size_t i = 0; i < keys_size; ++i)
-    {
-        DataTypePtr left_type = removeNullable(recursiveRemoveLowCardinality(block_left.getByName(key_names_left[i]).type));
-        DataTypePtr right_type = removeNullable(recursiveRemoveLowCardinality(block_right.getByName(key_names_right[i]).type));
-
-        if (!left_type->equals(*right_type))
-        {
-            throw DB::Exception(
-                ErrorCodes::TYPE_MISMATCH,
-                "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
-                key_names_left[i], left_type->getName(),
-                key_names_right[i], right_type->getName());
-        }
-    }
-}
-
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left, const String & condition_name_left,
-                      const Block & block_right, const Names & key_names_right, const String & condition_name_right)
-{
-    checkTypesOfKeys(block_left, key_names_left, block_right, key_names_right);
-    checkTypesOfMasks(block_left, condition_name_left, block_right, condition_name_right);
-}
-
-void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,
-                       const Block & block_right, const String & condition_name_right)
-{
-    auto check_cond_column_type = [](const Block & block, const String & col_name)
-    {
-        if (col_name.empty())
-            return;
-
-        DataTypePtr dtype = block.getByName(col_name).type;
-
-        if (!dtype->canBeUsedInBooleanContext())
-            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                            "Expected logical expression in JOIN ON section, got unexpected column '{}' of type '{}'",
-                            col_name, dtype->getName());
-    };
-    check_cond_column_type(block_left, condition_name_left);
-    check_cond_column_type(block_right, condition_name_right);
+    return removeNullable(recursiveRemoveLowCardinality(type));
 }
 
 void createMissedColumns(Block & block)
@@ -690,22 +595,39 @@ void createMissedColumns(Block & block)
 }
 
 /// Append totals from right to left block, correct types if needed
-void joinTotals(Block left_totals, Block right_totals, const TableJoin & table_join, Block & out_block)
+void joinTotals(
+    Block left_totals,
+    Block right_totals,
+    const JoinParameters & parameters,
+    const VectorWithMemoryTracking<JoinColumnSource> & sources,
+    Block & out_block)
 {
-    if (table_join.forceNullableLeft())
+    if (sources.size() != out_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The totals of a join have {} sources for the columns [{}]", sources.size(), out_block.dumpNames());
+
+    if (parameters.forceNullableLeft())
         JoinCommon::convertColumnsToNullable(left_totals);
 
-    if (table_join.forceNullableRight())
+    if (parameters.forceNullableRight())
         JoinCommon::convertColumnsToNullable(right_totals);
 
-    for (auto & col : out_block)
+    for (size_t i = 0; i < out_block.columns(); ++i)
     {
-        if (const auto * left_col = left_totals.findByName(col.name))
-            col = *left_col;
-        else if (const auto * right_col = right_totals.findByName(col.name))
-            col = *right_col;
-        else
+        auto & col = out_block.getByPosition(i);
+        const auto & totals = sources[i].side == JoinTableSide::Left ? left_totals : right_totals;
+
+        /// An input without totals has an empty block.
+        if (totals.empty())
+        {
             col.column = col.type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+        }
+        else
+        {
+            const auto & source = totals.getByPosition(sources[i].position);
+            col.column = source.column;
+            col.type = source.type;
+        }
 
         col.column = totalsColumnToSingleRow(col.column, col.type);
     }
@@ -758,12 +680,12 @@ static ColumnPtr castToBoolColumn(ColumnPtr column)
     return column;
 }
 
-JoinMask getColumnAsMask(const Block & block, const String & column_name)
+JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position)
 {
-    if (column_name.empty())
+    if (!position)
         return JoinMask(true, block.rows());
 
-    const auto & src_col = block.getByName(column_name);
+    const auto & src_col = block.getByPosition(*position);
 
     DataTypePtr col_type = recursiveRemoveLowCardinality(src_col.type);
     if (isNothing(col_type))
@@ -800,33 +722,45 @@ JoinMask getColumnAsMask(const Block & block, const String & column_name)
 }
 
 
-void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others)
+void splitAdditionalColumns(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
+    Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
+    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions)
 {
-    block_others = materializeBlock(sample_block);
+    const Block materialized = materializeBlock(sample_block);
+    VectorWithMemoryTracking<bool> is_key(materialized.columns(), false);
 
-    for (const String & column_name : key_names)
+    /// A key that a clause uses twice is in `block_keys` once.
+    for (size_t position : key_positions)
     {
-        /// Extract right keys with correct keys order. There could be the same key names.
-        if (!block_keys.has(column_name))
-        {
-            auto & col = block_others.getByName(column_name);
-            block_keys.insert(col);
-            block_others.erase(column_name);
-        }
+        if (is_key[position])
+            continue;
+        is_key[position] = true;
+        block_keys.insert(materialized.getByPosition(position));
+        block_keys_positions.push_back(position);
+    }
+
+    for (size_t position = 0; position < materialized.columns(); ++position)
+    {
+        if (is_key[position])
+            continue;
+        block_others.insert(materialized.getByPosition(position));
+        block_others_positions.push_back(position);
     }
 }
 
 template <Fn<size_t(size_t)> Sharder>
-static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Block & block, size_t num_shards, Sharder sharder)
+static Blocks scatterBlockByHashImpl(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards, Sharder sharder)
 {
     size_t num_rows = block.rows();
     size_t num_cols = block.columns();
 
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
-    for (const auto & key_name : key_columns_names)
+    for (size_t key_position : key_positions)
     {
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
+        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block.getByPosition(key_position).column));
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     auto selector = hashToSelector(hash, sharder);
@@ -850,63 +784,26 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
     return result;
 }
 
-static Blocks scatterBlockByHashPow2(const Strings & key_columns_names, const Block & block, size_t num_shards)
+static Blocks scatterBlockByHashPow2(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     size_t mask = num_shards - 1;
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards, [mask](size_t hash) { return hash & mask; });
+    return scatterBlockByHashImpl(key_positions, block, num_shards, [mask](size_t hash) { return hash & mask; });
 }
 
-static Blocks scatterBlockByHashGeneric(const Strings & key_columns_names, const Block & block, size_t num_shards)
+static Blocks scatterBlockByHashGeneric(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     /// Use the "fastrange" method from Daniel Lemire:
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards,
+    return scatterBlockByHashImpl(key_positions, block, num_shards,
         [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; });
 }
 
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards)
+Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     if (num_shards == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of shards must be positive");
     if (likely(isPowerOf2(num_shards)))
-        return scatterBlockByHashPow2(key_columns_names, block, num_shards);
-    return scatterBlockByHashGeneric(key_columns_names, block, num_shards);
-}
-
-template<typename T>
-static Blocks scatterBlockByHashForList(const Strings & key_columns_names, const T & blocks, size_t num_shards)
-{
-    std::vector<Blocks> scattered_blocks(num_shards);
-    for (const auto & block : blocks)
-    {
-        if (block.rows() == 0)
-            continue;
-        auto scattered = scatterBlockByHash(key_columns_names, block, num_shards);
-        for (size_t i = 0; i < num_shards; ++i)
-            scattered_blocks[i].emplace_back(std::move(scattered[i]));
-    }
-
-    Blocks result;
-    result.reserve(num_shards);
-    for (size_t i = 0; i < num_shards; ++i)
-    {
-        result.emplace_back(concatenateBlocks(scattered_blocks[i]));
-    }
-    return result;
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
-}
-
-bool hasNonJoinedBlocks(const TableJoin & table_join)
-{
-    return hasNonJoinedBlocks(table_join.kind(), table_join.strictness());
+        return scatterBlockByHashPow2(key_positions, block, num_shards);
+    return scatterBlockByHashGeneric(key_positions, block, num_shards);
 }
 
 ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)
@@ -940,55 +837,24 @@ ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, boo
 
 NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
                      const Block & result_sample_block_,
-                     size_t left_columns_count,
-                     const TableJoin & table_join)
+                     size_t left_columns_count_,
+                     const VectorWithMemoryTracking<size_t> & right_positions)
     : filler(std::move(filler_))
     , saved_block_sample(filler->getEmptyBlock())
     , result_sample_block(materializeBlock(result_sample_block_))
+    , left_columns_count(left_columns_count_)
 {
-    const auto & left_to_right_key_remap = table_join.leftToRightKeyRemap();
-    for (size_t left_pos = 0; left_pos < left_columns_count; ++left_pos)
-    {
-        /// We need right 'x' for 'RIGHT JOIN ... USING(x)'
-        auto left_name = result_sample_block.getByPosition(left_pos).name;
-        const auto & right_key = left_to_right_key_remap.find(left_name);
-        if (right_key != left_to_right_key_remap.end())
-        {
-            size_t right_key_pos = saved_block_sample.getPositionByName(right_key->second);
-            setRightIndex(right_key_pos, left_pos);
-        }
-        else
-            column_indices_left.emplace_back(left_pos);
-    }
+    /// Several columns of the result can read one column of the filler. The first gets it, the others get a copy.
+    for (size_t i = 0; i < right_positions.size(); ++i)
+        setRightIndex(right_positions[i], left_columns_count + i);
 
-    /// `saved_block_sample` may contains non unique column names, get any of them
-    /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
-    {
-        String column_name(right_name);
-        if (table_join.getStorageJoin())
-        {
-            /// StorageJoin operates with original non qualified column names, so apply renaming here
-            column_name = table_join.renamedRightColumnName(column_name);
-        }
-
-        /// Start from left_columns_count to don't remap left keys twice. We need only qualified right keys here
-        /// `result_sample_block` may contains non unique column names, need to set index for all of them
-        for (size_t result_pos = left_columns_count; result_pos < result_sample_block.columns(); ++result_pos)
-        {
-            const auto & result_name = result_sample_block.getByPosition(result_pos).name;
-            if (result_name == column_name)
-                setRightIndex(right_pos, result_pos);
-        }
-    }
-
-    if (column_indices_left.size() + column_indices_right.size() + same_result_keys.size() != result_sample_block.columns())
+    if (left_columns_count + column_indices_right.size() + same_result_keys.size() != result_sample_block.columns())
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Error in columns mapping in JOIN: assertion failed {} + {} + {} != {}; "
             "left_columns_count = {}, result_sample_block.columns = [{}], saved_block_sample.columns = [{}]",
-            column_indices_left.size(), column_indices_right.size(), same_result_keys.size(), result_sample_block.columns(),
+            left_columns_count, column_indices_right.size(), same_result_keys.size(), result_sample_block.columns(),
             left_columns_count, result_sample_block.dumpNames(), saved_block_sample.dumpNames());
     }
 }
@@ -1048,7 +914,7 @@ void NotJoinedBlocks::correctLowcardAndNullability(Block & block)
 
 void NotJoinedBlocks::addLeftColumns(Block & block, size_t rows_added) const
 {
-    for (size_t pos : column_indices_left)
+    for (size_t pos = 0; pos < left_columns_count; ++pos)
     {
         auto & col = block.getByPosition(pos);
 
@@ -1078,13 +944,14 @@ void NotJoinedBlocks::copySameKeys(Block & block) const
     }
 }
 
-Block NotJoinedBlocks::nextImpl()
+std::optional<Chunk> NotJoinedBlocks::nextImpl()
 {
     Block result_block = result_sample_block.cloneEmpty();
+    size_t rows_added = 0;
     {
         Block right_block = filler->getEmptyBlock();
         MutableColumns columns_right = right_block.cloneEmptyColumns();
-        size_t rows_added = filler->fillColumns(columns_right);
+        rows_added = filler->fillColumns(columns_right);
         if (rows_added == 0)
             return {};
 
@@ -1097,7 +964,7 @@ Block NotJoinedBlocks::nextImpl()
 #ifndef NDEBUG
     assertBlocksHaveEqualStructure(result_block, result_sample_block, "NotJoinedBlocks");
 #endif
-    return result_block;
+    return Chunk(result_block.getColumns(), rows_added);
 }
 
 }

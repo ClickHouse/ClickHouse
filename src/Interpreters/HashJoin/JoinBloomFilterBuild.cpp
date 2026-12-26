@@ -5,7 +5,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Common/CurrentThread.h>
 #include <Common/PODArray.h>
@@ -33,6 +33,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
 
 namespace Setting
 {
@@ -177,18 +182,18 @@ Float64 maxRatioOfSetBits(std::span<const JoinBloomFilterOfKeyColumn::Target> ta
 }
 
 VectorWithMemoryTracking<JoinBloomFilterCandidate>
-leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows)
+leaveBloomFiltersToJoin(const JoinParameters & parameters, bool decides_from_probed_rows)
 {
     VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates;
-    if (table_join.getSharedRuntimeFilterDescriptors().empty())
+    if (parameters.runtime_filters.empty())
         return candidates;
     const auto log = getLogger("JoinBloomFilter");
-    if (!table_join.oneDisjunct() || table_join.strictness() == JoinStrictness::Asof)
+    if (!parameters.spec->hasOneClause() || parameters.spec->strictness == JoinStrictness::Asof)
     {
         LOG_TRACE(
             log,
             "The join does not take over runtime filters: {}",
-            table_join.oneDisjunct() ? "it is an ASOF join" : "its ON clause has several disjuncts");
+            parameters.spec->hasOneClause() ? "it is an ASOF join" : "its ON clause has several disjuncts");
         return candidates;
     }
 
@@ -199,21 +204,22 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
     if (!lookup)
         return candidates;
 
-    const auto & key_names = table_join.getOnlyClause().key_names_right;
+    const auto & keys = parameters.spec->getOnlyClause().keys;
 
-    for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
+    for (const auto & [descriptor, right_key] : parameters.runtime_filters)
     {
-        const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
+        const auto key = std::ranges::find(keys, right_key, &JoinClauseSpec::Key::right);
+        if (key == keys.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The runtime filter {} checks no key of the join", descriptor.filter_key);
+
         const char * skip_reason = nullptr;
         if (!descriptor.stream_bloom_filter_bytes_if_left_to_join)
             skip_reason = "the planner keeps the stream filter";
         else if (decides_from_probed_rows && !descriptor.checks_probed_rows)
             skip_reason = "it does not check the probe input of the join";
-        else if (key_name == key_names.end())
-            skip_reason = "its build key is not a key of the ON clause";
         /// Build and probe must hash the same representation of each value.
         else if (!removeLowCardinalityAndNullable(descriptor.filter_type)
-                      ->equals(*removeLowCardinalityAndNullable(right_keys.getByName(*key_name).type)))
+                      ->equals(*removeLowCardinalityAndNullable(parameters.spec->right_header->getByPosition(right_key).type)))
             skip_reason = "its type differs from the type of the build key";
         /// A dense bitset takes the place of the Bloom filter for these types.
         else if (
@@ -226,7 +232,7 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
             continue;
         }
 
-        candidates.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
+        candidates.push_back({.descriptor = descriptor, .right_key = right_key, .key_position = static_cast<size_t>(key - keys.begin())});
     }
 
     if (!decides_from_probed_rows && !candidates.empty())
@@ -637,7 +643,7 @@ GraceJoinBloomFilter::GraceJoinBloomFilter(
 void GraceJoinBloomFilter::insert(const Block & block)
 {
     Stopwatch watch;
-    const auto hashes = JoinBloomFilter::hashKeys(*block.getByName(candidates.front().descriptor.build_key_name).column);
+    const auto hashes = JoinBloomFilter::hashKeys(*block.getByPosition(candidates.front().right_key).column);
     PaddedPODArray<UInt64> grouped;
     std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
 

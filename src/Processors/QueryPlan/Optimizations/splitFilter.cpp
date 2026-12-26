@@ -55,7 +55,7 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
     if (expr.hasStatefulFunctions())
         return 0;
 
-    const auto * filter_dag_node = expr.tryFindInOutputs(filter_column_name);
+    const auto * filter_dag_node = &filter_step->getFilterNode();
 
     /// `tryPushDownVolumeReducingFunction` moves these functions below the filter so that the wide
     /// argument column is not copied by the filter. Keeping them in the filter part here prevents
@@ -70,13 +70,32 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
         return 0;
 
     /// The filter node may have been renamed by the split to avoid clashing with an input of the same name.
-    std::string split_filter_name = split.split_nodes_mapping.at(filter_dag_node)->result_name;
+    const auto * split_filter_node = split.split_nodes_mapping.at(filter_dag_node);
+    const auto & first_outputs = split.first.getOutputs();
+    const size_t split_filter_output = std::ranges::find(first_outputs, split_filter_node) - first_outputs.begin();
+
+    /// The execution finds the filter column by its name, so it must be the first output of its name.
+    const auto first_output_of_name = std::ranges::find(first_outputs, split_filter_node->result_name, &ActionsDAG::Node::result_name);
+    if (*first_output_of_name != split_filter_node)
+        return 0;
 
     /// A renamed filter column reaches the second half as an input under the new name, with an alias back to the old
     /// one, and removeUnusedResult removes the alias together with the input.
     bool remove_filter = false;
     if (filter_step->removesFilterColumn())
         remove_filter = split.second.removeUnusedResult(filter_column_name);
+
+    std::optional<size_t> removed_first_output;
+    if (remove_filter)
+    {
+        /// The second half has no input for the filter column any more.
+        removed_first_output = split_filter_output;
+        std::erase_if(split.second_input_origins, [&](const auto & origin) { return origin.is_first_output && origin.index == split_filter_output; });
+    }
+
+    auto parts = tryBindSplit(filter_step->getBoundExpression(), *filter_step->getInputHeaders().front(), std::move(split), removed_first_output);
+    if (!parts)
+        return 0;
 
     auto description = filter_step->getStepDescription();
 
@@ -86,13 +105,13 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
 
     auto new_filter_step = std::make_unique<FilterStep>(
             filter_node.children.at(0)->step->getOutputHeader(),
-            std::move(split.first),
-            std::move(split_filter_name),
+            std::move(parts->first),
+            split_filter_output,
             remove_filter);
     new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
     filter_node.step = std::move(new_filter_step);
 
-    auto expression_step = std::make_unique<ExpressionStep>(filter_node.step->getOutputHeader(), std::move(split.second));
+    auto expression_step = std::make_unique<ExpressionStep>(filter_node.step->getOutputHeader(), std::move(parts->second));
 
     if (settings.max_step_description_length)
         filter_node.step->setStepDescription(fmt::format("({})[split]", description), settings.max_step_description_length);

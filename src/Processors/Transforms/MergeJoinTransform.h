@@ -3,11 +3,9 @@
 #include <cstddef>
 #include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <array>
@@ -23,7 +21,7 @@
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 
 namespace Poco { class Logger; }
 
@@ -254,7 +252,7 @@ class MergeJoinAlgorithm final : public IMergingAlgorithm
 public:
     MergeJoinAlgorithm(JoinKind kind_,
                        JoinStrictness strictness_,
-                       const TableJoin::JoinOnClause & on_clause_,
+                       const JoinClauseSpec & clause_,
                        SharedHeaders & input_headers,
                        size_t max_block_size_,
                        JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None);
@@ -295,9 +293,6 @@ private:
     [[nodiscard]] Chunk createBlockWithDefaults(size_t source_num, size_t start, size_t num_rows) const;
 
     SharedHeaders input_headers;
-
-    /// For `USING` join key columns should have values from right side instead of defaults
-    UnorderedMapWithMemoryTracking<size_t, size_t> left_to_right_key_remap;
 
     std::array<FullMergeJoinCursor, 2> cursors;
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;
@@ -346,7 +341,7 @@ public:
     MergeJoinTransform(
         JoinKind kind_,
         JoinStrictness strictness_,
-        const TableJoin::JoinOnClause & on_clause_,
+        const JoinClauseSpec & clause_,
         SharedHeaders & input_headers,
         SharedHeader output_header,
         size_t max_block_size,

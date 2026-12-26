@@ -10,7 +10,8 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/MaterializedCTE.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/ConcatProcessor.h>
 #include <Processors/DelayedPortsProcessor.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -456,7 +457,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     /// Gated reads are not supported by this join pipeline shape; fall back to ungated reading.
     terminatePendingSealInputs(*left, collected_processors);
     terminatePendingSealInputs(*right, collected_processors);
-    if ((left->getNumStreams() != 1 || right->getNumStreams() != 1) && join->getTableJoin().kind() == JoinKind::Paste)
+    if ((left->getNumStreams() != 1 || right->getNumStreams() != 1) && join->getJoinSpec().kind == JoinKind::Paste)
     {
         left->pipe.resize(1);
         right->pipe.resize(1);
@@ -464,9 +465,10 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     else if (left->getNumStreams() != 1 || right->getNumStreams() != 1)
     {
         /// `MergeJoinTransform` below takes exactly one input per side.
-        const auto & on_clause = join->getTableJoin().getOnlyClause();
-        mergeToSingleSortedStream(*left, on_clause.key_names_left, max_block_size, collected_processors);
-        mergeToSingleSortedStream(*right, on_clause.key_names_right, max_block_size, collected_processors);
+        const auto & join_spec = join->getJoinSpec();
+        const auto & clause = join_spec.getOnlyClause();
+        mergeToSingleSortedStream(*left, join_spec.getKeyNames(clause, JoinTableSide::Left), max_block_size, collected_processors);
+        mergeToSingleSortedStream(*right, join_spec.getKeyNames(clause, JoinTableSide::Right), max_block_size, collected_processors);
     }
 
     if (left->hasTotals() || right->hasTotals())
@@ -474,7 +476,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
 
     SharedHeaders inputs = {left->getSharedHeader(), right->getSharedHeader()};
 
-    if (join->getTableJoin().kind() == JoinKind::Paste)
+    if (join->getJoinSpec().kind == JoinKind::Paste)
     {
         auto joining = std::make_shared<PasteJoinTransform>(join, inputs, out_header, max_block_size);
         auto result = mergePipelines(std::move(left), std::move(right), std::move(joining), collected_processors);
@@ -543,7 +545,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
 
     for (size_t i = 0; i < num_streams; ++i)
     {
-        auto joining = std::make_shared<MergeJoinTransform>(join->clone(std::make_shared<TableJoin>(join->getTableJoin()), left->getSharedHeader(), right->getSharedHeader()), inputs, out_header, max_block_size);
+        auto joining = std::make_shared<MergeJoinTransform>(join->clone(std::make_shared<JoinParameters>(join->getParameters()), left->getSharedHeader(), right->getSharedHeader()), inputs, out_header, max_block_size);
         connect(*left->pipe.output_ports[i], joining->getInputs().front());
         connect(*right->pipe.output_ports[i], joining->getInputs().back());
         left->pipe.output_ports[i] = &joining->getOutputPort();
@@ -796,8 +798,8 @@ static bool addJoiningTransforms(
             // The JoiningTransform forwards the delayed joined blocks of its worker after its own rows.
             auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
                 output_header,
-                [left_header, output_header, max_block_size, join]()
-                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); },
+                [max_block_size, join]()
+                { return join->getNonJoinedChunks(max_block_size); },
                 i);
             if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
@@ -812,7 +814,7 @@ static bool addJoiningTransforms(
         {
             /// Parallel non-joined source, activated by DelayedPortsProcessor after all probing finishes
             auto non_joined = std::make_shared<NonJoinedBlocksTransform>(
-                output_header, join, *left_header, max_block_size, i, num_streams);
+                output_header, join, max_block_size, i, num_streams);
 
             joined_output_ports.push_back(&joining->getOutputs().front());
             joined_output_ports.push_back(&non_joined->getPort());
@@ -1178,9 +1180,9 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
 
         /// Each shard's hash table holds only the rows of its shard, it must not be published as the
         /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
-        auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
-        shard_table_join->clearSharedRuntimeFilterDescriptors();
-        auto shard_join = join->cloneForShard(shard_table_join, left_header, right_header, shard_num_streams, num_streams);
+        auto shard_parameters = std::make_shared<JoinParameters>(join->getParameters());
+        shard_parameters->runtime_filters.clear();
+        auto shard_join = join->cloneForShard(shard_parameters, left_header, right_header, shard_num_streams, num_streams);
 
         OutputPortRawPtrs ports(
             right->pipe.output_ports.begin() + first_port, right->pipe.output_ports.begin() + first_port + shard_num_streams);

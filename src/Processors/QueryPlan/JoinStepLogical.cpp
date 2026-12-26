@@ -3,7 +3,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -42,18 +41,22 @@
 #include <Functions/tuple.h>
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/BoundJoinPredicate.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinExpressionActions.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/PasteJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/HashTablesStatistics.h>
 
 #include <IO/Operators.h>
@@ -322,14 +325,14 @@ void JoinStepLogical::swapInputs()
 
     /// TODO: any other checks that join sides can be swapped?
 
-    updateInputHeaders({inputs[1], inputs[0]});
-
     if (join_operator.kind == JoinKind::Left)
         join_operator.kind = JoinKind::Right;
     else if (join_operator.kind == JoinKind::Right)
         join_operator.kind = JoinKind::Left;
 
-    expression_actions.swapExpressionSources();
+    /// The slots of the inputs change before the headers: the header update checks one against the other.
+    expression_actions.swapRelations();
+    updateInputHeaders({inputs[1], inputs[0]});
 
     std::swap(left_relation, right_relation);
 }
@@ -564,38 +567,12 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
         return plan;
     }
 
-    /// Rebuild input headers from the surviving inputs. Every input reads a header column of its own,
-    /// so record the position each one reads rather than re-deriving it from the name once the others
-    /// are gone: a side whose header repeats a name would otherwise be rebuilt around the wrong column.
-    /// The positions of each side are collected in header order, which is the order of the new header.
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto * input : inputs)
+    /// A column is needed when the input that reads it survives.
+    for (const auto & side_inputs : expression_actions.inputsByRelation(input_headers))
     {
-        const auto ref = JoinActionRef(input, expression_actions);
-        chassert(ref.fromLeft() || ref.fromRight());
-        side_inputs[ref.fromLeft() ? 0 : 1].push_back(input);
-    }
-
-    for (size_t side = 0; side < 2; ++side)
-    {
-        const auto & header = *input_headers[side];
-        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], header);
-
-        VectorWithMemoryTracking<bool> is_required_input(header.columns(), false);
-        for (size_t position = 0; position < header_columns.size(); ++position)
-        {
-            if (header_columns.passesThrough(position))
-                continue;
-
-            if (!surviving_nodes.contains(side_inputs[side][header_columns.read_by[position]]))
-                continue;
-
-            is_required_input[position] = true;
-        }
-
         VectorWithMemoryTracking<size_t> positions;
-        for (size_t position = 0; position < is_required_input.size(); ++position)
-            if (!is_required_input[position])
+        for (size_t position = 0; position < side_inputs.size(); ++position)
+            if (!side_inputs[position] || !surviving_nodes.contains(side_inputs[position]))
                 positions.push_back(position);
 
         plan.unneeded_input_positions.push_back(std::move(positions));
@@ -659,12 +636,12 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     /// An input reading a column its side keeps stays, also where nothing needs it any more; one reading a
     /// column the side dropped goes. A column a side keeps beyond what the join reads, or appends, is
     /// consumed by an input of its own, so that it stops here.
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto * input : actions_dag.getInputs())
-        side_inputs[JoinActionRef(input, expression_actions).fromLeft() ? 0 : 1].push_back(input);
+    const auto inputs_by_side = expression_actions.inputsByRelation(input_headers);
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_inputs;
+    /// The slots of the kept inputs in the pruned headers: a header keeps the order of its remaining columns.
+    JoinExpressionActions::InputSlots new_slots;
     std::array<ColumnsWithTypeAndName, 2> to_consume;
+    std::array<size_t, 2> kept_counts{};
     for (size_t side = 0; side < 2; ++side)
     {
         const auto & old_header = *input_headers[side];
@@ -680,12 +657,17 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
                     "The {} side of the join dropped column {}, which the join reads",
                     side == 0 ? "left" : "right", old_header.getByPosition(position).name);
 
-        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], old_header);
-        for (size_t position = 0; position < header_columns.size(); ++position)
-            if (kept[position] && !header_columns.passesThrough(position))
-                kept_inputs.insert(side_inputs[side][header_columns.read_by[position]]);
+        size_t & kept_count = kept_counts[side];
+        for (size_t position = 0; position < old_header.columns(); ++position)
+        {
+            if (!kept[position])
+                continue;
 
-        const size_t kept_count = old_header.columns() - pruned.dropped_positions.size();
+            if (const auto * input = inputs_by_side[side][position])
+                new_slots[input] = {side, kept_count};
+            ++kept_count;
+        }
+
         for (size_t position = kept_count; position < pruned.header->columns(); ++position)
             to_consume[side].push_back(pruned.header->getByPosition(position));
     }
@@ -698,7 +680,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         {
             dag_outputs.swap(required_nodes);
             SCOPE_EXIT({ dag_outputs.swap(required_nodes); });
-            return actions_dag.removeUnusedActions(kept_inputs);
+            /// The slots of the removed inputs go away before a new input can take the address of one of them.
+            return expression_actions.removeUnusedActions(std::move(new_slots));
         });
 
     dag_outputs.swap(new_outputs);
@@ -711,20 +694,9 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
     actions_after_join = std::move(new_actions_after_join);
 
-    /// Drop the sources of the removed nodes before a node is added: a new node can get the address of a removed one.
-    {
-        JoinExpressionActions::NodeToSourceMapping node_sources;
-        for (const auto & node : actions_dag.getNodes())
-        {
-            const auto action_ref = JoinActionRef(&node, expression_actions);
-            node_sources[&node] = action_ref.getSourceRelations();
-        }
-        expression_actions.resetNodeSources(std::move(node_sources));
-    }
-
     for (size_t side = 0; side < 2; ++side)
-        for (const auto & column : to_consume[side])
-            expression_actions.addInput(column.name, column.type, side);
+        for (size_t i = 0; i < to_consume[side].size(); ++i)
+            expression_actions.addInput(to_consume[side][i].name, to_consume[side][i].type, {side, kept_counts[side] + i});
 
     RemoveUnusedColumnsResult result;
     result.dropped_output_positions = dropped_positions;
@@ -738,11 +710,38 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     return result;
 }
 
-void JoinStepLogical::addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side)
+void JoinStepLogical::addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side, size_t position)
 {
-    const auto * input = expression_actions.addInput(column.name, column.type, side == JoinTableSide::Left ? 0 : 1).getNode();
+    const auto * input = expression_actions.addInput(column.name, column.type, {side == JoinTableSide::Left ? 0uz : 1uz, position}).getNode();
     actions_after_join.push_back(input);
     expression_actions.getActionsDAG()->getOutputs().push_back(input);
+}
+
+void JoinStepLogical::permuteInputHeader(size_t side, SharedHeader header, const VectorWithMemoryTracking<size_t> & old_positions)
+{
+    const size_t columns = input_headers.at(side)->columns();
+    if (old_positions.size() != columns || header->columns() != columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The new header [{}] of a join input is not a permutation of [{}]", header->dumpNames(), input_headers[side]->dumpNames());
+
+    constexpr size_t no_position = std::numeric_limits<size_t>::max();
+    VectorWithMemoryTracking<size_t> new_positions(columns, no_position);
+    for (size_t position = 0; position < columns; ++position)
+    {
+        const size_t old_position = old_positions[position];
+        if (old_position >= columns || new_positions[old_position] != no_position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The new header [{}] of a join input is not a permutation of [{}]", header->dumpNames(), input_headers[side]->dumpNames());
+        new_positions[old_position] = position;
+    }
+
+    auto slots = expression_actions.getInputSlots();
+    for (auto & [input, slot] : slots)
+        if (slot.relation == side)
+            slot.position = new_positions.at(slot.position);
+
+    expression_actions.rebindInputs(std::move(slots));
+    updateInputHeader(std::move(header), side);
 }
 
 void JoinStepLogical::addInputToOutputs(const ActionsDAG::Node * input)
@@ -757,6 +756,10 @@ void JoinStepLogical::addInputToOutputs(const ActionsDAG::Node * input)
 
 void JoinStepLogical::updateOutputHeader()
 {
+    /// A header update keeps the slots of the inputs, so each column must be where its input reads it.
+    /// A change of the layout of an input comes with the new slots, see `permuteInputHeader`.
+    expression_actions.checkInputSlots(input_headers);
+
     auto actions_dag = expression_actions.getActionsDAG();
     Block header(actions_dag->getResultColumns());
 
@@ -953,7 +956,6 @@ static void predicateOperandsToCommonType(
     JoinActionRef & right_node,
     const JoinSettings & join_settings,
     const JoinPlanningContext & planning_context,
-    VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors,
     bool allow_conversion_to_subtype)
 {
     const auto & left_type = left_node.getType();
@@ -1038,23 +1040,6 @@ static void predicateOperandsToCommonType(
     if (!left_node.getType()->equals(*common_type))
         left_node = JoinActionRef::transform({left_node}, cast_transform);
 
-    auto transform_right_node = [&](auto && transform)
-    {
-        /// The build-side key name is the rendezvous between the shared runtime filter descriptors
-        /// registered by the joinRuntimeFilter optimization and `HashJoin::publishSharedRuntimeFilters`;
-        /// keep the descriptors pointing at the rewritten key the join clause will use.
-        String name_before = right_node.getColumnName();
-        right_node = JoinActionRef::transform({right_node}, transform);
-        for (auto & descriptor : shared_runtime_filter_descriptors)
-        {
-            if (descriptor.build_key_name == name_before)
-            {
-                descriptor.build_key_name = right_node.getColumnName();
-                descriptor.common_type = common_type;
-            }
-        }
-    };
-
     if (planning_context.is_prebuilt_hash_join)
     {
         /// A `Join` table engine keeps the key declared by its storage. Under the subtype fallback
@@ -1062,7 +1047,7 @@ static void predicateOperandsToCommonType(
         /// `LowCardinality` and `Nullable` wrappers, so its key must not be rewritten at all.
         /// The same holds for the zero-byte normalization: the hash table is already built over the raw keys.
         if (!cast_to_subtype && !right_type->equals(*removeNullableOrLowCardinalityNullable(common_type)))
-            transform_right_node(cast_transform);
+            right_node = JoinActionRef::transform({right_node}, cast_transform);
     }
     else if (planning_context.is_storage_join
         && (!cast_to_subtype || removeNullable(recursiveRemoveLowCardinality(right_type))->equals(*removeNullable(common_type))))
@@ -1072,14 +1057,14 @@ static void predicateOperandsToCommonType(
         /// a nullable probe key does not require converting the dictionary key to `Nullable`,
         /// which would turn it into a derived expression and disable the direct algorithm.
         if (!removeNullable(recursiveRemoveLowCardinality(right_type))->equals(*removeNullable(common_type)))
-            transform_right_node(cast_transform);
+            right_node = JoinActionRef::transform({right_node}, cast_transform);
     }
     else
     {
         if (!cast_to_subtype && hasAlignedStringVsFixedStringElement(right_type, left_type))
-            transform_right_node(trim_transform(left_type));
+            right_node = JoinActionRef::transform({right_node}, trim_transform(left_type));
         if (!right_node.getType()->equals(*common_type))
-            transform_right_node(cast_transform);
+            right_node = JoinActionRef::transform({right_node}, cast_transform);
     }
 }
 
@@ -1089,10 +1074,7 @@ static void predicateOperandsToCommonType(
 /// key. Joining on the plain input instead leaves the `Nullable` wrapper as a payload column next to the
 /// key: a whole extra column where the join keeps keys only in its arena, and a second count of the same
 /// bytes toward the spill threshold where it saves the key columns too.
-static void preferNullableRightKey(
-    JoinActionRef & right_node,
-    const JoinPlanningContext & planning_context,
-    VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors)
+static void preferNullableRightKey(JoinActionRef & right_node, const JoinPlanningContext & planning_context)
 {
     /// The `Join` engine and a dictionary are looked up by the key they declare.
     if (planning_context.is_storage_join || planning_context.is_prebuilt_hash_join)
@@ -1111,15 +1093,7 @@ static void preferNullableRightKey(
         || to_nullable->children.front() != input || to_nullable->function_base->getName() != "toNullable")
         return;
 
-    /// The build-side key name is the rendezvous with the shared runtime filter descriptors, as in
-    /// `predicateOperandsToCommonType`.
-    String name_before = right_node.getColumnName();
     right_node = JoinActionRef::transform({right_node}, [to_nullable](auto &, auto &&) { return to_nullable; });
-    for (auto & descriptor : shared_runtime_filter_descriptors)
-    {
-        if (descriptor.build_key_name == name_before)
-            descriptor.build_key_name = right_node.getColumnName();
-    }
 }
 
 /// A null-safe key `a` as two plain keys, `isNull(a)` and `if(isNull(a), d, assumeNotNull(a))`, with `d` the default value
@@ -1144,7 +1118,7 @@ static std::pair<JoinActionRef, JoinActionRef> splitNullSafeKey(const JoinAction
     return {std::move(is_null), std::move(value)};
 }
 
-/// An equality key of a join clause before it is added to `TableJoin`.
+/// An equality key before it is added to a join clause.
 struct JoinKey
 {
     JoinActionRef lhs;
@@ -1198,9 +1172,60 @@ static bool shouldSplitNullSafeKeys(const VectorWithMemoryTracking<JoinKey> & ke
     return has_null_safe_nullable_key && keys_bytes <= HashJoin::max_packed_keys_bytes;
 }
 
-static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef> & predicates, TableJoin::JoinOnClause & table_join_clause,
+/// One disjunct of `ON` by the nodes of the join expression. The columns get their positions later, when the pre-join
+/// actions are built.
+struct JoinClauseNodes
+{
+    struct Key
+    {
+        const ActionsDAG::Node * left = nullptr;
+        const ActionsDAG::Node * right = nullptr;
+        bool null_safe = false;
+    };
+
+    struct RuntimeFilter
+    {
+        SharedRuntimeFilterDescriptor descriptor;
+        const ActionsDAG::Node * right_key = nullptr;
+    };
+
+    VectorWithMemoryTracking<Key> keys;
+    const ActionsDAG::Node * left_condition = nullptr;
+    const ActionsDAG::Node * right_condition = nullptr;
+    VectorWithMemoryTracking<RuntimeFilter> runtime_filters;
+};
+
+/// Adds the filters of the equality `original_left = original_right` to the clause, which compares the right side as
+/// `right_key`. Another equality can compare the same right column after another conversion.
+static void addRuntimeFiltersOfKey(
+    JoinClauseNodes & clause,
+    const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & descriptors,
+    const JoinActionRef & original_left,
+    const JoinActionRef & original_right,
+    const JoinActionRef & right_key,
+    bool is_key_converted)
+{
+    for (const auto & descriptor : descriptors)
+    {
+        if (descriptor.build_key_name != original_right.getColumnName() || descriptor.probe_key_name != original_left.getColumnName())
+            continue;
+
+        /// The condition can repeat the equality.
+        const bool is_added = std::ranges::contains(
+            clause.runtime_filters, descriptor.filter_key,
+            [](const auto & filter) -> const String & { return filter.descriptor.filter_key; });
+        if (is_added)
+            continue;
+
+        auto & filter = clause.runtime_filters.emplace_back(descriptor, right_key.getNode());
+        if (is_key_converted)
+            filter.descriptor.common_type = right_key.getType();
+    }
+}
+
+static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & predicates, JoinClauseNodes & clause,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions, const JoinSettings & join_settings, const JoinPlanningContext & planning_context,
-    VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors)
+    const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors)
 {
     VectorWithMemoryTracking<JoinActionRef> new_predicates;
     VectorWithMemoryTracking<JoinKey> keys;
@@ -1223,20 +1248,25 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
         }
 
         bool null_safe_comparison = JoinConditionOperator::NullSafeEquals == predicate_op;
+        const auto original_lhs = lhs;
+        const auto original_rhs = rhs;
         predicateOperandsToCommonType(
-            lhs, rhs, join_settings, planning_context, shared_runtime_filter_descriptors,
-            /* allow_conversion_to_subtype= */ !null_safe_comparison);
+            lhs, rhs, join_settings, planning_context, /* allow_conversion_to_subtype= */ !null_safe_comparison);
+        const bool is_rhs_converted = rhs.getNode() != original_rhs.getNode();
         if (!null_safe_comparison)
-            preferNullableRightKey(rhs, planning_context, shared_runtime_filter_descriptors);
+            preferNullableRightKey(rhs, planning_context);
 
         /// We applied predicate, do not add it to residual conditions; the keys are added below, once the clause is known.
         bool null_safe_nullable = null_safe_comparison && isNullableOrLowCardinalityNullable(lhs.getType())
             && isNullableOrLowCardinalityNullable(rhs.getType());
+        if (!null_safe_comparison)
+            addRuntimeFiltersOfKey(
+                clause, shared_runtime_filter_descriptors, original_lhs, original_rhs, rhs, is_rhs_converted);
         keys.push_back({std::move(lhs), std::move(rhs), null_safe_comparison, null_safe_nullable});
     }
 
-    /// Keep the tuple for `StorageJoin` and key-value storages: `TableJoin` rejects their null-safe keys,
-    /// and a split key would probe the prebuilt table with a derived key.
+    /// Keep the tuple for `StorageJoin` and key-value storages: a split key would probe the prebuilt table
+    /// with a derived key.
     const bool split_null_safe_keys = !planning_context.is_storage_join && shouldSplitNullSafeKeys(keys);
     for (auto & [lhs, rhs, null_safe_comparison, null_safe_nullable] : keys)
     {
@@ -1245,7 +1275,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             auto [lhs_null, lhs_value] = splitNullSafeKey(lhs);
             auto [rhs_null, rhs_value] = splitNullSafeKey(rhs);
             /// The value key goes first: merge joins skip runs of rows only by the first key, and `isNull` is constant on non-NULL rows.
-            table_join_clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe_comparison=*/ false);
+            clause.keys.push_back({lhs_value.getNode(), rhs_value.getNode(), /*null_safe=*/ false});
             used_expressions.insert(used_expressions.end(), {lhs_value, rhs_value});
             lhs = std::move(lhs_null);
             rhs = std::move(rhs_null);
@@ -1270,7 +1300,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             rhs = JoinActionRef::transform({rhs}, wrap_nullsafe_function);
         }
 
-        table_join_clause.addKey(lhs.getColumnName(), rhs.getColumnName(), null_safe_comparison);
+        clause.keys.push_back({lhs.getNode(), rhs.getNode(), null_safe_comparison});
         used_expressions.push_back(lhs);
         used_expressions.push_back(rhs);
     }
@@ -1302,12 +1332,12 @@ static std::optional<std::tuple<JoinConditionOperator, JoinActionRef, JoinAction
 }
 
 /// Two inequality conditions extracted from the JOIN ON expression for the InequalityJoin algorithm,
-/// in the query orientation. Key names refer to the outputs of the pre-join actions; they are
-/// used only inside the planner to resolve the key positions for `InequalityJoinStep`.
+/// in the query orientation.
 struct InequalityJoinPlanDescription
 {
-    Names key_names_left;
-    Names key_names_right;
+    /// The nodes of the join expression that compute the keys.
+    ActionsDAG::NodeRawConstPtrs key_nodes_left;
+    ActionsDAG::NodeRawConstPtrs key_nodes_right;
     std::array<JoinConditionOperator, 2> operators = {};
 };
 
@@ -1636,12 +1666,11 @@ static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDesc
         /// The subtype fallback is not applicable: the InequalityJoin key conditions are inequalities,
         /// where the order of the values matters, not only their equality.
         predicateOperandsToCommonType(
-            lhs, rhs, join_settings, planning_context, join_operator.shared_runtime_filter_descriptors,
-            /* allow_conversion_to_subtype= */ false);
+            lhs, rhs, join_settings, planning_context, /* allow_conversion_to_subtype= */ false);
 
         description.operators[i] = predicate_op;
-        description.key_names_left.push_back(lhs.getColumnName());
-        description.key_names_right.push_back(rhs.getColumnName());
+        description.key_nodes_left.push_back(lhs.getNode());
+        description.key_nodes_right.push_back(rhs.getNode());
 
         used_expressions.push_back(lhs);
         used_expressions.push_back(rhs);
@@ -1718,11 +1747,11 @@ static JoinActionRef concatConditions(
 
 static bool tryAddDisjunctiveConditions(
     VectorWithMemoryTracking<JoinActionRef> & join_expressions,
-    TableJoin::Clauses & table_join_clauses,
+    VectorWithMemoryTracking<JoinClauseNodes> & join_clauses,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions,
     const JoinSettings & join_settings,
     const JoinPlanningContext & planning_context,
-    VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors,
+    const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors,
     bool throw_on_error,
     std::string_view error_hint)
 {
@@ -1733,7 +1762,7 @@ static bool tryAddDisjunctiveConditions(
     if (!join_expression.isFunction(JoinConditionOperator::Or))
         return false;
 
-    size_t initial_clauses_num = table_join_clauses.size();
+    size_t initial_clauses_num = join_clauses.size();
     /// Rolled back together with the clauses: the casts and pre-filters of the disjuncts processed
     /// before the attempt was abandoned would otherwise stay in the pre-join actions, and the
     /// operator that takes the join over would materialize columns nothing reads.
@@ -1746,12 +1775,12 @@ static bool tryAddDisjunctiveConditions(
         if (expr.isFunction(JoinConditionOperator::And))
             join_condition = expr.getArguments();
 
-        auto & table_join_clause = table_join_clauses.emplace_back();
-        bool has_keys = addJoinPredicatesToTableJoin(
-            join_condition, table_join_clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
+        auto & clause = join_clauses.emplace_back();
+        bool has_keys = addJoinPredicatesToClause(
+            join_condition, clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
         if (!has_keys)
         {
-            table_join_clauses.resize(initial_clauses_num);
+            join_clauses.resize(initial_clauses_num);
             used_expressions.erase(used_expressions.begin() + initial_used_expressions_num, used_expressions.end());
             if (!throw_on_error)
                 return false;
@@ -1762,13 +1791,13 @@ static bool tryAddDisjunctiveConditions(
 
         if (auto left_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Left))
         {
-            table_join_clause.analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            clause.left_condition = left_pre_filter_condition.getNode();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
         if (auto right_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Right))
         {
-            table_join_clause.analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+            clause.right_condition = right_pre_filter_condition.getNode();
             used_expressions.push_back(right_pre_filter_condition);
         }
 
@@ -1784,17 +1813,16 @@ static bool tryAddDisjunctiveConditions(
 }
 
 static void addSortingForMergeJoin(
-    const FullSortingMergeJoin * join_ptr,
+    const JoinSpec & join_spec,
     QueryPlan::Node *& left_node,
     QueryPlan::Node *& right_node,
     QueryPlan::Nodes & nodes,
     const SortingStep::Settings & sort_settings,
     const JoinSettings & join_settings,
-    const TableJoin & table_join,
     size_t max_step_description_length)
 {
-    auto join_kind = table_join.kind();
-    auto join_strictness = table_join.strictness();
+    auto join_kind = join_spec.kind;
+    auto join_strictness = join_spec.strictness;
     auto add_sorting = [&] (QueryPlan::Node *& node, const Names & key_names, JoinTableSide join_table_side)
     {
         SortDescription sort_description;
@@ -1819,7 +1847,9 @@ static void addSortingForMergeJoin(
         return static_cast<CreateSetAndFilterOnTheFlyStep *>(node->step.get());
     };
 
-    const auto & join_clause = join_ptr->getTableJoin().getOnlyClause();
+    const auto & clause = join_spec.getOnlyClause();
+    const auto left_keys = join_spec.getKeyNames(clause, JoinTableSide::Left);
+    const auto right_keys = join_spec.getKeyNames(clause, JoinTableSide::Right);
 
     bool join_type_allows_filtering = (join_strictness == JoinStrictness::All || join_strictness == JoinStrictness::Any)
                                     && (isInner(join_kind) || isLeft(join_kind) || isRight(join_kind));
@@ -1839,12 +1869,12 @@ static void addSortingForMergeJoin(
     /// Sorting on a stream with const keys can start returning rows immediately and pipeline may stuck.
     /// Note: it's also doesn't work with the read-in-order optimization.
     /// No checks here because read in order is not applied if we have `CreateSetAndFilterOnTheFlyStep` in the pipeline between the reading and sorting steps.
-    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), join_clause.key_names_left)
-        && has_non_const(*right_node->step->getOutputHeader() , join_clause.key_names_right);
+    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), left_keys)
+        && has_non_const(*right_node->step->getOutputHeader() , right_keys);
     if (join_settings.max_rows_in_set_to_optimize_join > 0 && join_type_allows_filtering && has_non_const_keys)
     {
-        auto * left_set = add_create_set(left_node, join_clause.key_names_left, JoinTableSide::Left);
-        auto * right_set = add_create_set(right_node, join_clause.key_names_right, JoinTableSide::Right);
+        auto * left_set = add_create_set(left_node, left_keys, JoinTableSide::Left);
+        auto * right_set = add_create_set(right_node, right_keys, JoinTableSide::Right);
 
         if (isInnerOrLeft(join_kind))
             right_set->setFiltering(left_set->getSet());
@@ -1853,17 +1883,94 @@ static void addSortingForMergeJoin(
             left_set->setFiltering(right_set->getSet());
     }
 
-    add_sorting(left_node, join_clause.key_names_left, JoinTableSide::Left);
-    add_sorting(right_node, join_clause.key_names_right, JoinTableSide::Right);
+    add_sorting(left_node, left_keys, JoinTableSide::Left);
+    add_sorting(right_node, right_keys, JoinTableSide::Right);
 }
 
+/// `actions` in a form that the rule of names binds to `header`. Input `i` of `actions` reads the column
+/// `positions[i]`. When the names do not give these positions, the result has one input for each column, in the
+/// order of the header. An input whose column has another name, a private label, becomes an alias of the column.
+/// A step returns the columns that its actions do not read after the outputs, and so does the result.
+static ActionsDAG bindActionsByNames(ActionsDAG actions, const InputPositions & positions, const Block & header)
+{
+    const auto & inputs = actions.getInputs();
+    if (ActionsDAG::bindInputsByNames(inputs, header) == positions)
+        return actions;
+
+    ActionsDAG result;
+    ActionsDAG::NodeRawConstPtrs columns;
+    columns.reserve(header.columns());
+    for (const auto & column : header)
+        columns.push_back(&result.addInput(column.name, column.type));
+
+    VectorWithMemoryTracking<UInt8> is_read(header.columns());
+    ActionsDAG::NodeMapping substitutions;
+    for (size_t index = 0; index < inputs.size(); ++index)
+    {
+        const size_t position = positions[index].value();
+        is_read.at(position) = true;
+        const auto * column = columns[position];
+        if (column->result_name != inputs[index]->result_name)
+            column = &result.addAlias(*column, inputs[index]->result_name);
+        substitutions.emplace(inputs[index], column);
+    }
+
+    auto outputs = actions.getOutputs();
+    for (size_t position = 0; position < header.columns(); ++position)
+        if (!is_read[position])
+            outputs.push_back(columns[position]);
+    result.splice(std::move(actions), substitutions, std::move(outputs));
+    return result;
+}
+
+/// Puts the post-join actions on `node`. Input `i` of the actions reads the column `positions[i]` of the header of
+/// `node`. The step returns only the outputs of the actions, so the actions read the other columns too.
+static void makePostJoinNode(
+    QueryPlanNode & node,
+    ActionsDAG post_join_actions,
+    InputPositions positions,
+    const std::pair<String, bool> & residual_filter_condition,
+    QueryPlan::Nodes & nodes)
+{
+    const auto & header = *node.step->getOutputHeader();
+
+    VectorWithMemoryTracking<UInt8> is_read(header.columns());
+    for (const auto & position : positions)
+        is_read.at(position.value()) = true;
+    for (size_t position = 0; position < header.columns(); ++position)
+    {
+        if (is_read[position])
+            continue;
+        const auto & column = header.getByPosition(position);
+        post_join_actions.addInput(column.name, column.type);
+        positions.emplace_back(position);
+    }
+
+    makeFilterNodeOnTopOf(
+        node, bindActionsByNames(std::move(post_join_actions), positions, header),
+        residual_filter_condition.first, residual_filter_condition.second,
+        nodes, makeDescription("Post Join Actions"));
+}
+
+/// What an input of the post-join actions of a filled join reads: a pre-join column, or the result of a correction.
+struct FilledJoinPostInput
+{
+    std::optional<JoinColumnSource> source;
+    size_t correction = 0;
+};
+
+/// A filled join returns the columns in the order of its algorithm. Input `i` of `right_type_corrections` reads the
+/// pre-join column `correction_sources[i]`, and input `i` of `post_join_actions` reads `post_join_inputs[i]`.
 static void constructPhysicalStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
-    ActionsDAG right_after_join_actions,
+    ActionsDAG right_type_corrections,
+    const VectorWithMemoryTracking<JoinColumnSource> & correction_sources,
     ActionsDAG post_join_actions,
+    const VectorWithMemoryTracking<FilledJoinPostInput> & post_join_inputs,
     const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
+    bool has_private_labels,
     const JoinSettings & join_settings,
     QueryPlan::Nodes & nodes,
     bool disjunctions_optimization_applied)
@@ -1876,19 +1983,65 @@ static void constructPhysicalStep(
     auto * join_left_node = node.children[0];
     makeExpressionNodeOnTopOf(*join_left_node, std::move(left_pre_join_actions), nodes, makeDescription("Left Join Actions"));
 
-    auto filled_join_step = std::make_unique<FilledJoinStep>(join_left_node->step->getOutputHeader(), join_ptr, join_settings.max_block_size);
+    auto filled_join_step = std::make_unique<FilledJoinStep>(
+        join_left_node->step->getOutputHeader(), join_ptr, join_settings.max_block_size);
     filled_join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
+    filled_join_step->setHasPrivateLabels(has_private_labels);
     node.step = std::move(filled_join_step);
     node.step->setStepDescription("Filled JOIN");
 
-    if (!right_after_join_actions.getNodes().empty())
-        makeExpressionNodeOnTopOf(node, std::move(right_after_join_actions), nodes, makeDescription("Right Type Conversion Actions"));
+    const auto & join_header = *node.step->getOutputHeader();
+    const auto sources = join_ptr->getResultSources();
+    const auto get_join_position = [&](const JoinColumnSource & source) -> size_t
+    {
+        const auto it = std::ranges::find(sources, source);
+        if (it == sources.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The filled join does not return column {} of its {} input",
+                source.position, source.side == JoinTableSide::Left ? "left" : "right");
+        return it - sources.begin();
+    };
 
-    post_join_actions.appendInputsForUnusedColumns(*node.step->getOutputHeader());
-    makeFilterNodeOnTopOf(
-        node, std::move(post_join_actions),
-        residual_filter_condition.first, residual_filter_condition.second,
-        nodes, makeDescription("Post Join Actions"));
+    InputPositions post_join_positions;
+    if (right_type_corrections.getNodes().empty())
+    {
+        for (const auto & input : post_join_inputs)
+            post_join_positions.emplace_back(get_join_position(input.source.value()));
+    }
+    else
+    {
+        /// The step of the corrections returns their results, and then the columns of the join that they do not read.
+        InputPositions correction_positions;
+        VectorWithMemoryTracking<std::optional<size_t>> position_after_corrections(join_header.columns());
+        for (const auto & source : correction_sources)
+            correction_positions.emplace_back(get_join_position(source));
+        size_t columns_after_corrections = right_type_corrections.getOutputs().size();
+        for (size_t position = 0; position < join_header.columns(); ++position)
+            if (!std::ranges::contains(correction_positions, position))
+                position_after_corrections[position] = columns_after_corrections++;
+
+        for (const auto & input : post_join_inputs)
+        {
+            if (!input.source)
+            {
+                post_join_positions.emplace_back(input.correction);
+                continue;
+            }
+
+            const auto position = position_after_corrections[get_join_position(*input.source)];
+            if (!position)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The post-join actions read column {} of the {} input of a filled join, which a type correction replaces",
+                    input.source->position, input.source->side == JoinTableSide::Left ? "left" : "right");
+            post_join_positions.emplace_back(*position);
+        }
+
+        makeExpressionNodeOnTopOf(
+            node, bindActionsByNames(std::move(right_type_corrections), correction_positions, join_header),
+            nodes, makeDescription("Right Type Conversion Actions"));
+    }
+
+    makePostJoinNode(node, std::move(post_join_actions), std::move(post_join_positions), residual_filter_condition, nodes);
 }
 
 static void constructPhysicalStep(
@@ -1903,7 +2056,9 @@ static void constructPhysicalStep(
     const SortingStep::Settings & sorting_settings,
     QueryPlan::Nodes & nodes,
     LogicalJoinInfo && logical_join_info,
-    bool disjunctions_optimization_applied)
+    bool disjunctions_optimization_applied,
+    const VectorWithMemoryTracking<JoinColumnSource> & post_join_sources,
+    bool has_private_labels)
 {
     if (node.children.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected 2 children, got {}", node.children.size());
@@ -1918,11 +2073,23 @@ static void constructPhysicalStep(
 
     makeExpressionNodeOnTopOf(*join_right_node, std::move(right_pre_join_actions), nodes, makeDescription("Right Pre Join Actions"));
 
-    if (const auto * fsmjoin = dynamic_cast<const FullSortingMergeJoin *>(join_ptr.get()))
-        addSortingForMergeJoin(fsmjoin, join_left_node, join_right_node, nodes,
-            sorting_settings, join_settings, fsmjoin->getTableJoin(), optimization_settings.max_step_description_length);
+    if (dynamic_cast<const FullSortingMergeJoin *>(join_ptr.get()))
+        addSortingForMergeJoin(join_ptr->getJoinSpec(), join_left_node, join_right_node, nodes,
+            sorting_settings, join_settings, optimization_settings.max_step_description_length);
 
-    auto required_output_from_join = post_join_actions.getRequiredColumnsNames();
+    /// The join returns each column that the post-join actions read once, in the order of `outputs`.
+    InputPositions post_join_positions;
+    {
+        std::array<VectorWithMemoryTracking<size_t>, 2> output_positions;
+        const auto & join_spec = join_ptr->getJoinSpec();
+        output_positions[0].resize(join_spec.left_header->columns());
+        output_positions[1].resize(join_spec.right_header->columns());
+        for (size_t position = 0; position < join_spec.outputs.size(); ++position)
+            output_positions[join_spec.outputs[position].inputIndex()][join_spec.outputs[position].position] = position;
+        for (const auto & source : post_join_sources)
+            post_join_positions.emplace_back(output_positions[source.inputIndex()][source.position]);
+    }
+
     auto join_step = std::make_unique<JoinStep>(
         join_left_node->step->getOutputHeader(),
         join_right_node->step->getOutputHeader(),
@@ -1930,22 +2097,201 @@ static void constructPhysicalStep(
         join_settings.max_block_size,
         join_settings.min_joined_block_size_rows,
         join_settings.min_joined_block_size_bytes,
-        optimization_settings.max_threads,
-        NameSet(required_output_from_join.begin(), required_output_from_join.end()),
-        true /*use_new_analyzer*/);
+        optimization_settings.max_threads);
     join_step->setLogicalJoinInfo(std::move(logical_join_info));
     join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
+    join_step->setHasPrivateLabels(has_private_labels);
     join_step->setStepDescription(fmt::format("JOIN {}", join_ptr->pipelineType()), optimization_settings.max_step_description_length);
-    join_step->setOptimized();
     node.step = std::move(join_step);
 
     node.children = {join_left_node, join_right_node};
 
-    post_join_actions.appendInputsForUnusedColumns(*node.step->getOutputHeader());
-    makeFilterNodeOnTopOf(
-        node, std::move(post_join_actions),
-        residual_filter_condition.first, residual_filter_condition.second,
-        nodes, makeDescription("Post Join Actions"));
+    makePostJoinNode(node, std::move(post_join_actions), std::move(post_join_positions), residual_filter_condition, nodes);
+}
+
+/// The side and the position of each node that the pre-join actions return.
+using PreJoinColumns = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, JoinColumnSource>;
+
+/// For each input of `clone`, the node that it copies. `copy_map` is the map that `ActionsDAG::cloneSubDAG` filled.
+static ActionsDAG::NodeRawConstPtrs getOriginsOfInputs(const ActionsDAG & clone, const ActionsDAG::NodeMapping & copy_map)
+{
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> origins;
+    for (const auto & [origin, copy] : copy_map)
+        if (copy->type == ActionsDAG::ActionType::INPUT)
+            origins.emplace(copy, origin);
+
+    ActionsDAG::NodeRawConstPtrs result;
+    for (const auto * input : clone.getInputs())
+        result.push_back(origins.at(input));
+    return result;
+}
+
+/// A predicate over the outputs of the pre-join actions. `input_origins` has, for each required column of `actions`,
+/// the node of the join expression that this column reads.
+static BoundJoinPredicate bindJoinPredicate(
+    ExpressionActionsPtr actions, const ActionsDAG::NodeRawConstPtrs & input_origins, const PreJoinColumns & pre_join_columns)
+{
+    if (input_origins.size() != actions->getRequiredColumnsWithTypes().size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A join predicate has {} bound nodes for its {} inputs", input_origins.size(), actions->getRequiredColumnsWithTypes().size());
+
+    BoundJoinPredicate predicate;
+    predicate.actions = std::move(actions);
+    for (const auto * origin : input_origins)
+    {
+        auto it = pre_join_columns.find(origin);
+        if (it == pre_join_columns.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of a join predicate is not an output of the pre-join actions", origin->result_name);
+        predicate.inputs.push_back(it->second);
+    }
+    return predicate;
+}
+
+/// The position of a key or of a condition in the pre-join output of its side.
+static size_t getPreJoinPosition(const ActionsDAG::Node * node, JoinTableSide side, const PreJoinColumns & pre_join_columns)
+{
+    auto it = pre_join_columns.find(node);
+    if (it == pre_join_columns.end() || it->second.side != side)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Join column {} is not an output of the pre-join actions of the {} input", node->result_name, toString(side));
+    return it->second.position;
+}
+
+/// The name that a reader by name finds a column of a join input by.
+static const String & getSlotLabel(const Block & header, size_t position)
+{
+    return header.getByPosition(position).name;
+}
+
+/// Equal expressions of one side with the same name share one pre-join column: two equalities can have the same key.
+static void mergeEqualPreJoinColumns(ActionsDAG & dag, JoinTableSide side, PreJoinColumns & pre_join_columns)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> names;
+    if (std::ranges::all_of(dag.getOutputs(), [&](const auto * output) { return names.insert(output->result_name).second; }))
+        return;
+
+    dag.deduplicateSubtrees();
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> position_of_output;
+    VectorWithMemoryTracking<size_t> new_positions;
+    for (const auto * output : dag.getOutputs())
+    {
+        const auto [it, inserted] = position_of_output.emplace(output, outputs.size());
+        if (inserted)
+            outputs.push_back(output);
+        new_positions.push_back(it->second);
+    }
+    dag.getOutputs() = std::move(outputs);
+
+    for (auto & [_, source] : pre_join_columns)
+        if (source.side == side)
+            source.position = new_positions.at(source.position);
+}
+
+/// Gives a private label to each column of the two pre-join outputs whose name is not unique in them. A reader by
+/// name of the join then finds every column. The post-join actions restore the names.
+/// Returns false when no name repeats.
+static bool labelRepeatedNames(ActionsDAG & left_dag, ActionsDAG & right_dag)
+{
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> name_count;
+    for (const auto * output : left_dag.getOutputs())
+        ++name_count[output->result_name];
+    for (const auto * output : right_dag.getOutputs())
+        ++name_count[output->result_name];
+
+    bool has_labels = false;
+    const auto add_labels = [&](ActionsDAG & dag, std::string_view prefix)
+    {
+        auto & outputs = dag.getOutputs();
+        for (size_t position = 0; position < outputs.size(); ++position)
+        {
+            const auto & name = outputs[position]->result_name;
+            if (name_count.at(name) == 1)
+                continue;
+
+            String label = fmt::format("{}{}", prefix, position);
+            while (name_count.contains(label))
+                label += '_';
+            outputs[position] = &dag.addAlias(*outputs[position], std::move(label));
+            has_labels = true;
+        }
+    };
+    add_labels(left_dag, "__join_left_");
+    add_labels(right_dag, "__join_right_");
+    return has_labels;
+}
+
+/// The name by which a filter step finds output `filter_output` of `actions`. A filter step reads the first output of
+/// a name, so a column with an earlier output of its name gets a private name. The step removes such a private column.
+static String namePostJoinFilterColumn(ActionsDAG & actions, size_t filter_output, bool & remove_filter_column)
+{
+    auto & outputs = actions.getOutputs();
+    const auto * filter_column = outputs.at(filter_output);
+    if (*std::ranges::find(outputs, filter_column->result_name, &ActionsDAG::Node::result_name) == filter_column)
+        return filter_column->result_name;
+
+    String name = "__join_filter";
+    while (std::ranges::contains(outputs, name, &ActionsDAG::Node::result_name))
+        name += '_';
+
+    const auto * private_column = &actions.addAlias(*filter_column, name);
+    if (remove_filter_column)
+        outputs[filter_output] = private_column;
+    else
+        outputs.push_back(private_column);
+    remove_filter_column = true;
+    return name;
+}
+
+/// `predicate` with each input under the name of the pre-join column that it reads. `input_origins` has, for each
+/// input, the node of the join expression that this input reads.
+static ActionsDAG readPreJoinColumns(
+    ActionsDAG predicate, const ActionsDAG::NodeRawConstPtrs & input_origins, const PreJoinColumns & pre_join_columns,
+    const Block & left_header, const Block & right_header)
+{
+    const auto & inputs = predicate.getInputs();
+    VectorWithMemoryTracking<const String *> labels;
+    bool has_label = false;
+    for (size_t index = 0; index < inputs.size(); ++index)
+    {
+        auto it = pre_join_columns.find(input_origins.at(index));
+        if (it == pre_join_columns.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of a join predicate is not an output of the pre-join actions", inputs[index]->result_name);
+        const auto & header = it->second.side == JoinTableSide::Left ? left_header : right_header;
+        labels.push_back(&getSlotLabel(header, it->second.position));
+        has_label |= *labels.back() != inputs[index]->result_name;
+    }
+    if (!has_label)
+        return predicate;
+
+    /// A function keeps the names of its arguments: an input with a label is read through an alias.
+    ActionsDAG result;
+    ActionsDAG::NodeMapping substitutions;
+    for (size_t index = 0; index < inputs.size(); ++index)
+    {
+        const auto * column = &result.addInput(*labels[index], inputs[index]->result_type);
+        if (column->result_name != inputs[index]->result_name)
+            column = &result.addAlias(*column, inputs[index]->result_name);
+        substitutions.emplace(inputs[index], column);
+    }
+
+    auto outputs = predicate.getOutputs();
+    result.splice(std::move(predicate), substitutions, std::move(outputs));
+    return result;
+}
+
+/// The position of each column of `sources` in a result that has the columns of the left input and then the columns
+/// of the right input.
+static InputPositions getPositionsInBothInputs(const VectorWithMemoryTracking<JoinColumnSource> & sources, size_t left_columns)
+{
+    InputPositions positions;
+    positions.reserve(sources.size());
+    for (const auto & source : sources)
+        positions.emplace_back(source.side == JoinTableSide::Left ? source.position : left_columns + source.position);
+    return positions;
 }
 
 static void constructInequalityJoinStep(
@@ -1955,7 +2301,9 @@ static void constructInequalityJoinStep(
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
     InequalityJoinPlanDescription description,
-    ExpressionActionsPtr residual_condition,
+    std::optional<BoundJoinPredicate> residual_condition,
+    const PreJoinColumns & pre_join_columns,
+    const VectorWithMemoryTracking<JoinColumnSource> & post_join_sources,
     JoinKind kind,
     JoinStrictness strictness,
     const JoinSettings & join_settings,
@@ -1990,19 +2338,23 @@ static void constructInequalityJoinStep(
         sort_node = &nodes.emplace_back(QueryPlan::Node{std::move(sorting_step), {sort_node}});
     };
 
-    add_sorting(join_left_node, description.key_names_left[0], JoinTableSide::Left);
-    add_sorting(join_right_node, description.key_names_right[0], JoinTableSide::Right);
+    InequalityJoinConditions conditions;
+    {
+        const auto & left_pre_join_header = *join_left_node->step->getOutputHeader();
+        const auto & right_pre_join_header = *join_right_node->step->getOutputHeader();
+        for (size_t i = 0; i < 2; ++i)
+        {
+            conditions[i].op = description.operators[i];
+            conditions[i].left_key_position = getPreJoinPosition(description.key_nodes_left[i], JoinTableSide::Left, pre_join_columns);
+            conditions[i].right_key_position = getPreJoinPosition(description.key_nodes_right[i], JoinTableSide::Right, pre_join_columns);
+        }
+
+        add_sorting(join_left_node, getSlotLabel(left_pre_join_header, conditions[0].left_key_position), JoinTableSide::Left);
+        add_sorting(join_right_node, getSlotLabel(right_pre_join_header, conditions[0].right_key_position), JoinTableSide::Right);
+    }
 
     const auto & left_header = join_left_node->step->getOutputHeader();
     const auto & right_header = join_right_node->step->getOutputHeader();
-
-    InequalityJoinConditions conditions;
-    for (size_t i = 0; i < 2; ++i)
-    {
-        conditions[i].op = description.operators[i];
-        conditions[i].left_key_position = left_header->getPositionByName(description.key_names_left[i]);
-        conditions[i].right_key_position = right_header->getPositionByName(description.key_names_right[i]);
-    }
 
     /// `max_joined_block_size_rows = 0` means the result block size is bound by `max_block_size` alone.
     size_t max_block_size = join_settings.max_joined_block_size_rows
@@ -2016,11 +2368,9 @@ static void constructInequalityJoinStep(
 
     node.children = {join_left_node, join_right_node};
 
-    post_join_actions.appendInputsForUnusedColumns(*node.step->getOutputHeader());
-    makeFilterNodeOnTopOf(
-        node, std::move(post_join_actions),
-        residual_filter_condition.first, residual_filter_condition.second,
-        nodes, makeDescription("Post Join Actions"));
+    makePostJoinNode(
+        node, std::move(post_join_actions), getPositionsInBothInputs(post_join_sources, left_header->columns()),
+        residual_filter_condition, nodes);
 }
 
 static void constructBlockNestedLoopJoinStep(
@@ -2029,7 +2379,8 @@ static void constructBlockNestedLoopJoinStep(
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
-    ExpressionActionsPtr predicate,
+    BoundJoinPredicate predicate,
+    const VectorWithMemoryTracking<JoinColumnSource> & post_join_sources,
     JoinKind kind,
     JoinStrictness strictness,
     const JoinSettings & join_settings,
@@ -2045,6 +2396,8 @@ static void constructBlockNestedLoopJoinStep(
     makeExpressionNodeOnTopOf(*join_left_node, std::move(left_pre_join_actions), nodes, makeDescription("Left Pre Join Actions"));
 
     makeExpressionNodeOnTopOf(*join_right_node, std::move(right_pre_join_actions), nodes, makeDescription("Right Pre Join Actions"));
+
+    const size_t left_columns = join_left_node->step->getOutputHeader()->columns();
 
     /// `max_joined_block_size_rows = 0` means the result block size is bound by `max_block_size` alone.
     size_t max_block_size = join_settings.max_joined_block_size_rows
@@ -2074,11 +2427,9 @@ static void constructBlockNestedLoopJoinStep(
 
     node.children = {join_left_node, join_right_node};
 
-    post_join_actions.appendInputsForUnusedColumns(*node.step->getOutputHeader());
-    makeFilterNodeOnTopOf(
-        node, std::move(post_join_actions),
-        residual_filter_condition.first, residual_filter_condition.second,
-        nodes, makeDescription("Post Join Actions"));
+    makePostJoinNode(
+        node, std::move(post_join_actions), getPositionsInBothInputs(post_join_sources, left_columns),
+        residual_filter_condition, nodes);
 }
 
 /// `INTERSECT` compares all columns, so a joined row has the same values on both sides. Outputs the probe side columns
@@ -2122,6 +2473,216 @@ static void outputFromProbe(
     }
 }
 
+static VectorWithMemoryTracking<JoinClauseSpec> bindJoinClauses(
+    const VectorWithMemoryTracking<JoinClauseNodes> & join_clauses, const PreJoinColumns & pre_join_columns)
+{
+    VectorWithMemoryTracking<JoinClauseSpec> clauses;
+    for (const auto & clause_nodes : join_clauses)
+    {
+        auto & clause = clauses.emplace_back();
+        for (const auto & key : clause_nodes.keys)
+            clause.keys.push_back({
+                getPreJoinPosition(key.left, JoinTableSide::Left, pre_join_columns),
+                getPreJoinPosition(key.right, JoinTableSide::Right, pre_join_columns),
+                key.null_safe});
+        if (clause_nodes.left_condition)
+            clause.left_condition = getPreJoinPosition(clause_nodes.left_condition, JoinTableSide::Left, pre_join_columns);
+        if (clause_nodes.right_condition)
+            clause.right_condition = getPreJoinPosition(clause_nodes.right_condition, JoinTableSide::Right, pre_join_columns);
+    }
+    return clauses;
+}
+
+/// A join returns one column when nothing reads its result, so that a block has its number of rows.
+static std::optional<JoinColumnSource> getColumnForRowCount(const Block & left_header, const Block & right_header)
+{
+    if (left_header.columns())
+        return JoinColumnSource{JoinTableSide::Left, 0};
+    if (right_header.columns())
+        return JoinColumnSource{JoinTableSide::Right, 0};
+    return {};
+}
+
+/// The pre-join column that each input of the post-join actions reads. `post_join_inputs` has the node that each
+/// input reads.
+static VectorWithMemoryTracking<JoinColumnSource> getPostJoinSources(
+    const ActionsDAG & post_join_actions,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> & post_join_inputs,
+    const PreJoinColumns & pre_join_columns)
+{
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    for (const auto * input : post_join_actions.getInputs())
+    {
+        auto origin = post_join_inputs.find(input);
+        auto source = origin == post_join_inputs.end() ? pre_join_columns.end() : pre_join_columns.find(origin->second);
+        if (source == pre_join_columns.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
+        sources.push_back(source->second);
+    }
+    return sources;
+}
+
+/// The columns that the post-join actions read, in the order in which the join returns them: the columns of the left
+/// input in its order, then the columns of the right input.
+static VectorWithMemoryTracking<JoinColumnSource> getJoinOutputs(
+    const VectorWithMemoryTracking<JoinColumnSource> & post_join_sources, const Block & left_header, const Block & right_header)
+{
+    const size_t left_columns = left_header.columns();
+    const size_t right_columns = right_header.columns();
+    VectorWithMemoryTracking<UInt8> is_left_column_read(left_columns);
+    VectorWithMemoryTracking<UInt8> is_right_column_read(right_columns);
+    for (const auto & source : post_join_sources)
+    {
+        auto & is_read = source.side == JoinTableSide::Left ? is_left_column_read : is_right_column_read;
+        is_read.at(source.position) = true;
+    }
+
+    VectorWithMemoryTracking<JoinColumnSource> outputs;
+    for (size_t position = 0; position < left_columns; ++position)
+        if (is_left_column_read[position])
+            outputs.push_back({JoinTableSide::Left, position});
+    for (size_t position = 0; position < right_columns; ++position)
+        if (is_right_column_read[position])
+            outputs.push_back({JoinTableSide::Right, position});
+
+    if (outputs.empty())
+        if (auto source = getColumnForRowCount(left_header, right_header))
+            outputs.push_back(*source);
+    return outputs;
+}
+
+static SharedHeader getJoinResultHeader(
+    const VectorWithMemoryTracking<JoinColumnSource> & outputs, const Block & left_header, const Block & right_header)
+{
+    ColumnsWithTypeAndName columns;
+    columns.reserve(outputs.size());
+    for (const auto & source : outputs)
+        columns.push_back((source.side == JoinTableSide::Left ? left_header : right_header).getByPosition(source.position));
+    return std::make_shared<const Block>(std::move(columns));
+}
+
+static bool readsNode(const ActionsDAG::Node * action, const ActionsDAG::Node * node)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    StackWithMemoryTracking<const ActionsDAG::Node *> stack;
+    stack.push(action);
+    while (!stack.empty())
+    {
+        const auto * current = stack.top();
+        stack.pop();
+        if (current == node)
+            return true;
+        if (!visited.insert(current).second)
+            continue;
+        for (const auto * child : current->children)
+            stack.push(child);
+    }
+    return false;
+}
+
+/// Merges `actions`, the actions of the right side that follow the join, into the pre-join actions of the right
+/// input. The right input then returns `actions` first, and after them its columns that `actions` do not read.
+/// A reader of a column that `actions` read gets the action that has the name of the column and reads it:
+/// the planner gives a converted column the name of its source.
+static void mergeActionsAfterJoinIntoRightInput(
+    ActionsDAG & right_dag, const ActionsDAG::NodeRawConstPtrs & actions, PreJoinColumns & pre_join_columns)
+{
+    const auto old_outputs = right_dag.getOutputs();
+    ActionsDAG::NodeRawConstPtrs old_origins(old_outputs.size());
+    for (const auto & [origin, source] : pre_join_columns)
+        if (source.side == JoinTableSide::Right)
+            old_origins.at(source.position) = origin;
+
+    /// An input of the merged actions reads the pre-join column of its origin.
+    /// An input whose origin the right input does not return stays an input.
+    ActionsDAG::NodeMapping copy_map;
+    auto merged_actions = ActionsDAG::cloneSubDAG(actions, copy_map, /*remove_aliases=*/ false);
+    const auto origins = getOriginsOfInputs(merged_actions, copy_map);
+    ActionsDAG::NodeMapping substitutions;
+    VectorWithMemoryTracking<bool> is_read(old_outputs.size(), false);
+    for (size_t input = 0; input < origins.size(); ++input)
+    {
+        auto source = pre_join_columns.find(origins[input]);
+        if (source == pre_join_columns.end() || source->second.side != JoinTableSide::Right)
+            continue;
+        substitutions.emplace(merged_actions.getInputs()[input], old_outputs[source->second.position]);
+        is_read[source->second.position] = true;
+    }
+    std::erase_if(pre_join_columns, [](const auto & column) { return column.second.side == JoinTableSide::Right; });
+
+    auto outputs = merged_actions.getOutputs();
+    for (size_t position = 0; position < actions.size(); ++position)
+        pre_join_columns.emplace(actions[position], JoinColumnSource{JoinTableSide::Right, position});
+
+    for (size_t old_position = 0; old_position < old_outputs.size(); ++old_position)
+    {
+        const auto * origin = old_origins[old_position];
+        if (!is_read[old_position])
+        {
+            if (origin)
+                pre_join_columns.emplace(origin, JoinColumnSource{JoinTableSide::Right, outputs.size()});
+            outputs.push_back(old_outputs[old_position]);
+            continue;
+        }
+
+        if (!origin || pre_join_columns.contains(origin))
+            continue;
+
+        for (size_t position = 0; position < actions.size(); ++position)
+        {
+            if (actions[position]->result_name == origin->result_name && readsNode(actions[position], origin))
+            {
+                pre_join_columns.emplace(origin, JoinColumnSource{JoinTableSide::Right, position});
+                break;
+            }
+        }
+    }
+
+    right_dag.splice(std::move(merged_actions), substitutions, std::move(outputs));
+}
+
+/// The right header of a join with a table of the `Join` engine: the labels of the query with the types that the
+/// table returns. `storage_columns` has the column of the table for each column of `right_header`.
+/// A key that `is_promoted_key` marks is `Nullable` when its left key is: an unmatched left row then has `NULL` in it
+/// and not the default value of the table, which `firstNonDefault` would prefer over the `NULL` of the left key.
+static SharedHeader getRightHeaderOfStorageJoin(
+    const Block & right_header,
+    const VectorWithMemoryTracking<String> & storage_columns,
+    const Block & storage_header,
+    const VectorWithMemoryTracking<bool> & is_promoted_key,
+    JoinKind kind,
+    const VectorWithMemoryTracking<JoinClauseSpec> & clauses,
+    const Block & left_header)
+{
+    ColumnsWithTypeAndName columns = right_header.getColumnsWithTypeAndName();
+    for (size_t position = 0; position < columns.size(); ++position)
+    {
+        const auto * storage_column = storage_header.findByName(storage_columns[position]);
+        if (!storage_column)
+            continue;
+
+        auto & column = columns[position];
+        column.type = storage_column->type;
+        column.column = nullptr;
+
+        if (!is_promoted_key[position] || !isLeftOrFull(kind) || clauses.size() != 1
+            || isNullableOrLowCardinalityNullable(column.type) || !JoinCommon::canBecomeNullable(column.type))
+            continue;
+
+        /// The first equality that reads the key of the table gives the left key.
+        for (const auto & key : clauses.front().keys)
+        {
+            if (storage_columns[key.right] != storage_columns[position])
+                continue;
+            if (isNullableOrLowCardinalityNullable(left_header.getByPosition(key.left).type))
+                column.type = JoinCommon::convertTypeToNullable(column.type);
+            break;
+        }
+    }
+    return std::make_shared<const Block>(std::move(columns));
+}
+
 static QueryPlanNode buildPhysicalJoinImpl(
     VectorWithMemoryTracking<QueryPlanNode *> children,
     JoinOperator join_operator,
@@ -2148,18 +2709,18 @@ static QueryPlanNode buildPhysicalJoinImpl(
         join_settings.max_bytes_in_join = 0;
     }
 
-    auto table_join = std::make_shared<TableJoin>(join_settings, logical_lookup && logical_lookup->useNulls(),
-        Context::getGlobalContextInstance()->getGlobalTemporaryVolume(),
-        Context::getGlobalContextInstance()->getTempDataOnDisk());
+    JoinParameters parameters;
+    parameters.settings = join_settings;
+    parameters.join_use_nulls = logical_lookup && logical_lookup->useNulls();
+    parameters.max_bytes_before_external_join = join_settings.getEffectiveMaxBytesBeforeExternalJoin();
+    parameters.tmp_data = Context::getGlobalContextInstance()->getTempDataOnDisk();
 
     PreparedJoinStorage prepared_join_storage;
     if (logical_lookup)
     {
         prepared_join_storage = std::move(logical_lookup->getPreparedJoinStorage());
-        prepared_join_storage.visit([&table_join](const auto & storage_)
-        {
-            table_join->setStorageJoin(storage_);
-        });
+        parameters.storage_join = prepared_join_storage.storage_join;
+        parameters.storage_key_value = prepared_join_storage.storage_key_value;
     }
 
     auto & join_expression = join_operator.expression;
@@ -2180,13 +2741,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// When we do JOIN ON NULL or JOIN ON 1 we create dummy columns and in fact joining on 1 = 0 or 1 = 1.
     /// For INNER JOIN we could just do CROSS, but for OUTER result depends on whether any table is empty or not.
     /// ASOF JOIN is excluded: a constant expression cannot contain the required inequality predicate,
-    /// and marking the join as a join with constant would leave `table_join_clauses` empty.
+    /// and marking the join as a join with constant would leave `join_clauses` empty.
     /// Instead, it is rejected below with INVALID_JOIN_ON_EXPRESSION.
+    std::optional<bool> folded_predicate_value;
     if (join_operator.strictness != JoinStrictness::Asof && (is_always_true_predicate || is_always_false_predicate))
     {
-        bool join_expression_value = join_expression.empty();
+        folded_predicate_value = join_expression.empty();
         join_expression.clear();
-        table_join->setJoinExpressionValue(join_expression_value);
     }
 
     VectorWithMemoryTracking<JoinActionRef> used_expressions;
@@ -2216,7 +2777,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// uses as keys.
     if (!planning_context.is_storage_join
         && children.size() == 2
-        && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY)
+        && join_settings.isAlgorithmEnabled(JoinAlgorithm::INEQUALITY)
         && InequalityJoinStep::isSupportedJoinType(join_operator.kind, join_operator.strictness))
     {
         size_t eligible_conditions = 0;
@@ -2235,8 +2796,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
     bool is_disjunctive_condition = false;
     bool use_block_nested_loop = false;
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
-    auto & table_join_clauses = table_join->getClauses();
-    if (!is_join_without_expression && !table_join->isJoinWithConstant())
+    VectorWithMemoryTracking<JoinClauseNodes> join_clauses;
+    ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;
+    if (!is_join_without_expression && !folded_predicate_value)
     {
         /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
         /// it claims the join before the equality conditions are claimed as hash join keys
@@ -2248,24 +2810,24 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 join_expression, join_operator, used_expressions, join_settings, planning_context);
 
         bool has_keys = !inequality_join_description
-            && addJoinPredicatesToTableJoin(
-                join_expression, table_join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
+            && addJoinPredicatesToClause(
+                join_expression, join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
                 join_operator.shared_runtime_filter_descriptors);
 
         if (!inequality_join_description && !has_keys && join_operator.strictness != JoinStrictness::Asof)
         {
             /// No equality keys were found: drop the empty clause added above; the disjunctive
             /// path below builds its own clauses, InequalityJoin does not use them at all.
-            table_join_clauses.pop_back();
+            join_clauses.pop_back();
 
-            if (TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY))
+            if (join_settings.isAlgorithmEnabled(JoinAlgorithm::INEQUALITY))
                 inequality_join_description = tryExtractInequalityJoinDescription(
                     join_expression, join_operator, used_expressions, join_settings, planning_context);
 
             if (!inequality_join_description)
             {
                 bool can_convert_to_cross = (isInner(join_operator.kind) || isCrossOrComma(join_operator.kind))
-                    && TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::HASH)
+                    && join_settings.isAlgorithmEnabled(JoinAlgorithm::HASH)
                     && join_operator.strictness == JoinStrictness::All;
 
                 /// The last resort, which needs nothing to be determined about the keys: the whole
@@ -2286,7 +2848,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     : "";
 
                 is_disjunctive_condition = tryAddDisjunctiveConditions(
-                    join_expression, table_join_clauses, used_expressions, join_settings, planning_context,
+                    join_expression, join_clauses, used_expressions, join_settings, planning_context,
                     join_operator.shared_runtime_filter_descriptors, !can_convert_to_cross && !can_use_block_nested_loop,
                     error_hint);
 
@@ -2319,7 +2881,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "ASOF join does not support multiple disjuncts in JOIN ON expression");
 
         /// Find strictly only one inequality in predicate list for ASOF join
-        chassert(table_join_clauses.size() == 1);
+        chassert(join_clauses.size() == 1);
         auto found_asof_predicate_it = join_expression.end();
         for (auto it = join_expression.begin(); it != join_expression.end(); ++it)
         {
@@ -2341,14 +2903,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
             found_asof_predicate_it = it;
 
             predicateOperandsToCommonType(
-                lhs, rhs, join_settings, planning_context, join_operator.shared_runtime_filter_descriptors,
-                /* allow_conversion_to_subtype= */ false);
+                lhs, rhs, join_settings, planning_context, /* allow_conversion_to_subtype= */ false);
 
             used_expressions.push_back(lhs);
             used_expressions.push_back(rhs);
 
-            table_join->setAsofInequality(*asof_inequality_op);
-            table_join_clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
+            asof_inequality = *asof_inequality_op;
+            join_clauses.front().keys.push_back({lhs.getNode(), rhs.getNode(), /*null_safe=*/ false});
         }
         if (found_asof_predicate_it == join_expression.end())
         {
@@ -2357,7 +2918,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             /// left to print is nothing, and the message used to end in ", in .".
             const auto remaining_condition = formatJoinCondition(join_expression);
             /// Equality predicates are optional for an ASOF join, so mention them only when there are some.
-            const bool has_equality_keys = table_join_clauses.front().keysCount() != 0;
+            const bool has_equality_keys = !join_clauses.front().keys.empty();
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "ASOF join requires one inequality predicate (<, <=, > or >=) in the JOIN ON expression{}{}",
                 has_equality_keys ? ", in addition to the equality predicates" : "",
@@ -2375,7 +2936,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         if (auto left_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Left))
         {
-            table_join_clauses.at(table_join_clauses.size() - 1).analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            join_clauses.at(join_clauses.size() - 1).left_condition = left_pre_filter_condition.getNode();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
@@ -2389,7 +2950,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             if (auto right_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Right))
             {
-                table_join_clauses.at(table_join_clauses.size() - 1).analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+                join_clauses.at(join_clauses.size() - 1).right_condition = right_pre_filter_condition.getNode();
                 used_expressions.push_back(right_pre_filter_condition);
             }
         }
@@ -2424,9 +2985,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// join, over the right columns as they were stored, and only the hash family evaluates it at all.
     /// `DirectKeyValueJoin` declines a mixed condition, so such a join always runs an algorithm that
     /// reads the key-value storage as an ordinary stream. Handing it a pre-converted right side would
-    /// shadow the non-`Nullable` columns the mixed condition is built on with same-named `Nullable`
-    /// ones, and `HashJoin`, which resolves those columns by name, would then evaluate the condition
-    /// over mismatched column types.
+    /// replace the non-`Nullable` columns the mixed condition is built on with `Nullable` ones, and
+    /// the condition would then read columns of other types.
     const bool right_nullable_from_prepared_storage = prepared_join_storage && !use_block_nested_loop
         && !(prepared_join_storage.storage_key_value && build_mixed_join_expression);
 
@@ -2479,32 +3039,24 @@ static QueryPlanNode buildPhysicalJoinImpl(
     collect_required_input_nodes(on_clause_condition);
     collect_required_input_nodes(residual_filter_condition);
 
-    ExpressionActionsPtr inequality_join_residual_condition;
-    ExpressionActionsPtr block_nested_loop_condition;
+    /// The condition that the join evaluates on pairs of rows, and the node that each of its inputs reads.
+    std::optional<ActionsDAG> mixed_join_dag;
+    ActionsDAG::NodeRawConstPtrs mixed_join_expression_inputs;
     if (build_mixed_join_expression)
     {
-        auto on_clause_dag = JoinExpressionActions::getSubDAG(std::views::single(on_clause_condition));
-        auto on_clause_expression = std::make_shared<ExpressionActions>(std::move(on_clause_dag), optimization_settings.actions_settings);
-        /// For InequalityJoin the condition gates candidate pairs inside the operator; TableJoin's
-        /// mixed join expression is consumed only by the hash-family algorithms.
-        if (inequality_join_description)
+        ActionsDAG::NodeMapping copy_map;
+        mixed_join_dag = ActionsDAG::cloneSubDAG({on_clause_condition.getNode()}, copy_map, /*remove_aliases=*/ false);
+        mixed_join_expression_inputs = getOriginsOfInputs(*mixed_join_dag, copy_map);
+        /// InequalityJoin evaluates this condition per batch of candidate pairs and indexes the result by
+        /// a pair's position in that batch, so it must preserve the number of rows.
+        if (inequality_join_description && mixed_join_dag->hasArrayJoin())
         {
-            /// InequalityJoin evaluates this condition per batch of candidate pairs and indexes the result by
-            /// a pair's position in that batch, so it must preserve the number of rows.
-            if (on_clause_expression->hasArrayJoin())
-            {
-                throw Exception(
-                    ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                    "Condition '{}' from JOIN ON section contains 'arrayJoin', which changes the number of rows. "
-                    "If the expansion depends on one side only, use ARRAY JOIN in a subquery before the JOIN",
-                    on_clause_condition.getColumnName());
-            }
-            inequality_join_residual_condition = std::move(on_clause_expression);
+            throw Exception(
+                ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "Condition '{}' from JOIN ON section contains 'arrayJoin', which changes the number of rows. "
+                "If the expansion depends on one side only, use ARRAY JOIN in a subquery before the JOIN",
+                on_clause_condition.getColumnName());
         }
-        else if (use_block_nested_loop)
-            block_nested_loop_condition = std::move(on_clause_expression);
-        else
-            table_join->getMixedJoinExpression() = std::move(on_clause_expression);
         on_clause_condition = JoinActionRef(nullptr);
     }
 
@@ -2556,15 +3108,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     for (const auto * action : required_residual_nodes)
         used_expressions.emplace_back(action, expression_actions);
 
-    /// We expect dag inputs to be a subset of child step header columns.
-    /// If a child step returns duplicate columns, or both children's headers carry the same name,
-    /// we need to find corresponding duplicates in dag inputs, which will be different nodes.
-    /// The queue is consumed across children, so it must not be rebuilt per child.
-    const auto & dag_inputs = expression_actions.getActionsDAG()->getInputs();
-    UnorderedMapWithMemoryTracking<std::string_view, DequeWithMemoryTracking<const ActionsDAG::Node *>> name_to_nodes;
-    for (const auto * node : dag_inputs)
-        name_to_nodes[node->result_name].push_back(node);
-
     /// An input that only feeds a used expression, such as the `toNullable(x)` key under `join_use_nulls`
     /// or a key cast to a common type, is not passed to the join as a column of its own: the join would
     /// keep it as payload for nothing. `ActionsDAG::updateHeader` drops such consumed inputs anyway.
@@ -2598,21 +3141,20 @@ static QueryPlanNode buildPhysicalJoinImpl(
         }
     }
 
-    for (const auto * child : children)
+    if (children.size() != 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected 2 children, got {}", children.size());
+    const SharedHeaders child_headers{children[0]->step->getOutputHeader(), children[1]->step->getOutputHeader()};
+
+    /// The join passes each column of a child on. The slot of an input says which column the input reads.
+    for (const auto & child_inputs : expression_actions.inputsByRelation(child_headers))
     {
-        for (const auto & column : *child->step->getOutputHeader())
+        for (const auto * input : child_inputs)
         {
-            auto input_it = name_to_nodes.find(column.name);
-
-            if (input_it == name_to_nodes.end() || input_it->second.empty())
+            if (!input)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Cannot find input column {} on its position in inputs of expression actions DAG, expected inputs {} in\n{}",
-                    column.name,
-                    fmt::join(children | std::views::transform([](const auto & c) { return fmt::format("[{}]", c->step->getOutputHeader()->dumpNames()); }), ", "),
-                    expression_actions.getActionsDAG()->dumpDAG());
+                    "A column of the inputs [{}] and [{}] has no input in the join expressions:\n{}",
+                    child_headers[0]->dumpNames(), child_headers[1]->dumpNames(), expression_actions.getActionsDAG()->dumpDAG());
 
-            const auto * input = input_it->second.front();
-            input_it->second.pop_front();
             if (!consumed_inputs.contains(input))
                 used_expressions.emplace_back(input, expression_actions);
         }
@@ -2625,16 +3167,76 @@ static QueryPlanNode buildPhysicalJoinImpl(
         used_expressions.erase(it, used_expressions.end());
     }
 
-    ActionsDAG left_dag = JoinExpressionActions::getSubDAG(used_expressions | std::views::filter([](const auto & node) { return node.fromLeft() || node.fromNone(); }));
-    ActionsDAG right_dag = JoinExpressionActions::getSubDAG(used_expressions | std::views::filter([](const auto & node) { return node.fromRight(); }));
+    const auto is_left_expression = [](const auto & node) { return node.fromLeft() || node.fromNone(); };
+    const auto is_right_expression = [](const auto & node) { return node.fromRight(); };
+
+    /// The pre-join actions of a side read the columns of its child that the slots of the inputs give.
+    const auto get_pre_join_actions = [&](const auto & is_side_expression, const Block & child_header)
+    {
+        ActionsDAG::NodeRawConstPtrs side_expressions;
+        for (const auto & expression : used_expressions)
+            if (is_side_expression(expression))
+                side_expressions.push_back(expression.getNode());
+
+        ActionsDAG::NodeMapping copy_map;
+        auto dag = ActionsDAG::cloneSubDAG(side_expressions, copy_map, /*remove_aliases=*/ false);
+        InputPositions positions;
+        for (const auto * origin : getOriginsOfInputs(dag, copy_map))
+            positions.emplace_back(expression_actions.getInputSlot(origin).position);
+        return bindActionsByNames(std::move(dag), positions, child_header);
+    };
+    ActionsDAG left_dag = get_pre_join_actions(is_left_expression, *child_headers[0]);
+    ActionsDAG right_dag = get_pre_join_actions(is_right_expression, *child_headers[1]);
+
+    /// The pre-join actions of a side return its used expressions first, in their order.
+    PreJoinColumns pre_join_columns;
+    {
+        size_t left_position = 0;
+        size_t right_position = 0;
+        for (const auto & expression : used_expressions)
+        {
+            if (is_left_expression(expression))
+                pre_join_columns[expression.getNode()] = {JoinTableSide::Left, left_position++};
+            else if (is_right_expression(expression))
+                pre_join_columns[expression.getNode()] = {JoinTableSide::Right, right_position++};
+        }
+    }
+
+    mergeEqualPreJoinColumns(left_dag, JoinTableSide::Left, pre_join_columns);
+    /// The columns of a prepared storage correspond one to one to the pre-join columns of the right side.
+    if (!prepared_join_storage)
+        mergeEqualPreJoinColumns(right_dag, JoinTableSide::Right, pre_join_columns);
+
+    const auto is_right_action = [&](const auto * action) { return JoinActionRef(action, expression_actions).fromRight(); };
 
     if (logical_lookup && prepared_join_storage.storage_key_value && right_nullable_from_prepared_storage)
     {
-        right_dag.mergeInplace(
-            JoinExpressionActions::getSubDAG(
-                actions_after_join
-                    | std::views::transform([&](const auto * action) { return JoinActionRef(action, expression_actions); })
-                    | std::views::filter([](const auto & action) { return action.fromRight(); })));
+        ActionsDAG::NodeRawConstPtrs right_actions_after_join;
+        std::ranges::copy_if(actions_after_join, std::back_inserter(right_actions_after_join), is_right_action);
+        mergeActionsAfterJoinIntoRightInput(right_dag, right_actions_after_join, pre_join_columns);
+    }
+
+    auto & right_storage_columns = parameters.right_storage_columns;
+    if (prepared_join_storage)
+    {
+        for (const auto * output : right_dag.getOutputs())
+        {
+            auto it = prepared_join_storage.column_mapping.find(output->result_name);
+            right_storage_columns.push_back(it == prepared_join_storage.column_mapping.end() ? String() : it->second);
+        }
+    }
+
+    const bool has_private_labels = labelRepeatedNames(left_dag, right_dag);
+
+    SharedHeader left_sample_block = blockWithActionsDAGOutput(left_dag);
+    SharedHeader right_sample_block = blockWithActionsDAGOutput(right_dag);
+
+    ExpressionActionsPtr mixed_join_expression;
+    if (mixed_join_dag)
+    {
+        mixed_join_dag = readPreJoinColumns(
+            std::move(*mixed_join_dag), mixed_join_expression_inputs, pre_join_columns, *left_sample_block, *right_sample_block);
+        mixed_join_expression = std::make_shared<ExpressionActions>(std::move(*mixed_join_dag), optimization_settings.actions_settings);
     }
 
     auto common_dag = expression_actions.getActionsDAG();
@@ -2647,21 +3249,47 @@ static QueryPlanNode buildPhysicalJoinImpl(
         required_output_nodes.emplace_back(residual_filter_condition.getNode());
     }
 
-    ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes);
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> residual_dag_inputs;
+    ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes, &residual_dag_inputs);
 
-    /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
-    /// `table_join` (consumed only there) is left untouched.
+    /// Output `i` of the post-join actions computes `required_output_nodes[i]`.
+    String residual_filter_condition_name;
+    if (residual_filter_condition)
+    {
+        const size_t filter_output = std::ranges::find(required_output_nodes, residual_filter_condition.getNode()) - required_output_nodes.begin();
+        residual_filter_condition_name = namePostJoinFilterColumn(residual_dag, filter_output, can_remove_residual_filter);
+    }
+
+    /// A table of the `Join` engine returns its columns as it has them. The actions of the right side that follow
+    /// the join then run on the result of the join, and the post-join actions read their results.
+    ActionsDAG::NodeRawConstPtrs right_type_corrections;
+    if (logical_lookup && prepared_join_storage.storage_join && !use_block_nested_loop)
+        std::ranges::copy_if(actions_after_join, std::back_inserter(right_type_corrections), [&](const auto * action)
+        {
+            return action->type != ActionsDAG::ActionType::INPUT && is_right_action(action);
+        });
+
+    /// The pre-join columns that the steps above the join read. The first ones are the inputs of the post-join
+    /// actions, except the inputs that read a correction.
+    VectorWithMemoryTracking<JoinColumnSource> post_join_sources;
+    /// With corrections: what each input of the post-join actions reads.
+    VectorWithMemoryTracking<FilledJoinPostInput> post_join_inputs;
+    /// The pre-join column that each input of `right_type_correction_actions` reads.
+    VectorWithMemoryTracking<JoinColumnSource> correction_sources;
+    ActionsDAG right_type_correction_actions;
+    if (right_type_corrections.empty())
+        post_join_sources = getPostJoinSources(residual_dag, residual_dag_inputs, pre_join_columns);
+
     if (use_block_nested_loop)
     {
         QueryPlanNode node;
         node.children = std::move(children);
-        String bnl_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
         constructBlockNestedLoopJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),
-            std::make_pair(bnl_residual_filter_condition_name, can_remove_residual_filter),
-            std::move(block_nested_loop_condition),
-            join_operator.kind, join_operator.strictness,
-            join_settings, table_join->getTempDataOnDisk(), nodes);
+            std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
+            bindJoinPredicate(std::move(mixed_join_expression), mixed_join_expression_inputs, pre_join_columns),
+            post_join_sources, join_operator.kind, join_operator.strictness,
+            join_settings, parameters.getTempDataOnDisk(), nodes);
         return node;
     }
 
@@ -2669,55 +3297,93 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         QueryPlanNode node;
         node.children = std::move(children);
-        String ie_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
+        std::optional<BoundJoinPredicate> inequality_join_residual;
+        if (mixed_join_expression)
+            inequality_join_residual = bindJoinPredicate(
+                std::move(mixed_join_expression), mixed_join_expression_inputs, pre_join_columns);
         constructInequalityJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),
-            std::make_pair(ie_residual_filter_condition_name, can_remove_residual_filter),
-            std::move(*inequality_join_description), std::move(inequality_join_residual_condition),
-            join_operator.kind, join_operator.strictness,
+            std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
+            std::move(*inequality_join_description), std::move(inequality_join_residual), pre_join_columns,
+            post_join_sources, join_operator.kind, join_operator.strictness,
             join_settings, sorting_settings,
             optimization_settings.max_step_description_length, nodes);
         return node;
     }
 
-    table_join->setInputColumns(
-        left_dag.getNamesAndTypesList(),
-        right_dag.getNamesAndTypesList());
+    /// Only a join with a table of the `Join` engine has corrections, and it takes neither of the two paths above.
+    if (!right_type_corrections.empty())
     {
-        auto used_columns = residual_dag.getRequiredColumnsNames();
-        if (used_columns.empty())
-        {
-            /// Ensure the join produces at least one output column so that result blocks
-            /// have the correct row count. When all post-join outputs are constants
-            /// (e.g. `__join_result_dummy`), residual_dag has no required inputs,
-            /// and the join would produce blocks with 0 columns
-            if (!left_dag.getOutputs().empty())
-                used_columns.push_back(left_dag.getOutputs().front()->result_name);
-            else if (!right_dag.getOutputs().empty())
-                used_columns.push_back(right_dag.getOutputs().front()->result_name);
-        }
-        table_join->setUsedColumns(used_columns);
-    }
-    table_join->setJoinOperator(join_operator);
+        /// A computed key can consume the input that a correction reads. The table rejects such a key with its
+        /// own error, so the checks of the algorithm choice come before the corrections look for their inputs.
+        checkJoinBeforeAlgorithmChoice(parameters, mixed_join_expression != nullptr, *right_sample_block);
 
-    if (logical_lookup && prepared_join_storage.storage_join)
+        for (const auto * input : residual_dag.getInputs())
+        {
+            auto origin = residual_dag_inputs.find(input);
+            if (origin == residual_dag_inputs.end())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the post-join actions reads no node", input->result_name);
+
+            if (auto source = pre_join_columns.find(origin->second); source != pre_join_columns.end())
+            {
+                post_join_sources.push_back(source->second);
+                post_join_inputs.push_back({.source = source->second, .correction = 0});
+            }
+            else if (auto correction = std::ranges::find(right_type_corrections, origin->second); correction != right_type_corrections.end())
+                post_join_inputs.push_back(
+                    {.source = std::nullopt, .correction = static_cast<size_t>(correction - right_type_corrections.begin())});
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
+        }
+
+        ActionsDAG::NodeMapping copy_map;
+        auto corrections = ActionsDAG::cloneSubDAG(right_type_corrections, copy_map, /*remove_aliases=*/ false);
+        const auto correction_inputs = getOriginsOfInputs(corrections, copy_map);
+        for (const auto * origin : correction_inputs)
+        {
+            correction_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
+            post_join_sources.push_back(correction_sources.back());
+        }
+        right_type_correction_actions = std::move(corrections);
+    }
+
+    /// Right keys of the Join engine whose output type is corrected after the join (USING
+    /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
+    /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
+    /// and must keep its storage type.
+    VectorWithMemoryTracking<bool> using_promoted_right_keys(right_sample_block->columns(), false);
+    for (const auto & source : correction_sources)
+        using_promoted_right_keys[source.position] = true;
+
     {
-        /// Right keys of the Join engine whose output type is corrected after the join (USING
-        /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
-        /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
-        /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
-        NameSet using_promoted_right_keys;
-        for (const auto * action : actions_after_join)
-        {
-            JoinActionRef action_ref(action, expression_actions);
-            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight())
-                using_promoted_right_keys.insert(action->result_name);
-        }
-        table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
+        auto spec = std::make_shared<JoinSpec>();
+        spec->left_header = left_sample_block;
+        spec->right_header = right_sample_block;
+        spec->kind = join_operator.kind;
+        spec->strictness = join_operator.strictness;
+        spec->set_operation = join_operator.set_operation;
+        spec->clauses = bindJoinClauses(join_clauses, pre_join_columns);
+        spec->asof = asof_inequality;
+        if (mixed_join_expression)
+            spec->mixed = bindJoinPredicate(std::move(mixed_join_expression), mixed_join_expression_inputs, pre_join_columns);
+        if (prepared_join_storage.storage_join)
+            spec->right_header = getRightHeaderOfStorageJoin(
+                *right_sample_block, right_storage_columns, prepared_join_storage.storage_join->getStorageHeader(),
+                using_promoted_right_keys, spec->kind, spec->clauses, *left_sample_block);
+        spec->outputs = getJoinOutputs(post_join_sources, *left_sample_block, *right_sample_block);
+        spec->result_header = getJoinResultHeader(spec->outputs, *left_sample_block, *spec->right_header);
+        /// A table of the `Join` engine checks the join itself first, with its own errors.
+        if (!prepared_join_storage.storage_join)
+            spec->validate();
+
+        parameters.spec = std::move(spec);
     }
 
-    SharedHeader left_sample_block = blockWithActionsDAGOutput(left_dag);
-    SharedHeader right_sample_block = blockWithActionsDAGOutput(right_dag);
+    for (const auto & clause : join_clauses)
+        for (const auto & filter : clause.runtime_filters)
+            parameters.runtime_filters.push_back(
+                {filter.descriptor, getPreJoinPosition(filter.right_key, JoinTableSide::Right, pre_join_columns)});
 
     const bool right_has_strings = std::any_of(right_sample_block->begin(), right_sample_block->end(), [](const auto & column)
     {
@@ -2743,52 +3409,74 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 right_column_stats = std::move(local_estimate.column_stats);
         }
         QueryPlanOptimizations::remapColumnStats(right_column_stats, right_dag);
-        for (const auto & [name, stats] : right_column_stats)
-            table_join->setRightColumnAvgBytes(name, stats.avg_bytes);
+        auto & avg_bytes = join_algorithm_params.right_column_avg_bytes;
         for (const auto * output : right_dag.getOutputs())
-            if (!holdsInputValues(*output))
-                table_join->setRightColumnComputed(output->result_name);
+        {
+            auto stats = right_column_stats.find(output->result_name);
+            avg_bytes.push_back(stats == right_column_stats.end() ? 0 : stats->second.avg_bytes);
+        }
+
+        const auto & spec = *parameters.spec;
+        if (spec.hasOneClause())
+        {
+            const auto & keys = spec.getOnlyClause().keys;
+            const size_t hash_keys = keys.size() - (spec.strictness == JoinStrictness::Asof);
+            if (hash_keys == 1 && holdsInputValues(*right_dag.getOutputs()[keys.front().right]))
+                join_algorithm_params.right_hash_key_avg_bytes = avg_bytes[keys.front().right];
+        }
     }
 
-    JoinPtr join_algorithm_ptr = chooseJoinAlgorithm(
-        table_join,
-        prepared_join_storage,
-        left_sample_block,
-        right_sample_block,
-        join_algorithm_params);
+    /// A cartesian join, a join with a folded `ON` and a `PASTE JOIN` have one implementation each, so the `join_algorithm`
+    /// setting does not apply to them. A table of the `Join` engine checks the join itself.
+    JoinPtr join_algorithm_ptr;
+    if (!parameters.storage_join)
+    {
+        if (isCrossOrComma(join_operator.kind))
+            join_algorithm_ptr = std::make_shared<ConstantJoin>(
+                std::make_shared<const JoinParameters>(parameters), right_sample_block, /*predicate_value_=*/ true, join_algorithm_params.join_any_take_last_row);
+        else if (folded_predicate_value)
+            join_algorithm_ptr = std::make_shared<ConstantJoin>(
+                std::make_shared<const JoinParameters>(parameters), right_sample_block, *folded_predicate_value, join_algorithm_params.join_any_take_last_row);
+        else if (isPaste(join_operator.kind))
+            join_algorithm_ptr = std::make_shared<PasteJoin>(std::make_shared<const JoinParameters>(parameters));
+    }
+
+    if (!join_algorithm_ptr)
+        join_algorithm_ptr = chooseJoinAlgorithm(std::move(parameters), join_algorithm_params);
+    if (prepared_join_storage.storage_join)
+        join_algorithm_ptr->getJoinSpec().validate();
 
     QueryPlanNode node;
     node.children = std::move(children);
-    String residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
     if (!join_algorithm_ptr->isFilled())
     {
+        if (!right_type_corrections.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A join with a table of the Join engine is not filled");
+
         constructPhysicalStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag), std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
             std::move(join_algorithm_ptr), optimization_settings, join_settings, sorting_settings, nodes, std::move(logical_join_info),
-            disjunctions_optimization_applied);
+            disjunctions_optimization_applied, post_join_sources, has_private_labels);
     }
     else
     {
-        ActionsDAG right_type_correction_actions;
-        if (logical_lookup && prepared_join_storage.storage_join)
-        {
-            right_type_correction_actions = JoinExpressionActions::getSubDAG(
-                actions_after_join
-                    | std::views::transform([&](const auto * action) { return JoinActionRef(action, expression_actions); })
-                    | std::views::filter([](const auto & action) { return action.fromRight() && action.getNode()->type != ActionsDAG::ActionType::INPUT; }));
-        }
+        if (right_type_corrections.empty())
+            for (const auto & source : post_join_sources)
+                post_join_inputs.push_back({.source = source, .correction = 0});
 
         constructPhysicalStep(
             node,
             std::move(left_dag),
             std::move(right_type_correction_actions),
+            correction_sources,
             std::move(residual_dag),
+            post_join_inputs,
             std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
             std::move(join_algorithm_ptr),
+            has_private_labels,
             join_settings,
             nodes,
-            disjunctions_optimization_applied
-        );
+            disjunctions_optimization_applied);
     }
     return node;
 }
@@ -3076,21 +3764,38 @@ static void remapNodes(ActionsDAG::NodeRawConstPtrs & keys, const ActionsDAG::No
     }
 }
 
-static ActionsDAG cloneSubdagWithInputs(const SharedHeader & stream_header, ActionsDAG::NodeRawConstPtrs & keys)
+/// The DAG that calculates `keys` of one side from the columns of that side: the columns of `stream_header`, then
+/// the calculated keys. An input of a key reads the column at its slot. `keys` become nodes of the result.
+static ActionsDAG cloneSubdagWithInputs(
+    const SharedHeader & stream_header, ActionsDAG::NodeRawConstPtrs & keys, const JoinExpressionActions & expression_actions, size_t side)
 {
     ActionsDAG dag(stream_header->getColumnsWithTypeAndName(), /* duplicate_const_columns */ false);
+    const auto & header_inputs = dag.getInputs();
 
     ActionsDAG::NodeMapping node_map;
     auto second_dag = ActionsDAG::cloneSubDAG(keys, node_map, false);
-
-    remapNodes(keys, node_map);
-    node_map.clear();
-
-    dag.mergeInplace(std::move(second_dag), node_map, true);
     remapNodes(keys, node_map);
 
-    dag.getOutputs() = dag.getInputs();
-    dag.getOutputs().append_range(keys | std::views::filter([&](const auto * node) { return node->type != ActionsDAG::ActionType::INPUT; }));
+    ActionsDAG::NodeMapping substitutions;
+    for (const auto & [original, cloned] : node_map)
+    {
+        if (original->type != ActionsDAG::ActionType::INPUT)
+            continue;
+
+        const auto slot = expression_actions.getInputSlot(original);
+        if (slot.relation != side || slot.position >= header_inputs.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of a join key reads position {} of relation {}, expected a column of relation {} with the header [{}]",
+                original->result_name, slot.position, slot.relation, side, stream_header->dumpNames());
+
+        substitutions.emplace(cloned, header_inputs[slot.position]);
+    }
+
+    remapNodes(keys, substitutions);
+
+    auto outputs = header_inputs;
+    outputs.append_range(keys | std::views::filter([&](const auto * node) { return node->type != ActionsDAG::ActionType::INPUT; }));
+    dag.splice(std::move(second_dag), substitutions, std::move(outputs));
 
     return dag;
 }
@@ -3102,6 +3807,14 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
 
     ActionsDAG::NodeRawConstPtrs left_keys;
     ActionsDAG::NodeRawConstPtrs right_keys;
+
+    /// A calculated key is a new column after the columns of its side, in the order of `cloneSubdagWithInputs`.
+    std::array<size_t, 2> next_key_position{left_header->columns(), right_header->columns()};
+    const auto add_key_input = [&](const JoinActionRef & key)
+    {
+        const size_t side = key.fromLeft() ? 0 : 1;
+        return expression_actions.addInput(key.getColumnName(), key.getType(), {side, next_key_position[side]++});
+    };
 
     for (auto & expr : join_expression)
     {
@@ -3157,9 +3870,9 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
             right_node->type != ActionsDAG::ActionType::INPUT)
         {
             if (left_node->type != ActionsDAG::ActionType::INPUT)
-                lhs = expression_actions.addInput(left_node->result_name, left_node->result_type, lhs.fromLeft() ? 0 : 1);
+                lhs = add_key_input(lhs);
             if (right_node->type != ActionsDAG::ActionType::INPUT)
-                rhs = expression_actions.addInput(right_node->result_name, right_node->result_type, rhs.fromRight() ? 1 : 0);
+                rhs = add_key_input(rhs);
             expr = JoinActionRef::transform({lhs, rhs}, JoinActionRef::AddFunction(predicate_op));
         }
     }
@@ -3167,11 +3880,11 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
     if (left_keys.empty() || right_keys.empty())
         return {};
 
-    auto left_dag = cloneSubdagWithInputs(left_header, left_keys);
-    updateInputHeader(std::make_shared<Block>(left_dag.getResultColumns()), 0);
+    auto left_dag = cloneSubdagWithInputs(left_header, left_keys, expression_actions, 0);
+    auto right_dag = cloneSubdagWithInputs(right_header, right_keys, expression_actions, 1);
 
-    auto right_dag = cloneSubdagWithInputs(right_header, right_keys);
-    updateInputHeader(std::make_shared<Block>(right_dag.getResultColumns()), 1);
+    /// Both headers change together: the inputs of the calculated keys of both sides are in the DAG already.
+    updateInputHeaders({std::make_shared<Block>(left_dag.getResultColumns()), std::make_shared<Block>(right_dag.getResultColumns())});
 
     return std::make_optional(std::pair{
         ActionsDAGWithKeys{std::move(left_dag), std::move(left_keys)},
@@ -3220,48 +3933,134 @@ static void serializeNodeList(
     }
 }
 
-static bool inputsShareColumnName(const Block & left_header, const Block & right_header)
+bool JoinStepLogical::headersShareColumnName(const Block & left_header, const Block & right_header)
 {
     return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
 }
 
-/// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
-/// ignores it, so adding one keeps both directions of the wire compatible.
+/// Step versions 2 and 3 have only the side of each input. Their reader gives the n-th input of a name on a side
+/// the n-th column of that name. A step with other slots cannot be written for them.
+static void checkReaderRecoversInputSlots(const JoinExpressionActions & expression_actions, const SharedHeaders & input_headers)
+{
+    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
+    for (const auto * input : expression_actions.getActionsDAG()->getInputs())
+    {
+        const size_t side = expression_actions.getInputSlot(input).relation;
+        if (side > 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
+        side_inputs[side].push_back(input);
+    }
+
+    for (size_t side = 0; side < 2; ++side)
+    {
+        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], *input_headers[side]);
+        for (size_t position = 0; position < header_columns.size(); ++position)
+        {
+            if (header_columns.passesThrough(position))
+                continue;
+
+            const auto * input = side_inputs[side][header_columns.read_by[position]];
+            if (expression_actions.getInputSlot(input).position != position)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Serializing a join whose input {} reads position {} of [{}], where the name finds position {}, "
+                    "requires query plan serialization version >= {}",
+                    input->result_name, expression_actions.getInputSlot(input).position, input_headers[side]->dumpNames(), position,
+                    DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS);
+        }
+    }
+}
+
+/// The source assignments of the join expressions as pairs of a node id and a mask of the relations 0 and 1,
+/// in the order of the node ids.
+static VectorWithMemoryTracking<std::pair<size_t, UInt64>> getSerializedSourceAssignments(
+    const JoinExpressionActions & expression_actions, const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> & node_to_id)
+{
+    VectorWithMemoryTracking<std::pair<size_t, UInt64>> assignments;
+    for (const auto & [node, sources] : expression_actions.getSourceAssignments())
+    {
+        auto it = node_to_id.find(node);
+        if (it == node_to_id.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A source assignment of a join is for a node that is not in its actions DAG");
+
+        UInt64 mask = 0;
+        for (size_t relation : sources)
+        {
+            if (relation > 1)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Expression {} of a join has the source relations {}, expected only 0 and 1", node->result_name, toString(sources));
+            mask |= UInt64(1) << relation;
+        }
+        assignments.emplace_back(it->second, mask);
+    }
+    std::ranges::sort(assignments);
+    return assignments;
+}
+
+/// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know the first bit
+/// ignores it. The second bit adds bytes to the step, so only step version 3 and above writes it.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
+static constexpr UInt8 JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS = 1 << 1;
 
 void JoinStepLogical::serialize(Serialization & ctx) const
 {
-    UInt8 flags = 0;
-    if (disjunctions_optimization_applied)
-        flags |= JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED;
-    writeIntBinary(flags, ctx.out);
-
-    writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
+    const auto node_to_id = actions_dag->getNodeToIdMap();
 
-    /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
-    if (ctx.step_version >= 2)
-    {
-        for (const auto * input : actions_dag->getInputs())
-        {
-            JoinActionRef input_ref(input, expression_actions);
-            if (input_ref.fromLeft())
-                writeIntBinary(UInt8(0), ctx.out);
-            else if (input_ref.fromRight())
-                writeIntBinary(UInt8(1), ctx.out);
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
-        }
-    }
-    else if (inputsShareColumnName(*input_headers.front(), *input_headers.back()))
+    /// The checks of the input bindings and of the peer run before the first byte.
+    expression_actions.checkInputSlots(input_headers);
+    if (ctx.step_version < 4)
+        checkReaderRecoversInputSlots(expression_actions, input_headers);
+    if (ctx.step_version < 2 && headersShareColumnName(*input_headers.front(), *input_headers.back()))
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Serializing a join whose two inputs share a column name requires query plan serialization version >= {}",
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
 
+    const auto source_assignments = getSerializedSourceAssignments(expression_actions, node_to_id);
+    if (ctx.step_version < 3 && !source_assignments.empty())
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing a join with a source relation assigned to an expression that reads no input "
+            "requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS);
+
+    UInt8 flags = 0;
+    if (disjunctions_optimization_applied)
+        flags |= JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED;
+    if (!source_assignments.empty())
+        flags |= JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS;
+    writeIntBinary(flags, ctx.out);
+
+    writeVarUInt(1, ctx.out);
+    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
+
+    /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
+    /// Two columns of one side can share a name too, so version 4 adds the position on the side.
+    if (ctx.step_version >= 2)
+    {
+        for (const auto * input : actions_dag->getInputs())
+        {
+            const auto slot = expression_actions.getInputSlot(input);
+            writeIntBinary(UInt8(slot.relation), ctx.out);
+            if (ctx.step_version >= 4)
+                writeVarUInt(slot.position, ctx.out);
+        }
+    }
+
+    /// The DAG does not have the relations assigned to a node that reads no input. Every assignment is written,
+    /// because the reader can have other children for a node (see `__getScalar` in `ActionsDAG::serializeNodes`).
+    if (!source_assignments.empty())
+    {
+        writeVarUInt(source_assignments.size(), ctx.out);
+        for (const auto & [node_id, relations] : source_assignments)
+        {
+            writeVarUInt(node_id, ctx.out);
+            writeVarUInt(relations, ctx.out);
+        }
+    }
+
     join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
-    serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
+    serializeNodeList(ctx.out, node_to_id, actions_after_join);
 
     /// A step that crosses the wire tells the receiver which decisions were already taken on it, so
     /// that the receiver does not take them again. Both bits stand for a decision that reads a row
@@ -3303,7 +4102,8 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
 
     size_t max_node_id = id_to_node.size();
 
-    ActionsDAG::NodeRawConstPtrs nodes(num_nodes);
+    /// The count is not checked, so the list grows with the data that was read.
+    ActionsDAG::NodeRawConstPtrs nodes;
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -3311,9 +4111,51 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         if (node_id >= max_node_id)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Node id {} is out of range, must be less than {}", node_id, max_node_id);
 
-        nodes[i] = id_to_node[node_id];
+        nodes.push_back(id_to_node[node_id]);
     }
     return nodes;
+}
+
+static JoinExpressionActions::NodeToSourceMapping deserializeSourceAssignments(ReadBuffer & in, const ActionsDAG::NodeRawConstPtrs & id_to_node)
+{
+    size_t num_assignments = 0;
+    readVarUInt(num_assignments, in);
+    if (num_assignments > id_to_node.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A join has {} source assignments for {} nodes", num_assignments, id_to_node.size());
+
+    /// `id_to_node` has every node after its children.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes_that_read_input;
+    for (const auto * node : id_to_node)
+    {
+        if (node->type == ActionsDAG::ActionType::INPUT
+            || std::ranges::any_of(node->children, [&](const auto * child) { return nodes_that_read_input.contains(child); }))
+            nodes_that_read_input.insert(node);
+    }
+
+    JoinExpressionActions::NodeToSourceMapping assignments;
+    size_t min_node_id = 0;
+    for (size_t i = 0; i < num_assignments; ++i)
+    {
+        size_t node_id = 0;
+        readVarUInt(node_id, in);
+        if (node_id < min_node_id || node_id >= id_to_node.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Node id {} of a source assignment of a join must be at least {} and less than {}", node_id, min_node_id, id_to_node.size());
+        min_node_id = node_id + 1;
+
+        UInt64 relations = 0;
+        readVarUInt(relations, in);
+        if (relations > 3)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid mask {} of the source relations of a join expression", relations);
+
+        const auto * node = id_to_node[node_id];
+        if (nodes_that_read_input.contains(node))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "A join has a source assignment for expression {}, which reads an input", node->result_name);
+
+        assignments.emplace(node, BitSet(2, relations));
+    }
+    return assignments;
 }
 
 QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
@@ -3338,11 +4180,53 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto left_header = ctx.input_headers.front();
     auto right_header = ctx.input_headers.back();
+    if (actions_dag.getInputs().size() != left_header->columns() + right_header->columns())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A join has {} inputs for the {} columns of its input headers [{}] and [{}]",
+            actions_dag.getInputs().size(), left_header->columns() + right_header->columns(), left_header->dumpNames(), right_header->dumpNames());
+
     JoinExpressionActions expression_actions;
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= 4)
+    {
+        const SharedHeaders headers{left_header, right_header};
+        std::array<VectorWithMemoryTracking<bool>, 2> is_read;
+        is_read[0].resize(left_header->columns(), false);
+        is_read[1].resize(right_header->columns(), false);
+
+        /// The slots are distinct and inside the headers, and their count is the number of columns (checked above),
+        /// so an input reads every column.
+        JoinExpressionActions::InputSlots input_slots;
+        for (const auto * input : actions_dag.getInputs())
+        {
+            UInt8 side = 0;
+            readIntBinary(side, ctx.in);
+            if (side > 1)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(side));
+
+            UInt64 position = 0;
+            readVarUInt(position, ctx.in);
+            if (position >= headers[side]->columns() || is_read[side][position]
+                || headers[side]->getByPosition(position).name != input->result_name)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Input {} of a join cannot read position {} of the header [{}] of the {} side",
+                    input->result_name, position, headers[side]->dumpNames(), side == 0 ? "left" : "right");
+
+            is_read[side][position] = true;
+            input_slots[input] = {side, position};
+        }
+        expression_actions = JoinExpressionActions(std::move(actions_dag), std::move(input_slots));
+    }
+    else if (ctx.step_version >= 2)
     {
         const auto & inputs = actions_dag.getInputs();
         VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
+
+        /// The n-th input of a name reads the n-th column of that name, so each input needs a column of its own.
+        std::array<UnorderedMapWithMemoryTracking<std::string_view, size_t>, 2> unread_columns;
+        for (const auto & column : *left_header)
+            ++unread_columns[0][column.name];
+        for (const auto & column : *right_header)
+            ++unread_columns[1][column.name];
+
         for (size_t i = 0; i < inputs.size(); ++i)
         {
             UInt8 value = 0;
@@ -3350,21 +4234,35 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
             if (value > 1)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
             input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
-            if (!(value == 0 ? *left_header : *right_header).has(inputs[i]->result_name))
+            auto unread = unread_columns[value].find(inputs[i]->result_name);
+            if (unread == unread_columns[value].end() || unread->second == 0)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
                                 inputs[i]->result_name, toString(input_sides[i]));
+            --unread->second;
         }
         expression_actions = JoinExpressionActions(
             *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
     }
     else
     {
-        if (inputsShareColumnName(*left_header, *right_header))
+        if (headersShareColumnName(*left_header, *right_header))
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
+    }
+
+    if (ctx.step_version >= 3 && (flags & JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS))
+        expression_actions.addSourceAssignments(deserializeSourceAssignments(ctx.in, id_to_node));
+
+    /// The DAG and the headers arrive separately, so nothing else compares the types of an input and of its column.
+    for (const auto & [input, slot] : expression_actions.getInputSlots())
+    {
+        const auto & column = (slot.relation == 0 ? left_header : right_header)->getByPosition(slot.position);
+        if (!input->result_type->equals(*column.type))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join has type {}, and its column has type {}",
+                input->result_name, input->result_type->getName(), column.type->getName());
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
@@ -3470,7 +4368,13 @@ QueryPlanStepPtr JoinStepLogical::clone() const
 void JoinStepLogical::addConditions(ActionsDAG actions_dag)
 {
     ActionsDAG::NodeRawConstPtrs conditions;
-    expression_actions.getActionsDAG()->mergeNodes(std::move(actions_dag), &conditions);
+    auto & dag = *expression_actions.getActionsDAG();
+    const size_t inputs_before = dag.getInputs().size();
+    dag.mergeNodes(std::move(actions_dag), &conditions);
+    /// `mergeNodes` imports an input that matches no node of the join by name. Such an input reads no column.
+    if (dag.getInputs().size() != inputs_before)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A condition added to the join reads column {}, which the join does not have", dag.getInputs().back()->result_name);
     for (const auto * node : conditions)
         join_operator.expression.emplace_back(node, expression_actions);
 }
@@ -3488,10 +4392,14 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
+    /// Version 3 adds the source relations assigned to expressions that read no input.
+    /// Version 4 adds the position of the column that each input reads on its side.
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES}};
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES},
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS},
+        {4, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

@@ -1021,7 +1021,6 @@ public:
     void removeWarningMessage(WarningType warning) const;
     void removeAllWarnings() const;
 
-    VolumePtr getGlobalTemporaryVolume() const; /// TODO: remove, use `getTempDataOnDisk`
 
     TemporaryDataOnDiskScopePtr getTempDataOnDisk() const;
     TemporaryDataOnDiskScopePtr getSharedTempDataOnDisk() const;

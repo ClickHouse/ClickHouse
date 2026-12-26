@@ -192,10 +192,13 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
 
     /// A `Filter` computes its expressions for all its rows, which are the same below the window functions.
     /// With `QUALIFY`, the projection is a separate step above the `Filter` and is not changed.
-    ActionsDAG * parent_actions_ptr = nullptr;
-    if (auto * expression_step = typeid_cast<ExpressionStep *>(parent_node->step.get()))
+    auto * expression_step = typeid_cast<ExpressionStep *>(parent_node->step.get());
+    auto * filter_step = typeid_cast<FilterStep *>(parent_node->step.get());
+
+    const ActionsDAG * parent_actions_ptr = nullptr;
+    if (expression_step)
         parent_actions_ptr = &expression_step->getExpression();
-    else if (auto * filter_step = typeid_cast<FilterStep *>(parent_node->step.get()); filter_step && !hasAndCondition(*filter_step))
+    else if (filter_step && !hasAndCondition(*filter_step))
         parent_actions_ptr = &filter_step->getExpression();
 
     if (!parent_actions_ptr)
@@ -205,7 +208,7 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
     if (!typeid_cast<const WindowStep *>(window_node->step.get()))
         return;
 
-    auto & parent_actions = *parent_actions_ptr;
+    const auto & parent_actions = *parent_actions_ptr;
     if (parent_actions.hasArrayJoin())
         return;
 
@@ -397,8 +400,6 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
         if (!replaced_columns.contains(input->result_name))
             pushed_actions.getOutputs().push_back(input);
 
-    parent_actions = std::move(split_result.second);
-
     auto & pushed_node = nodes.emplace_back();
     pushed_node.children = {bottom_node};
     chain.back()->children = {&pushed_node};
@@ -407,7 +408,14 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
 
     for (auto it = chain.rbegin(); it != chain.rend(); ++it)
         (*it)->step->updateInputHeader((*it)->children.front()->step->getOutputHeader());
-    parent_node->step->updateInputHeader(window_node->step->getOutputHeader());
+
+    /// The second part has the outputs of the parent and unique input names, so the names say which column each input reads.
+    const auto & window_output_header = window_node->step->getOutputHeader();
+    auto parent_part = BoundActions::bindByNames(std::move(split_result.second), *window_output_header);
+    if (expression_step)
+        expression_step->replaceExpression(window_output_header, std::move(parent_part));
+    else
+        filter_step->replaceExpression(window_output_header, std::move(parent_part), filter_step->getFilterOutput());
 
     tryMergeExpressions(&pushed_node, nodes, settings);
 }
