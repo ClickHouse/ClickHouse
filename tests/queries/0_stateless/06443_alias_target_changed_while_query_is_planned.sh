@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-parallel-replicas
 # no-parallel, no-fasttest: the failpoint pauses the first read through any `Alias` on the server.
+# no-parallel-replicas: the other replicas look every table up by name themselves, and find the changed one.
 
 # A query finds the target of an `Alias` once, when it is analyzed, and reads that table to the end, no matter what
 # happens to the name of the target in the meantime. All results below are the ones of the table before the change.
