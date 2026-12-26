@@ -202,6 +202,8 @@ private:
         /// It is per task, because with `parallel_inserts` the idle cycles of many tasks would otherwise
         /// add up to one shared backoff, and a reset by the task which found files would not wake the others.
         UInt64 reschedule_interval_ms = 0;
+        /// Whether the last cycle was interrupted by SYSTEM STOP/CANCEL.
+        bool interrupted = false;
         BackgroundSchedulePoolTaskHolder holder;
     };
     mutable std::mutex streaming_tasks_mutex;

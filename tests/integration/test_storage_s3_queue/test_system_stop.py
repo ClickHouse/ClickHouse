@@ -341,12 +341,15 @@ def test_cancel_during_insert_does_not_duplicate(started_cluster):
         additional_settings={
             "max_processed_files_before_commit": 1000,
             "processing_threads_num": 1,
+            # A retry that backs off after CANCEL comes too late for `wait_dst_count`.
+            "polling_backoff_ms": 600000,
         },
     )
     node.query(f"DROP TABLE IF EXISTS {table}_dst")
     node.query(
         f"CREATE TABLE {table}_dst (column1 UInt32, column2 UInt32, column3 UInt32) "
-        "ENGINE = MergeTree ORDER BY column1"
+        "ENGINE = MergeTree ORDER BY column1 "
+        "SETTINGS non_replicated_deduplication_window = 100"
     )
     node.query(
         f"CREATE MATERIALIZED VIEW {table}_mv TO {table}_dst AS "
@@ -365,7 +368,73 @@ def test_cancel_during_insert_does_not_duplicate(started_cluster):
 
     # Every file lands exactly once: count reaches n_files*ROWS and never grows (no duplicate, no loss).
     wait_dst_count(node, table, n_files * ROWS_PER_FILE)
+    assert node.contains_in_log(
+        f"{table}.*Consumption interrupted by SYSTEM STOP/CANCEL", from_host=True
+    )
     assert_dst_count_stable(node, table, n_files * ROWS_PER_FILE, seconds=8)
+
+
+def test_interrupt_while_reading_last_file_does_not_back_off(started_cluster):
+    # The interrupted file must be the last one listed: the next poll then only finishes the old listing
+    # and finds no files. Neither poll may back off, otherwise the file is read again only 10 minutes later.
+    node = started_cluster.instances["instance"]
+    for verb in ["CANCEL", "STOP"]:
+        table = f"s3queue_{verb.lower()}_last_file_{generate_random_string()}"
+        files_path = f"{table}_data"
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            additional_settings={
+                "processing_threads_num": 1,
+                "polling_backoff_ms": 600000,
+            },
+        )
+        node.query(f"DROP TABLE IF EXISTS {table}_dst")
+        node.query(
+            f"CREATE TABLE {table}_dst (column1 UInt32, column2 UInt32, column3 UInt32) "
+            "ENGINE = MergeTree ORDER BY column1 "
+            "SETTINGS non_replicated_deduplication_window = 100"
+        )
+        node.query(
+            f"CREATE MATERIALIZED VIEW {table}_mv TO {table}_dst AS "
+            f"SELECT column1, column2, column3 FROM {table}"
+        )
+
+        node.query(f"SYSTEM STOP {table}")
+        generate_random_files(started_cluster, files_path, count=1, start_ind=0)
+        node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+        try:
+            node.query(f"SYSTEM START {table}")
+            # Wait until the source is parked in the sleep failpoint: the file is read, its end is not reached.
+            deadline = time.time() + 30
+            parked = False
+            while time.time() < deadline:
+                in_progress = int(
+                    node.query(
+                        f"SELECT count() FROM system.s3queue_metadata_cache "
+                        f"WHERE zookeeper_path ilike '%{table}%' "
+                        f"AND status = 'Processing' AND rows_processed > 0"
+                    )
+                )
+                if in_progress >= 1:
+                    parked = True
+                    break
+                time.sleep(0.1)
+            assert parked, "sleep failpoint did not park the source mid-read"
+            node.query(f"SYSTEM {verb} {table}")
+            if verb == "STOP":
+                node.query(f"SYSTEM START {table}")
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+
+        wait_dst_count(node, table, ROWS_PER_FILE)
+        assert node.contains_in_log(
+            f"{table}.*Consumption interrupted by SYSTEM STOP/CANCEL", from_host=True
+        )
+        node.query(f"DROP TABLE {table} SYNC")
 
 
 def test_cancel_during_insert_dedup_off_no_duplicates(started_cluster):

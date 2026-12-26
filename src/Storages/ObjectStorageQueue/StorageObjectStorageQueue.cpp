@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <utility>
 
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
@@ -1080,7 +1081,12 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
                 /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
                 setLastPollTimestamp(storage_id);
 
-                if (streamToViews(streaming_tasks_index, cycle_epoch))
+                const bool has_new_files = streamToViews(streaming_tasks_index, cycle_epoch);
+                const bool interrupted = stream_control.isCancelRequested(cycle_epoch);
+                const bool after_interrupted = std::exchange(task.interrupted, interrupted);
+
+                /// The cycle after an interrupted one can continue the old listing, which does not return the interrupted files again.
+                if (has_new_files || interrupted || after_interrupted)
                 {
                     /// Reset the reschedule interval.
                     std::lock_guard lock(mutex);
