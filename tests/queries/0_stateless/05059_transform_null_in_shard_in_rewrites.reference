@@ -22,26 +22,30 @@ nullable dict rewritten, setting off	1
 nested nullable rewritten	1
 nested nullable	100	3
 nested nullable, setting off	100	3
-const arm, key pruned	3
-subquery arm, key pruned	3
+const path, key pruned	3
+subquery path, key pruned	3
 lowcardinality key pruned	3
-lowcardinality subquery arm, key pruned	3
+lowcardinality subquery path, key pruned	3
 group by, key pruned	3
-group by subquery arm, key pruned	3
+group by subquery path, key pruned	3
 limit by, key pruned	3
 and spine, key pruned	3
 prewhere, key pruned	3
 and with a second set, key pruned	1
 shared node, key pruned	3
 skip index used	3
-granules pruned, const arm	1
-granules pruned, const arm, rewrite off	0
-granules pruned, subquery arm	1
-granules pruned, subquery arm, rewrite off	0
+granules pruned, const path	1
+granules pruned, const path, rewrite off	0
+granules pruned, subquery path	1
+granules pruned, subquery path, rewrite off	0
 granules pruned, lowcardinality PK	1
 granules pruned, lowcardinality PK, rewrite off	0
-granules pruned, lowcardinality subquery arm	1
-granules pruned, lowcardinality subquery arm, rewrite off	0
+granules pruned, lowcardinality subquery path	1
+granules pruned, lowcardinality subquery path, rewrite off	0
+granules pruned, group by	1
+granules pruned, group by, rewrite off	0
+granules pruned, limit by	1
+granules pruned, limit by, rewrite off	0
 granules pruned, skip index	1
 granules pruned, skip index, rewrite off	0
 where values	3	897	4	3	3	3
@@ -57,9 +61,9 @@ and with a second set value, rewrite off	1
 projection values	900	3	900	3	900	3	900	3
 projection values, setting off	900	3	900	3	900	3	900	3
 projection values, rewrite off	900	3	900	3	900	3	900	3
-lowcardinality subquery arm value	900	3
-lowcardinality subquery arm value, setting off	900	3
-lowcardinality subquery arm value, rewrite off	900	3
+lowcardinality subquery path value	900	3
+lowcardinality subquery path value, setting off	900	3
+lowcardinality subquery path value, rewrite off	900	3
 shared node value	3
 shared node value, setting off	3
 shared node value, rewrite off	3
@@ -71,11 +75,11 @@ where form nullIn	2
 where form if	1
 where form dictGet	0
 prewhere form indexHint	1
-subquery arm indexHint	1
-lowcardinality subquery arm indexHint	1
-lowcardinality const arm keeps its type	1	1
-lowcardinality subquery arm keeps its type	1	1
-subquery arm dictGet	0
+subquery path indexHint	1
+lowcardinality subquery path indexHint	1
+lowcardinality const path keeps its type	1	1
+lowcardinality subquery path keeps its type	1	1
+subquery path dictGet	0
 projection form indexHint	0
 projection form nullIn	1
 not form indexHint	0
@@ -85,10 +89,10 @@ or inside and form indexHint	0
 shared node indexHint	1
 not null key rewritten	1
 not null key indexHint	0
-remote const arm	6
-remote subquery arm	6
-remote where const arm	6
-remote where subquery arm	6
+remote const path	6
+remote subquery path	6
+remote where const path	6
+remote where subquery path	6
 dict, parallel replicas	3
 dict where, parallel replicas	3
 variant key value	100	3
@@ -103,12 +107,12 @@ correlated key value, rewrite off	3
 correlated key not hinted	0
 rand key not rewritten	0
 rand key twin rewritten	3
-rand key subquery arm not rewritten	0
-rand key subquery arm twin rewritten	3
+rand key subquery path not rewritten	0
+rand key subquery path twin rewritten	3
 sleep key not rewritten	0
-sleep key subquery arm not rewritten	0
+sleep key subquery path not rewritten	0
 stateful key not rewritten	0
-stateful key subquery arm not rewritten	0
+stateful key subquery path not rewritten	0
 rand in lambda key not rewritten	0
 rand in lambda key twin rewritten	3
 int64 key value	100	3

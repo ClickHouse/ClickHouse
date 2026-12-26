@@ -40,6 +40,7 @@
 
 #include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
 
@@ -1241,7 +1242,7 @@ private:
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> rewritten_nodes;
 
     /// Replacement node installed in the tree -> the `nullIn` node inside it.
-    std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr> null_in_replacements;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> null_in_replacements;
 };
 
 }

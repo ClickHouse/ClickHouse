@@ -96,18 +96,18 @@ INSERT INTO t3_120650 SELECT if(number % 10 = 0, NULL, number) FROM numbers(1000
 -- `force_primary_key` throws when the key condition is unusable, so it asserts the pruning without
 -- putting a granule count in the reference. Each row is followed by the same query with the rewrite
 -- off, which must throw: that is what proves the assertion above it can fail.
-SELECT 'const arm, key pruned', count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1;
+SELECT 'const path, key pruned', count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1;
 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
-SELECT 'subquery arm, key pruned', count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1;
+SELECT 'subquery path, key pruned', count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1;
 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
 SELECT 'lowcardinality key pruned', count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) = 'x' SETTINGS force_primary_key = 1;
 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) = 'x' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
-SELECT 'lowcardinality subquery arm, key pruned', count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%' SETTINGS force_primary_key = 1;
+SELECT 'lowcardinality subquery path, key pruned', count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%' SETTINGS force_primary_key = 1;
 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
 -- A filter on a grouping key is pushed below `GROUP BY` and `LIMIT BY`, and the hint must go with it.
 SELECT 'group by, key pruned', count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
-SELECT 'group by subquery arm, key pruned', count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1;
+SELECT 'group by subquery path, key pruned', count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
 SELECT 'limit by, key pruned', count() FROM (SELECT nid FROM t2_120650 LIMIT 1 BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT nid FROM t2_120650 LIMIT 1 BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS force_primary_key = 1, optimize_inverse_dictionary_lookup = 0; -- { serverError INDEX_NOT_USED }
@@ -126,22 +126,30 @@ SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', bfc) = 'x' SETTINGS
 -- that less data is read. The granules an index selects, compared with the granules it saw as a
 -- boolean, assert that too without putting a part layout in the reference. `toUInt64OrZero` makes an
 -- unexpected line shape print `0` rather than throw, so the row still fails loudly.
-SELECT 'granules pruned, const arm', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, const path', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%Granules:%';
-SELECT 'granules pruned, const arm, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, const path, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
-SELECT 'granules pruned, subquery arm', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, subquery path', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%') WHERE explain ILIKE '%Granules:%';
-SELECT 'granules pruned, subquery arm, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, subquery path, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
 SELECT 'granules pruned, lowcardinality PK', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) = 'x') WHERE explain ILIKE '%Granules:%';
 SELECT 'granules pruned, lowcardinality PK, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) = 'x' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
-SELECT 'granules pruned, lowcardinality subquery arm', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, lowcardinality subquery path', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%') WHERE explain ILIKE '%Granules:%';
-SELECT 'granules pruned, lowcardinality subquery arm, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+SELECT 'granules pruned, lowcardinality subquery path, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
+SELECT 'granules pruned, group by', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+  FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%Granules:%';
+SELECT 'granules pruned, group by, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+  FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT nid FROM t2_120650 GROUP BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
+SELECT 'granules pruned, limit by', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+  FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT nid FROM t2_120650 LIMIT 1 BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%Granules:%';
+SELECT 'granules pruned, limit by, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
+  FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT nid FROM t2_120650 LIMIT 1 BY nid) WHERE dictGet('d_112032', 'a', nid) = 'x' SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%Granules:%';
 SELECT 'granules pruned, skip index', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
   FROM (EXPLAIN indexes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', bfc) = 'x') WHERE explain ILIKE '%Granules:%';
 SELECT 'granules pruned, skip index, rewrite off', countIf(toUInt64OrZero(extract(explain, 'Granules: (\\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \\d+/(\\d+)'))) > 0
@@ -188,7 +196,7 @@ SELECT 'and with a second set value, rewrite off', count() FROM t2_120650 WHERE 
 -- A `count` over the predicate itself is what a missing NULL restoration changes: it counts 1000
 -- instead of 900, because the null-aware name answers `0` where the comparison answers NULL. A
 -- `LowCardinality(Nullable)` key reaches index analysis through a `_CAST` the other keys do not, so
--- both arms of that carrier are counted here too; in a `WHERE` a dropped NULL and a `0` are both
+-- both paths of that carrier are counted here too; in a `WHERE` a dropped NULL and a `0` are both
 -- filtered out and no row above would move.
 SELECT 'projection values', count(dictGet('d_112032', 'a', nid) = 'x'), sum(dictGet('d_112032', 'a', nid) = 'x'),
        count(dictGet('d_112032', 'a', nid) LIKE 'x%'), sum(dictGet('d_112032', 'a', nid) LIKE 'x%'),
@@ -202,9 +210,9 @@ SELECT 'projection values, rewrite off', count(dictGet('d_112032', 'a', nid) = '
        count(dictGet('d_112032', 'a', nid) LIKE 'x%'), sum(dictGet('d_112032', 'a', nid) LIKE 'x%'),
        count(dictGet('d_112032', 'a', lc) = 'x'), sum(dictGet('d_112032', 'a', lc) = 'x'),
        count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t2_120650 SETTINGS optimize_inverse_dictionary_lookup = 0;
-SELECT 'lowcardinality subquery arm value', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650;
-SELECT 'lowcardinality subquery arm value, setting off', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650 SETTINGS transform_null_in = 0;
-SELECT 'lowcardinality subquery arm value, rewrite off', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650 SETTINGS optimize_inverse_dictionary_lookup = 0;
+SELECT 'lowcardinality subquery path value', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650;
+SELECT 'lowcardinality subquery path value, setting off', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650 SETTINGS transform_null_in = 0;
+SELECT 'lowcardinality subquery path value, rewrite off', count(dictGet('d_112032', 'a', lc) LIKE 'x%'), sum(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t3_120650 SETTINGS optimize_inverse_dictionary_lookup = 0;
 WITH dictGet('d_112032', 'a', nid) = 'x' AS p SELECT 'shared node value', count(p) FROM t2_120650 WHERE p;
 WITH dictGet('d_112032', 'a', nid) = 'x' AS p SELECT 'shared node value, setting off', count(p) FROM t2_120650 WHERE p SETTINGS transform_null_in = 0;
 WITH dictGet('d_112032', 'a', nid) = 'x' AS p SELECT 'shared node value, rewrite off', count(p) FROM t2_120650 WHERE p SETTINGS optimize_inverse_dictionary_lookup = 0;
@@ -223,17 +231,17 @@ SELECT 'where form nullIn', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELE
 SELECT 'where form if', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%function_name: if%';
 SELECT 'where form dictGet', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%function_name: dictGet%';
 SELECT 'prewhere form indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 PREWHERE dictGet('d_112032', 'a', nid) = 'x') WHERE explain ILIKE '%function_name: indexHint%';
-SELECT 'subquery arm indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%') WHERE explain ILIKE '%function_name: indexHint%';
-SELECT 'lowcardinality subquery arm indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%') WHERE explain ILIKE '%function_name: indexHint%';
--- Both arms restore the comparison's own result type, `LowCardinality(Nullable(UInt8))` for a
+SELECT 'subquery path indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%') WHERE explain ILIKE '%function_name: indexHint%';
+SELECT 'lowcardinality subquery path indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t3_120650 WHERE dictGet('d_112032', 'a', lc) LIKE 'x%') WHERE explain ILIKE '%function_name: indexHint%';
+-- Both paths restore the comparison's own result type, `LowCardinality(Nullable(UInt8))` for a
 -- `LowCardinality(Nullable)` key, so the tree names that type as often as with the rewrite off.
-SELECT 'lowcardinality const arm keeps its type',
+SELECT 'lowcardinality const path keeps its type',
   (SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', lc) = 'x') FROM t2_120650) WHERE explain ILIKE '%result_type: LowCardinality(Nullable(UInt8))%'),
   (SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', lc) = 'x') FROM t2_120650 SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%result_type: LowCardinality(Nullable(UInt8))%');
-SELECT 'lowcardinality subquery arm keeps its type',
+SELECT 'lowcardinality subquery path keeps its type',
   (SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t2_120650) WHERE explain ILIKE '%result_type: LowCardinality(Nullable(UInt8))%'),
   (SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', lc) LIKE 'x%') FROM t2_120650 SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain ILIKE '%result_type: LowCardinality(Nullable(UInt8))%');
-SELECT 'subquery arm dictGet', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%') WHERE explain ILIKE '%function_name: dictGet%';
+SELECT 'subquery path dictGet', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', nid) LIKE 'x%') WHERE explain ILIKE '%function_name: dictGet%';
 SELECT 'projection form indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', nid) = 'x') FROM t2_120650) WHERE explain ILIKE '%function_name: indexHint%';
 SELECT 'projection form nullIn', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count(dictGet('d_112032', 'a', nid) = 'x') FROM t2_120650) WHERE explain ILIKE '%function_name: nullIn%';
 SELECT 'not form indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE NOT (dictGet('d_112032', 'a', nid) = 'x')) WHERE explain ILIKE '%function_name: indexHint%';
@@ -246,10 +254,10 @@ SELECT 'not null key indexHint', count() FROM (EXPLAIN QUERY TREE run_passes = 1
 
 -- The hint travels inside `WHERE`, so these also exercise the round trip of the whole rewritten
 -- filter through a shard, which is the divergence the decline above was protecting against.
-SELECT 'remote const arm', sumIf(1, dictGet('d_112032', 'a', nid) = 'x') FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650);
-SELECT 'remote subquery arm', sumIf(1, dictGet('d_112032', 'a', nid) LIKE 'x%') FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650);
-SELECT 'remote where const arm', count() FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650) WHERE dictGet('d_112032', 'a', nid) = 'x';
-SELECT 'remote where subquery arm', count() FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650) WHERE dictGet('d_112032', 'a', nid) LIKE 'x%';
+SELECT 'remote const path', sumIf(1, dictGet('d_112032', 'a', nid) = 'x') FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650);
+SELECT 'remote subquery path', sumIf(1, dictGet('d_112032', 'a', nid) LIKE 'x%') FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650);
+SELECT 'remote where const path', count() FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650) WHERE dictGet('d_112032', 'a', nid) = 'x';
+SELECT 'remote where subquery path', count() FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t2_120650) WHERE dictGet('d_112032', 'a', nid) LIKE 'x%';
 SELECT 'dict, parallel replicas', sumIf(1, dictGet('d_112032', 'a', nid) = 'x') FROM t2_120650
 SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
          parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -292,12 +300,12 @@ SELECT 'correlated key not hinted', count() FROM (EXPLAIN QUERY TREE run_passes 
 -- `timeSeriesStoreTags`. The twins, without one, are rewritten.
 SELECT 'rand key not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(rand() % 2, nid, NULL)) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 SELECT 'rand key twin rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(bfc % 2 = 1, nid, NULL)) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
-SELECT 'rand key subquery arm not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(rand() % 2, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
-SELECT 'rand key subquery arm twin rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(bfc % 2 = 1, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
+SELECT 'rand key subquery path not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(rand() % 2, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
+SELECT 'rand key subquery path twin rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(bfc % 2 = 1, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 SELECT 'sleep key not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(sleepEachRow(0) = 0, nid, NULL)) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
-SELECT 'sleep key subquery arm not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(sleepEachRow(0) = 0, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
+SELECT 'sleep key subquery path not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', if(sleepEachRow(0) = 0, nid, NULL)) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 SELECT 'stateful key not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', timeSeriesStoreTags(nid, [('k', 'v')])) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
-SELECT 'stateful key subquery arm not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', timeSeriesStoreTags(nid, [('k', 'v')])) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
+SELECT 'stateful key subquery path not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', timeSeriesStoreTags(nid, [('k', 'v')])) LIKE 'x%') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 SELECT 'rand in lambda key not rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', toNullable(arrayMax(arrayMap(x -> x + rand() % 2, [assumeNotNull(nid)])))) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 SELECT 'rand in lambda key twin rewritten', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t2_120650 WHERE dictGet('d_112032', 'a', toNullable(arrayMax(arrayMap(x -> x + 1, [assumeNotNull(nid)])))) = 'x') WHERE explain ILIKE '%function_name: nullIn%' OR explain ILIKE '%function_name: indexHint%';
 
