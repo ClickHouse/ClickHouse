@@ -173,6 +173,10 @@ namespace Net
         void setPeerHostName(const std::string & hostName);
         /// Sets the peer host name for certificate validation purposes.
 
+        void setServerNameIndication(const std::string & serverName);
+        /// Sends serverName as SNI instead of the peer host name. A certificate is accepted if it names
+        /// serverName, or the peer host name when serverName is a name under it.
+
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
@@ -310,6 +314,8 @@ namespace Net
         /// Returns the BIO_METHOD to use for the SSL transport BIO.
         /// Falls back to `BIO_s_socket()` when no custom method was set via `setBioMethod`.
 
+        long matchPeerCertificate(const std::string & hostName);
+
         mutable std::recursive_mutex _mutex;
         SSL * _pSSL; // GUARDED_BY _mutex
         Poco::AutoPtr<SocketImpl> _pSocket;
@@ -323,6 +329,7 @@ namespace Net
         /// Set while completeHandshakeImpl runs the handshake on a socket it made non-blocking, so
         /// that waiting for the peer stays this class's job rather than the caller's.
         std::string _peerHostName;
+        std::string _serverNameIndication;
         Session::Ptr _pSession;
         const BIO_METHOD * _bioMethod = nullptr;
         /// Contract: when set, store the `SocketImpl *` in the BIO's data.

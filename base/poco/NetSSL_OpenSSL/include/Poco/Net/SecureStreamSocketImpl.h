@@ -173,6 +173,10 @@ namespace Net
         void setPeerHostName(const std::string & hostName);
         /// Sets the peer host name for certificate validation purposes.
 
+        void setServerNameIndication(const std::string & serverName);
+        /// Sends serverName as SNI instead of the peer host name. A certificate is accepted if it names
+        /// serverName, or the peer host name when serverName is a name under it.
+
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
@@ -305,6 +309,12 @@ namespace Net
     inline void SecureStreamSocketImpl::setPeerHostName(const std::string & peerHostName)
     {
         _impl.setPeerHostName(peerHostName);
+    }
+
+
+    inline void SecureStreamSocketImpl::setServerNameIndication(const std::string & serverName)
+    {
+        _impl.setServerNameIndication(serverName);
     }
 
 
