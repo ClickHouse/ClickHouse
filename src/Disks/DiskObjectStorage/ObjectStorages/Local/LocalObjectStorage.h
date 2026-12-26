@@ -109,6 +109,9 @@ public:
     bool supportsAtomicWrite() const override { return true; }
 #endif
 
+    /// Every tag comes out of `makeETag`, which never returns an empty string.
+    [[nodiscard]] bool alwaysReportsETag() const override { return true; }
+
     ReadSettings patchSettings(const ReadSettings & read_settings) const override;
 
     ObjectStoragePtr cloneImpl() const override;
