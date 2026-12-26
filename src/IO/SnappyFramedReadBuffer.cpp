@@ -36,6 +36,12 @@ constexpr uint8_t CHUNK_TYPE_STREAM_IDENTIFIER = 0xff;
 /// Maximum uncompressed data per chunk in snappy framing format.
 constexpr size_t MAX_UNCOMPRESSED_CHUNK_SIZE = 65536;
 
+/// Maximum valid compressed payload per chunk. Every snappy element produces at least one byte
+/// and takes at most 6 bytes (a 1-byte literal whose length is stored in 4 extra bytes), and the
+/// uncompressed length varint takes at most 5 bytes. `snappy::MaxCompressedLength` is smaller:
+/// it bounds what the snappy compressor writes, not every valid encoding.
+constexpr size_t MAX_COMPRESSED_CHUNK_PAYLOAD_SIZE = 5 + 6 * MAX_UNCOMPRESSED_CHUNK_SIZE;
+
 /// Compute masked CRC-32C as defined by snappy framing format.
 uint32_t maskedCrc32c(const char * data, size_t size)
 {
@@ -141,14 +147,11 @@ bool SnappyFramedReadBuffer::nextImpl()
 
             /// Reject oversized compressed payloads before allocating, so attacker-controlled
             /// chunk header lengths cannot force large per-request memory spikes prior to the
-            /// later uncompressed-length / CRC / decode checks. The maximum valid compressed
-            /// payload size for a chunk is bounded by `snappy::MaxCompressedLength` of the
-            /// snappy framing format's per-chunk uncompressed limit.
-            const size_t max_compressed_payload_size = snappy::MaxCompressedLength(MAX_UNCOMPRESSED_CHUNK_SIZE);
-            if (payload_size > max_compressed_payload_size)
+            /// later uncompressed-length / CRC / decode checks.
+            if (payload_size > MAX_COMPRESSED_CHUNK_PAYLOAD_SIZE)
                 throw Exception(ErrorCodes::SNAPPY_UNCOMPRESS_FAILED,
                     "Snappy compressed chunk payload size {} exceeds the framing format limit of {}{}",
-                    payload_size, max_compressed_payload_size, getExceptionEntryWithFileName(*in));
+                    payload_size, MAX_COMPRESSED_CHUNK_PAYLOAD_SIZE, getExceptionEntryWithFileName(*in));
 
             String chunk_buf(chunk_data_size, '\0');
             readExact(chunk_buf.data(), chunk_data_size, /*allow_partial_eof=*/false);
