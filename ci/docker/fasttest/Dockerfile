@@ -1,6 +1,4 @@
 # docker build -t clickhouse/fasttest .
-ARG CCTOOLS_TAG
-FROM clickhouse/cctools:${CCTOOLS_TAG} AS cctools
 FROM ubuntu:24.04
 
 # ARG for quick switch to a given ubuntu mirror. Defaults stay canonical so local
@@ -19,9 +17,9 @@ RUN find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) -print0 | xa
         -e "s|http://ports.ubuntu.com|$apt_ports_archive|g" \
         -e "s|https://ports.ubuntu.com|$apt_ports_archive|g" \
     && printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99-clickhouse-ci
-ARG LLVM_APT_VERSION="1:23.1.2~"
+ARG LLVM_APT_VERSION="1:22.1.8~"
 
-ENV DEBIAN_FRONTEND=noninteractive LLVM_VERSION=23
+ENV DEBIAN_FRONTEND=noninteractive LLVM_VERSION=22
 
 # We need ca-certificates first to be able to update all repos. This is why it's run twice
 RUN apt-get update \
@@ -59,15 +57,19 @@ RUN curl -s https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dear
 # moreutils - provides ts fo FT
 # expect, bzip2, less - requried by FT
 # bsdmainutils - provides hexdump for FT
+# nasm - nasm copiler for one of submodules, required from normal build
+# yasm - asssembler for libhdfs3, required from normal build
 
 RUN apt-get update \
     && apt-get install \
         clang-${LLVM_VERSION} \
         clang-tidy-${LLVM_VERSION} \
         cmake \
+        libclang-${LLVM_VERSION}-dev \
         libclang-rt-${LLVM_VERSION}-dev \
         lld-${LLVM_VERSION} \
         lldb-${LLVM_VERSION} \
+        llvm-${LLVM_VERSION}-dev \
         libmpfr6 \
         lsof \
         ninja-build \
@@ -82,6 +84,8 @@ RUN apt-get update \
         pv \
         jq \
         bzip2 \
+        nasm \
+        yasm \
         --yes --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*
@@ -105,7 +109,7 @@ RUN ARCH=$(uname -m) && \
     ./rustup-init -y && \
     rm rustup-init && \
     chmod 777 -R /rust && \
-    rustup toolchain install nightly-2026-11-02 --no-self-update --profile minimal --component rustfmt,clippy && \
+    rustup toolchain install nightly-2026-11-02 --no-self-update && \
     rustup default nightly-2026-11-02 && \
     rustup toolchain remove stable && \
     rustup component add rust-src && \
@@ -117,11 +121,10 @@ RUN ARCH=$(uname -m) && \
     rustup target add powerpc64le-unknown-linux-gnu && \
     rustup target add x86_64-unknown-linux-musl && \
     rustup target add aarch64-unknown-linux-musl && \
-    rustup target add riscv64gc-unknown-linux-gnu && \
-    rustup target add s390x-unknown-linux-gnu
+    rustup target add riscv64gc-unknown-linux-gnu
 
 # Note, libmpfr6 is also a requirement for gdb
-COPY --from=cctools /opt/gdb /opt/gdb
+COPY --from=clickhouse/cctools:859fb360308eb8ac47ad /opt/gdb /opt/gdb
 # Give suid to gdb to grant it attach permissions
 RUN chmod u+s /opt/gdb/bin/gdb
 ENV PATH="/opt/gdb/bin:${PATH}"
@@ -137,8 +140,12 @@ RUN ln -sf /usr/lib/llvm-${LLVM_VERSION}/bin/lldb /usr/bin/lldb \
 
 # This symlink is required by gcc to find the lld linker
 RUN ln -s /usr/bin/lld-${LLVM_VERSION} /usr/bin/ld.lld
+# FIXME: workaround for "The imported target "merge-fdata" references the file" error
+# https://salsa.debian.org/pkg-llvm-team/llvm-toolchain/-/commit/992e52c0b156a5ba9c6a8a54f8c4857ddd3d371d
+RUN sed -i '/_IMPORT_CHECK_FILES_FOR_\(mlir-\|llvm-bolt\|merge-fdata\|MLIR\)/ {s|^|#|}' /usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm/LLVMExports-*.cmake
+
 ARG TARGETARCH
-ARG SCCACHE_VERSION=v0.21.0
+ARG SCCACHE_VERSION=v0.17.0
 ENV SCCACHE_IGNORE_SERVER_IO_ERROR=1
 # sccache requires a value for the region. So by default we use The Default Region
 ENV SCCACHE_REGION=us-east-1
@@ -191,20 +198,3 @@ RUN arch=${TARGETARCH:-amd64} \
     && rm /tmp/nfpm.deb
 
 ENV PYTHONUNBUFFERED=1
-
-# Optional PGO+BOLT optimized toolchain override
-ARG TOOLCHAIN_COMMIT=d5f0d847a2a2b4f5752901c8ca5e9dca147f8036
-# S3 directory of that commit's artifacts. Praktika owns the prefix layout and
-# has changed it, so the location is pinned next to the commit instead of being
-# spelled from it; update_toolchain_dockerfile.py rewrites both lines together.
-ARG TOOLCHAIN_S3_DIR=REFs/master/d5f0d847a2a2b4f5752901c8ca5e9dca147f8036/optimizetoolchain
-RUN if [ "$TOOLCHAIN_COMMIT" != "none" ]; then \
-    arch=${TARGETARCH:-amd64} && \
-    case $arch in \
-        amd64) tarch=amd64 ;; \
-        arm64) tarch=aarch64 ;; \
-    esac && \
-    curl -fsSL "https://clickhouse-builds.s3.amazonaws.com/${TOOLCHAIN_S3_DIR}/build_toolchain_pgo_bolt_${tarch}/clang-pgo-bolt.tar.zst" \
-      | zstd -d | tar -xf - -C /usr/local/ && \
-    echo "Installed PGO+BOLT toolchain from commit ${TOOLCHAIN_COMMIT}" \
-    ; fi

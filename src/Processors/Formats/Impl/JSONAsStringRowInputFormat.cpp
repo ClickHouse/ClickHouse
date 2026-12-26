@@ -61,13 +61,13 @@ bool JSONAsRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &)
 
 JSONAsStringRowInputFormat::JSONAsStringRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, IRowInputFormat::Params params_, const FormatSettings & format_settings_)
-    : JSONAsStringRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), std::move(params_), format_settings_)
+    : JSONAsStringRowInputFormat(header_, std::make_unique<PeekableReadBuffer>(in_), params_, format_settings_)
 {
 }
 
 JSONAsStringRowInputFormat::JSONAsStringRowInputFormat(
     SharedHeader header_, std::unique_ptr<PeekableReadBuffer> buf_, Params params_, const FormatSettings & format_settings_)
-    : JSONAsRowInputFormat(header_, *buf_, std::move(params_), format_settings_), buf(std::move(buf_))
+    : JSONAsRowInputFormat(header_, *buf_, params_, format_settings_), buf(std::move(buf_))
 {
     if (!isString(removeNullable(removeLowCardinality(header_->getByPosition(0).type))))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -180,7 +180,7 @@ void JSONAsStringRowInputFormat::readJSONObject(IColumn & column)
 
 JSONAsObjectRowInputFormat::JSONAsObjectRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : JSONAsRowInputFormat(header_, in_, std::move(params_), format_settings_)
+    : JSONAsRowInputFormat(header_, in_, params_, format_settings_)
 {
     const auto & type = header_->getByPosition(0).type;
     if (!isObject(type))
@@ -215,7 +215,7 @@ void registerInputFormatJSONAsString(FormatFactory & factory)
             const FormatSettings & format_settings)
     {
         return std::make_shared<JSONAsStringRowInputFormat>(std::make_unique<const Block>(sample), buf, params, format_settings);
-    }, /*supports_reset_parser=*/ true);
+    });
 
     /// Data in this format is commonly stored in `.json` files, but the `json` extension infers as `JSON`.
     factory.registerFileExtension("json", "JSONAsString", /*used_for_format_inference=*/ false);
@@ -316,7 +316,7 @@ void registerInputFormatJSONAsObject(FormatFactory & factory)
         const FormatSettings & settings)
     {
         return std::make_shared<JSONAsObjectRowInputFormat>(std::make_unique<const Block>(sample), buf, std::move(params), settings);
-    }, /*supports_reset_parser=*/ true);
+    });
 
     /// Data in this format is commonly stored in `.json` files, but the `json` extension infers as `JSON`.
     factory.registerFileExtension("json", "JSONAsObject", /*used_for_format_inference=*/ false);

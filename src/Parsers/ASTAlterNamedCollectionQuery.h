@@ -3,8 +3,6 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -15,9 +13,9 @@ class ASTAlterNamedCollectionQuery : public IAST, public ASTQueryWithOnCluster
 public:
     std::string collection_name;
     SettingsChanges changes;
-    VectorWithMemoryTracking<std::string> delete_keys;
+    std::vector<std::string> delete_keys;
     bool if_exists = false;
-    UnorderedMapWithMemoryTracking<String, bool> overridability;
+    std::unordered_map<String, bool> overridability;
 
     String getID(char) const override { return "AlterNamedCollectionQuery"; }
 
