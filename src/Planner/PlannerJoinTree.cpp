@@ -2289,6 +2289,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
               * but LIMIT is specified, and limit + offset < max_block_size,
               * then as the block size we will use limit + offset (not to read more from the table than requested),
               * and also set the number of threads to 1.
+              * For `MergeTree` the block size reduction is deferred to `ReadFromMergeTree::initializePipeline`,
+              * which skips it when the parts to read have lightweight deletes: the masked rows
+              * do not count towards the LIMIT, so one-row blocks could scan the whole table (#70212).
               */
             /// Use the same effective-filter checks as the row-policy / additional-filter
             /// planning further down: the trivial-LIMIT optimization must be disabled
@@ -2301,7 +2304,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 const bool has_array_join = hasFunctionNode(select_query_info.query_tree->as<QueryNode &>().getProjectionNode(), "arrayJoin");
                 const bool shrink_block = max_block_size_limited < max_block_size;
-                if (shrink_block)
+                /// `ReadFromMergeTree` reduces the block size itself, see above.
+                const bool defer_block_size_to_storage = !has_array_join && storage->isMergeTree();
+                if (shrink_block && !defer_block_size_to_storage)
                 {
                     /// With `arrayJoin` the source cannot stop at the LIMIT, so over a long run of empty arrays it streams
                     /// every row anyway, and one-row blocks make that hundreds of times slower than the default block.

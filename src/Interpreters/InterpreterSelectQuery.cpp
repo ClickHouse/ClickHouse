@@ -2715,7 +2715,10 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
     {
         if (max_block_limited < max_block_size)
         {
-            max_block_size = std::max<UInt64>(1, max_block_limited);
+            /// For `MergeTree` the block size reduction is deferred to `ReadFromMergeTree::initializePipeline`,
+            /// which skips it when the parts to read have lightweight deletes (#70212).
+            if (!storage || !storage->isMergeTree())
+                max_block_size = std::max<UInt64>(1, max_block_limited);
             max_threads_execute_query = max_streams = 1;
         }
 
