@@ -18,9 +18,7 @@ En particular, compara los tamaños reales de los archivos con los valores esper
   Esta consulta no mejorará el rendimiento del sistema y no debe ejecutarla si no está seguro de lo que está haciendo.
 </Warning>
 
-<div id="syntax">
-  ## Sintaxis
-</div>
+## Sintaxis {#syntax}
 
 La sintaxis básica de la consulta es la siguiente:
 
@@ -32,18 +30,18 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 * `partition_expression`: (Opcional) Si desea comprobar una partición concreta de la tabla, puede usar esta expresión para especificarla.
 * `part_name`: (Opcional) Si desea comprobar una parte concreta de la tabla, puede añadir un literal de cadena para especificar el nombre de la parte.
 * `FORMAT format`: (Opcional) Permite especificar el formato de salida del resultado.
-* `SETTINGS`: (Opcional) Permite ajustes adicionales.
-  * (Opcional): [check&#95;query&#95;single&#95;value&#95;result](/es/reference/settings/session-settings/check#check_query_single_value_result): Este ajuste controla si la salida es detallada (`0`) o resumida (`1`).
-  * También se pueden aplicar otros ajustes. Si no necesita un orden determinista en los resultados, puede establecer max&#95;threads en un valor superior a uno para acelerar la consulta.
+* `SETTINGS`: (Opcional) Permite parámetros de configuración adicionales.
+  * (Opcional): [check&#95;query&#95;single&#95;value&#95;result](/es/reference/settings/session-settings/check#check_query_single_value_result): Este parámetro de configuración controla si la salida es detallada (`0`) o resumida (`1`).
+  * También se pueden aplicar otros parámetros de configuración. Si no necesita un orden determinista en los resultados, puede establecer max&#95;threads en un valor superior a uno para acelerar la consulta.
 
-La respuesta de la consulta depende del valor del ajuste `check_query_single_value_result`.
+La respuesta de la consulta depende del valor del parámetro de configuración `check_query_single_value_result`.
 En el caso de `check_query_single_value_result = 1`, solo se devuelve la columna `result` con una única fila. El valor de esta fila es `1` si la comprobación de integridad se supera y `0` si los datos están corruptos.
 
 Con `check_query_single_value_result = 0`, la consulta devuelve las siguientes columnas:
 
 * `part_path`: Indica la ruta a la parte de datos o el nombre del archivo.
-  * `is_passed`: Devuelve 1 si la comprobación de esta parte se completa correctamente; en caso contrario, 0.
-  * `message`: Cualquier mensaje adicional relacionado con la comprobación, como errores o mensajes de éxito.
+* `is_passed`: Devuelve 1 si la comprobación de esta parte se completa correctamente; en caso contrario, 0.
+* `message`: Cualquier mensaje adicional relacionado con la comprobación, como errores o mensajes de éxito.
 
 La consulta `CHECK TABLE` admite los siguientes motores de tabla:
 
@@ -56,9 +54,7 @@ Ejecutarla sobre tablas con otros motores de tabla provoca una excepción `NOT_I
 
 Los motores de la familia `*Log` no proporcionan recuperación automática de datos en caso de fallo. Use la consulta `CHECK TABLE` para detectar la pérdida de datos a tiempo.
 
-<div id="examples">
-  ## Ejemplos
-</div>
+## Ejemplos {#examples}
 
 Por defecto, la consulta `CHECK TABLE` muestra el estado general de la comprobación de la tabla:
 
@@ -113,9 +109,7 @@ CHECK TABLE t0 PART '201003_111_222_0'
 DB::Exception: No such data part '201003_111_222_0' to check in table 'default.t0'. (NO_SUCH_DATA_PART)
 ```
 
-<div id="receiving-a-corrupted-result">
-  ### Obtener un resultado &#39;corrupto&#39;
-</div>
+### Obtener un resultado &#39;corrupto&#39; {#receiving-a-corrupted-result}
 
 <Warning>
   Descargo de responsabilidad: El procedimiento que se describe aquí, incluida la manipulación manual de archivos o su eliminación directamente en el directorio de datos, es solo para entornos experimentales o de desarrollo. **No** intente hacer esto en un servidor de producción, ya que puede provocar la pérdida de datos u otras consecuencias no deseadas.
@@ -142,7 +136,7 @@ SETTINGS check_query_single_value_result = 0
 
 Si falta el archivo checksums.txt, se puede restaurar. Se recalculará y se reescribirá durante la ejecución del comando CHECK TABLE para la partición específica, y el estado seguirá mostrándose como &#39;is&#95;passed = 1&#39;.
 
-Puede comprobar todas las tablas `(Replicated)MergeTree` existentes de una sola vez mediante la consulta `CHECK ALL TABLES`.
+Puede comprobar todas las tablas `(Replicated)MergeTree` existentes de una sola vez mediante la consulta `CHECK ALL TABLES`. Se omiten las tablas sobre las que el usuario no tiene el privilegio `CHECK`.
 
 ```sql
 CHECK ALL TABLES
@@ -167,9 +161,7 @@ SETTINGS check_query_single_value_result = 0
 
 Para comprobar el estado de toda una base de datos en lugar de la integridad de tablas individuales, utilice la consulta [`CHECK DATABASE`](/es/reference/statements/check-database). Está pensada principalmente para bases de datos con el motor [`DataLakeCatalog`](/es/reference/engines/database-engines/datalake), donde verifica que el catálogo externo sea accesible.
 
-<div id="if-the-data-is-corrupted">
-  ## Si los datos están corruptos
-</div>
+## Si los datos están corruptos {#if-the-data-is-corrupted}
 
 Si la tabla está corrupta, puede copiar los datos no corruptos a otra tabla. Para ello:
 

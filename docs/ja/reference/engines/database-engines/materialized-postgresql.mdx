@@ -24,10 +24,10 @@ PostgreSQL データベースのテーブルを取り込んだ ClickHouse デー
 レプリケーションは PostgreSQL Logical Replication Protocol を用いて実装されています。このプロトコルでは DDL はレプリケートできませんが、レプリケーションを破壊する変更 (カラム型の変更、カラムの追加・削除) が発生したかどうかは把握できます。こうした変更が検出されると、該当するテーブルは更新を受信しなくなります。この場合は、`ATTACH` / `DETACH PERMANENTLY` クエリを使用してテーブル全体を再読み込みする必要があります。DDL がレプリケーションを破壊しない場合 (たとえばカラム名の変更など) は、テーブルは引き続き更新を受信します (挿入は位置ベースで行われます) 。
 
 <Note>
-  このデータベースエンジンは Experimental です。使用するには、設定ファイルで `allow_experimental_database_materialized_postgresql` を 1 に設定するか、`SET` コマンドを使用します。
+  このデータベースエンジンは Experimental です。使用するには、設定ファイルで `enable_database_materialized_postgresql` を 1 に設定するか、`SET` コマンドを使用します。
 
   ```sql
-  SET allow_experimental_database_materialized_postgresql=1
+  SET enable_database_materialized_postgresql=1
   ```
 </Note>
 
@@ -232,7 +232,7 @@ PostgreSQL の `date` および `timestamp`/`timestamptz` 型を、これらの 
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSLパラメータは`libpq`に渡され、[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)またはエンジンの末尾に指定するキー・バリュー引数として指定できます。指定できるのは、`sslmode` (`disable`、`allow`、`prefer`、`require`、`verify-ca`、`verify-full`。未設定の場合は`libpq`のデフォルトである`prefer`が適用されます) と、証明書および秘密鍵です。証明書と秘密鍵は、次の2つの形式のいずれかで指定できます。`sslrootcert` (CA証明書) 、`sslcert` (クライアント証明書) 、`sslkey` (クライアント秘密鍵) はサーバーローカルファイルへのパスであり、サーバー設定ファイルで定義された名前付きコレクションからのみ指定できます。一方、`sslrootcert_pem`、`sslcert_pem`、`sslkey_pem`には対応するファイルの内容をリテラルとして指定でき、SQLから設定可能です。また、パスワードと同様に、ログおよび`SHOW`クエリではマスクされます。
+TLS/SSLパラメータは`libpq`に渡され、[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)またはエンジンの末尾に指定するキー・バリュー引数として指定できます。指定できるのは、`sslmode` (`disable`、`allow`、`prefer`、`require`、`verify-ca`、`verify-full`。未設定の場合は`libpq`のデフォルトである`prefer`が適用されます) と、証明書および秘密鍵です。証明書と秘密鍵は、次の2つの形式のいずれかで指定できます。`sslrootcert` (CA証明書) 、`sslcert` (クライアント証明書) 、`sslkey` (クライアント秘密鍵) はサーバーローカルファイルへのパスであり、サーバー設定ファイルで定義された名前付きコレクションからのみ指定できます。一方、`sslrootcert_pem`、`sslcert_pem`、`sslkey_pem`には対応するファイルの内容をリテラルとして指定でき、SQLから設定可能です。また、パスワードと同様に、ログおよび`SHOW`クエリではマスクされます。クライアント証明書 (`sslcert`または`sslcert_pem`) とクライアント秘密鍵 (`sslkey`または`sslkey_pem`) の両方が設定されていない場合、ClickHouseは`sslcertmode=disable`を送信します。そのため、`libpq`がservice accountの実行環境由来のデフォルト証明書や秘密鍵 (`~/.postgresql/postgresql.{crt,key}`) を使って認証することはありません。
 
 TLSを必須とするPostgreSQLサーバーに接続し、サーバー証明書を検証する例:
 

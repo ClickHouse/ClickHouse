@@ -1,0 +1,133 @@
+---
+description: 'ClickHouse의 PostgreSQL 통신 프로토콜(PostgreSQL wire protocol) 인터페이스 문서'
+sidebarTitle: 'PostgreSQL 인터페이스'
+slug: /concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql
+title: 'PostgreSQL 인터페이스'
+doc_type: 'reference'
+---
+
+import { CloudNotSupportedBadge } from "/snippets/ko/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
+<CloudNotSupportedBadge />
+
+<Tip>
+  [ClickHouse Managed Postgres](/ko/products/managed-postgres/overview) 서비스를 확인해 보십시오. 컴퓨트와 물리적으로 같은 위치에 배치된 NVMe 스토리지를 기반으로 하므로, 디스크 입출력에 병목이 있는 워크로드에서 EBS와 같은 네트워크 연결 스토리지를 사용하는 대안보다 최대 10배 빠른 성능을 제공합니다. 또한 ClickPipes의 Postgres CDC 커넥터를 사용하여 Postgres 데이터를 ClickHouse로 복제할 수 있습니다.
+</Tip>
+
+ClickHouse는 PostgreSQL 통신 프로토콜(PostgreSQL wire protocol)을 지원하므로 Postgres 클라이언트로 ClickHouse에 연결할 수 있습니다. 즉, ClickHouse는 PostgreSQL 인스턴스처럼 동작할 수 있으므로, ClickHouse가 아직 직접 지원하지 않는 PostgreSQL 클라이언트 애플리케이션(예: Amazon Redshift)도 ClickHouse에 연결할 수 있습니다.
+
+PostgreSQL 통신 프로토콜을 활성화하려면 서버의 설정 파일에 [postgresql&#95;port](/ko/reference/settings/server-settings/settings/postgresql#postgresql_port) 설정을 추가하십시오. 예를 들어 `config.d` 폴더에 새 XML 파일을 만들어 포트를 정의할 수 있습니다.
+
+```xml
+<clickhouse>
+    <postgresql_port>9005</postgresql_port>
+</clickhouse>
+```
+
+ClickHouse 서버를 시작한 후, 다음과 같이 **Listening for PostgreSQL compatibility protocol**이라는 문구가 포함된 로그 메시지가 출력되는지 확인하십시오:
+
+```response
+{} <Information> Application: Listening for PostgreSQL compatibility protocol: 127.0.0.1:9005
+```
+
+## psql을 ClickHouse에 연결하기 {#connect-psql-to-clickhouse}
+
+다음 명령은 PostgreSQL 클라이언트 `psql`을 ClickHouse에 연결하는 방법을 보여 줍니다.
+
+```bash
+psql -p [port] -h [hostname] -U [username] [database_name]
+```
+
+예를 들면 다음과 같습니다:
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default
+```
+
+<Note>
+  `psql` 클라이언트는 비밀번호를 사용한 로그인이 필요하므로, 비밀번호가 없는 `default` 사용자로는 연결할 수 없습니다. `default` 사용자에게 비밀번호를 할당하거나 다른 사용자로 로그인하십시오.
+</Note>
+
+`psql` 클라이언트에서 비밀번호를 입력하라는 프롬프트가 표시됩니다:
+
+```response
+Password for user alice:
+psql (14.2, server 22.3.1.1)
+WARNING: psql major version 14, server major version 22.
+         Some psql features might not work.
+Type "help" for help.
+
+default=>
+```
+
+이제 모든 설정이 끝났습니다! PostgreSQL 클라이언트가 ClickHouse에 연결되었으며, 모든 명령어와 쿼리는 ClickHouse에서 실행됩니다.
+
+<Note>
+  PostgreSQL 프로토콜은 현재 평문 비밀번호만 지원합니다.
+</Note>
+
+## COPY {#copy}
+
+도입 버전: v25.8.0
+
+ClickHouse는 PostgreSQL 프로토콜을 통해 PostgreSQL `COPY` SQL 문을 실행합니다. 이 SQL 문은 테이블과 클라이언트 간에 행(rows)을 전송합니다. 다른 인터페이스에서는 `COPY`를 지원하지 않으며 `UNKNOWN_TYPE_OF_QUERY`를 반환합니다.
+
+```sql
+COPY table_name [(column [, ...])] TO STDOUT [[WITH] (option [, ...])]
+COPY (query) TO STDOUT [[WITH] (option [, ...])]
+COPY table_name [(column [, ...])] FROM STDIN [[WITH] (option [, ...])]
+```
+
+* `COPY ... TO STDOUT`는 테이블의 행 또는 쿼리 결과를 클라이언트로 전송합니다. `COPY ... FROM STDIN`은 클라이언트가 전송한 행을 삽입합니다. 행은 클라이언트가 모든 행을 전송하고 그 행이 모두 파싱된 후에야 삽입됩니다. 따라서 클라이언트가 중단했거나 데이터를 파싱할 수 없는 복사 작업에서는 행이 하나도 삽입되지 않습니다.
+* 데이터는 PostgreSQL 텍스트 형식(탭으로 구분된 형식, 기본값) 또는 CSV(`FORMAT csv`)를 사용합니다. `HEADER`를 지정하면 쓸 때는 컬럼 이름(Column Names)이 담긴 첫 줄이 추가되고, 읽을 때는 해당 줄을 건너뜁니다. 바이너리 형식은 지원되지 않습니다.
+* `DELIMITER`와 `QUOTE`는 해당 형식의 기본값으로만 지정할 수 있으며(`QUOTE`는 CSV에서만 사용 가능), `NULL`은 `'\N'`으로만 지정할 수 있습니다. 단, CSV에서는 CSV 기본값인 빈 문자열도 사용할 수 있습니다. `ENCODING`, `FORCE_QUOTE` 등 그 밖의 옵션은 지원되지 않습니다. 서버의 파일이나 프로그램과 주고받는 복사도 지원되지 않습니다.
+* `COPY`는 `psql`이 전송하는 방식처럼 단순 쿼리(simple query)로만 실행됩니다. 확장 쿼리 프로토콜(`Parse`, `Bind`, `Execute` 메시지)로 전송된 `COPY`는 `COPY is not supported in extended PostgreSQL protocol queries` 오류와 함께 거부됩니다.
+
+다음은 `psql`을 사용한 예시입니다.
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "COPY (SELECT number, number * 2 AS doubled FROM numbers(3)) TO STDOUT WITH (FORMAT csv, HEADER)"
+```
+
+```response
+"number","doubled"
+0,0
+1,2
+2,4
+```
+
+`psql`의 `\copy` 명령은 `COPY ... FROM STDIN`을 사용하여 로컬 파일을 로드합니다.
+
+```bash
+psql -p 9005 -h 127.0.0.1 -U alice default -c "\copy events FROM 'events.csv' WITH (FORMAT csv)"
+```
+
+```response
+COPY 3
+```
+
+## SSL 사용 {#using-ssl}
+
+ClickHouse 인스턴스에 SSL/TLS가 구성되어 있으면 `postgresql_port`에도 동일한 설정이 적용됩니다(이 포트는 보안 클라이언트와 비보안 클라이언트가 공유합니다).
+
+SSL을 사용해 연결하는 방법은 클라이언트마다 다릅니다. 다음 명령은 인증서와 개인 키를 전달하여 `psql`을 ClickHouse에 안전하게 연결하는 방법을 보여줍니다.
+
+```bash
+psql "port=9005 host=127.0.0.1 user=alice dbname=default sslcert=/path/to/certificate.pem sslkey=/path/to/key.pem sslrootcert=/path/to/rootcert.pem sslmode=verify-ca"
+```
+
+## SCRAM-SHA-256으로 ClickHouse 사용자 인증 구성하기 {#using-scram-sha256}
+
+ClickHouse에서 사용자 인증을 안전하게 처리하려면 SCRAM-SHA-256 프로토콜을 사용하는 것이 좋습니다. users.xml 파일에 `password_scram_sha256_hex` 요소를 지정하여 사용자를 구성하십시오. 비밀번호 해시는 num&#95;iterations=4096으로 생성해야 합니다.
+
+psql 클라이언트가 연결 시 SCRAM-SHA-256을 지원하고 이를 협상하는지 확인하십시오.
+
+비밀번호가 `abacaba`인 사용자 `user_with_sha256`의 구성 예시는 다음과 같습니다.
+
+```xml
+<user_with_sha256>
+    <password_scram_sha256_hex>04e7a70338d7af7bb6142fe7e19fef46d9b605f3e78b932a60e8200ef9154976</password_scram_sha256_hex>
+</user_with_sha256>
+```
+
+PostgreSQL의 SSL 설정에 대한 자세한 내용은 [PostgreSQL 문서](https://jdbc.postgresql.org/documentation/head/ssl-client.html)를 참조하십시오.

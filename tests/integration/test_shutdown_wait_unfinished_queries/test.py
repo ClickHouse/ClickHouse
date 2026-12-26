@@ -33,11 +33,11 @@ def start_cluster():
         cluster.shutdown()
 
 
-def do_long_query(node, query_id):
+def do_long_query(node, query_id, query):
     global result
 
     result = node.query_and_get_answer_with_error(
-        "SELECT sleepEachRow(1) FROM system.numbers LIMIT 10",
+        query,
         settings={"send_logs_level": "trace"},
         query_id=query_id,
     )
@@ -52,6 +52,7 @@ def test_shutdown_wait_unfinished_queries(start_cluster):
         args=(
             node_wait_queries,
             query_id,
+            "SELECT sleepEachRow(1) FROM system.numbers LIMIT 10",
         ),
     )
     long_query.start()
@@ -68,11 +69,13 @@ def test_shutdown_wait_unfinished_queries(start_cluster):
     assert result[0].count("0") == 10
 
     query_id = uuid.uuid4().hex
+    # Without a LIMIT: stop_clickhouse() can deliver SIGTERM more than 10 s after it is called.
     long_query = threading.Thread(
         target=do_long_query,
         args=(
             node_kill_queries,
             query_id,
+            "SELECT sleepEachRow(1) FROM system.numbers SETTINGS max_execution_time = 300",
         ),
     )
     long_query.start()

@@ -13,6 +13,7 @@ class LazilyReadFromObjectStorage;
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
 struct ObjectStorageTopKQueryConditionCacheKey;
+struct DeferredObjectSplit;
 
 class ReadFromObjectStorageStep : public SourceStepWithFilter
 {
@@ -48,6 +49,13 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
+    /// Removes only the PREWHERE inputs that the steps above do not use, and never for a data lake.
+    /// A file that gets its PREWHERE after the format (a format without PREWHERE) still reads them:
+    /// `StorageObjectStorageSource::createReader` adds the inputs of such a PREWHERE to the header of the format.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file. Whether a particular file may
     /// apply it is decided per file by `StorageObjectStorageSource` (data lake schema evolution and
@@ -78,6 +86,8 @@ public:
     /// everything here: it runs during optimization, and the caller drops the sorting step on true.
     bool requestReadingInOrder(int direction, const QueryPlanOptimizationSettings & optimization_settings);
 
+    void setParallelizeOutputAfterReading(bool value) { parallelize_output_after_reading = value; }
+
     // The name of the returned type is misleading, this order has nothing in common with the corresponding SELECT query
     // and is taken from the storage metadata.
     InputOrderInfoPtr getDataOrder() const;
@@ -96,8 +106,8 @@ public:
 
     LazyObjectStorageFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
 
-    /// Registers a JOIN runtime filter on `column_name` that every row of this read passes.
-    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const String & filter_id, const String & column_name, const DataTypePtr & column_type);
+    /// Registers a JOIN runtime filter on a column that every row of this read passes.
+    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
 
 private:
     /// What the main read keeps besides `required_names` when columns are split off.
@@ -112,8 +122,10 @@ private:
     StorageMetadataPtr iterator_metadata;
 
     RuntimeFilterIndexAnalysisDescriptors join_runtime_filters_for_file_pruning;
-    /// Built from `join_runtime_filters_for_file_pruning` by `createIterator`, shared by the file iterator and the formats.
+    /// Built from `join_runtime_filters_for_file_pruning` by `createIterator`, for the file iterator.
     std::shared_ptr<const RuntimeFilterPruningPredicate> join_runtime_filter_predicate;
+    /// Its subset on the keys the format returns unchanged, for the format.
+    std::shared_ptr<const RuntimeFilterPruningPredicate> format_join_runtime_filter_predicate;
 
     /// Memoized `getOrCreateDataLakeReadEstimate`, which walks the manifests; reset when the filter changes.
     /// A storage without an estimate returns nullptr without any work, so nullptr is not memoized.
@@ -134,6 +146,8 @@ private:
     const bool distributed_processing;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
     bool allow_top_k_query_condition_cache = true;
+    /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.
+    bool parallelize_output_after_reading = true;
 
     /// Set by a successful requestReadingInOrder. `read_in_order_files` is the file list
     /// enumerated there, so initializePipeline consumes it instead of re-deciding.
@@ -151,6 +165,8 @@ private:
 #endif
 
     void createIterator();
+    /// Returns the iterator that splits a single object into buckets for `num_sources` sources on the first read, or nullptr.
+    std::shared_ptr<DeferredObjectSplit> tryDeferSplitSingleObject(const FormatFilterInfoPtr & format_filter_info, size_t num_sources);
 
     std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> makeTopKQueryConditionCacheKey() const;
 

@@ -1,0 +1,95 @@
+---
+title: 'كيف تعمل أرقام إصدارات ClickHouse؟'
+sidebarTitle: 'أرقام إصدارات ClickHouse'
+slug: /resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering
+description: 'معنى الأرقام الأربعة في إصدار ClickHouse (السنة، والشهر، والتصحيح، والإصدار)، والفرق بين الإصدارات المستقرة وإصدارات LTS، والإصدارات المدعومة، وما المقصود بالـ revision.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Concepts', 'Server Admin', 'Deployments and Scaling']
+keywords: ['version', 'versioning', 'LTS', 'stable', 'release', 'patch release', 'revision', 'supported versions']
+---
+
+يتكوّن إصدار ClickHouse من أربعة أرقام بالصيغة `YY.M.patch.build`، ويمثّل الرقمان الأولان منها تاريخًا. فوسم الإصدار `v26.8.2.7-lts` يعود إلى الإصدار `26.8` الذي صدر في أغسطس 2026، ويمثّل الإصدار التصحيحي رقم 2 منه. أما لاحقة الوسم فتدل على نوع الإصدار.
+
+## أجزاء الإصدار {#the-parts-of-a-version}
+
+```text
+v26.8.2.7-lts
+ │  │ │ │ └── type: stable or lts
+ │  │ │ └──── build: number of commits since the previous release of this version
+ │  │ └────── patch: patch release within the version, starting at 1
+ │  └──────── M: month of the release, 1 to 12, without a leading zero
+ └─────────── YY: last two digits of the year of the release
+```
+
+* يحدّد `YY.M` الإصدار، مثل `26.8`. يُطرح إصدار جديد مرة في الشهر تقريبًا، وهو الموضع الوحيد الذي تظهر فيه الميزات الجديدة. وقد يتضمن أيضًا تغييرات غير متوافقة مع الإصدارات السابقة، تُدرج في أعلى الإدخال الخاص به في [سجل التغييرات](/ar/resources/changelogs/oss/2026).
+* تزداد قيمة `patch` مع كل إصدار تصحيحي لذلك الإصدار. تتضمن الإصدارات التصحيحية إصلاحات للأخطاء وإصلاحات أمنية نُقلت إليها من فرع التطوير، ولا تُدخل أي تغييرات غير متوافقة مع الإصدارات السابقة. وليس لها جدول زمني ثابت، إذ يُنشر الإصدار التصحيحي متى نُقلت الإصلاحات إلى الإصدار.
+* يَعُدّ `build` عمليات التثبيت بين إصدارين، ولذلك يبدأ العدّ من جديد مع كل إصدار تصحيحي. ويحمل أول إصدار منشور من أي إصدار رقم إصدار كبيرًا لأنه يشمل دورة التطوير بأكملها (`v26.8.1.2041-lts`)، بينما تحمل الإصدارات التصحيحية اللاحقة أرقامًا صغيرة (`v26.8.2.7-lts`). ولا دلالة له بحد ذاته: لترتيب إصدارين، قارن بين `YY` و`M` و`patch`.
+
+يُطلق [دليل الترقية](/ar/guides/oss/update) على الترقية ضمن `YY.M` نفسه اسم ترقية الإصدار الفرعي، بينما تسميها هذه المقالة إصدارًا تصحيحيًا.
+
+## إصدارات مستقرة وLTS {#stable-and-lts-releases}
+
+هناك نوعان من الإصدارات:
+
+* `stable`: الإصدارات الشهرية العادية، مثل `v26.11.1.2942-stable`.
+* `lts` (الدعم طويل الأمد): الإصدارات التي تصدر في شهري مارس وأغسطس، أي `YY.3` و`YY.8`، مثل `v26.8.2.7-lts`.
+
+إصدار LTS هو نفسه الإصدار الشهري العادي لشهر مارس أو أغسطس، ويكمن الفرق في المدة التي يتلقى خلالها الإصدار إصدارات تصحيحية:
+
+* تتلقى أحدث ثلاثة إصدارات إصدارات تصحيحية، مما يمنح الإصدار المستقر دعمًا لمدة ثلاثة أشهر تقريبًا؛
+* ويتلقى أحدث إصدارين من LTS إصدارات تصحيحية أيضًا، كلٌّ منهما لمدة 12 شهرًا على الأقل.
+
+تجد القائمة الحالية للإصدارات المدعومة في الملف [`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) ضمن مستودع ClickHouse. ولا يتلقى أي إصدار لم يعد مدرجًا في تلك القائمة أي إصلاحات، بما في ذلك الإصلاحات الأمنية. للاطلاع على نصائح حول المفاضلة بين النوعين، راجع [ما إصدار ClickHouse الذي ينبغي استخدامه في بيئة الإنتاج؟](/ar/resources/support-center/knowledge-base/setup-installation/production).
+
+تتم ترقية خدمات ClickHouse Cloud نيابةً عنك، ويمكنك الاطلاع على الجدول الزمني في [الترقيات](/ar/products/cloud/features/admin-features/upgrades).
+
+## معرفة إصدار الخادم {#find-the-version-of-your-server}
+
+```sql
+SELECT version();
+```
+
+```text
+   ┌─version()────┐
+1. │ 26.12.1.1315 │
+   └──────────────┘
+```
+
+يوجد الوسم الكامل، بما في ذلك نوع الإصدار، في [`system.build_options`](/ar/reference/system-tables/build_options):
+
+```sql
+SELECT
+    name,
+    value
+FROM system.build_options
+WHERE name IN ('VERSION_DESCRIBE', 'GIT_HASH')
+ORDER BY name;
+```
+
+```text
+   ┌─name─────────────┬─value────────────────────────────────────┐
+1. │ GIT_HASH         │ 87018c8b9f5587c2176975180c2b63e09d57ee33 │
+2. │ VERSION_DESCRIBE │ v26.12.1.1315-testing                    │
+   └──────────────────┴──────────────────────────────────────────┘
+```
+
+هذا الإخراج صادر عن إصدار تطوير، ونوعه `testing` بدلًا من `stable` أو `lts`. ويشير `GIT_HASH` إلى التثبيت (commit) الذي بُني منه الملف التنفيذي.
+
+## الإصدار و revision رقمان مختلفان {#version-and-revision-are-different-numbers}
+
+للخادم أيضًا رقم revision:
+
+```sql
+SELECT
+    version(),
+    revision();
+```
+
+```text
+   ┌─version()────┬─revision()─┐
+1. │ 26.12.1.1315 │      54517 │
+   └──────────────┴────────────┘
+```
+
+الـ revision عدّاد داخلي منفصل تزداد قيمته كلما تغيّر رقم الإصدار. وهو ليس جزءًا من سلسلة الإصدار، ولا علاقة له برقم الإصدار. ستصادفه في العمود `revision` ضمن `system.query_log` وغيره من جداول السجلات، حيث يُسجِّل الملف التنفيذي الذي كتب الصف. ولإبلاغ المستخدمين أو فريق الدعم بالإصدار الذي تشغّله، استخدم `version()`.

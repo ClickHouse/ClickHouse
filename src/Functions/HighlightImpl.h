@@ -57,8 +57,8 @@ struct HighlightImpl
     };
 
     static void execute(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const VectorWithMemoryTracking<std::string_view> & needles,
         const String & open_tag,
         const String & close_tag,

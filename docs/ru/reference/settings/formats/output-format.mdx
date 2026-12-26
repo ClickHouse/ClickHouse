@@ -53,6 +53,18 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Включает вывод типа LowCardinality как типа Dictionary Arrow
 
+## output_format_arrow_max_record_batch_size_bytes {#output_format_arrow_max_record_batch_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="2147483646" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2147483646"},{"label": "Новая настройка, ограничивающая размер одного батча записей в выводе `Arrow` и `ArrowStream`. Значение по умолчанию совпадает с собственным пределом адресации Arrow, поэтому поведение не меняется."}]}]} />
+
+Верхняя граница размера буферов `Utf8`, `Binary` и `List` одного батча записей в форматах вывода `Arrow` и `ArrowStream`, а также в батчах записей Arrow, на основе которых записывается формат вывода `Vortex`. Блок, в котором строки, двоичные значения или элементы списков превышают этот предел, записывается в виде нескольких батчей записей.
+
+В отличие от [output&#95;format&#95;arrow&#95;record&#95;batch&#95;size&#95;bytes](/ru/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes), которая задаёт целевой размер для объединения небольших блоков, эта настройка задаёт предел для разделения крупных блоков. Значение по умолчанию — максимальное значение, которое может адресовать Arrow, поскольку смещения в этих буферах хранятся как 32-битные целые числа; большее значение ни на что не влияет.
+
+Ограничиваются только перечисленные выше буферы: у столбца типа фиксированной ширины нет смещений, которые могли бы переполниться, поэтому он остаётся в одном батче. Отдельная строка тоже никогда не разделяется, поэтому строка, превышающая предел, всё равно даёт батч, размер которого больше этого предела.
+
 ## output_format_arrow_record_batch_size {#output_format_arrow_record_batch_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
@@ -141,9 +153,27 @@ ClickHouse читает такой столбец обратно в тип, ук
 
 Использовать знаковые целые числа для индексов словарей в формате Arrow
 
+## output_format_arrow_uuid_as_fixed_byte_array {#output_format_arrow_uuid_as_fixed_byte_array}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка для записи UUID как обычного FixedSizeBinary(16) без типа расширения `arrow.uuid`."}]}]} />
+
+Записывает значения `UUID` как обычный тип Arrow `FixedSizeBinary(16)` без указания типа расширения `arrow.uuid` в метаданных поля.
+Используйте эту настройку для считывателей Arrow, которые не поддерживают тип расширения `arrow.uuid`.
+
+## output_format_arrow_variant_as_json_string {#output_format_arrow_variant_as_json_string}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка для записи Variant в столбец Utf8 в виде строки с JSON-представлением значения вместо плотного объединения (dense union) Arrow."}]}]} />
+
+Записывает значения `Variant` в допускающий NULL столбец Arrow `Utf8`, содержащий JSON-представление каждого значения (как в формате `JSONEachRow`, например, значение `String` заключается в кавычки), вместо плотного объединения (dense union) Arrow. Используйте эту настройку для считывателей Arrow, которые не поддерживают объединения.
+Значение `NULL` записывается как null в Arrow. Исключение — ключ `Map`: Arrow не допускает null в ключах, поэтому в этом случае записывается JSON-значение `null`.
+
 ## output_format_avro_codec {#output_format_avro_codec}
 
-Кодек сжатия, используемый для вывода данных. Возможные значения: &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;.
+Кодек сжатия, используемый для вывода данных. Возможные значения: &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;, &#39;bzip2&#39;, &#39;xz&#39;.
 
 ## output_format_avro_confluent_subject {#output_format_avro_confluent_subject}
 
@@ -195,7 +225,9 @@ ClickHouse читает такой столбец обратно в тип, ук
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "Добавлена возможность изменять уровень сжатия в выводе запроса"}]}]} />
 
-Уровень сжатия по умолчанию, если вывод запроса сжат. Эта настройка применяется, когда запрос `SELECT` содержит `INTO OUTFILE` или при записи в табличные функции `file`, `url`, `hdfs`, `s3` или `azureBlobStorage`. Она также применяется к сжатому ответу на HTTP-запрос, если используется метод сжатия, отличный от `gzip` и `deflate` (для них применяется настройка [http&#95;zlib&#95;compression&#95;level](/ru/reference/settings/session-settings/http#http_zlib_compression_level)).
+Уровень сжатия по умолчанию, если вывод запроса сжат. Эта настройка применяется, когда запрос `SELECT` содержит `INTO OUTFILE` или при записи в табличные функции `file`, `url`, `hdfs`, `s3` или `azureBlobStorage`. В HTTP-интерфейсе она применяется, когда тело ответа сжимается с помощью настройки [compression](/ru/reference/settings/session-settings/other#compression) или в соответствии с расширением файла в пути URL.
+
+Настройка не применяется к HTTP-сжатию ответа (`Content-Encoding`, выбираемому по заголовку запроса `Accept-Encoding`, см. [enable&#95;http&#95;compression](/ru/reference/settings/session-settings/enable#enable_http_compression)): его уровень для `gzip` и `deflate` задаётся настройкой [http&#95;zlib&#95;compression&#95;level](/ru/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Возможные значения: от `1` до `22`
 
@@ -741,6 +773,14 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 Метод сжатия для выходного формата Parquet. Поддерживаемые кодеки: snappy, lz4, brotli, zstd, gzip, none (без сжатия)
 
+## output_format_parquet_data_page_row_limit {#output_format_parquet_data_page_row_limit}
+
+<SettingsInfoBlock type="UInt64" default_value="20000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "20000"},{"label": "Новая настройка: страница данных Parquet завершается после 20000 строк, как в parquet-mr и Arrow, чтобы индекс страниц мог пропускать части хорошо сжимаемых столбцов."}]}]} />
+
+Максимальное количество строк в странице данных; проверяется каждые [output&#95;format&#95;parquet&#95;batch&#95;size](/ru/reference/settings/formats/output-format#output_format_parquet_batch_size) значений. Страница также завершается при достижении [output&#95;format&#95;parquet&#95;data&#95;page&#95;size](/ru/reference/settings/formats/output-format#output_format_parquet_data_page_size). Без этого ограничения хорошо сжимаемый столбец (например, отсортированный) помещает всю группу строк в одну страницу, и индекс страниц не может пропустить ни одной его части. 0 означает отсутствие ограничения.
+
 ## output_format_parquet_data_page_size {#output_format_parquet_data_page_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -836,6 +876,14 @@ SELECT area/period FROM account_orders FORMAT JSON;
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка"}]}]} />
 
 Кодирует столбцы `Float32` и `Float64` (Parquet `FLOAT` и `DOUBLE`) с помощью кодирования `ALP` (Adaptive Lossless floating-Point). `ALP` работает без потерь и сжимает данные с плавающей точкой, близкие к десятичным (цены, результаты измерений, координаты), значительно эффективнее, чем `PLAIN`. Такие столбцы записываются без словаря, а страница, для которой `ALP` дало бы больший размер, чем `PLAIN`, записывается в кодировании `PLAIN`. Это кодирование появилось в формате Parquet недавно, поэтому пока его поддерживают не все ридеры Parquet: включайте настройку, только если файлы будут читаться ридерами Parquet, которые его поддерживают.
+
+## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка."}]}]} />
+
+Записывает страницы данных Parquet в формате `DataPageV2` вместо `DataPage` (V1). `DataPageV2` хранит уровни повторения и определения в несжатом виде, поэтому считыватели могут получать значения NULL и размеры массивов без распаковки значений. Кроме того, в этом формате количество строк и значений NULL записывается в заголовок страницы, а страницы начинаются на границах строк. Некоторые ридеры Parquet не поддерживают `DataPageV2`.
 
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
@@ -1138,6 +1186,39 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 При сериализации столбцов с типом Nullable с помощью обёрток Google значения по умолчанию сериализуются как пустые обёртки. Если этот параметр отключён, значения по умолчанию и значения NULL не сериализуются
 
+## output_format_puffin_blob_type {#output_format_puffin_blob_type}
+
+<SettingsInfoBlock type="String" default_value="deletion-vector-v1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "deletion-vector-v1"},{"label": "Новая настройка для формата вывода `Puffin`: тип записываемых blob-объектов."}]}]} />
+
+Тип blob-объектов, записываемых форматом вывода `Puffin`. Возможные значения:
+
+* `deletion-vector-v1` — входные данные содержат два столбца: файл данных, на который указывает ссылка, и позиции удалённых строк; для каждого такого файла данных записывается один blob-объект вектора удаления.
+* `apache-datasketches-theta-v1` — каждый входной столбец преобразуется в один blob-объект скетча Apache DataSketches Theta, построенный по его non-NULL значениям; свойству `ndv` при этом присваивается оценка количества уникальных значений — так же, как Iceberg записывает статистику столбцов.
+
+## output_format_puffin_field_ids {#output_format_puffin_field_ids}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "Новая настройка для формата вывода `Puffin`: идентификаторы полей Iceberg для столбцов, используемых в blob-объектах Theta-скетчей."}]}]} />
+
+Разделённый запятыми список идентификаторов полей Iceberg для входных столбцов, который формат вывода `Puffin` записывает в `fields` blob-объектов `apache-datasketches-theta-v1`. Обязателен для записи Theta-скетчей.
+
+## output_format_puffin_sequence_number {#output_format_puffin_sequence_number}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "Новая настройка для формата вывода `Puffin`: порядковый номер blob-объектов со скетчами Theta."}]}]} />
+
+Порядковый номер Iceberg, который формат вывода `Puffin` записывает в blob-объекты `apache-datasketches-theta-v1`: порядковый номер снимка, по которому была вычислена статистика. Необходим для записи скетчей Theta.
+
+## output_format_puffin_snapshot_id {#output_format_puffin_snapshot_id}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "Новая настройка для формата вывода `Puffin`: идентификатор снимка для blob-объектов со скетчами Theta."}]}]} />
+
+Идентификатор снимка Iceberg, который формат вывода `Puffin` записывает в blob-объекты `apache-datasketches-theta-v1`, — снимка, по которому была вычислена статистика. Необходим для записи скетчей Theta.
+
 ## output_format_schema {#output_format_schema}
 
 Путь к файлу, в который будет сохранена автоматически сгенерированная схема в формате [Cap&#39;n Proto](/ru/reference/formats/CapnProto) или [Protobuf](/ru/reference/formats/Protobuf/Protobuf).
@@ -1202,6 +1283,33 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 Если true, экранировать &#39; как &#39;&#39;, иначе использовать \&#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "Новая настройка для записи файлов `Vortex` с предустановкой компрессора compact, которая дополнительно использует Zstd для строк и Pco для чисел."}]}]} />
+
+Предустановка компрессора, которым записываются файлы `Vortex`. Возможные значения:
+
+* `default` — стандартная предустановка Vortex: только легковесные кодирования, которые быстро записываются и декодируются.
+* `compact` — дополнительно пробует Zstd для строк и двоичных данных и Pco для целых чисел и чисел с плавающей запятой. Файлы получаются меньше, но медленнее записываются и декодируются. При фильтрации или точечном чтении по такому столбцу блок сначала распаковывается, поэтому эта предустановка подходит для файлов, которые долго хранятся или читаются по сети.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Новая настройка для выбора предустановки компрессора `Vortex` для отдельных столбцов."}]}]} />
+
+Переопределяет предустановку сжатия `Vortex` для отдельных выходных столбцов верхнего уровня (top-level). Ключами служат точные имена выходных столбцов, включая псевдонимы. Допустимые значения — `default` или `compact`. Для столбцов, отсутствующих в Map, используется [output&#95;format&#95;vortex&#95;compression](/ru/reference/settings/formats/output-format#output_format_vortex_compression).
+
+## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Новая настройка для записи столбцов `String` в формате `Vortex` как `Utf8`, который Vortex сжимает эффективнее, чем `Binary`."}]}]} />
+
+Записывать столбцы `String` в формате `Vortex` как `Utf8` вместо `Binary`. Vortex сжимает `Utf8` эффективнее. Значение `Utf8` должно быть корректным UTF-8, а модуль записи Vortex это не проверяет, поэтому ClickHouse проверяет каждое значение и генерирует исключение, если оно не является корректным UTF-8. Чтобы записывать такие данные как `Binary`, отключите эту настройку. Столбцы `FixedString` всегда записываются как `Binary`. При чтении оба типа возвращаются как `String`.
+
 ## output_format_write_statistics {#output_format_write_statistics}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1209,5 +1317,21 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 Записывает статистику о количестве прочитанных строк, байтов и затраченном времени в подходящих форматах вывода.
 
 Включено по умолчанию
+
+## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
+
+<SettingsInfoBlock type="String" default_value="Sheet1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "Новая настройка для формата вывода `XLSX`: имя листа."}]}]} />
+
+Имя листа в выводе в формате `XLSX`. Если в выводе больше строк, чем помещается на одном листе, последующие листы получают имена с суффиксом вида ` (2)`.
+
+## output_format_xlsx_write_header {#output_format_xlsx_write_header}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка для формата вывода `XLSX`: запись имён столбцов."}]}]} />
+
+Записывать имена столбцов в первую строку каждого листа при выводе в формате `XLSX`.
 
 {/*AUTOGENERATED_END*/}

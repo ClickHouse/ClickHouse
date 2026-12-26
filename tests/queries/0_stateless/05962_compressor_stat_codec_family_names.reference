@@ -1,0 +1,2 @@
+CODEC(ZSTD)
+CODEC(Delta, ZSTD)

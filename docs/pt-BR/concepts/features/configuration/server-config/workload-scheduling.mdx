@@ -381,7 +381,7 @@ Quando a memória alocada na subárvore de uma carga de trabalho excede seu limi
 Ultrapassar o limite flexível não bloqueia nem remove consultas por si só: os operadores selecionados realizam o spill durante a execução. Configure uma lacuna entre os limites flexível e rígido para deixar margem de capacidade para o spill. Se nada na carga de trabalho for recuperável, nenhum spill é solicitado e o limite rígido `max_memory` continua sendo a única salvaguarda. Defina o limite flexível em uma carga de trabalho que englobe todas as cargas de trabalho que você deseja controlar. Um limite na carga de trabalho raiz `all` só é global em uma hierarquia com uma única raiz; raízes irmãs ficam fora do seu escopo. Cargas de trabalho aninhadas podem definir seus próprios limites flexíveis.
 
 :::note
-O spill de memória recuperável é experimental e se baseia no escalonamento de reservas de memória (que também é experimental). Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` externo e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
+O spill de memória recuperável é experimental e se baseia no escalonamento de reservas de memória (que também é experimental). Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` e `LIMIT BY` externos e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
 :::
 
 ## Agendamento de slots de consulta {#query_scheduling}
@@ -403,9 +403,21 @@ A configuração de carga de trabalho `max_waiting_queries` limita o número de 
   As consultas bloqueadas ficarão em espera indefinidamente e não aparecerão em `SHOW PROCESSLIST` até que todas as restrições sejam atendidas.
 </Note>
 
+## Limites globais do servidor {#server_wide_limits}
+
+As configurações do servidor `workloads_respect_server_cpu_limit` e `workloads_respect_server_memory_limit` aplicam os limites globais do servidor `concurrent_threads_soft_limit_num` e `max_server_memory_usage` por meio do scheduler de carga de trabalho. Elas criam os recursos `__server_cpu__` (`MASTER THREAD, WORKER THREAD`) e `__server_memory__` (`MEMORY RESERVATION`), a menos que já exista um recurso definido para a mesma função, e definem `max_concurrent_threads` e `max_memory` da carga de trabalho raiz (a carga de trabalho sem nome), de modo que todas as cargas de trabalho compartilhem um único orçamento.
+
+Com `workloads_respect_server_memory_limit`, a carga de trabalho raiz também recebe um limite flexível de memória: seu `max_memory_to_spill_ratio` assume o valor da configuração do servidor `workloads_server_memory_to_spill_ratio` (`0.8` por padrão; `0` o desativa). Quando a memória reservada pelo conjunto de todas as cargas de trabalho ultrapassa essa fração do orçamento, as consultas passam a ser instruídas a fazer spill da memória recuperável para o disco; consulte [Spill da memória recuperável](#spilling-reclaimable-memory). As cargas de trabalho continuam podendo definir seus próprios limites flexíveis.
+
+<Note>
+  Habilite `implicit_default_workload` junto com elas ou defina uma carga de trabalho `default`. Somente as consultas classificadas em uma carga de trabalho estão sujeitas a esses orçamentos. Sem uma carga de trabalho `default`, as consultas que usam o valor padrão da configuração `workload`, bem como as mesclagens e mutações da carga de trabalho padrão, ficam sem nenhum limite de CPU, pois o controle de concorrência integrado deixa de valer quando a CPU passa a ser agendada pelo scheduler de carga de trabalho. As mesclagens e mutações em segundo plano não reservam memória das cargas de trabalho, portanto a memória que utilizam não entra no orçamento de memória.
+</Note>
+
 ## Armazenamento de cargas de trabalho e recursos {#workload_entity_storage}
 
-As definições de todas as cargas de trabalho e de todos os recursos, na forma de instruções `CREATE WORKLOAD` e `CREATE RESOURCE`, são armazenadas de forma persistente em disco, em `workload_path`, ou no ZooKeeper, em `workload_zookeeper_path`. Recomenda-se usar o armazenamento no ZooKeeper para garantir consistência entre os nós. Como alternativa, a cláusula `ON CLUSTER` pode ser usada em conjunto com o armazenamento em disco.
+As definições de todas as cargas de trabalho e de todos os recursos, na forma de consultas `CREATE WORKLOAD` e `CREATE RESOURCE`, são armazenadas de forma persistente em disco, em `workload_path`, ou no ZooKeeper, em `workload_zookeeper_path`. Recomenda-se usar o armazenamento no ZooKeeper para garantir consistência entre os nós. Como alternativa, a cláusula `ON CLUSTER` pode ser usada em conjunto com o armazenamento em disco.
+
+Para criar e remover cargas de trabalho e recursos, são necessários os privilégios `CREATE WORKLOAD`, `CREATE RESOURCE`, `DROP WORKLOAD` e `DROP RESOURCE`. Eles não fazem parte dos grupos de privilégios `CREATE` e `DROP`, portanto precisam ser concedidos explicitamente ou por meio de `GRANT ALL`.
 
 ## Cargas de trabalho e recursos baseados em configuração {#config_based_workloads}
 
@@ -425,7 +437,7 @@ Além das definições baseadas em SQL, cargas de trabalho e recursos podem ser 
 </clickhouse>
 ```
 
-A configuração usa a mesma sintaxe SQL das instruções `CREATE WORKLOAD` e `CREATE RESOURCE`. Todas as consultas devem ser válidas.
+A configuração usa a mesma sintaxe SQL das instruções `CREATE WORKLOAD` e `CREATE RESOURCE`. Todas as consultas devem ser válidas. Uma carga de trabalho definida na configuração só pode ter uma carga de trabalho pai e recursos `FOR` que também estejam definidos na configuração. Cargas de trabalho definidas em SQL podem ser filhas de cargas de trabalho baseadas em configuração. Não remova uma carga de trabalho ou um recurso da configuração enquanto houver cargas de trabalho definidas em SQL que façam referência a eles: o servidor não conseguirá carregar essas cargas de trabalho definidas em SQL.
 
 ### Recomendações de uso {#config_based_workloads_usage_recommendations}
 
@@ -535,6 +547,8 @@ A configuração de restauração `create_workloads_and_resources` determina com
 
 ## Veja também {#see-also}
 
+* [CREATE WORKLOAD](/pt-BR/reference/statements/create/workload)
+* [CREATE RESOURCE](/pt-BR/reference/statements/create/resource)
 * [system.scheduler](/pt-BR/reference/system-tables/scheduler)
 * [system.workloads](/pt-BR/reference/system-tables/workloads)
 * [system.resources](/pt-BR/reference/system-tables/resources)

@@ -1,11 +1,14 @@
 #include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
 #include <base/DecomposedFloat.h>
+#include <Common/ByteSetLookup.h>
 #include <Common/Hex.h>
 #include <Common/formatIPv6.h>
 #include <Common/NaNUtils.h>
 
 #include <zmij.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -394,6 +397,178 @@ template void writeFloatTextThroughStackBuffer(BFloat16 x, WriteBuffer & buf, bo
 
 }
 
+namespace
+{
+
+/// The number of '0' at the end of the `size` digits at `digits`, eight at a time.
+size_t countTrailingZeroDigits(const char * digits, size_t size)
+{
+    size_t rest = size;
+    while (rest >= 8)
+    {
+        UInt64 word = 0;
+        memcpy(&word, digits + rest - 8, 8);
+        word ^= 0x3030303030303030ULL;
+        if (word)
+        {
+            /// The last digit is the most significant byte of the word on little-endian, the least on big-endian.
+            if constexpr (std::endian::native == std::endian::little)
+                return size - rest + std::countl_zero(word) / 8;
+            else
+                return size - rest + std::countr_zero(word) / 8;
+        }
+        rest -= 8;
+    }
+    while (rest > 0 && digits[rest - 1] == '0')
+        --rest;
+    return size - rest;
+}
+
+UInt32 countTrailingZeroBits(const UInt128 & value)
+{
+    if (UInt64 low = value.items[UInt128::_impl::little(0)])
+        return std::countr_zero(low);
+    return 64 + std::countr_zero(value.items[UInt128::_impl::little(1)]);
+}
+
+/// The digits are copied this many bytes at a time, which takes a few vector moves rather than a call: the bytes after
+/// the digits are not part of the text, and the next write overwrites them.
+template <typename T>
+constexpr size_t wide_decimal_digits_chunk = (max_int_width<make_unsigned_t<T>> + 15) / 16 * 16;
+
+/// The longest fractional field: the longest fixed fractional length that `writeText` accepts.
+template <typename T>
+constexpr size_t max_wide_decimal_fractional_length
+    = sizeof(T) > sizeof(UInt256) ? std::numeric_limits<UInt512>::digits10 : std::numeric_limits<UInt256>::digits10;
+
+/// The sign, the whole digits, the point, and the longest fractional field or a whole chunk of digits.
+template <typename T>
+constexpr size_t max_wide_decimal_text_length
+    = 3 + max_int_width<make_unsigned_t<T>> + std::max(wide_decimal_digits_chunk<T>, max_wide_decimal_fractional_length<T>);
+
+/// Writes at most `max_wide_decimal_text_length<T>` bytes from `p`, and returns the end of the text.
+template <typename T>
+char * writeWideDecimalTextImpl(const T & value, UInt32 scale, bool negative, char * p, bool trailing_zeros,
+                                bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point)
+{
+    using U = make_unsigned_t<T>;
+    constexpr size_t chunk = wide_decimal_digits_chunk<T>;
+
+    /// Not `-value`: the minimum has no positive counterpart, and only `U` holds its magnitude.
+    const U magnitude = value < 0 ? static_cast<U>(-(value + 1)) + 1 : static_cast<U>(value);
+
+    *p = '-';
+    p += negative;
+
+    if constexpr (std::is_same_v<T, Int128>)
+    {
+        /// The fractional part can only be zero when the lowest `scale` bits are, as 10^scale is a multiple of 2^scale.
+        /// That is the case of whole numbers, which one division tells apart, and whose whole part is shorter to convert.
+        /// Only for `Decimal128`: for the wider types, converting all the digits is faster than that division.
+        if (scale && countTrailingZeroBits(magnitude) >= scale)
+        {
+            const U multiplier = static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale));
+            /// The multiplier of a scale above 19 takes more than 64 bits, and the division by it is a loop over the bits
+            /// of the quotient. Two divisions by multipliers of 64 bits give the same quotient (see
+            /// `DecimalUtils::getWholePart`).
+            const U whole = DecimalUtils::hasWideMultiplier128(scale)
+                ? magnitude / static_cast<U>(DecimalUtils::scaleMultiplier<T>(DecimalUtils::max_scale_of_64_bit_multiplier))
+                    / static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale - DecimalUtils::max_scale_of_64_bit_multiplier))
+                : magnitude / multiplier;
+            if (whole * multiplier == magnitude)
+            {
+                p = itoa(whole, p);
+                if (trailing_zeros)
+                {
+                    *p = '.';
+                    ++p;
+                    const size_t length = fixed_fractional_length ? fractional_length : scale;
+                    memset(p, '0', length);
+                    return p + length;
+                }
+                *p = '.';
+                return p + (force_decimal_point ? 1 : 0);
+            }
+        }
+    }
+
+    /// The chunks below read past the digits: those bytes are copied, but never become part of the text.
+    char digits[max_int_width<U> + chunk];
+    const size_t length = static_cast<size_t>(itoa(magnitude, digits) - digits);
+
+    /// The fractional field is `fraction_digits` digits from `fraction`, after the leading zeros of a value that has
+    /// fewer digits than the scale: all its digits, and a whole part of zero.
+    const char * fraction = digits;
+    size_t fraction_digits = length;
+    if (length > scale)
+    {
+        memcpy(p, digits, chunk);
+        p += length - scale;
+        fraction = digits + length - scale;
+        fraction_digits = scale;
+    }
+    else
+    {
+        *p = '0';
+        ++p;
+    }
+
+    const size_t trailing = countTrailingZeroDigits(fraction, fraction_digits);
+    if (trailing < fraction_digits || trailing_zeros)
+    {
+        *p = '.';
+        ++p;
+        memset(p, '0', chunk);
+        memcpy(p + scale - fraction_digits, fraction, chunk);
+        if (fixed_fractional_length)
+        {
+            /// Not shorter than the scale: `writeText` has rounded the value to it.
+            if (fractional_length > scale)
+                memset(p + scale, '0', fractional_length - scale);
+            return p + fractional_length;
+        }
+        return p + (trailing_zeros ? scale : scale - trailing);
+    }
+
+    *p = '.';
+    return p + (force_decimal_point ? 1 : 0);
+}
+
+}
+
+namespace detail
+{
+
+template <typename T>
+void writeWideDecimalText(const T & value, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
+                          bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point)
+{
+    constexpr size_t max_length = max_wide_decimal_text_length<T>;
+    if (likely(ostr.available() >= max_length))
+    {
+        ostr.position() = writeWideDecimalTextImpl(
+            value, scale, negative, ostr.position(), trailing_zeros, fixed_fractional_length, fractional_length, force_decimal_point);
+        return;
+    }
+
+    char buf[max_length];
+    char * end = writeWideDecimalTextImpl(
+        value, scale, negative, buf, trailing_zeros, fixed_fractional_length, fractional_length, force_decimal_point);
+    ostr.write(buf, end - buf);
+}
+
+template void writeWideDecimalText(const Int128 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                   bool force_decimal_point);
+template void writeWideDecimalText(const Int256 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                   bool force_decimal_point);
+template void writeWideDecimalText(const Int512 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                   bool force_decimal_point);
+
+}
+
 template <typename T>
 requires is_floating_point<T>
 void writeFloatText(T x, WriteBuffer & buf, const FormatSettings & settings, bool force_decimal_point)
@@ -490,26 +665,29 @@ template void writeFloatText(Float64 x, WriteBuffer & buf, const FormatSettings 
 template void writeFloatText(Float32 x, WriteBuffer & buf, const FormatSettings & settings, bool force_decimal_point);
 template void writeFloatText(BFloat16 x, WriteBuffer & buf, const FormatSettings & settings, bool force_decimal_point);
 
+namespace
+{
+
+/// A byte in the set never gets copied verbatim; it always reaches the switch in `writeJSONString`.
+/// 0xE2 is in the set because it leads U+2028 and U+2029: a bulk copy would swallow the lead byte and
+/// emit the sequence raw. Their continuation bytes need not be, being written unchanged either way.
+constexpr auto json_string_stop_sets = []
+{
+    constexpr auto escaped = [](char c) { return static_cast<UInt8>(c) <= 0x1F || c == '"' || c == '\\' || static_cast<UInt8>(c) == 0xE2; };
+    return std::array<ByteSetLookup, 2>{
+        ByteSetLookup::fromPredicate(escaped), ByteSetLookup::fromPredicate([escaped](char c) { return escaped(c) || c == '/'; })};
+}();
+
+}
+
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings)
 {
-    /// A byte with a nonzero entry never gets copied verbatim; it always reaches the switch below.
-    /// 0xE2 needs an entry because it leads U+2028 and U+2029: a bulk copy would swallow the lead byte and
-    /// emit the sequence raw. Their continuation bytes need none, being written unchanged either way.
-    static constexpr auto stop_tables = []
-    {
-        std::array<std::array<UInt8, 256>, 2> tables{};
-        for (auto & table : tables)
-        {
-            for (size_t i = 0; i <= 0x1F; ++i)
-                table[i] = 1;
-            table['"'] = 1;
-            table['\\'] = 1;
-            table[0xE2] = 1;
-        }
-        tables[true]['/'] = 1;
-        return tables;
-    }();
-    const auto & stop = stop_tables[settings.json.escape_forward_slashes];
+    writeJSONStringWithSlashEscaping(begin, end, buf, settings.json.escape_forward_slashes);
+}
+
+void writeJSONStringWithSlashEscaping(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    const auto & stop = json_string_stop_sets[escape_forward_slashes];
 
     writeChar('"', buf);
 
@@ -517,9 +695,7 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
 
     while (true)
     {
-        const char * run_end = it;
-        while (run_end != end && !stop[static_cast<UInt8>(*run_end)])
-            ++run_end;
+        const char * run_end = stop.find<true>(it, end);
 
         if (run_end != it)
         {
@@ -533,37 +709,31 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
         switch (*it)
         {
             case '\b':
-                writeChar('\\', buf);
-                writeChar('b', buf);
+                buf.write("\\b", 2);
                 break;
             case '\f':
-                writeChar('\\', buf);
-                writeChar('f', buf);
+                buf.write("\\f", 2);
                 break;
             case '\n':
-                writeChar('\\', buf);
-                writeChar('n', buf);
+                buf.write("\\n", 2);
                 break;
             case '\r':
-                writeChar('\\', buf);
-                writeChar('r', buf);
+                buf.write("\\r", 2);
                 break;
             case '\t':
-                writeChar('\\', buf);
-                writeChar('t', buf);
+                buf.write("\\t", 2);
                 break;
             case '\\':
-                writeChar('\\', buf);
-                writeChar('\\', buf);
+                buf.write("\\\\", 2);
                 break;
             case '/':
-                if (settings.json.escape_forward_slashes)
-                    writeChar('\\', buf);
-                writeChar('/', buf);
+                if (escape_forward_slashes)
+                    buf.write("\\/", 2);
+                else
+                    writeChar('/', buf);
                 break;
             case '"':
-                writeChar('\\', buf);
-                writeChar('"', buf);
+                buf.write("\\\"", 2);
                 break;
             default:
                 UInt8 c = *it;

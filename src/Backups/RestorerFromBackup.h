@@ -59,6 +59,9 @@ public:
     ContextMutablePtr getContext() const { return context; }
     const ZooKeeperRetriesInfo & getZooKeeperRetriesInfo() const { return zookeeper_retries_info; }
 
+    /// Whether the definition of the table was checked to be the same as in the backup.
+    bool isTableDefinitionSameAsInBackup(const IStorage & storage) const;
+
     /// Adds a data restore task which will be later returned by getDataRestoreTasks().
     /// This function can be called by implementations of IStorage::restoreFromBackup() in inherited storage classes.
     void addDataRestoreTask(DataRestoreTask && new_task);
@@ -91,6 +94,9 @@ private:
     void loadSystemAccessTables();
     void checkAccessForObjectsFoundInBackup() const;
 
+    /// Applies the settings constraints check of `CREATE [OR REPLACE] USER/ROLE/SETTINGS PROFILE` to the entities to restore.
+    void checkSettingsOfAccessEntitiesToRestore() const;
+
     /// Returns the data path of the "system.named_collections" table in the backup, or an empty
     /// string when this host's part of the backup holds no named collections.
     String findNamedCollectionsDataPathInBackup() const;
@@ -101,6 +107,12 @@ private:
     /// FINDING_TABLES_IN_BACKUP stage: the stage barrier before CHECKING_ACCESS_RIGHTS separates
     /// every registration from the restore.
     void registerNamedCollectionsForRestore();
+
+    /// Registers with the restore coordination the directory this host would restore the SQL-defined handlers from,
+    /// so that with a shared (replicated) storage of handlers the one host restoring it can process the directories
+    /// of every host sharing it (see `restoreSQLDefinedHandlers`). Runs in the FINDING_TABLES_IN_BACKUP stage, for
+    /// the same reason as `registerNamedCollectionsForRestore`.
+    void registerSQLDefinedHandlersForRestore();
 
     /// Restores named collections from the backup (if the backup has the "system.named_collections"
     /// table) before any database or table is created, because database and table engines resolve
@@ -149,6 +161,8 @@ private:
     /// Databases skipped during restore because they use external engines
     /// and restore_replace_external_engines_to_null is set.
     std::unordered_set<String> skipped_databases TSA_GUARDED_BY(mutex);
+
+    std::unordered_set<const IStorage *> tables_with_same_definition TSA_GUARDED_BY(mutex);
 };
 
 }

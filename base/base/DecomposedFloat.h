@@ -88,7 +88,7 @@ struct DecomposedFloat
 
     [[nodiscard]] int16_t normalizedExponent() const
     {
-        return int16_t(exponent()) - ((1ull << (Traits::exponent_bits - 1)) - 1);
+        return int16_t(int32_t(exponent()) - int32_t((1u << (Traits::exponent_bits - 1)) - 1));
     }
 
     [[nodiscard]] uint64_t mantissa() const
@@ -147,6 +147,10 @@ struct DecomposedFloat
             return rhs >= 0 ? -1 : 1;
         }
 
+        /// Infinity or NaN: larger in magnitude than any integer.
+        if (!isFinite())
+            return isNegative() ? -1 : 1;
+
         /// The case of the most negative integer
         if constexpr (is_signed_v<Int>)
         {
@@ -165,7 +169,7 @@ struct DecomposedFloat
             }
         }
 
-        /// Too large number: abs(float) > abs(rhs). Also the case with infinities and NaN.
+        /// Too large number: abs(float) > abs(rhs).
         if (normalizedExponent() >= static_cast<int16_t>(8 * sizeof(Int) - is_signed_v<Int>))
             return isNegative() ? -1 : 1;
 

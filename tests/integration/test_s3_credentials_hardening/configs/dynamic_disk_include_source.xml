@@ -1,4 +1,11 @@
 <clickhouse>
+    <!-- A whole S3 backend with the credentials of the operator. -->
+    <operator_s3_disk>
+        <type>s3</type>
+        <endpoint>http://minio1:9001/root/include_bypass/</endpoint>
+        <access_key_id>operator_key</access_key_id>
+        <secret_access_key>operator_secret</secret_access_key>
+    </operator_s3_disk>
     <evil_locations>
         <locations>
             <main>
@@ -33,6 +40,18 @@
             </main>
         </locations>
     </evil_locations_nosign_gcp>
+    <evil_locations_nosign_header>
+        <locations>
+            <main>
+                <object_storage_type>s3</object_storage_type>
+                <endpoint>http://minio1:9001/root/locations_bypass/</endpoint>
+                <no_sign_request>1</no_sign_request>
+                <header>Authorization: Bearer operator_token</header>
+                <local>1</local>
+                <enabled>1</enabled>
+            </main>
+        </locations>
+    </evil_locations_nosign_header>
     <evil_locations_local_path>
         <locations>
             <main>

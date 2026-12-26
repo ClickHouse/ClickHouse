@@ -1,0 +1,88 @@
+---
+title: '为什么启用 system.s3queue_log 等系统日志表后，该表仍然不存在？'
+sidebarTitle: '启用后系统日志表不存在'
+slug: /resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling
+description: 'system.s3queue_log 等系统日志表在首次刷写时才会创建，而不是在服务器启动时创建。可以通过 SYSTEM FLUSH LOGS 或 prepare_system_log_tables_on_startup 创建这些表。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Server Admin']
+keywords: ['system log tables', 's3queue_log', 'azure_queue_log', 'SYSTEM FLUSH LOGS', 'prepare_system_log_tables_on_startup', 'UNKNOWN_TABLE']
+---
+
+服务器在启动时不会创建系统日志表 (`system.query_log`、`system.part_log`、`system.s3queue_log`、`system.azure_queue_log` 以及其他 `*_log` 表) ，而是在首次向某张表刷写行时才创建该表。因此，即使服务器配置中已包含某个日志的配置段，只要该日志尚无数据可写入，对应的表就不会存在。如需立即创建这些表，请运行 [`SYSTEM FLUSH LOGS`](/zh/reference/statements/system#flush-logs)。
+
+## 示例 {#example}
+
+在 `config.d` 目录下的某个文件中启用 [`S3Queue`](/zh/reference/engines/table-engines/integrations/s3queue) 表引擎的日志，然后重启服务器：
+
+```xml
+<clickhouse>
+    <s3queue_log>
+        <database>system</database>
+        <table>s3queue_log</table>
+    </s3queue_log>
+</clickhouse>
+```
+
+该表尚不存在：
+
+```sql
+SELECT count() FROM system.s3queue_log;
+```
+
+```text
+Code: 60. DB::Exception: Unknown table expression identifier 'system.s3queue_log'. In scope SELECT count() FROM system.s3queue_log. (UNKNOWN_TABLE)
+```
+
+刷写日志，然后再次检查：
+
+```sql
+SYSTEM FLUSH LOGS s3queue_log;
+
+SELECT name, engine
+FROM system.tables
+WHERE database = 'system' AND name = 's3queue_log';
+```
+
+```text
+   ┌─name────────┬─engine────┐
+1. │ s3queue_log │ MergeTree │
+   └─────────────┴───────────┘
+```
+
+该表现已创建，在 `S3Queue` 表处理文件之前，表中不会有任何数据。
+
+## 原因说明 {#why-this-happens}
+
+每个系统日志都会先在内存中收集行，再由后台线程每隔 `flush_interval_milliseconds` 毫秒 (默认为 7500) 将其写入表中。表会在首次有行需要写入的刷写操作时创建：
+
+* `system.query_log` 会在第一次查询执行后的几秒内出现。
+* `system.s3queue_log` 和 `system.azure_queue_log` 只有在 `S3Queue` 或 `AzureQueue` 表处理文件时才会写入行，因此在没有此类表的服务器上，它们永远不会自动出现。
+
+`SYSTEM FLUSH LOGS` 会立即写入已收集的行，同时为所有已配置的日志创建表，包括没有数据的日志。如果指定名称列表，例如 `SYSTEM FLUSH LOGS s3queue_log, query_log`，则只处理列出的这些日志。
+
+## 在启动时创建表 {#create-the-tables-at-startup}
+
+如果脚本或监控查询要求这些表从一开始就存在，请启用服务器设置 [`prepare_system_log_tables_on_startup`](/zh/reference/settings/server-settings/settings/other#prepare_system_log_tables_on_startup)，然后重启服务器：
+
+```xml
+<clickhouse>
+    <prepare_system_log_tables_on_startup>true</prepare_system_log_tables_on_startup>
+</clickhouse>
+```
+
+随后，服务器会在开始接受查询之前创建所有已配置的 `system.*_log` 表。该设置默认关闭。如果配置了 `startup_scripts`，且未显式指定该设置，服务器会自动将其开启。
+
+## 如果表仍然不存在 {#if-the-table-is-still-missing}
+
+`SYSTEM FLUSH LOGS` 只会为已配置的日志创建表；如果某个日志缺少对应的配置段，它也不会报告。如果刷写后该表仍不存在，说明服务器没有读取到该配置段：
+
+* 配置段名称必须与日志名称一致，例如 `s3queue_log` 或 `azure_queue_log`，并且必须是根元素的直接子元素。
+* 系统日志在启动时完成设置，因此添加配置段后需要重启服务器。
+* 服务器启动时会写出[预处理后的配置文件](/zh/concepts/features/configuration/server-config/configuration-files#implementation-details)，可从中查看其实际使用的配置。
+
+## 相关页面 {#related-pages}
+
+* [系统表概览](/zh/reference/system-tables/overview)
+* [`system.s3queue_log`](/zh/reference/system-tables/s3queue_log) 和 [`system.azure_queue_log`](/zh/reference/system-tables/azure_queue_log)
+* [`SYSTEM FLUSH LOGS`](/zh/reference/statements/system#flush-logs)

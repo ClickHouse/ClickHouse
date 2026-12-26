@@ -1,11 +1,13 @@
 #include <Coordination/ACLMap.h>
 #include <Common/SipHash.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -63,7 +65,7 @@ ACLMap::MapEntry & ACLMap::numToAcl(ACLId id)
     return it->second;
 }
 
-ACLId ACLMap::convertACLs(const Coordination::ACLs & acls)
+ACLId NO_SANITIZE_UNSIGNED_OVERFLOW ACLMap::convertACLs(const Coordination::ACLs & acls)
 {
     if (acls.empty())
         return 0;
@@ -131,25 +133,35 @@ std::vector<std::pair<ACLId, Coordination::ACLs>> ACLMap::getMapping() const
     return vec;
 }
 
-void ACLMap::addMapping(ACLId acls_id, const Coordination::ACLs & acls)
+void NO_SANITIZE_UNSIGNED_OVERFLOW ACLMap::addMapping(ACLId acls_id, const Coordination::ACLs & acls)
 {
     std::lock_guard lock(map_mutex);
 
     if (!num_to_acl.emplace(std::piecewise_construct,
             std::forward_as_tuple(acls_id), std::forward_as_tuple(acls, 0)).second)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ACL with id {} already exists", acls_id);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "ACL with id {} already exists in the ACL map of the snapshot", acls_id);
     if (auto [it, inserted] = acl_to_num.emplace(acls, acls_id); !inserted)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ACLs with id {} and {} are identical", acls_id, it->second);
-    max_acl_id = std::max(acls_id + 1, max_acl_id); /// max_acl_id pointer next slot
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "ACLs with id {} and {} in the ACL map of the snapshot are identical", acls_id, it->second);
+    /// max_acl_id pointer next slot. For the maximum ID it wraps around to zero, as in `convertACLs`,
+    /// which skips IDs that are still in use.
+    max_acl_id = std::max(acls_id + 1, max_acl_id);
 }
 
 void ACLMap::addUsage(ACLId acl_id)
 {
-    if (acl_id == 0)
+    addUsage(acl_id, 1);
+}
+
+void ACLMap::addUsage(ACLId acl_id, uint64_t count)
+{
+    if (acl_id == 0 || count == 0)
         return;
 
     std::shared_lock shared_lock(map_mutex);
-    numToAcl(acl_id).usage++;
+    auto it = num_to_acl.find(acl_id);
+    if (it == num_to_acl.end())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "ACL id {} of a node is not in the ACL map of the snapshot", acl_id);
+    it->second.usage += count;
 }
 
 void ACLMap::removeUsage(ACLId acl_id)

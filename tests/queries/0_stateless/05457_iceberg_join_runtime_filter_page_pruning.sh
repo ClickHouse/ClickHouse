@@ -33,11 +33,14 @@ INSERT INTO dim_q VALUES (150);
 " < /dev/null
 
 # Every setting that decides whether the probe side gets a runtime filter, which side is probed, or whether row
-# groups and pages are pruned by statistics is pinned.
+# groups and pages are pruned by statistics is pinned. The columns cache is off, because the queries read the same
+# tables one after another: a query that takes from the cache the columns an earlier query read does not read the
+# pages, and so prunes none.
 SETTINGS="enable_join_runtime_filters = 1, join_algorithm = 'hash', enable_join_runtime_filters_index_analysis = 1, use_iceberg_partition_pruning = 1,
     join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
     use_hash_table_stats_for_join_reordering = 0, enable_parallel_replicas = 0, use_iceberg_metadata_files_cache = 0,
-    input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1, use_query_condition_cache = 0"
+    input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1, use_query_condition_cache = 0,
+    use_columns_cache = 0"
 
 # Runs the query with the pruning on and off: both must return the same rows.
 probe() { # probe <tag> <query> [<extra settings>]

@@ -17,9 +17,6 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="10485760" />
 
-* 类型：无符号整数
-* 默认值：1 MiB
-
 每个线程并行解析时的最小分块大小 (以字节为单位) 。
 
 ## min_compress_block_size {#min_compress_block_size}
@@ -54,6 +51,23 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 在聚合中使用连续键优化时，为保持其启用状态，缓存所需的最低命中率
 
+## min_marks_per_part_to_load_statistics {#min_marks_per_part_to_load_statistics}
+
+<SettingsInfoBlock type="UInt64" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "64"},{"label": "新增设置：当主键分析后仅剩少量数据需要读取时，跳过统计信息的加载。"}]}]} />
+
+主键分析之后，对于每个统计信息尚未载入内存的数据分区片段，剩余待读取标记数的最小值。只有达到该值时，才会加载列统计信息，用于裁剪 parts 以及对 `PREWHERE` 条件排序。
+
+加载统计信息需要对每个数据分区片段执行若干次读取。如果主键已将读取范围缩小到少量粒度，在冷启动时，加载统计信息的耗时可能比读取数据本身还长。如果剩余待读取的标记数少于该设置值与需加载统计信息的 parts 数量的乘积，则不会为上述优化加载统计信息：parts 不会基于统计信息进行裁剪，`PREWHERE` 条件将按其列的大小排序，与没有统计信息的表一致。已在内存中的统计信息则无论读取量大小都会被使用。
+
+直接利用统计信息返回 `min`、`max` 和 `count` 的结果 (参见 `use_statistics_for_min_max_aggregation`) 会取代读取操作，因此不受此设置影响。
+
+可选值：
+
+* 0 — 无论读取量大小，均加载统计信息。
+* 正整数 — 每个数据分区片段的标记数。
+
 ## min_os_cpu_wait_time_ratio_to_throw {#min_os_cpu_wait_time_ratio_to_throw}
 
 <SettingsInfoBlock type="Float" default_value="0" />
@@ -66,9 +80,9 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="24" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "新设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "新增设置。"}]}]} />
 
-指定在管道生成期间执行拆分后，`Resize` 或 `StrictResize` 处理器的最少输出流数量。如果生成的流数量小于该值，则不会执行拆分操作。
+指定在管道生成期间执行拆分后，`Resize`、`StrictResize` 或 `StickyResize` 处理器的最少输出流数量。如果生成的流数量小于该值，则不会执行拆分操作。`StickyResize` 位于 `file`、`url` 和对象存储读取之后，这些读取的流数量不少于线程数；拆分后，每个流只从其所在组内的流中获取数据块。
 
 ### 什么是 Resize 节点 {#what-is-a-resize-node}
 
@@ -100,7 +114,25 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ### 禁用该设置 {#disabling-the-setting}
 
-要禁用对 `Resize` 节点的拆分，请将此设置设为 0。这样会阻止在管道生成期间拆分 `Resize` 节点，使其保留原有结构，而不会被拆分为更小的节点。
+要禁用对 `Resize`、`StrictResize` 和 `StickyResize` 节点的拆分，请将此设置设为 0。这样会阻止在管道生成期间拆分这些节点，使其保留原有结构，而不会被拆分为更小的节点。
+
+## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
+
+<SettingsInfoBlock type="UInt64" default_value="100000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "100000"},{"label": "新增设置：在没有运行时过滤器的情况下，若哈希连接需要对每个左侧键（即平均长度超过 15 字节或长度未知的键）计算哈希，则此设置为该哈希连接右侧行数的最小值。`enable_packed_string_keys_in_hash_join` 还要求哈希表大于 L2 缓存。设为 0 时对所有连接都进行打包。"}]}]} />
+
+对于右侧有行数估算值的哈希连接，仅当使用精确键的哈希表大致超过 CPU 的 L2 缓存时，或此设置为 0 时，才会对其 `String` 键进行打包 (参见 `enable_packed_string_keys_in_hash_join`) 。表的大小等于右侧行数乘以单行字节数，其中单行字节数为 32 字节的单元加上键的平均长度 (长度未知时按 0 计) 。较小的连接从打包键中获益甚微，甚至可能变慢。
+
+超过 15 字节的打包键会针对左侧的每一行计算哈希。若连接带有运行时过滤器，且该过滤器主要只放行有匹配项的行 (参见 `enable_join_runtime_filters`) ，则只需对匹配的行计算哈希，因此无需设定最小值。若没有此类过滤器，此设置即为右侧行数的最小值。此设置在键的平均长度超过 15 字节时生效；长度未知时同样生效，因为此时按长键处理。键的长度可从该键的 `basic` 列统计信息中获知。`MergeTree` 表默认会收集这些统计信息，参见 `auto_statistics_types`。
+
+当键是 `Memory` 表的列、子查询中聚合函数的结果，或 `ON` 中表达式 (例如 `concat(k, 'x')` 或 `hex(k)`) 的结果时，该键没有统计信息。带有 `OR` 的连接不会使用统计信息。仅原样传递该列或按该列分组的子查询会保留统计信息。
+
+除 `SEMI` 和 `ANTI` 之外的 `LEFT` 连接以及 `FULL` 连接会保留左侧的所有行，因此不会生成运行时过滤器。`LEFT ANTI` 连接的过滤器放行的是没有匹配项的行，因此不计在内。
+
+如果启用了 `collect_hash_table_stats_during_joins`，行数取自同一连接上一次执行时的右侧行数；否则取查询优化器的估算值，`parallel_hash_join_threshold` 也使用该估算值。若没有优化器估算值，则取本服务器读取右表时自身的估算值。若两者都没有，连接会对键进行打包，除非规划该查询的服务器估算的右侧行数低于此最小值。分布式查询中的每个服务器都会根据自身的估算值、统计信息和缓存大小各自做出决定。
+
+设为 0 时对所有连接的键都进行打包。
 
 ## min_rows_ratio_for_hash_join_row_store {#min_rows_ratio_for_hash_join_row_store}
 
@@ -109,6 +141,14 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "5"},{"label": "新增设置，用于控制允许将哈希 join 载荷转换为行存储格式所需的 join 输出行数与构建端行数的最小估计比率。0 表示始终允许转换。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "3"},{"label": "降低了启用哈希 join 行存储所需的 join 输出行数与构建端行数的最小估计比率。"}]}]} />
 
 允许将哈希 join 载荷转换为行存储格式所需的 join 输出行数与构建端行数的最小估计比率。0 表示始终允许转换。
+
+## min_string_column_bytes_for_hash_join_row_store {#min_string_column_bytes_for_hash_join_row_store}
+
+<SettingsInfoBlock type="UInt64" default_value="8388608" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8388608"},{"label": "新增设置，用于控制构建端 `String` 列存入哈希连接行存储所需的最小估算大小。"}]}]} />
+
+构建端 `String` 列存入哈希连接行存储所需的最小估算大小，其估算方式为：估算行数乘以统计信息中的平均值大小。设为 0 表示 `String` 列不存入行存储。
 
 ## min_table_rows_to_use_projection_index {#min_table_rows_to_use_projection_index}
 

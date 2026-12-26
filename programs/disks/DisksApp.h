@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream> /// The commands of this program write to `std::cout`.
 #include <unordered_map>
 #include <vector>
 #include <Client/LineReader.h>
@@ -10,6 +11,7 @@
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 #include <Poco/SplitterChannel.h>
+#include <Poco/Thread.h>
 #include <Poco/Util/Application.h>
 
 #include <boost/program_options/positional_options.hpp>
@@ -28,7 +30,7 @@ public:
 
     int main(const std::vector<String> & /*args*/) override;
 
-    void printCommandHelpMessage(String command_name) const;
+    void printCommandHelpMessage(const String & command_name) const;
     void printCommandHelpMessage(CommandPtr command) const;
     void printAvailableCommandsHelpMessage() const;
 
@@ -60,10 +62,10 @@ private:
 
     std::vector<String> getCompletions(const String & prefix) const;
 
-    std::vector<String> getEmptyCompletion(String command_name) const;
+    std::vector<String> getEmptyCompletion(const String & command_name) const;
 
     void runInteractive();
-    void runInteractiveReplxx();
+    void runInteractiveLineReader();
     void runInteractiveTestMode();
 
     String getDefaultConfigFileName();

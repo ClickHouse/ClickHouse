@@ -25,7 +25,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #
 # Every cell compares the rows of the top with those of the same query with the feature off, as a multiset:
 # the top has no tie at its boundary. Reading every column keeps the other aggregate, whose records do not
-# combine as those of a lone `count()` do. The cell also compares every returned row with the row of its key
+# combine as those of a lone `count()` do: `adaptive_aggregator_combine_rows` is off, so `min(number)`
+# does not select one row per key. The cell also compares every returned row with the row of its key
 # in the full aggregation. The last three columns say whether a table thawed and whether the merge skipped
 # units and staged records. Each cell runs in its own clickhouse-local process, so the counters in
 # `system.events` belong to it alone.
@@ -38,15 +39,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # bucket holds below them: the keys of the first blocks and the less frequent keys of the middle.
 #
 # The last block keeps the hash-table statistics on. A top-K run whose tables thaw records the verdict, so the
-# next run of the same query does not use the adaptive aggregator. The pruning and its limit are part of the
-# key of the statistics, so the same aggregation without the `LIMIT`, or with another limit, has a verdict of
-# its own: each of them uses the adaptive aggregator on its first run.
+# tables of the next run of the same query start thawed. The pruning and its limit are part of the key of the
+# statistics, so the same aggregation without the `LIMIT`, or with another limit, has a verdict of its own: each
+# of them freezes its tables on its first run.
 
 # Every query runs under a throw-mode `max_rows_to_group_by` far above the number of groups, as the server
 # profile of the tests sets it: the top-K pruning and the thaw both hold under such a limit.
 SETTINGS="SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 4096;
     SET max_rows_to_group_by = 10000000000, group_by_overflow_mode = 'throw';
     SET adaptive_aggregator_freeze_threshold = 4096, adaptive_aggregator_freeze_threshold_bytes = 0;
+    SET adaptive_aggregator_combine_rows = 0;
     SET collect_hash_table_stats_during_aggregation = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
     SET optimize_aggregation_in_order = 0, optimize_injective_functions_in_group_by = 0;
     SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 1;"

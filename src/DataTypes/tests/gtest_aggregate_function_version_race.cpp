@@ -97,7 +97,7 @@ GTEST_TEST(DataTypeAggregateFunctionVersion, NestedInArrayIsRebuilt)
 {
     tryRegisterAggregateFunctions();
 
-    DataTypePtr shared = std::make_shared<DataTypeArray>(makeVersionedAggType());
+    DataTypePtr shared = DB::make_intrusive<DataTypeArray>(makeVersionedAggType());
     DataTypePtr assigned = shared;
     setVersionToAggregateFunctions(assigned, /*if_empty=*/true, /*revision=*/54452);
 

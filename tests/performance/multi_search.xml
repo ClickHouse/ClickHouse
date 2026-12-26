@@ -1,0 +1,34 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>count</name>
+            <values>
+                <value>10</value>
+                <value>100</value>
+                <value>200</value>
+                <value>255</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE multi_search_data (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO multi_search_data SELECT concat(lower(hex(sipHash64(number))), '@example.com') FROM numbers(100000)</fill_query>
+
+    <query>
+        WITH arrayMap(i -> arrayStringConcat(arrayMap(j -> char(97 + sipHash64(i, j) % 26), range(15))), range({count})) AS needles
+        SELECT count() FROM multi_search_data WHERE multiSearchAnyCaseInsensitive(s, needles)
+    </query>
+    <query>
+        WITH arrayMap(i -> toString(sipHash64(i)), range({count})) AS needles
+        SELECT count() FROM multi_search_data WHERE multiSearchAnyCaseInsensitive(s, needles)
+    </query>
+    <query>
+        WITH arrayMap(i -> concat('@', substring(hex(sipHash64(i)), 1, 10), '.com'), range({count})) AS needles
+        SELECT count() FROM multi_search_data WHERE multiSearchAnyCaseInsensitive(s, needles)
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS multi_search_data</drop_query>
+</test>

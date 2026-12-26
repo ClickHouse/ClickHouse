@@ -86,8 +86,8 @@ public:
     static DataTypePtr createResultType(AggregateFunctionIntersectionsKind kind_)
     {
         if (kind_ == AggregateFunctionIntersectionsKind::Count)
-            return std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeNumber<PointType>>();
+            return make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeNumber<PointType>>();
     }
 
     /// MaxIntersectionsData::Allocator uses the arena
@@ -129,12 +129,10 @@ public:
 
         for (size_t i = 0; i < size; ++i)
         {
-            writePODBinary(value[i].first, buf);
+            /// The numbers are little-endian in the state.
+            writeBinaryLittleEndian(value[i].first, buf);
             writePODBinary(zero_padding, buf);
-            if constexpr (std::endian::native == std::endian::little)
-                writePODBinary(value[i].second, buf);
-            else
-                writePODBinary(std::byteswap(value[i].second), buf);
+            writeBinaryLittleEndian(value[i].second, buf);
         }
     }
 
@@ -151,6 +149,15 @@ public:
 
         value.resize(size, arena);
         buf.readStrict(reinterpret_cast<char *>(value.data()), size * sizeof(value[0]));
+
+        if constexpr (std::endian::native != std::endian::little)
+        {
+            for (auto & point : value)
+            {
+                transformEndianness<std::endian::native, std::endian::little>(point.first);
+                transformEndianness<std::endian::native, std::endian::little>(point.second);
+            }
+        }
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override

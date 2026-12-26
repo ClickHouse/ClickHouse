@@ -27,8 +27,15 @@ public:
     std::optional<IcebergRESTCatalogWarehouseDefinition> tryGetDefinition(const String & name) const;
     std::map<String, IcebergRESTCatalogWarehouseDefinition> list() const;
 
-    /// Assigns a new uuid to the warehouse. Returns false if the warehouse already exists.
-    bool create(const String & name, IcebergRESTCatalogWarehouseDefinition definition);
+    enum class CreateResult
+    {
+        Created,
+        AlreadyExists,
+        /// Another warehouse was created between the overlap check and the write.
+        Conflict,
+    };
+    /// Assigns a new uuid to the warehouse.
+    CreateResult create(const String & name, IcebergRESTCatalogWarehouseDefinition definition);
 
     enum class ReplaceCredentialResult
     {
@@ -60,6 +67,8 @@ private:
 
     /// Builds the S3 client of the definition and reads the base location with it. An S3 error is reported as `BAD_ARGUMENTS`.
     void checkStorageAccess(const String & name, const IcebergRESTCatalogWarehouseDefinition & definition) const;
+
+    void validateServerCredentialLocation(const IcebergRESTCatalogWarehouseDefinition & definition) const;
 
     const ContextPtr context;
     const IcebergRESTCatalogKeeperConfig keeper_config;

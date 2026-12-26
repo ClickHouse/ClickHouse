@@ -42,6 +42,16 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
   تعني القيمة `0` استخدام جميع الأنوية.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+الحد الأقصى للعدد الإجمالي لخيوط التنفيذ التي تُحدِّث القواميس ذات تخطيطات `cache` (`cache` و`complex_key_cache` و`ssd_cache` و`complex_key_ssd_cache`). وتتشارك جميع هذه القواميس خيوط التنفيذ هذه. ولا يستخدم القاموس خيط تنفيذ إلا أثناء طلبه المفاتيح من مصدره، أما حدّه الخاص فتُحدِّده مَعلمة التخطيط `max_threads_for_updates`.
+
+عندما تكون جميع خيوط التنفيذ مشغولة، فإن القاموس الذي يجري لديه تحديث بالفعل يُحيل الطلب الجديد إلى هذا التحديث. أما القاموس الذي لا يجري لديه أي تحديث فينتظر توفّر خيط تنفيذ لمدة أقصاها قيمة `update_queue_push_timeout_milliseconds` المحددة في التخطيط. وبعد انقضائها تفشل عملية البحث وسائر الطلبات الموجودة في قائمة انتظار هذا القاموس مع الخطأ `CANNOT_SCHEDULE_TASK`. ويشمل ذلك عملية البحث التي تقرأ مفاتيح منتهية الصلاحية باستخدام `allow_read_expired_keys`.
+
+يتطلب تغيير هذا الإعداد إعادة تشغيل الخادم.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />الحد الأقصى لعدد اتصالات الخادم.
@@ -69,17 +79,11 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 ## max_iceberg_manifest_decode_thread_pool_free_size {#max_iceberg_manifest_decode_thread_pool_free_size}
 
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
-
-الحد الأقصى لعدد الخيوط (threads) الخاملة الاحتياطية التي يُحتفظ بها في مجمّع خيوط المخصص لفك ترميز ملفات manifest الخاصة ببيانات Iceberg.
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />الحد الأقصى لعدد الخيوط (threads) الخاملة الاحتياطية التي يُحتفظ بها في مجمّع خيوط المخصص لفك ترميز ملفات البيان الخاصة ببيانات Iceberg. تم إهمال هذا الإعداد ولم يعد له أي تأثير، إذ تُقرأ ملفات البيان الخاصة بـ Iceberg على مجمّع خيوط الإدخال والإخراج.
 
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
-<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="Yes" />
-
-الحد الأقصى للعدد الإجمالي للخيوط المستخدمة في فك ترميز ملفات manifest الخاصة ببيانات Iceberg.
-
-يُفصل هذا الـ مجمّع خيوط عن مجمّع خيوط الـ IO عن قصد: فمهمة فك الترميز قد تتوقف إلى أن يستهلك الاستعلام العناصر التي أنتجتها، بينما ينتظر فك ترميز manifest الحذف مهامه في مجمّع خيوط الـ IO قبل استهلاك أي عنصر — لذا فإن مشاركة مجمّع خيوط واحد قد تؤدي إلى تجمّد متبادل (deadlock).
+<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />الحد الأقصى للعدد الإجمالي للخيوط المستخدمة في فك ترميز ملفات البيان الخاصة ببيانات Iceberg. تم إهمال هذا الإعداد ولم يعد له أي تأثير، إذ تتم قراءة ملفات البيان الخاصة بـ Iceberg في مجمّع خيوط الإدخال والإخراج.
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
@@ -184,6 +188,10 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
+
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />عدد خيوط التنفيذ المشتركة بين جميع الجداول، والتي تتولى ملء ذاكرة التخزين المؤقت للبيانات الوصفية على القرص الخاصة بأجزاء بيانات `SharedMergeTree` عند بدء تشغيل الجدول.
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

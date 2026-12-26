@@ -103,6 +103,8 @@ Field zeroField(const Field & value)
         case Field::Types::Int128: return static_cast<Int128>(0);
         case Field::Types::UInt256: return static_cast<UInt256>(0);
         case Field::Types::Int256: return static_cast<Int256>(0);
+        case Field::Types::UInt512: return static_cast<UInt512>(0);
+        case Field::Types::Int512: return static_cast<Int512>(0);
         default:
             break;
     }

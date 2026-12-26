@@ -1,7 +1,6 @@
 ---
 description: 'Framing formats multiplex data, totals, extremes, progress, profile events, and server logs in a single response stream over HTTP'
 sidebarTitle: 'Framing formats'
-slug: /concepts/features/connect-to-clickhouse/protocols/http/framing-formats
 title: 'Framing formats'
 doc_type: 'reference'
 ---
@@ -13,6 +12,8 @@ Framing formats are independent of [output formats](/reference/formats): they en
 Framing can also make an output format more expressive - this is the one deliberate exception to the rule above. The `JSONCompactEachRow` family of formats drops totals and extremes in its plain output, because their rows would be indistinguishable from ordinary data rows. Under a framing format the packet kind tells them apart, so these formats emit totals and extremes rows (in their usual row syntax) into the `totals` and `extremes` packets. For these formats the concatenation of the payloads of the `data` packets alone is exactly what the output format would have produced without framing, and the `totals` and `extremes` packets carry additional rows that the unframed output does not contain - so a client that reconstructs the unframed output from such a stream should concatenate only the `data` payloads.
 
 The framing format is selected by the query-level setting `framing_output_format`. It currently applies to the HTTP protocol and is ignored for other interfaces.
+
+A framed response has the `Content-Type` of the framing format, so it does not tell the content type of the output format. The server sends that one in the `X-ClickHouse-Format-Content-Type` response header, next to the name of the output format in the `X-ClickHouse-Format` header. The name alone is not always enough: the `Chart` format writes an image (`image/svg+xml`) or a text (`text/plain; charset=UTF-8`) depending on the `chart_output` setting. The header is absent if the response carries no payload of an output format: for a query without a result, and for a query that fails before its output format is created.
 
 Server logs are included as packets if the `send_logs_level` setting is set. Profile events are included if the `send_profile_events` setting is enabled (default). Progress and profile events packets are sent at most once in `interactive_delay` microseconds.
 
