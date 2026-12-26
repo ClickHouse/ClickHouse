@@ -1,8 +1,10 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
@@ -250,6 +252,21 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
 
     const UInt64 limit = push_down_limit ? getLimitAboveLimitBy(stack, *limit_by) : 0;
     sort->updateLimitByHint(limit_by->getColumns(), length, offset, limit, limit_by->alwaysReadTillEnd());
+}
+
+void pushLimitIntoJoin(const Stack & stack)
+{
+    IQueryPlanStep * step = stack.back().node->step.get();
+    if (auto * join = typeid_cast<JoinStep *>(step))
+    {
+        if (canStopReadingEarly(stack))
+            join->setLimitAbove();
+    }
+    else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
+    {
+        if (canStopReadingEarly(stack))
+            nested_loop_join->setLimitAbove();
+    }
 }
 
 }
