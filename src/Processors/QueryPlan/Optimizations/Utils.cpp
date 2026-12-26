@@ -793,16 +793,8 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
     return true;
 }
 
-bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
+bool canReadSelectedRowsByAddress(ReadFromMergeTree * reading)
 {
-    /// Allow FINAL only for ReplacingMergeTree.
-    if (reading->isQueryWithFinal()
-        && reading->getMergeTreeData().merging_params.mode != MergeTreeData::MergingParams::Replacing)
-        return false;
-
-    if (reading->isQueryWithSampling())
-        return false;
-
     if (reading->getMutationsSnapshot()->hasPatchParts())
         return false;
 
@@ -813,6 +805,19 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
         return false;
 
     return true;
+}
+
+bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
+{
+    /// Allow FINAL only for ReplacingMergeTree.
+    if (reading->isQueryWithFinal()
+        && reading->getMergeTreeData().merging_params.mode != MergeTreeData::MergingParams::Replacing)
+        return false;
+
+    if (reading->isQueryWithSampling())
+        return false;
+
+    return canReadSelectedRowsByAddress(reading);
 }
 
 }
