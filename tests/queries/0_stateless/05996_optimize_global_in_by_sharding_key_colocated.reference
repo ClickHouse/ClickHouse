@@ -1,0 +1,13 @@
+shards_populated	1	1	1	1
+direct_sharding_global_in_exact_equivalence
+240	33480	9513480
+240	33480	9513480
+direct_sharding_global_not_in_exact_equivalence
+60	11370	5381370
+60	11370	5381370
+hash_sharding_global_in_exact_equivalence
+100	7450
+100	7450
+hash_sharding_global_not_in_exact_equivalence
+100	12450
+100	12450
