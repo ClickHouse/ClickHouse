@@ -169,6 +169,9 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
+    /// The aliases of the lambdas of the current and the enclosing select queries:
+    /// they can be called like functions.
+    mutable std::unordered_set<String> lambda_aliases;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -212,6 +215,8 @@ private:
         /// Like in `MarkTableIdentifiersVisitor`, only the aliases of the current select query
         /// are considered: an alias is not visible inside a nested select query and vice versa.
         auto enclosing_query_aliases = std::move(expression_aliases);
+        /// Unlike the other aliases, a lambda of an enclosing select query can be called in a nested one.
+        auto enclosing_lambda_aliases = lambda_aliases;
         expression_aliases.clear();
         for (const auto & child : select.children)
             collectAliases(child);
@@ -228,6 +233,7 @@ private:
         }
 
         expression_aliases = std::move(enclosing_query_aliases);
+        lambda_aliases = std::move(enclosing_lambda_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
 
@@ -358,7 +364,7 @@ private:
         return nullptr;
     }
 
-    /// Collect aliases of expressions in the subtree, skipping nested select queries:
+    /// Collect aliases of expressions and lambdas in the subtree, skipping nested select queries:
     /// their aliases are collected when the visitor descends into them.
     void collectAliases(const ASTPtr & ast) const
     {
@@ -367,7 +373,11 @@ private:
 
         String alias = ast->tryGetAlias();
         if (!alias.empty())
+        {
             expression_aliases.insert(alias);
+            if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+                lambda_aliases.insert(alias);
+        }
 
         for (const auto & child : ast->children)
             collectAliases(child);
@@ -463,7 +473,9 @@ private:
     /// Replace `currentDatabase()` with a literal everywhere in the subtree.
     void substituteCurrentDatabase(ASTPtr & ast, IAST & parent) const
     {
-        if (const auto * function = ast->as<ASTFunction>(); function && isCurrentDatabaseFunction(*function))
+        /// A lambda with the same name is called instead of the function, e.g. `WITH (() -> 'db') AS current_database`.
+        if (const auto * function = ast->as<ASTFunction>();
+            function && isCurrentDatabaseFunction(*function) && !lambda_aliases.contains(function->name))
         {
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
             /// However, just for safety, let's store the old node for a little longer.
