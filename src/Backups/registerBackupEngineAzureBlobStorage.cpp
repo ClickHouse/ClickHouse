@@ -43,6 +43,7 @@ namespace
         AzureBlobStorage::ConnectionParams connection_params;
         String blob_path;
         String archive_name;
+        NamedCollectionPtr collection;
     };
 
     String stripOneTrailingSlash(String str)
@@ -103,6 +104,7 @@ namespace
 
         if (auto collection = backup_info.getNamedCollection(context))
         {
+            location.collection = collection;
             const String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             const String container_name = collection->get<String>("container");
             location.blob_path = collection->getOrDefault<String>("blob_path", "");
@@ -231,7 +233,7 @@ void registerBackupEngineAzureBlobStorage(BackupFactory &);
 
 void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 {
-    auto creator_fn = []([[maybe_unused]] BackupFactory::CreateParams params) -> std::unique_ptr<IBackup>
+    auto creator_fn = [](BackupFactory::CreateParams params) -> std::unique_ptr<IBackup>
     {
 #if USE_AZURE_BLOB_STORAGE
         auto location = resolveAzureBackupLocation(params.backup_info, params.context);
@@ -277,6 +279,12 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 #if CLICKHOUSE_CLOUD
             auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    params.context,
+                    AccessTypeObjects::Source::AZURE,
+                    location.collection,
+                    {"connection_string", "container", "blob_path"},
+                    azureBackupSecretArguments());
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",
@@ -304,26 +312,29 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
         return std::make_unique<BackupImpl>(params, archive_params, writer);
 
 #else
+        UNUSED(params);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AzureBlobStorage support is disabled");
 #endif
     };
 
-    auto destination_identity_fn = []([[maybe_unused]] const BackupInfo & backup_info, [[maybe_unused]] ContextPtr context) -> Strings
+    auto destination_identity_fn = [](const BackupInfo & backup_info, ContextPtr context) -> Strings
     {
 #if USE_AZURE_BLOB_STORAGE
         return getAzureDestinationIdentity(backup_info, context);
 #else
+        UNUSED(backup_info, context);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AzureBlobStorage support is disabled");
 #endif
     };
 
-    auto source_access_fn = []([[maybe_unused]] const BackupInfo & backup_info,
-                               [[maybe_unused]] ContextPtr context,
-                               [[maybe_unused]] IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
+    auto source_access_fn = [](const BackupInfo & backup_info,
+                               ContextPtr context,
+                               IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
     {
 #if USE_AZURE_BLOB_STORAGE
         return getAzureSourceAccess(backup_info, context, open_mode);
 #else
+        UNUSED(backup_info, context, open_mode);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AzureBlobStorage support is disabled");
 #endif
     };

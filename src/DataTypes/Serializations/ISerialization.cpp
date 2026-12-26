@@ -10,6 +10,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/Serializations/SerializationObjectPool.h>
+#include <DataTypes/Serializations/SubstreamView.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/ParseError.h>
 #include <IO/Operators.h>
@@ -17,6 +18,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <absl/strings/str_split.h>
+#include <bit>
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -470,6 +472,12 @@ String getNameForSubstreamPath(
             stream_name += ".paths_data";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPathsMarks)
             stream_name += ".paths_marks";
+        else if (it->type == SubstreamType::ObjectTypedSharedDataPathsRegionData)
+            stream_name += ".paths_region_data";
+        else if (it->type == SubstreamType::ObjectTypedSharedDataPathsRegionMarks)
+            stream_name += ".paths_region_marks";
+        else if (it->type == SubstreamType::ObjectTypedSharedDataPaths)
+            stream_name += ".paths";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPath)
         {
             /// The path shares its files with every other SHARED path, so the element exists in cache keys only.
@@ -496,7 +504,7 @@ String ISerialization::getFileNameForStream(const NameAndTypePair & column, cons
     return getFileNameForStream(column.getNameInStorage(), path, settings);
 }
 
-static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path)
+bool ISerialization::isPossibleOffsetsOfNested(const SubstreamPath & path)
 {
     /// Arrays of Nested cannot be inside other types.
     /// So it's ok to check only first element of path.
@@ -517,6 +525,9 @@ static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path
 
 String ISerialization::getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings)
 {
+    if (auto view = getStreamView(path))
+        return getFileNameForStream(name_in_storage, getStreamViewFilePath(path, view->data_stream), settings);
+
     String stream_name;
     if (settings.share_nested_offsets)
     {
@@ -740,12 +751,28 @@ void ISerialization::serializeForHashCalculation(const IColumn & column, size_t 
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
 }
 
+void ISerialization::alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment)
+{
+    static constexpr char padding[8] = {};
+    chassert(row_alignment >= 1 && row_alignment <= sizeof(padding) && std::has_single_bit(row_alignment));
+    if (const size_t misalignment = ostr.count() & (row_alignment - 1))
+        ostr.write(padding, row_alignment - misalignment);
+}
+
 size_t ISerialization::serializeRangeForHashCalculation(
-    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
 {
     size_t row = begin;
     for (; row < end && ostr.count() < max_bytes; ++row)
     {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
         serializeForHashCalculation(column, row, ostr);
         row_ends.push_back(ostr.count());
     }
@@ -889,8 +916,41 @@ bool ISerialization::isPrefetchNeededForSubstream(const DB::ISerialization::Subs
     /// The data substreams of the JSON shared data and of the typed shared data are not read from the start of the
     /// granule: a path's data is located via a mark in another stream and read by seeking to it. With many JSON paths
     /// the granule is large, so prefetching from the start can fetch data we never read.
-    auto last = path[prefix_len - 1].type;
-    return last != Substream::ObjectSharedDataData && last != Substream::ObjectTypedSharedDataPathsData;
+    const auto & last = path[prefix_len - 1];
+    /// The region streams are read only through views of their substreams, never whole.
+    if (last.type == Substream::ObjectTypedSharedDataPathsRegionData || last.type == Substream::ObjectTypedSharedDataPathsRegionMarks)
+        return false;
+    return last.type != Substream::ObjectSharedDataData && last.type != Substream::ObjectTypedSharedDataPathsData;
+}
+
+bool ISerialization::isStreamReadThroughViews(const SubstreamPath & path)
+{
+    if (path.empty())
+        return false;
+    auto last = path.back().type;
+    return last == Substream::ObjectTypedSharedDataPathsRegionData || last == Substream::ObjectTypedSharedDataPathsRegionMarks;
+}
+
+std::shared_ptr<const ISerialization::Substream::StreamView> ISerialization::getStreamView(const SubstreamPath & path)
+{
+    for (const auto & element : path)
+    {
+        if (element.view)
+            return element.view;
+    }
+    return nullptr;
+}
+
+ISerialization::SubstreamPath ISerialization::getStreamViewFilePath(const SubstreamPath & path, Substream::Type file)
+{
+    auto view_element = std::ranges::find_if(path, [](const auto & element) { return element.view != nullptr; });
+    if (view_element == path.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Substream path has no view");
+
+    SubstreamPath file_path;
+    file_path.insert(file_path.end(), path.begin(), view_element);
+    file_path.emplace_back(file);
+    return file_path;
 }
 
 bool ISerialization::isDynamicSubcolumn(const DB::ISerialization::SubstreamPath & path, size_t prefix_len)
@@ -1015,7 +1075,7 @@ ISerialization::StreamFileNameSettings::StreamFileNameSettings(const MergeTreeSe
     share_nested_offsets = merge_tree_settings[MergeTreeSetting::share_nested_offsets];
 }
 
-void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, ISerialization::Substream substream) const
+void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, const ISerialization::Substream & substream) const
 {
     path.push_back(substream);
     callback(path);

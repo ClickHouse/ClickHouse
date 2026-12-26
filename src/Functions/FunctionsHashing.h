@@ -736,7 +736,7 @@ struct JavaHashImpl
 
     static ReturnType combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -772,7 +772,7 @@ struct JavaHashUTF16LEImpl
 
     static Int32 combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -794,7 +794,7 @@ struct HiveHashImpl
 
     static Int32 combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Hive hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Hive hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -1305,30 +1305,35 @@ private:
         else if (const auto * col_const = checkAndGetColumn<ColumnConst>(column);
             col_const && hasValuesOfSize(col_const->getDataColumn(), value_size))
         {
+            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
+            const char * value = col_const->getDataColumn().getRawData().data();
+            const size_t size = vec_to.size();
+
             if constexpr (Keyed)
             {
                 if (!key_cols.is_const)
                 {
-                    ColumnPtr full_column = col_const->convertToFullColumn();
-                    return executeFixedSizeType<ValueHash, first>(key_cols, full_column.get(), vec_to);
+                    for (size_t i = 0; i < size; ++i)
+                    {
+                        if (i != 0)
+                            key = Impl::getKey(key_cols, i);
+                        const ToType hash = ValueHash::apply(key, value);
+                        if constexpr (first)
+                            vec_to[i] = hash;
+                        else
+                            vec_to[i] = combineHashes(key, vec_to[i], hash);
+                    }
+                    return;
                 }
             }
 
-            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
-            const char * value = col_const->getDataColumn().getRawData().data();
             const ToType hash = ValueHash::apply(key, value);
-            const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
             else if (!combineManyWith(vec_to, hash))
             {
                 for (size_t i = 0; i < size; ++i)
-                {
-                    if constexpr (Keyed)
-                        if (!key_cols.is_const && i != 0)
-                            key = Impl::getKey(key_cols, i);
                     vec_to[i] = combineHashes(key, vec_to[i], hash);
-                }
             }
         }
         else
@@ -1356,6 +1361,57 @@ private:
         executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
     }
 
+    /// The bytes of a number of a type that has no branch of its own in `executeAny`: `DateTime64`, `Time`, `Time64`,
+    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`, which hashes
+    /// a `LowCardinality` column of numbers. Without `in_register`: with it, `xxHash32` is slower on 8 bytes.
+    /// Returns whether the column is one of numbers.
+    template <bool first>
+    bool executeNumberBytes(
+        const KeyColumnsType & key_cols, const IDataType & type, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        if (!type.isValueRepresentedByNumber())
+            return false;
+        const auto * column_const = typeid_cast<const ColumnConst *>(column);
+        const IColumn & values = column_const ? column_const->getDataColumn() : *column;
+        if (!dynamic_cast<const ColumnFixedSizeHelper *>(&values))
+            return false;
+
+        static constexpr bool reverse_bytes = std::endian::native == std::endian::big;
+        switch (values.sizeOfValueIfFixed())
+        {
+            case 2:
+                executeFixedSizeType<ValueBytesHash<2, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 4:
+                executeFixedSizeType<ValueBytesHash<4, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 8:
+                executeFixedSizeType<ValueBytesHash<8, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 16:
+                executeFixedSizeType<ValueBytesHash<16, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 32:
+                executeFixedSizeType<ValueBytesHash<32, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 64:
+                executeFixedSizeType<ValueBytesHash<64, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// The numbers that get to `executeGeneric` (in a `LowCardinality` column) are hashed as their little-endian bytes,
+    /// so that the hash does not depend on the byte order of the platform.
+    static bool isNumberInBigEndianByteOrder(const IDataType & type)
+    {
+        if constexpr (std::endian::native == std::endian::big)
+            return type.isValueRepresentedByNumber();
+        else
+            return false;
+    }
+
     template <bool first>
     void executeGeneric(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to, const IDataType * type) const
     {
@@ -1375,6 +1431,9 @@ private:
         std::optional<WriteBufferFromOwnString> buf;
         if (!contiguous)
             buf.emplace();
+        /// The widest number has 64 bytes.
+        constexpr size_t max_number_size = 64;
+        const bool reverse_bytes = contiguous && isNumberInBigEndianByteOrder(*type);
         for (size_t i = 0, size = column->size(); i < size; ++i)
         {
             if constexpr (Keyed)
@@ -1384,7 +1443,14 @@ private:
             if (contiguous)
             {
                 auto bytes = column->getDataAt(i);
-                hash = apply(key, bytes.data(), bytes.size());
+                if (reverse_bytes && bytes.size() <= max_number_size)
+                {
+                    char little_endian_bytes[max_number_size];
+                    std::reverse_copy(bytes.data(), bytes.data() + bytes.size(), little_endian_bytes);
+                    hash = apply(key, little_endian_bytes, bytes.size());
+                }
+                else
+                    hash = apply(key, bytes.data(), bytes.size());
             }
             else
             {
@@ -1425,7 +1491,6 @@ private:
         constexpr size_t max_retained_bytes = 2 * DBMS_DEFAULT_BUFFER_SIZE;
         /// Each row starts at an address aligned to `row_alignment`, for the hash functions that load words.
         constexpr size_t row_alignment = 8;
-        static constexpr char padding[row_alignment] = {};
         PODArray<char> chars;
         PaddedPODArray<UInt64> ends;
         ends.reserve(max_chunk_rows);
@@ -1435,13 +1500,8 @@ private:
             ends.clear();
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(max_retained_bytes);
-            size_t end = begin;
-            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
-            {
-                out.write(padding, (row_alignment - out.count() % row_alignment) % row_alignment);
-                serialization.serializeForHashCalculation(column, end, out);
-                ends.push_back(out.count());
-            }
+            const size_t end = serialization.serializeRangeForHashCalculation(
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, row_alignment, ends);
             const char * data = chars.data();
             chassert(chars.empty() || reinterpret_cast<uintptr_t>(data) % row_alignment == 0);
             UInt64 row_begin = 0;
@@ -1609,7 +1669,7 @@ private:
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(DBMS_DEFAULT_BUFFER_SIZE);
             const size_t end = serialization.serializeRangeForHashCalculation(
-                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, offsets);
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, 1, offsets);
             out.finalize();
             const char * data = reinterpret_cast<const char *>(chars.data());
             if constexpr (first)
@@ -2008,16 +2068,10 @@ private:
         else if (which.isUInt16()) executeIntType<UInt16, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt32()) executeIntType<UInt32, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt64()) executeIntType<UInt64, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt128()) executeBigIntType<UInt128, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt256()) executeBigIntType<UInt256, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt512()) executeBigIntType<UInt512, first>(key_cols, icolumn, vec_to);
         else if (which.isInt8()) executeIntType<Int8, first>(key_cols, icolumn, vec_to);
         else if (which.isInt16()) executeIntType<Int16, first>(key_cols, icolumn, vec_to);
         else if (which.isInt32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isInt64()) executeIntType<Int64, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt128()) executeBigIntType<Int128, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt256()) executeBigIntType<Int256, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt512()) executeBigIntType<Int512, first>(key_cols, icolumn, vec_to);
         else if (which.isUUID()) executeBigIntType<UUID, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv4()) executeIntType<IPv4, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv6()) executeBigIntType<IPv6, first>(key_cols, icolumn, vec_to);
@@ -2026,12 +2080,6 @@ private:
         else if (which.isDate()) executeIntType<UInt16, first>(key_cols, icolumn, vec_to);
         else if (which.isDate32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isDateTime()) executeIntType<UInt32, first>(key_cols, icolumn, vec_to);
-        /// TODO: executeIntType() for Decimal32/64 leads to incompatible result
-        else if (which.isDecimal32()) executeBigIntType<Decimal32, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal64()) executeBigIntType<Decimal64, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal128()) executeBigIntType<Decimal128, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal256()) executeBigIntType<Decimal256, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal512()) executeBigIntType<Decimal512, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat32()) executeIntType<Float32, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat64()) executeIntType<Float64, first>(key_cols, icolumn, vec_to);
         else if (which.isString()) executeString<first>(key_cols, icolumn, vec_to);
@@ -2039,7 +2087,8 @@ private:
         else if (which.isArray()) executeArray<first>(key_cols, from_type, icolumn, vec_to);
         else if (which.isNothing()) executeNothing<first>(key_cols, icolumn, vec_to);
         else if (which.isNullable()) executeNullable<first>(key_cols, from_type, icolumn, vec_to);
-        else executeGeneric<first>(key_cols, icolumn, vec_to, from_type);
+        else if (!executeNumberBytes<first>(key_cols, *from_type, icolumn, vec_to))
+            executeGeneric<first>(key_cols, icolumn, vec_to, from_type);
     }
 
     /// Return a fixed random-looking magic number when input is empty.
@@ -2411,7 +2460,7 @@ struct URLHierarchyHashImpl
           * (http, file - fit, mailto, magnet - do not fit), and after two slashes there is still something
           * For the rest, simply return the full URL as the only element of the hierarchy.
           */
-        if (pos == begin || pos == end || !(pos + 3 < end && pos[0] == ':' && pos[1] == '/' && pos[2] == '/'))
+        if (pos == begin || pos == end || !(end - pos > 3 && pos[0] == ':' && pos[1] == '/' && pos[2] == '/'))
         {
             return 0 == level ? end - begin : 0;
         }
