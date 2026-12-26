@@ -1545,12 +1545,18 @@ def check_settings_changes_history():
 
 
 def check_broken_links_in_diff():
-    """The links added by the PR must be reachable. Not run outside of PRs: the merge queue and
-    master would only get flaky on unrelated sites going down, as every link was checked in its PR."""
+    """The added links must be reachable. Only the public `PR` workflow runs this: backports,
+    the merge queue and master would only get flaky on unrelated sites going down (every link
+    was already checked in the PR), and the private workflows cannot read the diff in-container.
+    Only this workflow publishes the diff to the public bucket for the token-free check to read."""
     info = Info()
-    if info.pr_number <= 0:
+    if (
+        info.pr_number <= 0
+        or info.workflow_name != "PR"
+        or "private" in (info.repo_name or "").lower()
+    ):
         return ""
-    return check_pr_links(info.repo_name, info.pr_number)
+    return check_pr_links()
 
 
 def parse_args():

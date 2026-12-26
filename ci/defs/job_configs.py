@@ -451,7 +451,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,

@@ -340,16 +340,22 @@ class Info:
             tags={"retention": "default"},
         )
 
-    def get_change_diff(self):
+    def get_change_diff(self, anonymous=False):
         """The change diff of the pull request under test, as the Config Workflow stored
         it for a workflow with `ext={"enable_change_diff": True}`: the unified diff as
         `diff`, and the commits it is between as `head_sha`, `base_sha` and
-        `merge_base_sha`. None if the run did not store it."""
+        `merge_base_sha`. None if the run did not store it.
+
+        Pass `anonymous=True` to read it from the public bucket without credentials, e.g.
+        from a container that has no AWS secrets."""
         from .s3 import S3
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             if not S3.copy_file_from_s3(
-                s3_path=self._change_diff_s3_path(), local_path=tmp_dir, no_strict=True
+                s3_path=self._change_diff_s3_path(),
+                local_path=tmp_dir,
+                no_strict=True,
+                anonymous=anonymous,
             ):
                 return None
             with open(
