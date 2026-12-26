@@ -681,7 +681,6 @@ protected:
     ContextWeakMutablePtr query_context;
     ContextWeakMutablePtr session_context;      /// Session context or nullptr. Could be equal to this.
     ContextWeakMutablePtr global_context;       /// Global context. Could be equal to this.
-    ContextWeakMutablePtr background_context;   /// Context of background operations or a copy of global context. Could be equal to this.
 
     /// XXX: move this stuff to shared part instead.
     ContextMutablePtr buffer_context;  /// Buffer context. Could be equal to this.
@@ -738,6 +737,8 @@ protected:
     /// True while building the plan with parallel replicas that `automatic_parallel_replicas_mode` costs against the
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
+    /// That plan can replace the single-node plan as a whole, so it keeps the query's settings, which `getSetting` and
+    /// the replicas see, and the code that must act differently for it asks this mark instead.
     bool is_automatic_parallel_replicas_probe = false;
     /// Set below a nested `SETTINGS` clause that changes a value; unlike a setting, no deeper `SETTINGS` clause can undo it.
     bool settings_differ_from_enclosing_scope = false;
@@ -754,7 +755,6 @@ protected:
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static ContextPtr global_context_instance;
-    static ContextPtr background_context_instance;   /// Global holder to maintain ownership of background_context
 
     /// Temporary data for query execution accounting.
     TemporaryDataOnDiskScopePtr temp_data_on_disk;
@@ -983,6 +983,7 @@ public:
         MAX_ATTACHED_DATABASES,
         MAX_ATTACHED_DICTIONARIES,
         MAX_ATTACHED_TABLES,
+        MAX_ATTACHED_REPLICATED_TABLES,
         MAX_ATTACHED_VIEWS,
         MAX_NAMED_COLLECTIONS,
         MAX_NUM_THREADS_LOWER_THAN_LIMIT,
@@ -1025,6 +1026,14 @@ public:
     TemporaryDataOnDiskScopePtr getTempDataOnDisk() const;
     TemporaryDataOnDiskScopePtr getSharedTempDataOnDisk() const;
     void setTempDataOnDisk(TemporaryDataOnDiskScopePtr temp_data_on_disk_);
+
+    /// The temporary-data scope under which every part write creates the scope of its serialization spills: a child of
+    /// the root scope whose limit is the server's limit of all those spills together, or the root scope when that limit
+    /// was not set.
+    TemporaryDataOnDiskScopePtr getSerializationSpillsParentScope() const;
+    /// Creates that scope with the limit: `max_size` bytes, or when they are 0 `max_size_ratio` of the total size of the
+    /// temporary storage. Called once, after the temporary storage is set.
+    void setSerializationSpillsLimit(size_t max_size, double max_size_ratio);
 
     void setFilesystemCachesPath(const String & path);
     void setFilesystemCacheUser(const String & user) const;
@@ -1638,6 +1647,7 @@ public:
 #define APPLY_FOR_CONTEXT_LIMITED_ENTITIES_WITH_WARNING(M) \
     M(named_collection, NamedCollection, 1000lu, max_named_collection_num_to_warn, "max_named_collection_num_to_warn") \
     M(table, Table, 5000lu, max_table_num_to_warn, "max_table_num_to_warn") \
+    M(replicated_table, ReplicatedTable, 3000lu, max_replicated_table_num_to_warn, "max_replicated_table_num_to_warn") \
     M(view, View, 10000lu, max_view_num_to_warn, "max_view_num_to_warn") \
     M(dictionary, Dictionary, 1000lu, max_dictionary_num_to_warn, "max_dictionary_num_to_warn") \
     M(database, Database, 1000lu, max_database_num_to_warn, "max_database_num_to_warn")
@@ -1735,7 +1745,7 @@ public:
         return ptr && ptr.get() == this;
     }
 
-    bool hasBackgroundContext() const { return !background_context.expired(); }
+    bool hasBackgroundContext() const;
     bool isBackgroundContext() const
     {
         return is_background_operation;
@@ -2504,6 +2514,13 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
+    UInt64 getAutomaticParallelReplicasMode() const;
+    /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
+    /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
+    bool forcesPrimaryKey() const;
     bool canUseTaskBasedParallelReplicas() const;
     /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
     bool mayUseTaskBasedParallelReplicas() const;
@@ -2571,6 +2588,8 @@ private:
     bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
+
+    ContextMutablePtr buildBackgroundContext(String & profile_name) const;
 
     void setCurrentProfileWithLock(const String & profile_name, bool check_constraints, const std::lock_guard<ContextSharedMutex> & lock);
 
