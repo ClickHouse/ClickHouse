@@ -31,10 +31,10 @@ ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM s3('$csv', $auth, 'CSV', 'n UInt64'
 # Validation off: the ETag is not propagated, so the same read succeeds.
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM s3('$csv', $auth, 'CSV', 'n UInt64') SETTINGS s3_validate_etag_on_read = 0"
 
-# s3Cluster with bucket splitting: the coordinator opens the object via createReadBuffer using a
-# skip_object_metadata placeholder (empty etag). Validation must still fire there (createReadBuffer
-# refetches the metadata to obtain the etag), so the read fails with S3_OBJECT_CHANGED_DURING_READ.
+# s3Cluster with bucket splitting: the coordinator fetches the metadata of the key, which the cluster
+# iterator skips, and reads the footer to split the file (batch size 0 splits this small file).
+# Validation must fire there, so the read fails with S3_OBJECT_CHANGED_DURING_READ.
 # The explicit structure ('n UInt64') bypasses schema inference, so the failure must come from the
 # bucket-splitting read (ObjectIteratorSplitByBuckets), not from inference reading the object first.
-${CLICKHOUSE_CLIENT} -q "SELECT count() FROM s3Cluster('test_cluster_one_shard_three_replicas_localhost', '$parq', $auth, 'Parquet', 'n UInt64') SETTINGS s3_validate_etag_on_read = 1, cluster_table_function_split_granularity = 'bucket'" 2>&1 \
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM s3Cluster('test_cluster_one_shard_three_replicas_localhost', '$parq', $auth, 'Parquet', 'n UInt64') SETTINGS s3_validate_etag_on_read = 1, cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0" 2>&1 \
     | grep -oF "S3_OBJECT_CHANGED_DURING_READ" | head -n 1

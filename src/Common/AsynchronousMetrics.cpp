@@ -139,7 +139,7 @@ AsynchronousMetrics::AsynchronousMetrics(
     const ProtocolServerMetricsFunc & protocol_server_metrics_func_,
     bool update_jemalloc_epoch_,
     bool update_rss_,
-    [[maybe_unused]] bool collect_psi_metrics)
+    bool collect_psi_metrics)
     : update_period(update_period_seconds)
     , log(getLogger("AsynchronousMetrics"))
     , protocol_server_metrics_func(protocol_server_metrics_func_)
@@ -212,6 +212,8 @@ AsynchronousMetrics::AsynchronousMetrics(
     openBlockDevices();
     openEDAC();
     openSensorsChips();
+#else
+    UNUSED(collect_psi_metrics);
 #endif
 }
 
@@ -2926,7 +2928,7 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
             {"INTERSERVER_HTTPS", {"InterserverSecureRejectedConnections", "Number of rejected connections for the replicas communication protocol (with TLS)."}},
             {"MYSQL", {"MySQLRejectedConnections", "Number of rejected connections for the MySQL compatibility protocol."}},
             {"POSTGRESQL", {"PostgreSQLRejectedConnections", "Number of rejected connections for the PostgreSQL compatibility protocol."}},
-            {"GRPC", {"GRPCRejectedConnections", "Number of rejected connections for the GRPC protocol."}},
+            {"GRPC", {"GRPCRejectedConnections", "Number of rejected calls for the gRPC protocol."}},
             {"PROMETHEUS", {"PrometheusRejectedConnections", "Number of rejected connections for the Prometheus endpoint. Note: prometheus endpoints can be also used via the usual HTTP/HTTPs ports."}},
             {"keeper_server.tcp_port", {"KeeperTCPRejectedConnections", "Number of rejected connections for the Keeper TCP protocol (without TLS)."}},
             {"keeper_server.tcp_port_secure", {"KeeperTCPSecureRejectedConnections", "Number of rejected connections for the Keeper TCP protocol (with TLS)."}}

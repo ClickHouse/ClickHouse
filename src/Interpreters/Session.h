@@ -26,6 +26,7 @@ struct User;
 using UserPtr = std::shared_ptr<const User>;
 class SessionLog;
 class X509Certificate;
+struct TLSConnectionParameters;
 
 /** Represents user-session from the server perspective,
  *  basically it is just a smaller subset of Context API, simplifies Context management.
@@ -77,10 +78,6 @@ public:
     /// Returns the ID of the authenticated user, or `std::nullopt` before the authentication.
     std::optional<UUID> getUserID() const { return user_id; }
 
-    /// Returns the name of the session context's user, which `EXECUTE AS` may have switched from the authenticated user,
-    /// or `std::nullopt` if that user no longer exists.
-    std::optional<String> tryGetSessionUserName() const;
-
     /// Modify the session's ClientInfo.
     void setClientInfo(const ClientInfo & client_info);
     void setClientName(const String & client_name);
@@ -90,6 +87,8 @@ public:
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
     /// The server name that the client asked for in the SNI extension of the TLS handshake of this connection.
     void setTLSServerNameIndication(const String & tls_sni);
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on this connection.
+    void setTLSConnectionParameters(const TLSConnectionParameters & tls);
     void setForwardedFor(const String & forwarded_for);
     void setQuotaClientKey(const String & quota_key);
     void setConnectionClientVersion(UInt64 client_version_major, UInt64 client_version_minor, UInt64 client_version_patch, unsigned client_tcp_protocol_version);

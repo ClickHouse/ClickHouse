@@ -427,12 +427,13 @@ struct AggregateFunctionSumKahanData
     T sum{};
     T compensation{};
 
+    /// The compensation is added to correct the sum, as in `mergeImpl`.
     template <typename Value>
     void ALWAYS_INLINE addImpl(Value value, T & out_sum, T & out_compensation)
     {
-        auto compensated_value = static_cast<T>(value) - out_compensation;
+        auto compensated_value = static_cast<T>(value) + out_compensation;
         auto new_sum = out_sum + compensated_value;
-        out_compensation = (new_sum - out_sum) - compensated_value;
+        out_compensation = compensated_value - (new_sum - out_sum);
         out_sum = new_sum;
     }
 
@@ -543,14 +544,14 @@ struct AggregateFunctionSumKahanData
     template <typename Out>
     void write(Out & out) const
     {
-        writeBinary(sum, out);
-        writeBinary(compensation, out);
+        writeBinaryLittleEndian(sum, out);
+        writeBinaryLittleEndian(compensation, out);
     }
 
     void read(ReadBuffer & buf)
     {
-        readBinary(sum, buf);
-        readBinary(compensation, buf);
+        readBinaryLittleEndian(sum, buf);
+        readBinaryLittleEndian(compensation, buf);
     }
 
     [[nodiscard]] T get() const

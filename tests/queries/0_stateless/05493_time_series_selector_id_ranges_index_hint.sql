@@ -38,15 +38,15 @@ INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) (id,
     ((2, '00000000-0000-0000-0000-000000000002'), [(toDateTime64(4000, 3), 9.)], toDateTime64(3600, 3), toDateTime64(4000, 3), toDateTime64(4000, 3));
 
 SELECT '-- one metric';
-SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_one_metric';
 
 SELECT '-- list of alternatives';
-SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"foo|bar"}', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"foo|bar"}', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_alternatives';
 
 SELECT '-- regular expression, no id ranges';
-SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"fo.|ba[r]"}', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"fo.|ba[r]"}', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_regex';
 
 SELECT '-- generated query: index hints, filters by the first component of id';
@@ -80,10 +80,10 @@ INSERT INTO ts_prune (metric_name, tags, samples) VALUES
 INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts_prune) (id, min_time, max_time) VALUES
     ((sipHash64('qux'), '00000000-0000-0000-0000-000000000001'), toDateTime64(150, 3), toDateTime64(150, 3));
 
-SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"foo|bar"}', 0, 1000, 'timestamp_and_value')
+SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"foo|bar"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
 SETTINGS log_comment = 'pruning_list', enable_parallel_replicas = 0;
 
-SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"fo.|ba[r]"}', 0, 1000, 'timestamp_and_value')
+SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"fo.|ba[r]"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
 SETTINGS log_comment = 'pruning_regex', enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;

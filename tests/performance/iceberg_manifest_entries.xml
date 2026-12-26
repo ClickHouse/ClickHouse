@@ -10,7 +10,7 @@
          suffix to prevent interactions with aborted runs -->
     <create_query>
         CREATE TABLE iceberg_manifest_entries (c0 Int64)
-        ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_manifest_entries_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')
+        ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_manifest_entries_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11'
     </create_query>
 
     <!-- One row per data file, so a single insert produces one snapshot whose manifest
