@@ -56,9 +56,9 @@
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeSet.h>
 
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -228,7 +228,7 @@ void updateHashWithConstantIdentity(const IColumn & column, const IDataType & ty
         updateHashWithLambda(
             hash_state,
             function_expression->getCapture(),
-            function_expression->getAcionsDAG(),
+            function_expression->getActionsDAGForSemanticAnalysis(),
             /*build_independent=*/true,
             /*input_header=*/nullptr,
             /*with_variable_size_constant_values=*/false,
@@ -579,7 +579,7 @@ void ActionsDAG::Node::updateOwnHash(
         updateHashWithLambda(
             hash_state,
             function_capture->getCapture(),
-            function_capture->getAcionsDAG(),
+            function_capture->getActionsDAGForSemanticAnalysis(),
             build_independent,
             input_header,
             with_variable_size_constant_values,
@@ -598,7 +598,7 @@ void ActionsDAG::Node::updateOwnHash(
                 updateHashWithLambda(
                     hash_state,
                     function_expression->getCapture(),
-                    function_expression->getAcionsDAG(),
+                    function_expression->getActionsDAGForSemanticAnalysis(),
                     build_independent,
                     input_header,
                     with_variable_size_constant_values,
@@ -607,7 +607,6 @@ void ActionsDAG::Node::updateOwnHash(
         }
     }
 
-    hash_state.update(is_function_compiled);
     hash_state.update(is_deterministic_constant);
 
     if (column)
@@ -970,7 +969,7 @@ static const ActionsDAG::Node & addCastImpl(
     ActionsDAG::NodeRawConstPtrs children = {&node_to_cast, cast_type_constant_node};
     auto func_base_cast = createInternalCast(ColumnWithTypeAndName{node_to_cast.result_type, node_to_cast.result_name}, cast_type, cast_kind, {}, context);
 
-    return dag.addFunction(func_base_cast, std::move(children), result_name);
+    return dag.addFunction(func_base_cast, std::move(children), std::move(result_name));
 }
 
 const ActionsDAG::Node & ActionsDAG::addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context)
@@ -1285,7 +1284,7 @@ bool removeUnreachableNodes(
     using ActionType = ActionsDAG::ActionType;
 
     UnorderedSetWithMemoryTracking<const Node *> non_deterministic_nodes;
-    absl::flat_hash_set<const Node *> required_nodes;
+    AbslFlatHashSet<const Node *> required_nodes;
     required_nodes.reserve(nodes.size());
     bool has_folded_nodes = false;
 
@@ -2156,8 +2155,8 @@ Block ActionsDAG::updateHeader(const Block & header) const
     size_t num_input_positions = 0;
 
     {
-        using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
-        absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+        using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+        AbslFlatHashMap<std::string_view, inline_vector> input_positions;
         input_positions.reserve(inputs.size());
 
         /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
@@ -2211,8 +2210,8 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
 {
     MatchedInputPositions result;
 
-    using inline_vector = absl::InlinedVector<size_t, 7>;
-    absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+    using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>;
+    AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
         input_positions[input_nodes[pos - 1]->result_name].emplace_back(pos - 1);
@@ -2252,7 +2251,7 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     ColumnsWithTypeAndName result_columns;
     result_columns.reserve(outputs.size());
 
-    absl::flat_hash_set<const Node *> visited;
+    AbslFlatHashSet<const Node *> visited;
     visitNodesPostOrder(
         outputs,
         visited,
@@ -2884,12 +2883,14 @@ bool ActionsDAG::hasUnsafeHiddenLambdaBody(const Node & node, const std::functio
     return false;
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const Node & root, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
-    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers);
+    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers, runtime_filters_read_value);
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
     /// A lambda body reads the call's arguments too: the ones it does not capture arrive as formal parameters.
     static constexpr auto is_representation_read = [](const IFunctionBase & function) { return !function.isDeterministic(); };
@@ -2915,7 +2916,11 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsRe
         auto [node, reads_representation] = to_visit.back();
         to_visit.pop_back();
 
-        if (!reads_representation && (!node->isDeterministic() || call_reads_representation(node)))
+        /// The lookup itself reads the value of the key; the functions that compute the key are checked as usual.
+        const bool is_runtime_filter_reading_value = runtime_filters_read_value
+            && node->type == ActionType::FUNCTION && node->function_base->getName() == "__applyFilter";
+
+        if (!reads_representation && ((!node->isDeterministic() && !is_runtime_filter_reading_value) || call_reads_representation(node)))
         {
             reads_representation = true;
             if (outermost_readers && readers_seen.insert(node).second)
@@ -3346,9 +3351,17 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
 
 void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
 {
-    std::unordered_map<std::string, const ActionsDAG::Node *> node_name_to_node;
-    for (auto & node : nodes)
-        node_name_to_node.emplace(node.result_name, &node);
+    NodeNameToNode node_name_to_node;
+    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+}
+
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+{
+    if (node_name_to_node.empty())
+    {
+        for (auto & node : nodes)
+            node_name_to_node.emplace(node.result_name, &node);
+    }
 
     struct Frame
     {
@@ -3442,6 +3455,7 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs
         auto node_to_move_it = second_node_it;
         ++second_node_it;
         nodes.splice(nodes.end(), second.nodes, node_to_move_it);
+        node_name_to_node.emplace(node_to_move_it->result_name, &*node_to_move_it);
 
         if (node_to_move_it->type == ActionType::INPUT)
             inputs.push_back(&(*node_to_move_it));
@@ -3455,7 +3469,7 @@ void ActionsDAG::unite(ActionsDAG && second)
     outputs.append_range(second.outputs);
 }
 
-ActionsDAG::SplitResult ActionsDAG::split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
+ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
 {
     /// Split DAG into two parts.
     /// (first_nodes, first_outputs) is a part which will have split_nodes in result.
@@ -4331,7 +4345,10 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         auto reads_replaced_input_representation = [&](const Node * conjunct)
         {
-            for (const auto * input : getInputsReadByRepresentation(*conjunct))
+            /// A runtime filter is applied to the cast of the opposite side's key, which has the type and the values of the
+            /// key the filter was built for, so its copy passes every row that can match. Being not deterministic, it must
+            /// not be taken for a function that tells the cast from the key (`isConstant`, `toColumnTypeName`).
+            for (const auto * input : getInputsReadByRepresentation(*conjunct, nullptr, /*runtime_filters_read_value=*/ true))
                 if (cross_type_allowed_nodes.contains(input))
                     return true;
             return false;
@@ -5504,7 +5521,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
-        function_expression->getAcionsDAG().serializeNodes(out, version, registry, input_header);
+        function_expression->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5896,7 +5913,7 @@ void ActionsDAG::serializeNodes(
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
-                function_capture->getAcionsDAG().serializeNodes(out, version, registry, input_header);
+                function_capture->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)

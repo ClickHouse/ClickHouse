@@ -166,8 +166,23 @@ void StorageS3Configuration::check(ContextPtr context)
 {
     validateNamespace(url.bucket);
     url.checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
     StorageObjectStorageConfiguration::check(context);
+}
+
+void StorageS3Configuration::checkHeaders(ContextPtr context, IObjectStorage & object_storage) const
+{
+    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+
+    /// The client also sends headers that are not in the definition: the `Authorization` of `gcp_oauth`, the endpoint config.
+    if (auto client = object_storage.tryGetS3StorageClient())
+    {
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+    }
 }
 
 void StorageS3Configuration::validateNamespace(const String & name) const
@@ -201,7 +216,8 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
 
     auto client = getClient(
         url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
-        is_loading_from_existing_metadata, force_anonymous_load_fallback);
+        is_loading_from_existing_metadata, force_anonymous_load_fallback,
+        is_replayed_definition || arguments_from_stored_definition);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
     if (refresh_credentials_callback)
@@ -210,7 +226,8 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         {
             return getClient(
                 url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback);
+                is_loading_from_existing_metadata, force_anonymous_load_fallback,
+                is_replayed_definition || arguments_from_stored_definition);
         };
     }
     return std::make_shared<S3ObjectStorage>(
@@ -327,8 +344,9 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     const auto & config = context->getConfigRefSlow();
 
     s3_settings = std::make_unique<S3Settings>();
+    /// Not validated: the request settings are replaced with the collection's below.
     s3_settings->loadFromConfigForObjectStorage(
-        config, "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        config, "s3", context->getSettingsRef(), url.uri.getScheme(), /* validate_settings */ false);
 
     if (auto endpoint_settings = context->getStorageS3Settings().getSettings(endpoint_settings_url, context->getUserName()))
     {
@@ -863,8 +881,9 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     url = parseURI(url_str, context->getSettingsRef(), endpoint_settings_url);
 
     s3_settings = std::make_unique<S3Settings>();
+    /// Validated below, after the endpoint and query settings are applied.
     s3_settings->loadFromConfigForObjectStorage(
-        config, "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        config, "s3", context->getSettingsRef(), url.uri.getScheme(), /* validate_settings */ false);
 
     /// Drop any role_arn/STS fields from the global `<s3>` config before parsing `extra_credentials`, so only
     /// a query-supplied role_arn remains (a server role_arn would assume the role with the server's identity).

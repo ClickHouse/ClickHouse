@@ -574,7 +574,7 @@ void RefreshTask::drop(ContextPtr context, bool is_shared_db)
         zkutil::KeeperMultiException::check(code, ops, responses);
 }
 
-void RefreshTask::rename(StorageID new_id, StorageID new_inner_table_id)
+void RefreshTask::rename(const StorageID & new_id, StorageID new_inner_table_id)
 {
     ContextPtr context;
     StorageID old_id = StorageID::createEmpty();
@@ -1351,10 +1351,14 @@ void RefreshTask::doScheduling(bool is_shutdown)
             if (execution.state != ExecutionState::State::None)
             {
                 LOG_ERROR(getLogger(), "RMV refresh is running locally, but keeper says there's no running refresh on this replica. This should only be possible after keeper was unavailable for a while (over 1-2 minutes).");
-                if (execution.state == ExecutionState::State::Finished)
-                    execution.state = ExecutionState::State::None;
-                else
+                if (execution.state != ExecutionState::State::Finished)
+                {
+                    /// Starting another refresh has to wait until this attempt reaches Finished.
                     interruptExecution();
+                    setState(RefreshState::Running, lock);
+                    return;
+                }
+                execution.state = ExecutionState::State::None;
             }
 
             if (coordination.root_znode.refresh_running)
@@ -1667,7 +1671,7 @@ void RefreshTask::executeRefresh()
     scheduling_task->schedule();
 }
 
-std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
+std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, const std::vector<StorageID> & deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
 {
     execution.progress.reset();
 
@@ -1689,6 +1693,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     ContextMutablePtr refresh_context = view->getContext();
     ProcessList::EntryPtr process_list_entry;
     std::optional<StorageID> table_to_drop;
+    SCOPE_EXIT({ execution.temp_table_created.store(false); });
     auto new_table_id = StorageID::createEmpty();
 
     std::optional<QueryLogElement> query_log_elem;
@@ -1748,6 +1753,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             QueryScope query_scope;
             std::tie(refresh_query, query_scope) = view->prepareRefresh(refresh_mode, refresh_context, table_to_drop, stream_cursor);
             new_table_id = refresh_query->table_id;
+            if (table_to_drop.has_value())
+                execution.temp_table_created.store(true);
 
             /// Add the query to system.processes and allow it to be killed with KILL QUERY.
             query_for_logging = refresh_query->formatForLogging(
@@ -2509,6 +2516,9 @@ std::tuple<StoragePtr, TableLockHolder> RefreshTask::getAndLockTargetTable(const
                     LOG_DEBUG(getLogger(), "Retrying after exception when syncing replica: {}", e.message());
                     exception = std::current_exception();
                     prev_table_dropped_locally = false;
+                    /// Otherwise getTable() keeps returning X from this query's storage cache, and we never see Y.
+                    if (context->hasQueryContext())
+                        context->getQueryContext()->dropStorageCacheEntry(storage_id);
                     continue;
                 }
 

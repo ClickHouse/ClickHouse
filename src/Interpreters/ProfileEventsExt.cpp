@@ -60,6 +60,25 @@ void dumpToMapColumn(const Counters::Snapshot & counters, DB::IColumn * column, 
     offsets.push_back(offsets.back() + size);
 }
 
+void dumpToMapColumn(const NonZeroCounters & counters, DB::IColumn & column)
+{
+    auto & column_map = typeid_cast<DB::ColumnMap &>(column);
+
+    auto & offsets = column_map.getNestedColumn().getOffsets();
+    auto & tuple_column = column_map.getNestedData();
+    auto & key_column = typeid_cast<DB::ColumnLowCardinality &>(tuple_column.getColumn(0));
+    auto & value_column = typeid_cast<DB::ColumnUInt64 &>(tuple_column.getColumn(1));
+
+    for (const auto & [event, value] : counters)
+    {
+        std::string_view name = getName(event);
+        key_column.insertData(name.data(), name.size());
+        value_column.getData().push_back(value);
+    }
+
+    offsets.push_back(offsets.back() + counters.size());
+}
+
 /// Add records about provided non-zero ProfileEvents::Counters.
 static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {

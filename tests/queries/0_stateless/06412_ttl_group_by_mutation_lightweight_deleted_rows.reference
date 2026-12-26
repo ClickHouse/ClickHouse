@@ -1,0 +1,61 @@
+-- ALTER UPDATE of the TTL input
+1	200
+1	400
+2	100
+2	400
+1	600
+2	500
+1	1
+2	1
+1	1	100
+2	2	200
+-- MATERIALIZE TTL
+1	600
+2	500
+-- a lightweight delete stored in a patch part
+1
+1	600
+2	500
+-- a table with a projection
+1	200
+1	400
+2	100
+2	400
+2099-01-01 00:00:01	2099-01-01 00:00:03
+1
+1
+1	600
+2	500
+1
+1
+-- SET of a sorting key column
+1	2	5
+2	1	1
+2	3	2
+2	4	3
+1	2	5
+2	2	3
+2	4	3
+1	5	5
+-- live rows with different nonzero masks
+1	1
+2	1
+3	2
+1	10
+-- deleted rows in a mutation that expires no row
+1	1	2099-01-01 00:00:01	100	0
+1	2	2099-01-01 00:00:01	5	1
+-- a deleted row with a TTL in the future between live rows
+1	10
+1	10
+-- a SET expression that fails on the deleted rows alone
+1	8
+1	8
+-- a sorting key over a Nullable column
+1	-100	1	12
+1	-100	1	12
+-- SET of a Nested sibling of a sorting key column
+1	11
+1	1	[1]	[11]	100
+-- a group of deleted rows before a group whose SET changes the key
+0	0
