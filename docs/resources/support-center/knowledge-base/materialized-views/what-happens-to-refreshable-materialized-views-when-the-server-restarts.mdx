@@ -8,19 +8,23 @@ tags: ['Server Admin']
 keywords: ['refreshable materialized view', 'restart', 'refresh', 'stop_refreshable_materialized_views_on_startup']
 ---
 
-<Warning>
-A refreshable materialized view whose refreshes are not coordinated through ClickHouse Keeper forgets when it last refreshed, so it can refresh again as soon as the server is ready. A server with many such views, or views over large datasets, can put many full-dataset refreshes in flight at the moment it is least able to absorb them.
-</Warning>
+A restart does not force every refreshable materialized view to refresh. A view that recovers its schedule waits until its next refresh is due. If many views are already overdue or have no saved schedule, they can start full-dataset refreshes together as soon as the server is ready.
 
 ## Which views keep their schedule? {#which-views-keep-their-schedule}
 
-Refreshes are coordinated through ClickHouse Keeper for a view in a [`Replicated`](/reference/engines/database-engines/replicated) database. In ClickHouse Cloud, the same is true for a [`Shared`](/cloud/reference/shared-catalog) database. An `APPEND`-family view in either Cloud database can opt out of coordination with `SETTINGS all_replicas = 1`; on an open-source ClickHouse server, only a `Replicated` database has this coordination. A view without coordination holds its last refresh time in memory only, so a restart leaves it overdue on any ordinary schedule. `RANDOMIZE FOR` does not spread these refreshes out.
+Refreshes are coordinated through ClickHouse Keeper for a view in a [`Replicated`](/reference/engines/database-engines/replicated) database. In ClickHouse Cloud, the same is true for a [`Shared`](/cloud/reference/shared-catalog) database. An `APPEND`-family view in either Cloud database can opt out of coordination with `SETTINGS all_replicas = 1`; on an open-source ClickHouse server, only a `Replicated` database has this coordination.
+
+A view without Keeper coordination can save its schedule on the database disk. For example, a view in an `Atomic` database with a `MergeTree` target reloads its last refresh state at startup. If a refresh fell due during downtime, the view can refresh immediately.
+
+Before local schedule persistence was introduced, uncoordinated views kept their schedule only in memory. On the first restart after upgrading, there is no saved state from the previous version, so these views can still refresh together. Subsequent restarts use the saved schedule.
+
+Some views still cannot save their schedule, for example when the target keeps data only in memory, the view has no UUID, or the database disk is read-only. These views can become overdue after every restart. `RANDOMIZE FOR` does not spread out refreshes that are already overdue.
 
 ## The extra refreshes can also duplicate data {#the-extra-refreshes-can-also-duplicate-data}
 
-An `APPEND` view appends another full result. An uncoordinated `APPEND INCREMENTAL` view loses its in-memory cursor on restart unless its transactional target committed the cursor, so it reprocesses rows it had already appended.
+Each extra refresh of an `APPEND` view appends another full result. If a view lost its schedule, you can avoid an early append by waiting until its next planned refresh to start it.
 
-Staging the start as described below limits how many refreshes run at once, but it still runs them. An `APPEND` view avoids the extra append if you start it only when its next refresh is due anyway. An `APPEND INCREMENTAL` view that lost its cursor gains nothing from the timing, because whenever it next runs it reprocesses the whole source table and appends that result, so keep it stopped until you can absorb or remove the duplicated rows.
+An `APPEND INCREMENTAL` view can resume from the cursor saved with its refresh state or committed by a transactional target. If neither has a saved cursor, the next refresh can replay previously appended rows. Staggering the starts limits concurrent work but cannot prevent this replay.
 
 ## Keep every view stopped when the server comes up {#keep-every-view-stopped-when-the-server-comes-up}
 
@@ -42,7 +46,7 @@ The example uses the default `default` profile. Replace it with your custom `sys
 
 ## Start the views one at a time {#start-the-views-one-at-a-time}
 
-[`SYSTEM START VIEWS`](/reference/statements/system#start-view-start-views) starts all of the views at once, which produces the same burst, so start each view by name and let its refresh finish before starting the next one. [`system.view_refreshes`](/reference/system-tables/view_refreshes) lists them. In ClickHouse Cloud, this system table is node-local, so inspect each node:
+[`SYSTEM START VIEWS`](/reference/statements/system#start-view-start-views) resumes all schedules at once. If many views are overdue, start each one by name and let its refresh finish before starting the next one. [`system.view_refreshes`](/reference/system-tables/view_refreshes) lists them. In ClickHouse Cloud, this system table is node-local, so inspect each node:
 
 ```sql
 SYSTEM START VIEW my_database.my_view;
@@ -51,7 +55,7 @@ SYSTEM WAIT VIEW my_database.my_view;
 
 Starting a view only resumes its schedule, and unlike [`SYSTEM REFRESH VIEW`](/reference/statements/system#refresh-view) it adds no refresh of its own. A view whose refresh time passed while it was stopped is already overdue on that schedule, so it refreshes as soon as it is started, and [`SYSTEM WAIT VIEW`](/reference/statements/system#wait-view) blocks while that refresh runs.
 
-A view that is waiting for a [`REFRESH ... DEPENDS ON`](/reference/statements/create/view#refresh-dependencies) prerequisite is not refreshing yet, so start those views after the ones they depend on. A circular dependency has no such order, and a restart breaks the cycle whenever its views are not coordinated: start every member, then run the same `SYSTEM REFRESH VIEW` you ran to start the cycle when you created it, and wait for that refresh. A graph that took more than one such refresh to start needs the same set again. Triggering a different member can leave the cycle idle, because a view resumes only once every one of its prerequisites has refreshed. Once triggered the cycle refreshes on its own, so the one-at-a-time pacing stops at the trigger.
+A view that is waiting for a [`REFRESH ... DEPENDS ON`](/reference/statements/create/view#refresh-dependencies) prerequisite is not refreshing yet, so start those views after the ones they depend on. A circular dependency has no such order, and a restart can break the cycle if its views lose their refresh state. To restart a stalled cycle, start every member, then run the same `SYSTEM REFRESH VIEW` you ran to start the cycle when you created it, and wait for that refresh. A graph that took more than one such refresh to start needs the same set again. Triggering a different member can leave the cycle idle, because a view resumes only once every one of its prerequisites has refreshed. Once triggered the cycle refreshes on its own, so the one-at-a-time pacing stops at the trigger.
 
 ## What this means for your automation {#what-this-means-for-your-automation}
 
