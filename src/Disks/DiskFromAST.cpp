@@ -735,6 +735,9 @@ static ValidatedDiskConfig getValidatedTransientDiskConfig(
             "The description of a query-local disk cannot have `persistent_removal_log`: "
             "a query must not replay the queue of removed blobs of the disk");
 
+    /// Without the key the queue would be persistent as well, so `MetadataStorageFromDisk` gives a query-local disk
+    /// a queue in memory (`isCreatingTransientDisk`): it starts empty, and a read-only disk adds nothing to it.
+
     return validated;
 }
 

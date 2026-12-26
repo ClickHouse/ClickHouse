@@ -71,6 +71,10 @@ public:
 
     bool supportsPrewhere() const override { return true; }
 
+    /// The subcolumns are read from the streams of the part, as for a table, and not extracted from the whole
+    /// column in memory: some subcolumns exist only in the part (the codes of a `Quantized` codec).
+    bool supportsSubcolumns() const override { return true; }
+
     Pipe read(
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,

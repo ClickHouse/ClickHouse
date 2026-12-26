@@ -41,6 +41,8 @@ ${CLICKHOUSE_CLIENT} --query "
 PART_PATH="backup/data/${CLICKHOUSE_DATABASE}/mtp_task_size/${PART}/"
 
 # read_part <query id> <the select list and the filter> <settings>
+# The whole `payload` column has to be read: `length(payload)` would otherwise be read from the sizes of the strings
+# alone (`optimize_functions_to_subcolumns`), and there would be too little to read for the tasks to differ.
 function read_part()
 {
     ${CLICKHOUSE_CLIENT} --query_id "$1" --query "
@@ -50,7 +52,8 @@ function read_part()
             disk(type = s3, metadata_type = plain, endpoint = '${S3_ROOT}', ${S3_CREDENTIALS}),
             table_settings(index_granularity_bytes = ${INDEX_GRANULARITY_BYTES}, index_granularity = 64))
         $3
-        SETTINGS max_threads = 1, merge_tree_min_read_task_size = 8, merge_tree_use_const_size_tasks_for_remote_reading = 1,
+        SETTINGS max_threads = 1, optimize_functions_to_subcolumns = 0,
+            merge_tree_min_read_task_size = 8, merge_tree_use_const_size_tasks_for_remote_reading = 1,
             merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 0, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0, $4"
 }
 
