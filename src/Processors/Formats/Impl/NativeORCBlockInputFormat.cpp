@@ -2299,6 +2299,20 @@ ORCColumnToCHColumn::ORCColumnToCHColumn(
     , structs_without_field_ids(std::move(structs_without_field_ids_))
     , top_level_read_names(std::move(top_level_read_names_))
 {
+    if (!case_insensitive_matching || column_mapper)
+        return;
+
+    for (const auto & request : header.getNamesAndTypesList())
+    {
+        if (const auto root = Nested::extractTableName(request.name); root != request.name)
+            requests_by_respelled_root[boost::to_lower_copy(root)].push_back(request);
+    }
+
+    std::erase_if(requests_by_respelled_root, [](const auto & entry)
+    {
+        const auto root = Nested::extractTableName(entry.second.front().name);
+        return std::ranges::all_of(entry.second, [&](const auto & request) { return Nested::extractTableName(request.name) == root; });
+    });
 }
 
 void ORCColumnToCHColumn::orcTableToCHChunk(
@@ -4026,20 +4040,26 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     const auto * orc_struct = is_list ? orc_nested_type->getSubtype(0) : orc_nested_type;
                     /// The hint also has the fields requested under other spellings, except one that several requests name, whole or in
                     /// part: one decoding has one type for it.
-                    if (case_insensitive_matching && !column_mapper && orc_struct->getKind() == ORC::STRUCT)
+                    const auto requests_of_root = requests_by_respelled_root.find(boost::to_lower_copy(nested_table_name));
+                    if (requests_of_root != requests_by_respelled_root.end() && orc_struct->getKind() == ORC::STRUCT)
                     {
-                        MapWithMemoryTracking<size_t, NamesAndTypes> requests_by_field;
-                        for (const auto & request : header.getNamesAndTypesList())
+                        UnorderedMapWithMemoryTracking<String, Strings> field_names_by_lowercase;
+                        for (size_t i = 0; i < orc_struct->getSubtypeCount(); ++i)
+                            field_names_by_lowercase[boost::to_lower_copy(orc_struct->getFieldName(i))].push_back(orc_struct->getFieldName(i));
+
+                        MapWithMemoryTracking<String, NamesAndTypes> requests_by_field;
+                        for (const auto & request : requests_of_root->second)
                         {
                             const auto [root, subcolumn] = Nested::splitName(request.name);
                             /// A column of the file that has the whole requested name is read instead of a field.
-                            if (!boost::iequals(root, nested_table_name) || find_orc_column(root) != orc_nested_column_it
+                            if ((root != nested_table_name && find_orc_column(root) != orc_nested_column_it)
                                 || find_orc_column(request.name) != name_to_column_ptr.end())
                                 continue;
-                            bool ambiguous = false;
                             const String field_name = Nested::splitName(subcolumn).first;
-                            if (auto field = matchORCStructFieldsByName(orc_struct, {field_name}, /*ignore_case=*/true, &ambiguous).front())
-                                requests_by_field[*field].push_back(request);
+                            const Strings & candidates = field_names_by_lowercase[boost::to_lower_copy(field_name)];
+                            bool ambiguous = false;
+                            if (auto field = DataTypeTuple::matchElementsByName(candidates, {field_name}, /*case_insensitive=*/true, &ambiguous).front())
+                                requests_by_field[candidates[*field]].push_back(request);
                         }
                         for (const auto & [_, requests] : requests_by_field)
                         {
