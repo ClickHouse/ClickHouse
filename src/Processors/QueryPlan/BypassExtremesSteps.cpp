@@ -69,11 +69,36 @@ QueryPlanStepPtr AttachExtremesStep::clone() const
     return std::make_unique<AttachExtremesStep>(*this);
 }
 
+DropTotalsAndExtremesStep::DropTotalsAndExtremesStep(const SharedHeader & input_header_)
+    : ITransformingStep(input_header_, input_header_, getTraits())
+{
+}
+
+void DropTotalsAndExtremesStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+{
+    pipeline.dropTotalsAndExtremes();
+}
+
+void DropTotalsAndExtremesStep::serialize(Serialization &) const
+{
+}
+
+QueryPlanStepPtr DropTotalsAndExtremesStep::deserialize(Deserialization & ctx)
+{
+    return std::make_unique<DropTotalsAndExtremesStep>(ctx.input_headers.front());
+}
+
+QueryPlanStepPtr DropTotalsAndExtremesStep::clone() const
+{
+    return std::make_unique<DropTotalsAndExtremesStep>(*this);
+}
+
 void registerBypassExtremesSteps(QueryPlanStepRegistry & registry);
 void registerBypassExtremesSteps(QueryPlanStepRegistry & registry)
 {
     registry.registerStep("DetachExtremes", DetachExtremesStep::deserialize);
     registry.registerStep("AttachExtremes", AttachExtremesStep::deserialize);
+    registry.registerStep("DropTotalsAndExtremes", DropTotalsAndExtremesStep::deserialize);
 }
 
 }
