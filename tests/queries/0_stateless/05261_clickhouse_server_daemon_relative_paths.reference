@@ -1,0 +1,14 @@
+plain: created server.log
+plain: created server.err.log
+plain: created stderr.log
+plain: created stdout.log
+plain: pid file ok
+plain: stopped
+subdir: created server.log
+subdir: created stderr.log
+subdir: created stdout.log
+subdir: pid file ok
+subdir: stopped
+dot: created dot.log
+dot: pid file ok
+dot: stopped
