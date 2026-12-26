@@ -1,0 +1,5 @@
+single_stream	0
+small_read	0
+small_read_aggregations	1
+two_streams	1
+result	512	16384
