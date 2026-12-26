@@ -61,6 +61,7 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     before_node.children.push_back(child_node);
     before_node.step = std::make_unique<ExpressionStep>(child_node->step->getOutputHeader(), std::move(extracted->before));
     before_node.step->setStepDescription("Before ARRAY JOIN");
+    before_node.step->setViewContext(parent->getViewContext());
 
     auto & array_join_node = nodes.emplace_back();
     array_join_node.children.push_back(&before_node);
@@ -71,6 +72,7 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
         settings.max_block_size,
         settings.enable_lazy_columns_replication);
     array_join_node.step->setStepDescription("ARRAY JOIN");
+    array_join_node.step->setViewContext(parent->getViewContext());
 
     const auto & array_join_output = array_join_node.step->getOutputHeader();
     QueryPlanStepPtr after_step;
@@ -84,6 +86,7 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     else
         after_step = std::make_unique<ExpressionStep>(array_join_output, std::move(extracted->after));
     after_step->setStepDescription(*parent);
+    after_step->setViewContext(parent->getViewContext());
 
     parent = std::move(after_step);
     parent_node->children = {&array_join_node};

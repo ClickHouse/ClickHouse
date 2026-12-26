@@ -7,8 +7,6 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeSet.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinUtils.h>
@@ -56,7 +54,8 @@ static InConversion buildInConversion(
     const SharedHeader & lhs_input_header,
     const NamePairs & name_pairs,
     std::unique_ptr<QueryPlan> in_source,
-    FutureSetSettings set_settings)
+    FutureSetSettings set_settings,
+    const ContextPtr & context)
 {
     ActionsDAG lhs_dag(lhs_input_header->getColumnsWithTypeAndName());
     UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> lhs_outputs;
@@ -89,11 +88,9 @@ static InConversion buildInConversion(
     in_source->addStep(std::move(rhs_expression));
 
     /// left parameter of IN function
-    FunctionOverloadResolverPtr func_tuple_builder =
-        std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
     const ActionsDAG::Node * in_lhs_arg = left_columns.size() == 1 ?
         left_columns.front() :
-        &lhs_dag.addFunction(func_tuple_builder, std::move(left_columns), {});
+        &lhs_dag.addFunction(createJoinKeyTupleResolver(context), std::move(left_columns), {});
 
     auto get_random_hash = []()
     {
@@ -111,7 +108,7 @@ static InConversion buildInConversion(
         std::move(set_col), make_intrusive<DataTypeSet>(), "set column", /*is_deterministic_constant=*/false);
 
     /// IN function
-    auto func_in = FunctionFactory::instance().get("in", nullptr);
+    auto func_in = FunctionFactory::instance().get("in", context);
     const auto & in_node = lhs_dag.addFunction(func_in, {in_lhs_arg, in_rhs_arg}, "");
     lhs_dag.getOutputs().insert(lhs_dag.getOutputs().begin(), &in_node);
 
@@ -366,10 +363,13 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         }
     }
 
+    auto view_context = join->getViewContext();
     auto * lhs_in_node = parent_node->children.at(0);
     makeExpressionNodeOnTopOf(*lhs_in_node, std::move(left_pre_join_actions), nodes, makeDescription("Calculate join left keys"));
+    lhs_in_node->step->setViewContext(view_context);
     auto * rhs_in_node = parent_node->children.at(1);
     makeExpressionNodeOnTopOf(*rhs_in_node, std::move(right_pre_join_actions), nodes, makeDescription("Calculate join right keys"));
+    rhs_in_node->step->setViewContext(view_context);
     parent_node->children.pop_back();
 
     auto set_settings = settings.set_settings;
@@ -392,12 +392,14 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         lhs_in_node->step->getOutputHeader(),
         name_pairs,
         std::move(in_source),
-        std::move(set_settings));
+        std::move(set_settings),
+        join->getFunctionContext(settings.context));
 
     {
         auto filter_name = in_conversion.dag.getOutputs().front()->result_name;
         const auto & header = lhs_in_node->step->getOutputHeader();
         auto step = std::make_unique<FilterStep>(header, std::move(in_conversion.dag), filter_name, true);
+        step->setViewContext(view_context);
         lhs_in_node = &nodes.emplace_back(QueryPlan::Node{std::move(step), {lhs_in_node}});
     }
 
@@ -422,6 +424,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     parent_node->children = {lhs_in_node};
 
     makeExpressionNodeOnTopOf(*parent_node, std::move(join_output_actions_dag), nodes, makeDescription("Join output actions"));
+    parent_node->step->setViewContext(std::move(view_context));
 
     /// JoinLogical is replaced to [Expression(left_pre_join_actions), Expression(IN), DelayedCreatingSets, Expression(join_output_actions)]
     return 5;

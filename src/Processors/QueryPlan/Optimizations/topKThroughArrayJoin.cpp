@@ -50,7 +50,8 @@ bool shouldSkipTopKAboveMergeTreeInput(
 }
 
 /// an inner `ARRAY JOIN` drops a row only when all its arrays are empty, a constant condition needs no filter
-void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
+void addArrayJoinEmptinessFilter(
+    const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes, const ContextPtr & context)
 {
     ActionsDAG dag(input_node->step->getOutputHeader()->getColumnsWithTypeAndName());
     ActionsDAG::NodeRawConstPtrs not_empty;
@@ -62,15 +63,15 @@ void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::No
         {
             const auto type = make_intrusive<DataTypeString>();
             const auto & subcolumn = dag.addColumn(type->createColumnConst(1, "size0"), type, "size0");
-            sizes = &dag.addFunction(FunctionFactory::instance().get("getSubcolumn", nullptr), {sizes, &subcolumn}, {});
+            sizes = &dag.addFunction(FunctionFactory::instance().get("getSubcolumn", context), {sizes, &subcolumn}, {});
         }
         const auto & zero = dag.addColumn(sizes->result_type->createColumnConst(1, 0), sizes->result_type, "0");
-        not_empty.push_back(&dag.addFunction(FunctionFactory::instance().get("notEquals", nullptr), {sizes, &zero}, {}));
+        not_empty.push_back(&dag.addFunction(FunctionFactory::instance().get("notEquals", context), {sizes, &zero}, {}));
     }
 
     const auto * condition = not_empty.front();
     if (not_empty.size() > 1)
-        condition = &dag.addFunction(FunctionFactory::instance().get("or", nullptr), std::move(not_empty), {});
+        condition = &dag.addFunction(FunctionFactory::instance().get("or", context), std::move(not_empty), {});
 
     if (condition->column)
         return;
@@ -86,6 +87,7 @@ void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::No
         std::move(filter_column_name),
         /*remove_filter_column_=*/ true);
     filter_node.step->setStepDescription("Non-empty arrays for ARRAY JOIN");
+    filter_node.step->setViewContext(array_join.getViewContext());
     input_node = &filter_node;
 }
 
@@ -158,7 +160,7 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
 
     /// `LEFT ARRAY JOIN` gives a row for each input row
     if (!array_join_step->isLeft())
-        addArrayJoinEmptinessFilter(*array_join_step, array_join_input_node, nodes);
+        addArrayJoinEmptinessFilter(*array_join_step, array_join_input_node, nodes, array_join_step->getFunctionContext(settings.context));
 
     auto moved_sort_step = std::make_unique<SortingStep>(
         array_join_input_node->step->getOutputHeader(),

@@ -278,6 +278,7 @@ static size_t addNewFilterStepOrThrow(
     auto new_filter = std::make_unique<FilterStep>(
         node.children.at(0)->step->getOutputHeader(), std::move(split_filter.dag), std::move(split_filter_column_name), split_filter.remove_filter);
     new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+    new_filter->setViewContext(filter->getViewContext());
     node.step = std::move(new_filter);
     node.step->setStepDescription(*filter);
 
@@ -291,6 +292,7 @@ static size_t addNewFilterStepOrThrow(
             /// Replace current actions to expression, as we don't need to filter anything.
             auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(expression));
             new_step->setStepDescription(*filter);
+            new_step->setViewContext(filter->getViewContext());
             parent = std::move(new_step);
         }
         else
@@ -690,7 +692,8 @@ static std::optional<RewrittenNode> liftToNullableCastInFunction(
 
 /// A node with the type and the values of `node`: `inner` if there is no outer cast, `node` itself if it is the cast of the
 /// JOIN over `inner`, otherwise `toNullable(inner)`.
-static const ActionsDAG::Node * restoreToNullableCast(ActionsDAG & dag, const ActionsDAG::Node & node, const RewrittenNodes & rewritten_nodes)
+static const ActionsDAG::Node * restoreToNullableCast(
+    ActionsDAG & dag, const ActionsDAG::Node & node, const RewrittenNodes & rewritten_nodes, const ContextPtr & context)
 {
     const auto [inner, has_outer_cast] = rewritten_nodes.at(&node);
     if (!has_outer_cast)
@@ -699,10 +702,11 @@ static const ActionsDAG::Node * restoreToNullableCast(ActionsDAG & dag, const Ac
     if (const auto * cast = findToNullableCast(node); cast && cast->children.front() == inner)
         return &node;
 
-    return &dag.addFunction(FunctionFactory::instance().get("toNullable", nullptr), {inner}, {});
+    return &dag.addFunction(FunctionFactory::instance().get("toNullable", context), {inner}, {});
 }
 
-static RewrittenNode liftToNullableCast(ActionsDAG & dag, const ActionsDAG::Node & node, RewrittenNodes & rewritten_nodes)
+static RewrittenNode liftToNullableCast(
+    ActionsDAG & dag, const ActionsDAG::Node & node, RewrittenNodes & rewritten_nodes, const ContextPtr & context)
 {
     if (auto it = rewritten_nodes.find(&node); it != rewritten_nodes.end())
         return it->second;
@@ -711,7 +715,7 @@ static RewrittenNode liftToNullableCast(ActionsDAG & dag, const ActionsDAG::Node
     if (node.type == ActionsDAG::ActionType::ALIAS)
     {
         const auto * child = node.children.front();
-        const auto [inner, has_outer_cast] = liftToNullableCast(dag, *child, rewritten_nodes);
+        const auto [inner, has_outer_cast] = liftToNullableCast(dag, *child, rewritten_nodes, context);
         /// Without the cast, the value is not the aliased column, so it does not take its name.
         if (has_outer_cast)
             result = {inner, true};
@@ -722,7 +726,7 @@ static RewrittenNode liftToNullableCast(ActionsDAG & dag, const ActionsDAG::Node
     if (node.type == ActionsDAG::ActionType::FUNCTION)
     {
         for (const auto * child : node.children)
-            liftToNullableCast(dag, *child, rewritten_nodes);
+            liftToNullableCast(dag, *child, rewritten_nodes, context);
 
         if (const auto lifted_function = liftToNullableCastInFunction(dag, node, rewritten_nodes))
             result = *lifted_function;
@@ -731,7 +735,7 @@ static RewrittenNode liftToNullableCast(ActionsDAG & dag, const ActionsDAG::Node
             /// `toNullable` could not be lifted over the function itself: put it back on the arguments.
             ActionsDAG::NodeRawConstPtrs arguments;
             for (const auto * child : node.children)
-                arguments.push_back(restoreToNullableCast(dag, *child, rewritten_nodes));
+                arguments.push_back(restoreToNullableCast(dag, *child, rewritten_nodes, context));
             if (arguments != node.children)
                 result = {&dag.addFunction(node.function_base, std::move(arguments), {}), false};
         }
@@ -744,7 +748,11 @@ static RewrittenNode liftToNullableCast(ActionsDAG & dag, const ActionsDAG::Node
 using RewrittenPredicates = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 static const ActionsDAG::Node & removeToNullableCasts(
-    ActionsDAG & dag, const ActionsDAG::Node & node, RewrittenNodes & rewritten_nodes, RewrittenPredicates & rewritten_predicates)
+    ActionsDAG & dag,
+    const ActionsDAG::Node & node,
+    RewrittenNodes & rewritten_nodes,
+    RewrittenPredicates & rewritten_predicates,
+    const ContextPtr & context)
 {
     if (auto it = rewritten_predicates.find(&node); it != rewritten_predicates.end())
         return *it->second;
@@ -756,14 +764,14 @@ static const ActionsDAG::Node & removeToNullableCasts(
     {
         ActionsDAG::NodeRawConstPtrs children;
         for (const auto * child : node.children)
-            children.push_back(&removeToNullableCasts(dag, *child, rewritten_nodes, rewritten_predicates));
+            children.push_back(&removeToNullableCasts(dag, *child, rewritten_nodes, rewritten_predicates, context));
 
         if (children != node.children)
-            result = &dag.addFunction(FunctionFactory::instance().get(is_conjunction ? "and" : "or", nullptr), std::move(children), {});
+            result = &dag.addFunction(FunctionFactory::instance().get(is_conjunction ? "and" : "or", context), std::move(children), {});
     }
     else
     {
-        const auto [inner, has_outer_cast] = liftToNullableCast(dag, node, rewritten_nodes);
+        const auto [inner, has_outer_cast] = liftToNullableCast(dag, node, rewritten_nodes, context);
         result = inner;
         /// The filter step removes its filter column, and an input column is still needed above.
         if (has_outer_cast && inner->type == ActionsDAG::ActionType::INPUT)
@@ -777,11 +785,11 @@ static const ActionsDAG::Node & removeToNullableCasts(
 /// A filter pushed below a JOIN reads rows that the JOIN has not padded with NULLs yet, so the `Nullable`
 /// casts it gets from the JOIN output under `join_use_nulls` never change a value. `rewritten_nodes` maps these casts
 /// to their arguments.
-static void removeToNullableCasts(ActionsDAG & dag, RewrittenNodes & rewritten_nodes)
+static void removeToNullableCasts(ActionsDAG & dag, RewrittenNodes & rewritten_nodes, const ContextPtr & context)
 {
     RewrittenPredicates rewritten_predicates;
     auto & outputs = dag.getOutputs();
-    outputs.front() = &removeToNullableCasts(dag, *outputs.front(), rewritten_nodes, rewritten_predicates);
+    outputs.front() = &removeToNullableCasts(dag, *outputs.front(), rewritten_nodes, rewritten_predicates, context);
 }
 
 std::optional<ActionsDAG> tryToExtractPartialPredicate(
@@ -790,9 +798,8 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const Names & available_columns,
     bool only_conditions_safe_on_more_rows = false);
 
-void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
-
-static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
+static size_t tryPushDownOverJoinStep(
+    QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node, const ContextPtr & plan_context)
 {
     auto & parent = parent_node->step;
     QueryPlanStepPtr & child = child_node->step;
@@ -804,6 +811,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     if (!join && !filled_join && !logical_join)
         return 0;
+
+    /// A reader's predicate can reach a join inside a transparent view. Its owner is still the reader.
+    const auto context = filter->getFunctionContext(plan_context);
 
     /** For equivalent JOIN with condition `ON lhs.x_1 = rhs.y_1 AND lhs.x_2 = rhs.y_2 ...`, we can build equivalent sets of columns and this
       * will allow to push conditions that only use columns from equivalent sets to both sides of JOIN, without considering JOIN type.
@@ -1253,7 +1263,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         equivalent_expression_nodes,
         left_stream_only_matched,
         right_stream_only_matched,
-        filter_is_always_false);
+        filter_is_always_false,
+        context);
 
     if (is_filter_column_const_before && !join_filter_push_down_actions.is_filter_const_after_all_push_downs)
     {
@@ -1307,7 +1318,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         filter_dag = ActionsDAG::merge(std::move(pre_filter_dag), std::move(filter_dag));
         auto & outputs = filter_dag.getOutputs();
         outputs.resize(1);
-        removeToNullableCasts(filter_dag, rewritten_nodes);
+        removeToNullableCasts(filter_dag, rewritten_nodes, context);
 
         projectDagInputs(filter_dag);
         filter_dag.removeUnusedActions();
@@ -1486,6 +1497,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             /// Replace current actions to expression, as we don't need to filter anything.
             auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
             expression_step->setStepDescription(*filter);
+            expression_step->setViewContext(filter->getViewContext());
             parent = std::move(expression_step);
             filter = nullptr;
         }
@@ -1528,7 +1540,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             if (left_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = left_partial_filter_dag->getOutputs().front()->result_name;
-                addFilterOnTop(*child_node, 0, nodes, std::move(*left_partial_filter_dag));
+                addFilterOnTop(*child_node, 0, nodes, std::move(*left_partial_filter_dag), *filter);
                 ++updated_steps;
                 ++pushed_partial_filters;
                 LOG_DEBUG(&Poco::Logger::get("QueryPlanOptimizations"),
@@ -1544,7 +1556,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             if (right_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = right_partial_filter_dag->getOutputs().front()->result_name;
-                addFilterOnTop(*child_node, 1, nodes, std::move(*right_partial_filter_dag));
+                addFilterOnTop(*child_node, 1, nodes, std::move(*right_partial_filter_dag), *filter);
                 ++updated_steps;
                 ++pushed_partial_filters;
                 LOG_DEBUG(&Poco::Logger::get("QueryPlanOptimizations"),
@@ -1718,6 +1730,7 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
             filter->getFilterColumnName(),
             filter->removesFilterColumn());
         new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        new_filter->setViewContext(filter->getViewContext());
         filter_node.step = std::move(new_filter);
     }
 
@@ -2010,7 +2023,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             if (relaxed_filter)
             {
                 array_join->setHasRelaxedFilterBelow();
-                addFilterOnTop(*child_node, 0, nodes, std::move(*relaxed_filter));
+                addFilterOnTop(*child_node, 0, nodes, std::move(*relaxed_filter), *filter);
                 return 3;
             }
         }
@@ -2025,7 +2038,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     if (auto updated_steps = simplePushDownOverStep<BuildRuntimeFilterStep>(parent_node, true, nodes, child))
         return updated_steps;
 
-    if (auto updated_steps = tryPushDownOverJoinStep(parent_node, nodes, child_node))
+    if (auto updated_steps = tryPushDownOverJoinStep(parent_node, nodes, child_node, settings.context))
         return updated_steps;
 
     /// TODO.
@@ -2096,6 +2109,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 filter->getFilterColumnName(),
                 filter->removesFilterColumn());
             new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+            new_filter->setViewContext(filter->getViewContext());
             filter_node.step = std::move(new_filter);
         }
 

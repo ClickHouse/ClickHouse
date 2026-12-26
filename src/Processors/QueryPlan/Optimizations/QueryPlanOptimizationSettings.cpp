@@ -537,6 +537,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         ExpressionActionsSettings(from),
         from->getPreparedSetsCache())
 {
+    plan_context.emplace(from);
     skip_forced_projection_check = from->skipsForcedProjectionCheck();
     automatic_parallel_replicas_mode = from->getAutomaticParallelReplicasMode();
     if (from->canUseParallelReplicasOnFollower())

@@ -16,7 +16,7 @@ class QueryPlan;
 struct QueryPlanOptimizationSettings;
 
 void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context);
-QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context);
+QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(QueryPlan & plan, const ContextPtr & context);
 
 /// Throws NOT_IMPLEMENTED with the steps that have no Substrait representation.
 String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPtr & context);

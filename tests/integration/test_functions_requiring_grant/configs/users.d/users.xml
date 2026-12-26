@@ -1,0 +1,20 @@
+<clickhouse>
+    <profiles>
+        <!-- The system profile determines whether a SQL SECURITY NONE view can be pushed down. -->
+        <view_body>
+            <sql_security_view_isolation>transparent</sql_security_view_isolation>
+        </view_body>
+        <default>
+            <sql_security_view_isolation>opaque</sql_security_view_isolation>
+        </default>
+    </profiles>
+    <users>
+        <default>
+            <password></password>
+            <profile>default</profile>
+            <quota>default</quota>
+            <named_collection_control>1</named_collection_control>
+            <show_named_collections_secrets>1</show_named_collections_secrets>
+        </default>
+    </users>
+</clickhouse>

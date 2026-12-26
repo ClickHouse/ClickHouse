@@ -459,7 +459,7 @@ void buildQueryPlanForUncorrelatedInSubquery(
     NameSet output_columns(lhs_column_names.begin(), lhs_column_names.end());
     output_columns.insert(in_result_name);
 
-    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+    const auto & settings = query_context->getSettingsRef();
     auto join_step = std::make_unique<JoinStepLogical>(
         lhs_header,
         rhs_header,
@@ -468,8 +468,9 @@ void buildQueryPlanForUncorrelatedInSubquery(
         output_columns,
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*join_use_nulls=*/false,
-        JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+        SortingStep::Settings(settings),
+        query_context);
     join_step->setStepDescription("JOIN to evaluate IN");
     makeJoinUnbounded(*join_step);
 

@@ -4,6 +4,7 @@
 #include <Access/Role.h>
 #include <Access/User.h>
 #include <Common/Config/ConfigHelper.h>
+#include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <gtest/gtest.h>
 
@@ -33,6 +34,38 @@ std::shared_ptr<const EntityT> loadWithGrants(const String & grants)
 const String all_access_settings_on = "<access_management>1</access_management>"
                                       "<named_collection_control>1</named_collection_control>"
                                       "<show_named_collections_secrets>1</show_named_collections_secrets>";
+}
+
+namespace DB::ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+TEST(UsersConfigGrants, RejectsExplicitFunctionGrantWhenDisabled)
+{
+    try
+    {
+        loadWithGrants<User>("<query>GRANT FUNCTION ON hex</query>");
+        FAIL() << "Expected SUPPORT_IS_DISABLED";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+}
+
+TEST(UsersConfigGrants, RejectsFunctionGrantFilter)
+{
+    try
+    {
+        loadWithGrants<User>("<query>GRANT USE FUNCTION ON hex('.*')</query>");
+        FAIL() << "Expected BAD_ARGUMENTS";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::BAD_ARGUMENTS);
+    }
 }
 
 TEST(UsersConfigGrants, RevokeFilterOfSourceGrantedWithoutFilter)

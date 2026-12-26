@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <map>
@@ -303,7 +304,8 @@ ActionsDAG makeAboveReadDAG(
     const VectorWithMemoryTracking<size_t> & consumed_positions,
     const String & index_name,
     bool nullable,
-    const VectorWithMemoryTracking<ColumnCopy> & copies)
+    const VectorWithMemoryTracking<ColumnCopy> & copies,
+    const ContextPtr & context)
 {
     ActionsDAG dag(read_header.getColumnsWithTypeAndName());
     const auto inputs = dag.getInputs();
@@ -325,13 +327,13 @@ ActionsDAG makeAboveReadDAG(
         const ActionsDAG::Node * index = inputs.at(index_positions.front());
         if (index_positions.size() == 2)
         {
-            auto plus = FunctionFactory::instance().get("plus", nullptr);
+            auto plus = FunctionFactory::instance().get("plus", context);
             index = &dag.addFunction(plus, {index, inputs.at(index_positions.back())}, {});
         }
 
         if (nullable)
         {
-            auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
+            auto to_nullable = FunctionFactory::instance().get("toNullable", context);
             index = &dag.addFunction(to_nullable, {index}, {});
         }
 
@@ -1175,7 +1177,7 @@ private:
         if (copies.empty())
             return;
 
-        auto dag = makeAboveReadDAG(*assembled.plan.getCurrentHeader(), {}, {}, {}, false, copies);
+        auto dag = makeAboveReadDAG(*assembled.plan.getCurrentHeader(), {}, {}, {}, false, copies, context);
         auto step = std::make_unique<ExpressionStep>(assembled.plan.getCurrentHeader(), std::move(dag));
         step->setStepDescription("Columns carried across the LIMIT");
         assembled.plan.addStep(std::move(step));
@@ -1341,7 +1343,9 @@ private:
         /// Below a join that can leave the source unmatched the index is `Nullable`.
         const bool nullable_index = merged.getNearestPaddedSideOfSource(source) != nullptr;
 
-        auto above_read = makeAboveReadDAG(*plan.getCurrentHeader(), index_positions, consumed_positions, index_name, nullable_index, copies);
+        auto above_read = makeAboveReadDAG(
+            *plan.getCurrentHeader(), index_positions, consumed_positions, index_name, nullable_index, copies,
+            merge_tree ? merge_tree->getContext() : object_storage->getContext());
         auto step = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(above_read));
         step->setStepDescription("Row index");
         result.has_added_step_on_top = true;
@@ -1800,7 +1804,6 @@ bool optimizeLazyMaterialization3(
     /// A padded side can be masked by the row index of a MergeTree source on it, with no other padded side in between:
     /// that index is NULL exactly at the rows its join, or a join above it, left unmatched.
     UnorderedMapWithMemoryTracking<const MergedPlanDAG::PaddedSide *, size_t> mask_candidates;
-    ContextPtr context;
     for (size_t source = 0; source < merged.sources.size(); ++source)
     {
         auto * merge_tree = typeid_cast<ReadFromMergeTree *>(merged.sources[source].plan_node->step.get());
@@ -1808,10 +1811,7 @@ bool optimizeLazyMaterialization3(
             continue;
 
         if (const auto * padded_side = merged.getNearestPaddedSideOfSource(source))
-        {
             mask_candidates.emplace(padded_side, source);
-            context = merge_tree->getContext();
-        }
     }
 
     UnorderedSetWithMemoryTracking<const MergedPlanDAG::PaddedSide *> masked_padded_sides;
@@ -1829,9 +1829,19 @@ bool optimizeLazyMaterialization3(
         if (isPaddedRecomputation(merged, frontier, node))
             mask_sources.emplace(merged.getNearestPaddedSide(node), mask_candidates.at(merged.getNearestPaddedSide(node)));
 
-    /// The masks call functions, which need the context of a read they are computed from.
-    if (!mask_sources.empty() && !context)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Lazy materialization over joins has masks, but no context to compute them");
+    /// The masks share a function resolver. Do not combine reads and joins from different view bodies.
+    ContextPtr context;
+    if (!mask_sources.empty())
+    {
+        const auto & read = *merged.sources[mask_sources.begin()->second].plan_node->step;
+        for (const auto & [side, source] : mask_sources)
+        {
+            if (side->join_node->step->getViewContext() != read.getViewContext()
+                || merged.sources[source].plan_node->step->getViewContext() != read.getViewContext())
+                return false;
+        }
+        context = assert_cast<const ReadFromMergeTree &>(read).getContext();
+    }
 
     JoinPlanRebuild rebuild(merged, frontier, lazy_sources, mask_sources, masked_values, context, chain_top, sort_key_positions);
     if (!rebuild.prepare())

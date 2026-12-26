@@ -2783,7 +2783,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// injected here: queries against a view (or underlying Distributed table) with a
                         /// row policy were already excluded from the pushdown above, so the canonical
                         /// StorageView::readImpl path enforces them in the correct namespace.
-                        const auto & inner_query_ast = storage_snapshot->metadata->getSelectQuery().inner_query;
+                        const auto & view_select = storage_snapshot->metadata->getSelectQuery();
+                        view_select.checkFunctionDependencies(inner_context);
+                        const auto & inner_query_ast = view_select.inner_query;
 
                         /// A stored view body is read as written, the query of a table function such as `view` is not.
                         auto options = SelectQueryOptions(QueryProcessingStage::FetchColumns).subquery();
@@ -3803,7 +3805,8 @@ JoinTreeQueryPlan buildQueryPlanForCrossJoinNode(
             UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             settings[Setting::join_use_nulls],
             JoinSettings(settings, query_context->getJoinAnalyzeMode()),
-            SortingStep::Settings(settings));
+            SortingStep::Settings(settings),
+            query_context);
 
         auto right_table_label = getQueryDisplayLabel(table_expressions.at(i), display_internal_aliases);
         join_step_logical->setInputLabels(std::move(left_table_label), std::move(right_table_label));

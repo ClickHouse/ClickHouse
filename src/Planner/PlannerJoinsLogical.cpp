@@ -232,7 +232,8 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
       * being widened to the `USING` supertype - the supertype is derived from the hidden side as well.
       * Only the output type is kept: the join condition below still reads the supertype cast.
       */
-    const auto & join_query_settings = builder_context.planner_context->getQueryContext()->getSettingsRef();
+    const auto query_context = builder_context.planner_context->getQueryContext();
+    const auto & join_query_settings = query_context->getSettingsRef();
     const bool hides_non_preserved_side
         = (join_operator.strictness == JoinStrictness::Semi && !join_query_settings[Setting::semi_join_include_columns_from_both_sides])
         || (join_operator.strictness == JoinStrictness::Anti && !join_query_settings[Setting::anti_join_include_columns_from_both_sides]);
@@ -242,7 +243,7 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
     else if (hides_non_preserved_side && isRight(join_operator.kind))
         preserved_side = JoinTableSide::Right;
 
-    JoinActionRef::AddFunction using_concat_function(FunctionFactory::instance().get("firstNonDefault", nullptr));
+    JoinActionRef::AddFunction using_concat_function(FunctionFactory::instance().get("firstNonDefault", query_context));
     for (size_t i = 0; i < num_nodes; ++i)
     {
         auto & using_column_node = using_nodes[i]->as<ColumnNode &>();
@@ -715,7 +716,8 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
         changed_types,
         settings[Setting::join_use_nulls],
         JoinSettings(settings, query_context->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        SortingStep::Settings(settings),
+        query_context);
 
     bool display_internal_aliases = settings[Setting::query_plan_display_internal_aliases];
     auto left_table_label = getQueryDisplayLabel(join_node.getLeftTableExpressionNode(), display_internal_aliases);

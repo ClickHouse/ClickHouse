@@ -8,6 +8,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <base/types.h>
 #include <unordered_map>
 #include <vector>
@@ -278,8 +279,7 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     return full_dag;
 }
 
-void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
-void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag)
+void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag, const FilterStep & source)
 {
     auto & new_filter_node = nodes.emplace_back();
     new_filter_node.children = {join_node.children[child_idx]};
@@ -312,6 +312,7 @@ void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::No
     const auto filter_input_header = new_filter_node.children.at(0)->step->getOutputHeader();
 
     new_filter_node.step = std::make_unique<FilterStep>(filter_input_header, std::move(filter_dag), filter_column_name, true);
+    new_filter_node.step->setViewContext(source.getViewContext());
 }
 
 }

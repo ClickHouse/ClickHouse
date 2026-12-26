@@ -30,6 +30,7 @@ static size_t trySplitJoin(QueryPlan::Node * node, QueryPlan::Nodes & nodes)
         const String filter_column_name = filter_dag->dag.getOutputs()[filter_dag->filter_pos]->result_name;
         QueryPlanStepPtr step = std::make_unique<FilterStep>(header, std::move(filter_dag->dag), filter_column_name, filter_dag->remove_filter);
         step->setStepDescription("Join filter");
+        step->setViewContext(join_step->getViewContext());
 
         auto * new_node = &nodes.emplace_back(std::move(child_node));
         child_node = QueryPlan::Node{std::move(step), {new_node}};
@@ -90,6 +91,7 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
             std::move(split_filter_name),
             remove_filter);
     new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+    new_filter_step->setViewContext(filter_step->getViewContext());
     filter_node.step = std::move(new_filter_step);
 
     auto expression_step = std::make_unique<ExpressionStep>(filter_node.step->getOutputHeader(), std::move(split.second));
@@ -98,6 +100,7 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
         filter_node.step->setStepDescription(fmt::format("({})[split]", description), settings.max_step_description_length);
 
     expression_step->setStepDescription(*filter_step);
+    expression_step->setViewContext(filter_step->getViewContext());
     node->step = std::move(expression_step);
 
     return 2;

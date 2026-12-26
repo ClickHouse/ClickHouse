@@ -268,6 +268,7 @@ public:
     /// Do not allow to change the table while the pipeline alive.
     void addTableLock(TableLockHolder lock) { resources.table_locks.emplace_back(std::move(lock)); }
     void addInterpreterContext(std::shared_ptr<const Context> context) { resources.interpreter_context.emplace_back(std::move(context)); }
+    void setViewContext(const ContextPtr & context);
     auto getInterpretersContexts() const { return resources.interpreter_context; }
     /// Registers a context that `applyDistributedPlanFallbackToLocal` sets `make_distributed_plan = 0` on
     /// when this plan falls back (see `QueryPlanResourceHolder::distributed_plan_decision_contexts`).

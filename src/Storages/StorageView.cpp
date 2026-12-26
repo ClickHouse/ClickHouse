@@ -396,6 +396,7 @@ ContextMutablePtr getViewContext(
     ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query, bool apply_final)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
+    storage_snapshot->metadata->getSelectQuery().checkFunctionDependencies(view_context);
     if (context->hasQueryContext())
         context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
 
@@ -769,6 +770,8 @@ StorageView::StorageView(
     SelectQueryDescription description;
 
     description.inner_query = query.select->ptr();
+    if (query.function_dependencies)
+        description.function_dependencies = query.function_dependencies->ptr();
 
     NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::Unspecified};
     NormalizeSelectWithUnionQueryVisitor{data}.visit(description.inner_query);
@@ -797,10 +800,16 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context))
+    const auto security = metadata_snapshot->sql_security_type;
+    const ContextPtr view_context = (security == SQLSecurityType::DEFINER || security == SQLSecurityType::NONE)
+        ? metadata_snapshot->getSQLSecurityOverriddenContext(context)
+        : context;
+    if (isSealed(*metadata_snapshot, context, view_context))
         return nullptr;
 
-    auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
+    const auto & view_select = metadata_snapshot->getSelectQuery();
+    view_select.checkFunctionDependencies(view_context);
+    const auto & inner_query_ast = view_select.inner_query;
 
     QueryTreeNodePtr inner_query_tree;
     try
@@ -1095,6 +1104,9 @@ void StorageView::readImpl(
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
         query_plan.addInterpreterContext(view_context);
+        if (!sealed && AccessControl::hasFunctionsRequiringGrant()
+            && (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE))
+            query_plan.setViewContext(view_context);
     }
 
     if (sealed && getViewIsolation(*view_context) == SQLSecurityViewIsolation::KEY_LOOKUP)
@@ -1340,6 +1352,7 @@ bool StorageView::readsTableFunctionWithStoredCredentials(const StorageInMemoryM
 ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr &storage_snapshot)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
+    storage_snapshot->metadata->getSelectQuery().checkFunctionDependencies(view_context);
     Settings view_settings = view_context->getSettingsCopy();
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;

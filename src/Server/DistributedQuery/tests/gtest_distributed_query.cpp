@@ -314,7 +314,8 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
             UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             false,
             join_settings,
-            SortingStep::Settings(query_context->getSettingsRef()));
+            SortingStep::Settings(query_context->getSettingsRef()),
+            query_context);
 
         join_step->setStepDescription("Join");
 
