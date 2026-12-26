@@ -198,6 +198,13 @@ private:
         const std::string & column_name,
         const DataTypePtr & type_hint) const;
 
+    /// Reads a map as `Array(Tuple(keys, values))` of only the sides with a type in `side_types`, decoded with that type.
+    ColumnWithTypeAndName readORCMapSides(
+        const ORC::ColumnVectorBatch * orc_column,
+        const ORC::Type * orc_type,
+        const std::array<DataTypePtr, 2> & side_types,
+        const String & column_name) const;
+
     const Block & header;
     const FormatSettings format_settings;
     /// The type tree of the file, which the read types are pruned from.
