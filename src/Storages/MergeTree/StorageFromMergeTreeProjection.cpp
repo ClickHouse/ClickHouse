@@ -4,6 +4,7 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/Context.h>
+#include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
@@ -118,6 +119,10 @@ void StorageFromMergeTreeProjection::read(
                 "Cannot read from projection `{}` of table {}: a row policy already applies to the table "
                 "function itself and cannot be combined with the parent table's row policy",
                 projection->name, parent_storage_id.getNameForLogs());
+
+        /// register the filter's DAG on the table expression so the planner builds any IN-subquery sets it references
+        query_info.planner_context->getTableExpressionDataOrThrow(query_info.table_expression)
+            .setRowLevelFilterActions(filter_info.actions.clone());
 
         /// row-level filter runs before any user PREWHERE (a post-read filter would let PREWHERE see hidden rows)
         query_info.row_level_filter = std::make_shared<FilterDAGInfo>(std::move(filter_info));
