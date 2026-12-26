@@ -143,3 +143,52 @@ INSERT INTO test_time64_uint32 VALUES (1, '10:00:00');
 SELECT 'time64_negative';
 SELECT count() FROM test_time64_uint32 WHERE t >= '-01:00:00';
 DROP TABLE test_time64_uint32;
+
+-- A key such as `toDate(ts)` stores the wrapped value of an argument outside the result range
+-- (`toDate('1969-12-31 12:00:00')` is `2149-06-06`), so a range constant must not be pushed through it.
+-- `count()` goes through index analysis, `countIf` reads every row: the two must be equal.
+
+SET allow_suspicious_low_cardinality_types = 1;
+
+DROP TABLE IF EXISTS t_wrap_order_date, t_wrap_partition_date, t_wrap_date32, t_wrap_order_datetime, t_wrap_cast_date, t_wrap_lcn_date32, t_wrap_equality, t_wrap_datetime;
+
+CREATE TABLE t_wrap_order_date (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toDate(ts) SETTINGS index_granularity = 1;
+CREATE TABLE t_wrap_partition_date (ts DateTime64(3, 'UTC')) ENGINE = MergeTree PARTITION BY toDate(ts) ORDER BY tuple();
+CREATE TABLE t_wrap_date32 (d Date32) ENGINE = MergeTree ORDER BY toDate(d) SETTINGS index_granularity = 1;
+CREATE TABLE t_wrap_order_datetime (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toDateTime(ts) SETTINGS index_granularity = 1;
+CREATE TABLE t_wrap_cast_date (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY CAST(ts AS Date) SETTINGS index_granularity = 1;
+CREATE TABLE t_wrap_lcn_date32 (id UInt8, d LowCardinality(Nullable(Date32))) ENGINE = MergeTree PARTITION BY toDate(d) ORDER BY id SETTINGS allow_nullable_key = 1;
+
+-- In `t_wrap_date32` and `t_wrap_order_datetime` the wrapped key of the `2200` row sorts between the other two.
+INSERT INTO t_wrap_order_date VALUES ('1969-12-31 12:00:00'), ('1970-01-01 12:00:00');
+INSERT INTO t_wrap_partition_date VALUES ('1969-12-31 12:00:00'), ('1970-01-01 12:00:00');
+INSERT INTO t_wrap_date32 VALUES ('2000-01-01'), ('2200-01-01'), ('2030-01-01');
+INSERT INTO t_wrap_order_datetime VALUES ('2000-01-01 00:00:00'), ('2200-01-01 12:00:00'), ('2080-01-01 00:00:00');
+INSERT INTO t_wrap_cast_date VALUES ('1969-12-31 12:00:00'), ('1970-01-01 12:00:00');
+INSERT INTO t_wrap_lcn_date32 VALUES (1, '2299-12-31');
+
+SELECT 'wrapping keys';
+SELECT count() FROM t_wrap_order_date WHERE ts <= '1970-01-02 00:00:00';
+SELECT countIf(ts <= '1970-01-02 00:00:00') FROM t_wrap_order_date;
+SELECT count() FROM t_wrap_partition_date WHERE ts <= '1970-01-02 00:00:00';
+SELECT countIf(ts <= '1970-01-02 00:00:00') FROM t_wrap_partition_date;
+SELECT count() FROM t_wrap_date32 WHERE d >= '2100-01-01';
+SELECT countIf(d >= '2100-01-01') FROM t_wrap_date32;
+SELECT count() FROM t_wrap_order_datetime WHERE ts >= '2100-01-01 00:00:00';
+SELECT countIf(ts >= '2100-01-01 00:00:00') FROM t_wrap_order_datetime;
+SELECT count() FROM t_wrap_cast_date WHERE ts <= '1970-01-02 00:00:00';
+SELECT countIf(ts <= '1970-01-02 00:00:00') FROM t_wrap_cast_date;
+SELECT count() FROM t_wrap_lcn_date32 WHERE d >= '2149-06-06';
+SELECT countIf(d >= '2149-06-06') FROM t_wrap_lcn_date32;
+
+-- Equality still uses the key: the constant goes through the same conversion as the stored keys.
+CREATE TABLE t_wrap_equality (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toDate(ts) SETTINGS index_granularity = 1;
+INSERT INTO t_wrap_equality SELECT toDateTime64('2026-01-01 12:00:00', 3, 'UTC') + INTERVAL number DAY FROM numbers(10);
+SELECT count() FROM t_wrap_equality WHERE ts = '2026-01-05 12:00:00' SETTINGS force_primary_key = 1;
+
+-- A `DateTime` argument cannot wrap, so a range constant is still pushed through `toDate`.
+CREATE TABLE t_wrap_datetime (dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toDate(dt) SETTINGS index_granularity = 1;
+INSERT INTO t_wrap_datetime SELECT toDateTime('2026-01-01 12:00:00', 'UTC') + INTERVAL number DAY FROM numbers(10);
+SELECT count() FROM t_wrap_datetime WHERE dt >= '2026-01-08 00:00:00' SETTINGS force_primary_key = 1;
+
+DROP TABLE t_wrap_order_date, t_wrap_partition_date, t_wrap_date32, t_wrap_order_datetime, t_wrap_cast_date, t_wrap_lcn_date32, t_wrap_equality, t_wrap_datetime;

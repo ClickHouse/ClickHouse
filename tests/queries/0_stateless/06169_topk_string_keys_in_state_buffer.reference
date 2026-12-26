@@ -1,0 +1,12 @@
+many groups with a few short keys
+1000	3000	['0','1','2']
+keys that fill the buffer exactly, and an empty key
+[(0,''),(64,'a'),(64,'b')]
+a long key first, then short keys that cross the size of the buffer, and a key above the largest arena block
+[(1,'s'),(40,'d'),(40,'e'),(40,'f'),(40,'g'),(129,'c'),(70000,'h')]
+eviction of short and long keys
+[(117,'998'),(120,'999')]
+merge of states
+[(10,'a'),(40,'b'),(70,'c'),(100,'d'),(130,'e'),(160,'f')]
+serialization of a state
+[(10,'a'),(40,'b'),(70,'c'),(100,'d'),(130,'e'),(160,'f')]

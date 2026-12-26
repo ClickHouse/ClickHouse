@@ -822,7 +822,7 @@ public:
         {
             if (insert_settings.parse_date_time_strings_as_schema_inference)
             {
-                if (!tryInferDateFromString(data, date))
+                if (!tryInferDateFromString(data, date, DateLUT::instance()))
                 {
                     error = fmt::format("cannot parse Date value here: {}", data);
                     return false;
@@ -1270,7 +1270,8 @@ template <typename JSONParser>
 class Time64Node : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit Time64Node(const DataTypeTime64 & time64_type) : scale(time64_type.getScale())
+    explicit Time64Node(const DataTypeTime64 & time64_type)
+        : scale(time64_type.getScale()), max_ticks(maxTicksForTime64(time64_type.getScaleMultiplier().value))
     {
     }
 
@@ -1327,6 +1328,12 @@ public:
                     error = fmt::format("cannot read Time64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
                     return false;
             }
+
+            if (value.value < -max_ticks || value.value > max_ticks)
+            {
+                error = fmt::format("value {} is out of bounds of type Time64", jsonElementToStringForError<JSONParser>(element, format_settings));
+                return false;
+            }
         }
 
         assert_cast<ColumnTime64 &>(column).insert(value);
@@ -1346,6 +1353,7 @@ public:
 
 private:
     UInt32 scale;
+    Int64 max_ticks;
 };
 
 template <typename JSONParser, typename Type>
@@ -2128,7 +2136,7 @@ public:
                     if (auto it = variant_info.variant_name_to_discriminator.find("Date"); it != variant_info.variant_name_to_discriminator.end())
                     {
                         DayNum date;
-                        if (tryInferDateFromString(data, date))
+                        if (tryInferDateFromString(data, date, timeZoneForSchemaInference(format_settings)))
                         {
                             insertValueIntoDynamicVariant<ColumnDate, DayNum>(variant_info, variant_column, date, "Date");
                             return true;
@@ -2224,6 +2232,9 @@ public:
         }
 
         auto element_type_name = element_type->getName();
+        if (!variant_info.variant_name_to_discriminator.contains(element_type_name) && !checkTypeNameDepth(element_type_name, element, format_settings, error))
+            return false;
+
         if (column_dynamic.addNewVariant(element_type, element_type_name))
         {
             auto it = json_extract_nodes_cache.find(element_type_name);
@@ -2260,6 +2271,18 @@ public:
         if (format_settings.schema_inference_make_columns_nullable && type->haveSubtypes())
             type = makeNullableRecursively(type, format_settings);
         return type;
+    }
+
+    bool checkTypeNameDepth(const String & type_name, const typename JSONParser::Element & element, const FormatSettings & format_settings, String & error) const
+    {
+        if (!DataTypeFactory::isTypeNameTooDeep(type_name))
+            return true;
+
+        error = fmt::format(
+            "The type of JSON element {} is nested too deep: the data type parser would not read its name back (maximum depth {})",
+            jsonElementToStringForError<JSONParser>(element, format_settings),
+            DataTypeFactory::data_type_max_parse_depth);
+        return false;
     }
 
 private:
@@ -2510,10 +2533,7 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-        {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            dynamic_column->insertDefaultIfSizeIs(prev_size);
 
         return true;
     }
@@ -2743,7 +2763,7 @@ private:
         if (!is_root)
             path += '.';
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return parent_size;
@@ -2756,7 +2776,7 @@ private:
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;
@@ -2807,7 +2827,7 @@ private:
         if (inferScalar(element, format_settings, scalar)
             && !(scalar.kind == ScalarKind::String && format_settings.json.try_infer_numbers_from_strings))
         {
-            encodeDataType(getScalarType(scalar.kind), buf);
+            writeString(getEncodedScalarType(scalar.kind), buf);
             writeScalarValue(buf, element, scalar);
             return true;
         }
@@ -2837,6 +2857,9 @@ private:
         auto builder_it = shared_data_value_builders.find(type_name);
         if (builder_it == shared_data_value_builders.end())
         {
+            if (!dynamic_node->checkTypeNameDepth(type_name, element, format_settings, error))
+                return false;
+
             /// Cap the cache so inputs with many distinct types cannot grow it without bound.
             if (shared_data_value_builders.size() >= MAX_SHARED_DATA_VALUE_BUILDERS)
                 shared_data_value_builders.clear();
@@ -2921,7 +2944,7 @@ private:
             {
                 std::string_view data = element.getString();
                 bool is_datetime64 = false;
-                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date))
+                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date, timeZoneForSchemaInference(format_settings)))
                     scalar.kind = ScalarKind::Date;
                 else if (format_settings.try_infer_datetimes && tryInferDateTimeOrDateTime64FromString(
                              data, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference,
@@ -2940,6 +2963,19 @@ private:
     {
         static const String names[] = {"Bool", "Int64", "UInt64", "Float64", "String", "Date", "DateTime", "DateTime64(9)"};
         return getDataTypesCache().getType(names[static_cast<size_t>(kind)]);
+    }
+
+    /// The types carry no time zone, so their binary encoding does not depend on the query.
+    [[nodiscard]] static std::string_view getEncodedScalarType(ScalarKind kind)
+    {
+        static const auto encoded = []
+        {
+            std::array<String, static_cast<size_t>(ScalarKind::DateTime64) + 1> result;
+            for (size_t i = 0; i < result.size(); ++i)
+                result[i] = encodeDataType(getScalarType(static_cast<ScalarKind>(i)));
+            return result;
+        }();
+        return encoded[static_cast<size_t>(kind)];
     }
 
     void writeScalarValue(WriteBuffer & buf, const typename JSONParser::Element & element, const InferredScalar & scalar) const

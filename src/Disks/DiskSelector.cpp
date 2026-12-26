@@ -91,6 +91,7 @@ try
         auto tracked_config = DiskFactory::trackImplicitLocalDisk(DEFAULT_DISK_NAME, config, config_prefix + "." + DEFAULT_DISK_NAME, context);
         auto default_disk = std::make_shared<DiskLocal>(DEFAULT_DISK_NAME, context->getPath(), 0, context, config, config_prefix);
         default_disk->keepConfigurationAlive(tracked_config);
+        default_disk->startup(/* skip_access_check */ true);
         recordDisk(DEFAULT_DISK_NAME, std::move(default_disk));
     }
 

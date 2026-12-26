@@ -30,7 +30,7 @@ class ColumnsDescriptionTest : public testing::Test
 public:
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
 
         if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))

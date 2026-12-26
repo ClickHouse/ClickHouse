@@ -1,0 +1,28 @@
+sum
+1	2
+2	4
+sum, no constant keys optimization
+1	2
+2	4
+sum, compile_aggregate_expressions = 1
+1	2
+2	4
+String key
+a	2
+b	2
+WITH TOTALS, before_having
+1	2
+2	4
+
+0	12
+WITH TOTALS, before_having, no constant keys optimization
+1	2
+2	4
+
+0	12
+sum, a known key after the limit
+1	4
+2	4
+sum, a known key after the limit, no constant keys optimization
+1	4
+2	4

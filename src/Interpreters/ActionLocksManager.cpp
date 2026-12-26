@@ -51,7 +51,7 @@ const IStorage * lockKey(const StoragePtr & table)
         StoragePtr next;
         if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(storage.get()))
             next = proxy->getLoadedTable();
-        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()); alias && !alias->isTargetInExternalDatabase())
             next = alias->tryGetTargetTable();
 
         if (!next)

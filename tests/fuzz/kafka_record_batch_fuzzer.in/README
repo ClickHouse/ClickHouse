@@ -1,0 +1,1 @@
+Captured on 2026-12-09 from apache/kafka:3.9.1 (image id 44a48f9d78af, KRaft, plaintext) through a recording proxy against ClickHouse 26.12.1.2255: the record batches of `Produce` requests and `Fetch` responses, one of each codec at least. The first byte is the flags byte of the harness.
