@@ -30,7 +30,15 @@
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Interpreters/misc.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -90,6 +98,9 @@ namespace Setting
     extern const SettingsSeconds max_execution_time;
     extern const SettingsSeconds max_execution_time_leaf;
     extern const SettingsUInt64 max_memory_usage_for_user;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
     extern const SettingsUInt64 max_skip_unavailable_shards_num;
@@ -146,6 +157,7 @@ namespace ErrorCodes
 {
     extern const int TOO_LARGE_DISTRIBUTED_DEPTH;
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int UNEXPECTED_CLUSTER;
     extern const int INCONSISTENT_CLUSTER_DEFINITION;
     extern const int NOT_IMPLEMENTED;
@@ -374,6 +386,136 @@ void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query)
     /// `removeSettingsFromQuery` clears the names from every query-level `SETTINGS` carrier, covering both
     /// the `name = value` (`changes`) and `name = DEFAULT` (`default_settings`) forms.
     removeSettingsFromQuery(query, initiator_only_setting_names);
+}
+
+namespace
+{
+
+/// Collects the names that the replicas may resolve as the tables a query reads: every identifier of the query,
+/// of the `additional_table_filters` values, of the bodies of the SQL UDFs it calls and of the stored queries
+/// of the views it reads (the replicas expand them, the forwarded text has only their names).
+class ReadIdentifierNamesCollector
+{
+public:
+    struct ParserLimits
+    {
+        UInt64 max_query_size;
+        UInt64 max_parser_depth;
+        UInt64 max_parser_backtracks;
+    };
+
+    ReadIdentifierNamesCollector(const ContextPtr & context_, IdentifierNameSet & names_) : context(context_), names(names_) {}
+
+    void visit(const IAST & ast, ParserLimits limits)
+    {
+        /// The `SETTINGS` of a query apply to its whole subtree, so the replica parses its filters with these limits.
+        for (const auto & child : ast.children)
+            if (const auto * set_query = child->as<ASTSetQuery>())
+                applyParserLimits(set_query->changes, limits);
+
+        if (const auto * set_query = ast.as<ASTSetQuery>())
+            if (const auto * additional_filters = set_query->changes.tryGet("additional_table_filters"))
+                visitAdditionalFilters(SettingFieldMap(*additional_filters).value, limits);
+
+        /// Not `as`, which matches the exact type only: an `ASTTableIdentifier` is an `ASTIdentifier` too.
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
+        {
+            names.insert(identifier->name());
+            if (ast.as<ASTTableIdentifier>())
+                visitTable(*identifier, limits);
+        }
+        else if (const auto * function = ast.as<ASTFunction>())
+        {
+            /// `x IN v` reads the table `v`.
+            if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+                if (const auto * table = dynamic_cast<const ASTIdentifier *>(function->arguments->children[1].get()))
+                    visitTable(*table, limits);
+
+            if (visited_functions.insert(function->name).second)
+                if (auto create_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+                    visit(*create_function, limits);
+        }
+
+        for (const auto & child : ast.children)
+            visit(*child, limits);
+    }
+
+    void visitAdditionalFilters(const Map & additional_filters, ParserLimits limits)
+    {
+        for (const auto & additional_filter : additional_filters)
+        {
+            const auto & filter = additional_filter.safeGet<Tuple>().at(1).safeGet<String>();
+            ParserExpression parser;
+            ASTPtr filter_ast;
+            try
+            {
+                filter_ast = parseQuery(parser, filter, "additional filter", limits.max_query_size, limits.max_parser_depth,
+                    limits.max_parser_backtracks);
+            }
+            catch (const Exception & e)
+            {
+                /// A replica that applies a filter that does not parse fails on it as well.
+                if (e.code() == ErrorCodes::LOGICAL_ERROR || e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                    throw;
+                continue;
+            }
+            visit(*filter_ast, limits);
+        }
+    }
+
+private:
+    static void applyParserLimits(const SettingsChanges & changes, ParserLimits & limits)
+    {
+        if (const auto * value = changes.tryGet("max_query_size"))
+            limits.max_query_size = SettingFieldUInt64(*value).value;
+        if (const auto * value = changes.tryGet("max_parser_depth"))
+            limits.max_parser_depth = SettingFieldUInt64(*value).value;
+        if (const auto * value = changes.tryGet("max_parser_backtracks"))
+            limits.max_parser_backtracks = SettingFieldUInt64(*value).value;
+    }
+
+    void visitTable(const ASTIdentifier & table, ParserLimits limits)
+    {
+        if (table.name_parts.size() > 2)
+            return;
+        StorageID storage_id = table.name_parts.size() == 2 ? StorageID(table.name_parts[0], table.name_parts[1]) : StorageID("", table.name_parts[0]);
+        storage_id = context->tryResolveStorageID(storage_id);
+        if (!storage_id)
+            return;
+        auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+        if (!storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
+            return;
+        const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+        /// A `View` keeps only `inner_query`, a materialized view also `select_query`.
+        if (const auto & inner_query = metadata->getSelectQuery().inner_query)
+            visit(*inner_query, limits);
+    }
+
+    ContextPtr context;
+    IdentifierNameSet & names;
+    UnorderedSetWithMemoryTracking<String> visited_functions;
+    UnorderedSetWithMemoryTracking<String> visited_views;
+};
+
+}
+
+Tables getExternalTablesUsedInQuery(const ASTPtr & query, const ContextPtr & context)
+{
+    Tables external_tables = context->getExternalTables();
+    if (external_tables.empty())
+        return external_tables;
+
+    const auto & settings = context->getSettingsRef();
+    const ReadIdentifierNamesCollector::ParserLimits limits{
+        settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]};
+
+    IdentifierNameSet names;
+    ReadIdentifierNamesCollector collector(context, names);
+    collector.visit(*query, limits);
+    collector.visitAdditionalFilters(settings[Setting::additional_table_filters].value, limits);
+
+    std::erase_if(external_tables, [&](const auto & table) { return !names.contains(table.first); });
+    return external_tables;
 }
 
 void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query)
