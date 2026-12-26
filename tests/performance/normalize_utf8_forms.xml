@@ -1,0 +1,91 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>function</name>
+            <values>
+                <value>normalizeUTF8NFC</value>
+                <value>normalizeUTF8NFD</value>
+                <value>normalizeUTF8NFKC</value>
+                <value>normalizeUTF8NFKD</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>column</name>
+            <values>
+                <!-- Columns which are already in every form, where only the check over the column runs. -->
+                <value>ascii</value>
+                <value>russian</value>
+                <!-- Already in NFC and NFKC, so NFD and NFKD normalize the column. -->
+                <value>latin_nfc</value>
+                <value>hangul</value>
+                <!-- Already in NFD and NFKD, so NFC and NFKC compose, which is the slowest of the four. -->
+                <value>latin_nfd</value>
+                <!-- Already in NFC and NFD, so only NFKC and NFKD normalize the column. -->
+                <value>compat</value>
+                <!-- A few rows out of the form, which decides the fast path a block at a time. Scattered,
+                     every block holds one and every block is normalized; clustered, only the first is. -->
+                <value>mixed_01</value>
+                <value>mixed_01_clustered</value>
+                <value>mixed_10</value>
+                <value>mixed_50</value>
+                <!-- Values holding a zero byte of their own, which the row ends are recovered across. -->
+                <value>zero_byte</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE normalize_utf8_forms
+        (
+            ascii String,
+            russian String,
+            latin_nfc String,
+            hangul String,
+            latin_nfd String,
+            compat String,
+            mixed_01 String,
+            mixed_01_clustered String,
+            mixed_10 String,
+            mixed_50 String,
+            zero_byte String
+        ) ENGINE = Memory
+    </create_query>
+
+    <fill_query>
+        INSERT INTO normalize_utf8_forms
+        SELECT
+            ascii,
+            russian,
+            latin_nfc,
+            hangul,
+            latin_nfd,
+            compat,
+            if(number % 100 = 0, latin_nfd, latin_nfc),
+            if(number &lt; 5000, latin_nfd, latin_nfc),
+            if(number % 10 = 0, latin_nfd, latin_nfc),
+            if(number % 2 = 0, latin_nfd, latin_nfc),
+            zero_byte
+        FROM
+        (
+            SELECT
+                number,
+                /* 112 bytes */ repeat('abcdefg ', 14) AS ascii,
+                /* 117 bytes */ repeat('привет ', 9) AS russian,
+                /* 108 bytes, U+00E9 */ repeat('abcdéfg ', 12) AS latin_nfc,
+                /* 110 bytes, precomposed syllables */ repeat('한국어 ', 11) AS hangul,
+                /* 110 bytes, U+0065 U+0301 */ repeat(concat('abcde', char(0xCC, 0x81), 'fg '), 11) AS latin_nfd,
+                /* 112 bytes, U+FB01 and U+2460 */ repeat('ﬁ① ', 16) AS compat,
+                /* 108 bytes, a zero byte every ninth */ repeat(concat('abcdéfg', char(0)), 12) AS zero_byte
+            FROM numbers(500000)
+        )
+    </fill_query>
+
+    <query>SELECT {function}({column}) FROM normalize_utf8_forms FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS normalize_utf8_forms</drop_query>
+</test>

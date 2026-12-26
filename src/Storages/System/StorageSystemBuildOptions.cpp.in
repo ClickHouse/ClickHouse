@@ -33,6 +33,7 @@ const char * auto_config_build[]
     "USE_H3", "@USE_H3@",
     "USE_MYSQL", "@USE_MYSQL@",
     "USE_KAFKA", "@USE_KAFKA@",
+    "USE_SIMDUTF", "@USE_SIMDUTF@",
     "USE_HDFS", "@USE_HDFS@",
     "USE_SNAPPY", "@USE_SNAPPY@",
     "USE_PARQUET", "@USE_PARQUET@",
