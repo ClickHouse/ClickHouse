@@ -62,6 +62,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -606,6 +607,8 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
 
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(table, mutation_commands, context);
+
     BlockIO res;
     res.pipeline = table->updateLightweight(mutation_commands, context);
     res.pipeline.addStorageHolder(table);
@@ -691,6 +694,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
             checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
+            StorageTimeSeries::checkAlterOfInnerTableIsPossible(table, metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
@@ -717,6 +721,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 }
                 const StoragePtr & mutated_table = mutation_chain.back();
                 mutated_table->checkMutationIsPossible(*mutation_commands, settings);
+                StorageTimeSeries::checkMutationOfInnerTableIsPossible(mutated_table, *mutation_commands, context);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
                 auto metadata_snapshot = mutated_table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
@@ -7,6 +8,7 @@
 #include <base/defines.h>
 #include <array>
 #include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -85,6 +87,15 @@ public:
     /// It's called when `TRUNCATE TABLE` removes the rows of `table_id`, whichever table the statement names:
     /// a `TimeSeries` table, its target, or a table behind that target.
     static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
+
+    /// Throws if the table is the inner tags table of a `TimeSeries` table, and the ALTER would change how identifiers are calculated
+    /// (the `DEFAULT` of `id`) or the columns which identify a time series.
+    static void checkAlterOfInnerTableIsPossible(
+        const StoragePtr & table, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context);
+
+    /// The same for mutations.
+    static void checkMutationOfInnerTableIsPossible(
+        const StoragePtr & table, const MutationCommands & commands, const ContextPtr & local_context);
 
     void readImpl(
         QueryPlan & query_plan,
@@ -169,6 +180,10 @@ private:
     /// see `clearCachesOfTablesWritingTo`.
     void registerInnerTargets();
     void unregisterInnerTargets();
+
+    /// Returns nullopt if the table isn't the inner tags table of a `TimeSeries` table of this server. The inner table can be renamed.
+    static std::optional<NameSet> tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context);
+    NameSet getIdentifyingColumnsOfTagsTable() const;
 
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;

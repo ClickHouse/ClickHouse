@@ -4,6 +4,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -545,6 +546,7 @@ void StorageAlias::forwardAlter(
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
     target_storage->checkAlterIsPossible(commands, local_context);
+    StorageTimeSeries::checkAlterOfInnerTableIsPossible(target_storage, target_metadata->getColumns(), commands, local_context);
     if (auto * inner_alias = target_storage->as<StorageAlias>())
         inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));
     else
@@ -667,6 +669,7 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
         local_context->getInitialQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(target_storage, commands, local_context);
     auto pipeline = target_storage->updateLightweight(commands, local_context);
 
     /// The caller locks the alias, not the target, so the target needs its own share lock held

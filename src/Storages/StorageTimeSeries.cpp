@@ -6,11 +6,13 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTDropQuery.h>
@@ -22,7 +24,11 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Common/quoteString.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MutationCommands.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
@@ -71,17 +77,25 @@ namespace Setting
     extern const SettingsBool enable_time_series_table;
 }
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
+}
+
 namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_size_bytes;
+    extern const TimeSeriesSettingsMap tags_to_columns;
     extern const TimeSeriesSettingsUInt64 version;
 }
 
 namespace ErrorCodes
 {
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_UPDATE_COLUMN;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -99,7 +113,7 @@ namespace
     /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
     /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
     /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
-    /// found here stay usable while the mutex is held. Only their names are taken under the mutex.
+    /// found here stay usable while the mutex is held. Only their names, targets and settings are read under the mutex.
     struct InnerTargetOwners
     {
         std::mutex mutex;
@@ -122,12 +136,11 @@ namespace
     }
 
     /// Only the settings which don't affect the stored data can be altered
-    /// (`id_generator` and `filter_by_min_time_and_max_time` apply to tables of earlier versions, `native_histogram_bucket_limit` to tables
+    /// (`filter_by_min_time_and_max_time` applies to tables of earlier versions, `native_histogram_bucket_limit` to tables
     /// storing histogram samples, see checkTimeSeriesSettings).
     void checkSettingCanBeAltered(std::string_view setting_name, std::string_view storage_name)
     {
-        if ((setting_name != "id_generator")
-            && (setting_name != "filter_by_min_time_and_max_time")
+        if ((setting_name != "filter_by_min_time_and_max_time")
             && (setting_name != "native_histogram_bucket_limit")
             && (setting_name != "metric_families_deduplication_cache_size_bytes")
             && (setting_name != "metric_families_deduplication_cache_expiration_seconds")
@@ -135,6 +148,18 @@ namespace
             && (setting_name != "tags_deduplication_cache_expiration_seconds"))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Setting '{}' of storage {} cannot be changed after the table is created", setting_name, storage_name);
+    }
+
+    /// A mutation also recalculates the MATERIALIZED columns which read a changed column.
+    std::optional<String> findChangedIdentifyingColumn(
+        const NameSet & identifying_columns, const NameSet & changed_columns, const MaterializedColumnDependencies & dependencies)
+    {
+        for (const auto & column_name : identifying_columns)
+        {
+            if (changed_columns.contains(column_name) || !dependencies.findColumnsToRecalculate(column_name, changed_columns).empty())
+                return column_name;
+        }
+        return std::nullopt;
     }
 
     /// Whether a target of the given kind is optional: the RecentSamples target is enabled by the `recent_samples_ttl_seconds`
@@ -639,6 +664,174 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
     }
 }
 
+NameSet StorageTimeSeries::getIdentifyingColumnsOfTagsTable() const
+{
+    NameSet columns{TimeSeriesColumnNames::ID, TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags};
+    auto settings = getStorageSettings();
+    const Map & tags_to_columns = (*settings)[TimeSeriesSetting::tags_to_columns];
+    for (const auto & tag_name_and_column_name : tags_to_columns)
+        columns.insert(tag_name_and_column_name.safeGet<Tuple>().at(1).safeGet<String>());
+    return columns;
+}
+
+std::optional<NameSet>
+StorageTimeSeries::tryGetIdentifyingColumnsOfInnerTagsTable(const StorageID & table_id, const ContextPtr & local_context)
+{
+    if (table_id.hasUUID())
+    {
+        auto & inner_target_owners = getInnerTargetOwners();
+        std::lock_guard lock{inner_target_owners.mutex};
+        auto [begin, end] = inner_target_owners.owners.equal_range(table_id.uuid);
+        for (auto it = begin; it != end; ++it)
+        {
+            const auto * target = it->second->tryGetTarget(ViewTarget::Tags);
+            if (target && target->is_inner_table && target->table_id.uuid == table_id.uuid)
+                return it->second->getIdentifyingColumnsOfTagsTable();
+        }
+    }
+
+    /// In a database without UUIDs an inner table is known by its name.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    if (!database)
+        return std::nullopt;
+
+    auto owner = castStorage<StorageTimeSeries>(tryGetOwnerStorage(database, table_id.table_name, local_context), DeferredTable::Skip);
+    if (!owner || !owner->isInnerTable(ViewTarget::Tags) || owner->tryGetTargetTableID(ViewTarget::Tags, local_context) != table_id)
+        return std::nullopt;
+
+    return owner->getIdentifyingColumnsOfTagsTable();
+}
+
+void StorageTimeSeries::checkAlterOfInnerTableIsPossible(
+    const StoragePtr & table, const ColumnsDescription & columns, const AlterCommands & commands, const ContextPtr & local_context)
+{
+    /// A replica must apply what its initiator has already committed.
+    if (isSecondaryDDLReplay(local_context))
+        return;
+
+    const auto * id_column = columns.tryGet(TimeSeriesColumnNames::ID);
+    if (!id_column)
+        return;
+
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table->getStorageID(), local_context);
+    if (!identifying_columns)
+        return;
+
+    const auto & id_default = id_column->default_desc;
+
+    auto changes_id_default = [&](const AlterCommand & command)
+    {
+        if (command.type != AlterCommand::MODIFY_COLUMN || command.column_name != TimeSeriesColumnNames::ID)
+            return false;
+        if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+            || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+            || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+            return true;
+        if (!command.default_expression)
+            return false;
+        ColumnDefault new_default;
+        new_default.kind = command.default_kind;
+        new_default.expression = command.default_expression;
+        return !(new_default == id_default);
+    };
+
+    /// `LowCardinality` doesn't change the values, and so it doesn't change their hashes.
+    auto changes_type_of_identifying_column = [&](const AlterCommand & command)
+    {
+        if (command.type != AlterCommand::MODIFY_COLUMN || !command.data_type || !identifying_columns->contains(command.column_name))
+            return false;
+        const auto * column = columns.tryGet(command.column_name);
+        return column && !recursiveRemoveLowCardinality(command.data_type)->equals(*recursiveRemoveLowCardinality(column->type));
+    };
+
+    const MaterializedColumnDependencies dependencies{columns, local_context};
+
+    bool share_nested_offsets = true;
+    if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
+        share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
+    auto find_removed_identifying_column = [&](const AlterCommand & command) -> std::optional<String>
+    {
+        if (command.type == AlterCommand::DROP_COLUMN)
+        {
+            NameSet removed_columns{command.column_name};
+            /// `n` also denotes the group of the columns `n.*`: `DROP COLUMN n` can remove their data even if there is a column `n`.
+            if (share_nested_offsets)
+            {
+                for (const auto & column : columns)
+                {
+                    if (column.name.starts_with(command.column_name + "."))
+                        removed_columns.insert(column.name);
+                }
+            }
+            return findChangedIdentifyingColumn(*identifying_columns, removed_columns, dependencies);
+        }
+
+        if (command.type != AlterCommand::RENAME_COLUMN)
+            return std::nullopt;
+        if (identifying_columns->contains(command.column_name))
+            return command.column_name;
+        if (!id_default.expression)
+            return std::nullopt;
+        /// The new name of the column is written to the `DEFAULT` expression of `id`.
+        IdentifierNameSet names;
+        id_default.expression->collectIdentifierNames(names);
+        return names.contains(command.column_name) ? std::make_optional(command.column_name) : std::nullopt;
+    };
+
+    for (const auto & command : commands)
+    {
+        if (command.ignore)
+            continue;
+
+        if (changes_id_default(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot change or remove the DEFAULT expression of column `id` of the inner tags table of a TimeSeries table: "
+                "the same time series would get another identifier");
+
+        if (changes_type_of_identifying_column(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot change the type of column {} of the inner tags table of a TimeSeries table from {} to {}: "
+                "the same time series could get another identifier",
+                backQuote(command.column_name), columns.get(command.column_name).type->getName(), command.data_type->getName());
+
+        if (auto column_name = find_removed_identifying_column(command))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot clear, drop, rename or recalculate column {} of the inner tags table of a TimeSeries table: "
+                "the identifiers and the labels of the stored time series can't be changed",
+                backQuote(*column_name));
+    }
+}
+
+void StorageTimeSeries::checkMutationOfInnerTableIsPossible(
+    const StoragePtr & table, const MutationCommands & commands, const ContextPtr & local_context)
+{
+    /// A replica must apply what its initiator has already committed.
+    if (isSecondaryDDLReplay(local_context))
+        return;
+
+    auto changed_columns = commands.getAllUpdatedColumns();
+    for (const auto & command : commands)
+    {
+        if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+            changed_columns.insert(command.column_name);
+    }
+    if (changed_columns.empty())
+        return;
+
+    const auto identifying_columns = tryGetIdentifyingColumnsOfInnerTagsTable(table->getStorageID(), local_context);
+    if (!identifying_columns)
+        return;
+
+    const auto metadata_snapshot = table->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
+    const MaterializedColumnDependencies dependencies{metadata_snapshot->getColumns(), local_context};
+    if (auto column_name = findChangedIdentifyingColumn(*identifying_columns, changed_columns, dependencies))
+        throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
+            "Cannot update, materialize or recalculate column {} of the inner tags table of a TimeSeries table: "
+            "the identifiers and the labels of the stored time series can't be changed",
+            backQuote(*column_name));
+}
+
 
 void StorageTimeSeries::drop()
 {
@@ -851,11 +1044,19 @@ bool StorageTimeSeries::optimize(
 }
 
 
-void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, ContextPtr) const
+void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// A server must not alter the definition of a table with a version it doesn't support:
     /// it would rewrite the stored definition according to its own schema.
     checkTimeSeriesVersionIsSupported(*this);
+
+    auto check_setting = [&](std::string_view setting_name)
+    {
+        /// An older initiator could alter `id_generator`, and a replica must apply what its initiator has already committed.
+        if (setting_name == "id_generator" && isSecondaryDDLReplay(local_context))
+            return;
+        checkSettingCanBeAltered(setting_name, getName());
+    };
 
     for (const auto & command : commands)
     {
@@ -864,13 +1065,13 @@ void StorageTimeSeries::checkAlterIsPossible(const AlterCommands & commands, Con
         if (command.type == AlterCommand::MODIFY_SETTING)
         {
             for (const auto & change : command.settings_changes)
-                checkSettingCanBeAltered(change.name, getName());
+                check_setting(change.name);
             continue;
         }
         if (command.type == AlterCommand::RESET_SETTING)
         {
             for (const auto & name : command.settings_resets)
-                checkSettingCanBeAltered(name, getName());
+                check_setting(name);
             continue;
         }
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, getName());
@@ -1704,6 +1905,13 @@ CREATE TABLE my_table ENGINE=TimeSeries
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags))
 ```
 
+Since version 27.1, the following statements on the inner tags table are refused:
+
+- an `ALTER` which changes or removes the `DEFAULT` expression of the `id` column, because the same time series would get another identifier;
+- an `ALTER` which changes the type of `id`, `metric_name`, `tags`, or a column from the `tags_to_columns` setting. Only `LowCardinality` can be added or removed;
+- a statement which clears, drops or renames one of these columns;
+- a statement which updates or materializes one of these columns. If one of them is `MATERIALIZED`, the columns from which it is calculated can't be updated or cleared either.
+
 The `id` column can be of any comparable non-Nullable type. The `id` types declared in the samples and tags inner tables must match.
 
 If no `DEFAULT` expression is given for the `id` column, ClickHouse will choose the `DEFAULT` expression automatically based on the `id` type, but only if the `id` type is one of `UUID`, `UInt64`, `UInt128`, `FixedString(16)`, the same types wrapped in `LowCardinality`, or a tuple of two of those types. For such a tuple the automatically chosen expression calculates a hash of the metric name in the first component and a hash of all the tags in the second component.
@@ -1830,10 +2038,11 @@ Changing `native_histogram_bucket_limit` applies to the inserts started after th
 checked again.
 
 <Note>
-Tables of earlier [versions](#schema-versioning) can also change the settings of those versions which don't affect the stored data:
-`id_generator` (version 9 or earlier) and `filter_by_min_time_and_max_time` (version 7 or earlier).
-Changing `id_generator` while data is already in the tags table can produce different IDs for the same metric+tag combination — old rows keep their old IDs, new rows use the new generator.
-After such a change the Prometheus HTTP API endpoints `/api/v1/series`, `/api/v1/labels` and `/api/v1/label/<name>/values`
+Tables of [version](#schema-versioning) 7 or earlier can also change the `filter_by_min_time_and_max_time` setting.
+
+Since version 27.1, the `id_generator` setting (tables of version 9 or earlier) can't be changed.
+Before that it could be changed, so a table changed earlier can contain two identifiers for the same metric name and tags.
+For such a table the Prometheus HTTP API endpoints `/api/v1/series`, `/api/v1/labels` and `/api/v1/label/<name>/values`
 may return the time series written with the previous generator even if they have no samples in the requested time range.
 </Note>
 
