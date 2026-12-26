@@ -25,7 +25,8 @@ FROM t04630_outer AS o
 ORDER BY o.k
 SETTINGS correlated_subqueries_default_join_kind = 'right';
 
--- With `correlated_subqueries_default_join_kind = 'left'` the outer input is not buffered, so the empty group stays NULL.
+-- With `correlated_subqueries_default_join_kind = 'left'` the outer input is not buffered: the bare count is filled after
+-- the result join, the projection over it needs the restore join and stays NULL.
 SELECT o.k, (SELECT count() FROM t04630_inner AS i WHERE i.k = o.k) AS c, (SELECT count() + 100 FROM t04630_inner AS i WHERE i.k = o.k) AS e
 FROM t04630_outer AS o
 ORDER BY o.k
@@ -87,8 +88,9 @@ FROM numbers(1, 2) AS o
 ORDER BY o.number
 SETTINGS count_distinct_implementation = 'uniqCombined64';
 
--- Without the in-memory buffer the restore is not applied, because a clone of the outer plan could read other rows:
--- the empty group stays NULL, a nonempty one keeps its count, and a source that cannot be cloned still works.
+-- Without the in-memory buffer the restore join is not applied, because a clone of the outer plan could read other rows,
+-- but a bare count is filled after the result join: the empty group is 0, a nonempty one keeps its count, and a source
+-- that cannot be cloned still works.
 SELECT count(), countIf(c = 1)
 FROM (SELECT o.k, (SELECT count() FROM numbers(100000) AS i WHERE i.number = o.k) AS c
     FROM (SELECT rand64() % 100000 AS k FROM numbers(10)) AS o)
@@ -172,6 +174,22 @@ SELECT o.number,
 FROM numbers(3) AS o
 ORDER BY o.number
 SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
+
+-- Without the buffer a bare `count()` / `uniqExact()` is filled after the result join, also in a distributed plan, unless
+-- another keyless aggregate is below it.
+SELECT o.k, (SELECT count() FROM t04630_inner AS i WHERE i.k = o.k) AS c, (SELECT uniqExact(i.v) FROM t04630_inner AS i WHERE i.k = o.k) AS u
+FROM t04630_outer AS o
+ORDER BY o.k
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT o.number, (SELECT count() FROM numbers(1) AS i WHERE i.number = o.number) AS c
+FROM numbers(2) AS o
+ORDER BY o.number
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2;
+
+SELECT o.number, (SELECT count() FROM (SELECT count() FROM numbers(3) AS i WHERE i.number = o.number)) FROM numbers(4) AS o
+ORDER BY o.number
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
 
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;

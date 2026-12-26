@@ -296,7 +296,8 @@ BlockIO InterpreterRenameQuery::execute()
     if (!skip_access_check)
     {
         getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
-        if (!skip_row_policy_check)
+        /// A refresh skips it (see `StorageMaterializedView::exchangeTargetTable`), and so do the replays of its rename.
+        if (!skip_row_policy_check && !getContext()->getParentTable())
             checkNoRowPolicyForRenamedTables(
                 rename, getContext()->getCurrentDatabase(), getContext(), /* tables_are_of_other_hosts = */ false);
     }

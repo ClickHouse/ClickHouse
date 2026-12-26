@@ -6,11 +6,9 @@ SET optimize_rewrite_has_to_in = 0;
 
 -- { echo }
 
--- Inside a container, `has` compares the children of two `Tuple`/`Array` `Field`s with the plain
--- `Field::operator==`, which requires the same carrier type: a nested `UInt64` child never equals a
--- nested `Int64` child even for the same value. The set index, however, casts the element to the key
--- type, mapping mixed-sign values onto each other. No set atom must be built for mixed-sign leaves
--- inside a container, or `notHas` would prune rows that satisfy the predicate.
+-- The set index casts the element to the key type, mapping mixed-sign values onto each other, so no
+-- set atom is built for mixed-sign leaves inside a container. The counts with and without the primary
+-- key must agree.
 DROP TABLE IF EXISTS test_not_has_tuple_int8;
 CREATE TABLE test_not_has_tuple_int8 (t Tuple(x Int8)) ENGINE = MergeTree
 ORDER BY t
@@ -70,9 +68,8 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_
 
 DROP TABLE test_not_has_array_int8;
 
--- An `Enum` child is carried as `Int64`, so next to a nested *unsigned* integer the raw comparison
--- never holds and the pair is declined; next to a nested *signed* integer the carriers match and the
--- exact set atom stays.
+-- An `Enum` child next to a nested *unsigned* integer is declined; next to a nested *signed* integer
+-- the exact set atom stays.
 DROP TABLE IF EXISTS test_not_has_tuple_enum;
 CREATE TABLE test_not_has_tuple_enum (t Tuple(e Enum8('a' = 1, 'b' = 2, 'c' = 3))) ENGINE = MergeTree
 ORDER BY t
