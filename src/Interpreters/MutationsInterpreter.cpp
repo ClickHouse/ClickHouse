@@ -356,7 +356,7 @@ void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const St
 
                 /// A `Set` table is not read: `checkNoRowPolicyForSetOperands` is for it.
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
-                if (!table_node || !castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load))
+                if (!table_node || !getSetStorageFromTable(table_node->getStorage(), context))
                 {
                     auto select = make_intrusive<ASTSelectQuery>();
                     select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
