@@ -342,6 +342,27 @@ SELECT CAST(([1, 2, 3], ['Ready', 'Steady', 'Go']), 'Map(UInt8, String)') AS map
 └───────────────────────────────┘
 ```
 
+## Converting a `Map` to an array of tuples {#converting-map-to-array-of-tuples}
+
+Use [`mapEntries`](/reference/functions/regular-functions/tuple-map-functions#mapEntries) to get an array of tuples with fields named `key` and `value`.
+Use [`CAST`](/reference/functions/regular-functions/type-conversion-functions#CAST) to specify the tuple type explicitly.
+Both preserve duplicate keys and the order of the entries in the map.
+
+```sql title="Query"
+WITH map('z', 7, 'a', 8, 'z', 9) AS m
+SELECT
+    CAST(m, 'Array(Tuple(String, Int64))') AS pairs,
+    mapEntries(m)[3].value AS third_value;
+```
+
+```text title="Response"
+┌─pairs─────────────────────┬─third_value─┐
+│ [('z',7),('a',8),('z',9)] │           9 │
+└───────────────────────────┴─────────────┘
+```
+
+For unnamed tuples with inferred types, `arrayZip(mapKeys(m), mapValues(m))` pairs each key with its value by position.
+
 ## Reading subcolumns of Map {#reading-subcolumns-of-map}
 
 To avoid reading the entire map, you can use subcolumns `keys` and `values` in some cases.
