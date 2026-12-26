@@ -936,6 +936,57 @@ TEST(SchedulerSpaceShared, SoftLimitFailCloseThenSpill)
 }
 
 
+TEST(SchedulerSpaceShared, ConsumptionTriggersSpillWithoutAdmission)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * queries = r.addQueueUnder("/fair/queries", fair);
+    auto * caches = r.addQueueUnder("/fair/caches", fair);
+    r.registerResource();
+    r.setSoftLimit(limit, 5000);
+
+    SpillableAllocation query(queries, "query", 4000);
+    query.reportReclaimable(3000);
+    r.execute([&]
+    {
+        caches->setConsumed(2000);
+        caches->setConsumed(2000);
+        EXPECT_EQ(limit->allocated, 4000);
+        EXPECT_EQ(limit->getUsage(), 6000);
+        EXPECT_EQ(limit->allocations, 1);
+        fair->removeChild(caches);
+        EXPECT_EQ(limit->getUsage(), 4000);
+    });
+    query.waitSpills(1);
+    EXPECT_EQ(query.lastSpillAtLeast(), 1000);
+}
+
+TEST(SchedulerSpaceShared, ConsumptionChangesFairSpillOrder)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * first = r.addQueueUnder("/fair/first", fair);
+    auto * second = r.addQueueUnder("/fair/second", fair);
+    r.registerResource();
+    r.setSoftLimit(limit, 8000);
+
+    SpillableAllocation a(first, "a", 2000);
+    SpillableAllocation b(second, "b", 4000);
+    a.reportReclaimable(2000);
+    b.reportReclaimable(4000);
+    r.sync();
+
+    /// The smaller query is now in the larger workload, so it should spill first.
+    r.execute([&] { first->setConsumed(3000); });
+    EXPECT_EQ(a.spillCount(), 1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 1000);
+    EXPECT_EQ(b.spillCount(), 0);
+}
+
 TEST(SchedulerSpaceShared, SoftLimitSpillsByFairKey)
 {
     SpaceSharedTest t;
@@ -1988,6 +2039,23 @@ private: // interaction with the scheduler thread
     ResourceCost allocated_size = 0;
 };
 
+
+TEST(SchedulerSpaceShared, FirstIncreaseWithOnlyNonAdmittedConsumers)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * queries = r.addQueueUnder("/fair/queries", fair);
+    auto * caches = r.addQueueUnder("/fair/caches", fair);
+    r.registerResource();
+    r.execute([&] { caches->setConsumed(8000); });
+
+    ManualAllocation query(queries, "query", 0);
+    query.increaseAsync(3000);
+    r.sync();
+    EXPECT_EQ(query.killCount(), 1);
+}
 
 /// An eviction must not be issued while a decrease is pending under the limit: `allocated` still contains
 /// memory that is about to be released, so the kill may be unnecessary. Here `b`'s decrease frees exactly

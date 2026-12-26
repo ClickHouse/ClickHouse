@@ -1,4 +1,5 @@
 #include <Common/Scheduler/WorkloadResourceManager.h>
+#include <Common/Scheduler/MemoryConsumer.h>
 #include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Stopwatch.h>
 
@@ -6,6 +7,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 #include <Common/Scheduler/Debug.h>
+#include <Common/CurrentMetrics.h>
 
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
@@ -19,6 +21,11 @@
 #include <mutex>
 #include <unordered_map>
 
+
+namespace CurrentMetrics
+{
+    extern const Metric MemoryReservationActual;
+}
 
 namespace DB
 {
@@ -210,6 +217,13 @@ void WorkloadResourceManager::Resource::updateNode(const NodeInfo & old_info, co
         }
 
         node->updateSchedulingSettings(new_info.settings);
+
+        /// Explicit resources and workloads can survive disabling the server budget.
+        if (unit == CostUnit::MemoryByte && new_info.name.empty() && !new_info.settings.hasAllocationLimit(unit))
+        {
+            if (auto * queue = systemMemoryQueue())
+                queue->setConsumed(0);
+        }
 
         if (detached)
             node_for_workload[new_info.parent]->attachWorkloadChild(node);
@@ -566,6 +580,76 @@ ClassifierPtr WorkloadResourceManager::acquire(const String & workload_name, con
     classifier->finalizeResourceStates();
 
     return classifier;
+}
+
+void WorkloadResourceManager::reportMemoryUsage(Int64 total_usage)
+{
+    /// `MemoryWorker` must not wait for workload DDL. Its next sample supersedes this one.
+    std::unique_lock lock(mutex, std::try_to_lock);
+    if (!lock)
+        return;
+    for (const auto & [_, resource] : resources)
+    {
+        if (resource->getUnit() == CostUnit::MemoryByte)
+        {
+            resource->reportMemoryUsage(total_usage);
+            return;
+        }
+    }
+}
+
+IAllocationQueue * WorkloadResourceManager::Resource::systemMemoryQueue()
+{
+    /// An explicit `system` workload may have children. Only leaves accept consumers.
+    auto it = node_for_workload.find(String(SYSTEM_WORKLOAD_NAME));
+    if (it == node_for_workload.end() || it->second->hasWorkloadChildren())
+        return nullptr;
+    return it->second->getLink().allocation_queue;
+}
+
+void WorkloadResourceManager::Resource::reportMemoryUsage(Int64 total_usage)
+{
+    /// Sample query trackers alongside the server total. Subtracting approved reservations would
+    /// give away their unused portions to other queries. A later approval must not change this sample.
+    const auto queries = CurrentMetrics::get(CurrentMetrics::MemoryReservationActual);
+    const auto other = total_usage - std::min(total_usage, queries);
+    const auto system_usage = MemoryConsumer::system().getUsage();
+    updateMemoryConsumption(other, system_usage);
+}
+
+void WorkloadResourceManager::Resource::markDropped()
+{
+    /// Existing reservations can outlive the resource. Stop charging them for a server
+    /// sample that will never be updated again.
+    if (unit == CostUnit::MemoryByte)
+        updateMemoryConsumption(0, 0);
+    dropped.store(true);
+}
+
+void WorkloadResourceManager::Resource::updateMemoryConsumption(Int64 other, Int64 system_usage)
+{
+    scheduler->event_queue.enqueue([this, other, system_usage]
+    {
+        auto * limit = static_cast<SpaceSharedWorkloadNode &>(*implicitRoot()).getAllocationLimit();
+        if (!limit)
+            return;
+
+        auto * queue = systemMemoryQueue();
+        if (!queue)
+        {
+            limit->setUnattributed(other);
+            return;
+        }
+
+        /// Cache weights are estimates and may exceed the server sample. Apply decreases
+        /// before increases so moving bytes between workloads cannot trigger a spurious spill.
+        const auto unattributed = std::max<Int64>(0, other - system_usage);
+        if (unattributed < limit->getUnattributed())
+            limit->setUnattributed(unattributed);
+        queue->setConsumed(system_usage);
+        if (unattributed > limit->getUnattributed())
+            limit->setUnattributed(unattributed);
+    });
 }
 
 void WorkloadResourceManager::Resource::forEachResourceNode(IResourceManager::VisitorFunc & visitor)

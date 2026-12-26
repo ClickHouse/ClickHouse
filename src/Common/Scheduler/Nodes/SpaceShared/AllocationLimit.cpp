@@ -98,6 +98,14 @@ ResourceAllocation * AllocationLimit::selectAllocationToKill(IncreaseRequest & k
 {
     if (!child)
         return nullptr;
+    /// A query with `reserve_memory = 0` is running but not yet in its ancestors' running sets.
+    /// If only non-admitted consumers hold memory, there is no other query that can release it.
+    if (allocations == 0 && killer.kind == IncreaseRequest::Kind::Initial && child->increase == &killer)
+    {
+        details = fmt::format("The first increase for {} exceeds the limit of {} with {} already consumed.",
+            killer.size, limit, consumed);
+        return &killer.allocation;
+    }
     return child->selectAllocationToKill(killer, limit, details);
 }
 
@@ -108,6 +116,18 @@ ResourceAllocation * AllocationLimit::selectAllocationToSpill(ResourceCost at_le
     return child->selectAllocationToSpill(at_least, details);
 }
 
+void AllocationLimit::setUnattributed(ResourceCost bytes)
+{
+    chassert(bytes >= 0);
+    if (bytes == unattributed)
+        return;
+
+    Update update;
+    update.consumed_delta = bytes - unattributed;
+    unattributed = bytes;
+    propagateUpdate(*child, std::move(update));
+}
+
 void AllocationLimit::checkSoftLimit()
 {
     if (checking_soft_limit)
@@ -116,9 +136,9 @@ void AllocationLimit::checkSoftLimit()
     checking_soft_limit = true;
     SCOPE_EXIT({ checking_soft_limit = false; });
 
-    while (!decrease && reclaimable > 0 && allocated > soft_limit)
+    while (!decrease && reclaimable > 0 && soft_limit < max_allocated && getUsage() > soft_limit)
     {
-        ResourceCost need = allocated - soft_limit - reclaiming;
+        ResourceCost need = getUsage() - soft_limit - reclaiming;
         if (need <= 0)
             break;
 
@@ -127,8 +147,8 @@ void AllocationLimit::checkSoftLimit()
         if (!victim)
             break;
 
-        SCHED_DBG("{} -- spilling(allocated={}, soft={}, need={}, available={}, victim={})",
-            getPath(), allocated, soft_limit, need, reclaimable, victim->id);
+        SCHED_DBG("{} -- spilling(usage={}, soft={}, need={}, available={}, victim={})",
+            getPath(), getUsage(), soft_limit, need, reclaimable, victim->id);
         if (victim->queue.requestSpill(*victim, need) > 0)
             ++spills;
     }
@@ -188,10 +208,7 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
     // Spill updates propagate outside queue locks. Pure increase relays may hold a queue lock
     // and must not enter victim selection here.
     const bool spill_changed = update.reclaimable_delta != 0 || update.reclaiming_delta != 0;
-    const bool structure_changed = update.attached || update.detached;
-    bool reapply_constraint = false;
-    if (update.attached)
-        reapply_constraint = true;
+    const bool reapply_constraint = update.attached || update.detached || update.consumed_delta;
     if (update.detached)
     {
         // The victim referenced by `allocation_to_kill` might be anywhere inside the detached
@@ -209,7 +226,6 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
         // next `setIncrease(..., reapply_constraint=true)` below picks a fresh victim. The
         // previously-issued `killAllocation` is harmless if its target has already cleaned up.
         allocation_to_kill = nullptr;
-        reapply_constraint = true;
     }
     // Publish the decrease BEFORE evaluating the increase: the eviction decision in `setIncrease` skips
     // victim selection while a release is in flight below, so when a single update carries both a decrease
@@ -232,7 +248,7 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
     if (parent && update)
         propagate(std::move(update));
 
-    if (spill_changed || structure_changed)
+    if (spill_changed || reapply_constraint)
         checkSoftLimit();
 }
 
@@ -275,7 +291,7 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     IncreaseRequest * old_increase = increase;
     if (new_increase)
     {
-        if (allocated + new_increase->size > max_allocated)
+        if (new_increase->size > max_allocated - getUsage())
         {
             // Limit would be violated, so we have to reclaim resource (unless eviction is disabled).
             // Do not select a victim while a decrease is pending below: `allocated` still contains

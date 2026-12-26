@@ -27,6 +27,7 @@ namespace ProfileEvents
 namespace CurrentMetrics
 {
     extern const Metric MemoryReservationApproved;
+    extern const Metric MemoryReservationActual;
     extern const Metric MemoryReservationDemand;
     extern const Metric MemoryReservationReclaimable;
 }
@@ -157,8 +158,14 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
 
         throwIfNeeded();
 
-        // Make sure reservation size is always respected
-        ResourceCost new_actual_size = std::max(memory_tracker->get(), reserved_size);
+        /// The global tracker includes only actual usage, even when the reservation is larger.
+        const auto tracked = std::max<ResourceCost>(0, memory_tracker->get());
+        if (tracked != tracked_size)
+        {
+            CurrentMetrics::add(CurrentMetrics::MemoryReservationActual, tracked - tracked_size);
+            tracked_size = tracked;
+        }
+        ResourceCost new_actual_size = std::max(tracked, reserved_size);
 
         // Decreases are approved asynchronously: an increase sized against the current allocated
         // value would end short by the in-flight decrease, and the wait below would never finish.
@@ -494,6 +501,7 @@ void MemoryReservation::decreaseApproved(const DecreaseRequest & decrease)
             demand_increment.sub(enqueued_demand);
             enqueued_demand = 0;
         }
+        CurrentMetrics::sub(CurrentMetrics::MemoryReservationActual, tracked_size);
         removed = true;
     }
     cv.notify_all();
@@ -508,6 +516,7 @@ void MemoryReservation::allocationFailed(const std::exception_ptr & reason)
     if (enqueued_demand != 0)
         demand_increment.sub(enqueued_demand);
     approved_increment.sub(allocated_size);
+    CurrentMetrics::sub(CurrentMetrics::MemoryReservationActual, tracked_size);
     allocated_size = 0;
     cv.notify_all(); // notify dtor (e.g. for removal of pending allocation or queue purge) or syncWithMemoryTracker
 }

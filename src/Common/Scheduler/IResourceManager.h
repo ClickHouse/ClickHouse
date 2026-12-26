@@ -71,6 +71,9 @@ public:
     /// Note that it holds resource configuration, so should be destructed when query is done.
     virtual ClassifierPtr acquire(const String & classifier_name, const ClassifierSettings & settings) = 0;
 
+    /// Sample the server's tracked memory for the root memory budget.
+    virtual void reportMemoryUsage(Int64 total_usage) = 0;
+
     ClassifierPtr acquire(const String & classifier_name)
     {
         return acquire(classifier_name, {});

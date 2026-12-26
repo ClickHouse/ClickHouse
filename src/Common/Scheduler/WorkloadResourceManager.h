@@ -136,6 +136,7 @@ public:
     ~WorkloadResourceManager() override;
     bool hasResource(const String & resource_name) const override;
     ClassifierPtr acquire(const String & workload_name, const ClassifierSettings & settings) override;
+    void reportMemoryUsage(Int64 total_usage) override;
     void forEachNode(VisitorFunc visitor) override;
 
 private:
@@ -181,7 +182,7 @@ private:
         CostUnit getUnit() const { return unit; }
 
         /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
-        void markDropped() { dropped.store(true); }
+        void markDropped();
         [[nodiscard]] bool isDropped() const { return dropped.load(); }
 
         /// Hierarchy management
@@ -191,6 +192,7 @@ private:
 
         /// Updates resource entity
         void updateResource(const ASTPtr & new_resource_entity);
+        void reportMemoryUsage(Int64 total_usage);
 
         /// Updates a classifier to contain a reference for specified workload
         std::future<void> attachClassifier(Classifier & classifier, const String & workload_name);
@@ -203,6 +205,8 @@ private:
 
     private:
         void updateCurrentVersion();
+        IAllocationQueue * systemMemoryQueue();
+        void updateMemoryConsumption(Int64 other, Int64 system_usage);
 
         /// The implicit anonymous root workload, stored in node_for_workload under the empty-string key.
         WorkloadNodePtr implicitRoot()

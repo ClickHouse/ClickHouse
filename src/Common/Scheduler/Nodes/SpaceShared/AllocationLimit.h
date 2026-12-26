@@ -23,6 +23,9 @@ public:
     /// Must run on the scheduler thread. A value >= `max_allocated` disables spilling (the default).
     void updateSoftLimit(ResourceCost new_soft_limit);
     [[nodiscard]] ResourceCost getSoftLimit() const;
+    /// The part of `consumed` charged directly to the server limit, outside the workload hierarchy.
+    void setUnattributed(ResourceCost bytes);
+    [[nodiscard]] ResourceCost getUnattributed() const { return unattributed; }
 
     // ISchedulerNode
     [[nodiscard]] std::string_view getTypeName() const override;
@@ -47,6 +50,7 @@ private:
     void checkSoftLimit();
 
     ResourceCost max_allocated = default_max_allocated;
+    ResourceCost unattributed = 0;
     ResourceCost soft_limit = default_max_allocated; /// Spill threshold; `>= max_allocated` means disabled.
     bool checking_soft_limit = false; /// Synchronous spill registration can reenter this limit.
 
