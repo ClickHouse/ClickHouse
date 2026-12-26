@@ -88,6 +88,7 @@ public:
     bool supportsCache() const override { return delegate->supportsCache(); }
 
     StoredObjects getStorageObjects(const String & path) const override { return delegate->getStorageObjects(path); }
+    [[nodiscard]] std::optional<String> getDirectoryIdentity(const String & path) const override { return delegate->getDirectoryIdentity(path); }
 
     ObjectStoragePtr getObjectStorage() override { return delegate->getObjectStorage(); }
     NameSet getCacheLayersNames() const override { return delegate->getCacheLayersNames(); }

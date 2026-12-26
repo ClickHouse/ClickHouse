@@ -1,0 +1,8 @@
+-- the table itself
+-- an Alias table in front of it
+-- an Alias table in front of it, when unsupported queries inside a transaction do not throw
+A mutation inside a transaction is not supported for tables with the leader_election setting
+-- no mutation was started, and the same mutation runs outside of a transaction
+0
+45
+1045
