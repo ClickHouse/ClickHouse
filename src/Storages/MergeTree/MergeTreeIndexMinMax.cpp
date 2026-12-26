@@ -29,14 +29,10 @@
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 
-#include <Columns/ColumnNullable.h>
-
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
