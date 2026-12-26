@@ -687,6 +687,10 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     if (std::ranges::all_of(join_info.expression, [](const auto & expr) { return !expr.isFunction(JoinConditionOperator::Equals); }))
         return;
 
+    /// Each task would compute `rowNumberInAllBlocks` in the join condition over its own rows.
+    if (dependsOnRowsOfTask(*join_step))
+        return;
+
     QueryPlan::Node * source_a = node.children[0];
     QueryPlan::Node * source_b = node.children[1];
 
@@ -1184,6 +1188,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 
     /// Should not have children
     if (!node.children.empty())
+        return;
+
+    /// Each task would compute `rowNumberInAllBlocks` in `PREWHERE` or in a row policy over its own rows.
+    if (dependsOnRowsOfTask(*node.step))
         return;
 
     /// TODO: estimate number of buckets based on statistics and memory

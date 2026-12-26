@@ -1,0 +1,10 @@
+-- a join in one task
+1
+-- a join in several tasks, both inputs split by the keys
+-- a join in several tasks, one input is a copy
+-- a computed key, one input is a copy
+-- a join in several tasks without such a function
+172
+-- a row policy, the read is in one task
+5
+-- a row policy, the read is in several tasks

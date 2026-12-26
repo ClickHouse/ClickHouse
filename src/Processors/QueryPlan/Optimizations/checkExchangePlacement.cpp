@@ -218,6 +218,17 @@ private:
     Placement placementOf(const QueryPlan::Node & node, VectorWithMemoryTracking<Placement> & inputs)
     {
         const auto & step = *node.step;
+        size_t tasks = 1;
+        for (const auto & input : inputs)
+            tasks = std::max(tasks, input.tasks);
+        if (inputs.empty())
+            tasks = placementOfSource(step).tasks;
+        if (tasks > 1 && dependsOnRowsOfTask(step))
+        {
+            fail(step, "has a function whose value depends on the rows of the task, and it runs in {} tasks", tasks);
+            return {};
+        }
+
         if (inputs.empty())
             return placementOfSource(step);
 
@@ -334,11 +345,6 @@ private:
 
     Placement placementOfActions(const IQueryPlanStep & step, const ActionsDAG & dag, Placement input)
     {
-        if (!input.isOneTask() && dagContainsNonDeterministicFunction(dag))
-        {
-            fail(step, "has a function whose value depends on the rows of the task, and its input is in {} tasks", input.tasks);
-            return {};
-        }
         if (input.are_copies && !dagGivesSameValuesOnEachServer(dag))
         {
             fail(step, "has a function whose value is not the same on each server, and each of {} tasks has all rows of its input. "

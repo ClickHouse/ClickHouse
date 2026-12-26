@@ -475,6 +475,10 @@ GroupExpressions HashJoinImplementation::applyImpl(GroupExpressionPtr expression
     if (!allowsHashFamilyAlgorithm(join_step.getJoinSettings().join_algorithms))
         return result;
 
+    /// Each node would compute `rowNumberInAllBlocks` in the join condition over its own rows.
+    if (QueryPlanOptimizations::dependsOnRowsOfTask(join_step))
+        return result;
+
     /// Enumerate distributed strategies at each candidate node count.
     for (size_t candidate_node_count : candidate_node_counts)
     {

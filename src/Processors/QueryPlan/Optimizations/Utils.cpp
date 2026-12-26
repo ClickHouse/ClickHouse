@@ -6,22 +6,26 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/IColumn.h>
+#include <Core/InterpolateDescription.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/BroadcastSendStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherReceiveStep.h>
 #include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
@@ -34,6 +38,7 @@
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
 
@@ -237,6 +242,37 @@ bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
     };
     return !dagContainsNonDeterministicFunction(dag)
         && std::ranges::all_of(dag.getNodes(), [&](const auto & node) { return allNodeFunctions(node, has_same_values); });
+}
+
+bool anyExpressionOfStep(const IQueryPlanStep & step, const std::function<bool(const ActionsDAG &)> & predicate)
+{
+    if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        return predicate(filter->getExpression());
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        return predicate(expression->getExpression());
+    /// The `ON` conditions, the residual filter and the actions after the join are nodes of this one DAG.
+    if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+        return predicate(join->getActionsDAG());
+    if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(&step))
+        return totals_having->getActions() && predicate(*totals_having->getActions());
+    if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
+        return array_join->getElementFilter() && predicate(*array_join->getElementFilter());
+    if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(&step))
+        return predicate(limit_range->getConditions());
+    if (const auto * filling = typeid_cast<const FillingStep *>(&step))
+        return filling->getInterpolateDescription() && predicate(filling->getInterpolateDescription()->actions);
+    if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
+    {
+        const auto row_level_filter = read->getRowLevelFilter();
+        const auto prewhere = read->getPrewhereInfo();
+        return (row_level_filter && predicate(row_level_filter->actions)) || (prewhere && predicate(prewhere->prewhere_actions));
+    }
+    return false;
+}
+
+bool dependsOnRowsOfTask(const IQueryPlanStep & step)
+{
+    return anyExpressionOfStep(step, dagContainsNonDeterministicFunction);
 }
 
 bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
