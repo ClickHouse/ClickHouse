@@ -397,8 +397,6 @@ Renaming columns with dots in their names is partially supported. Dots are reser
 
 There is no support for deleting columns in the primary key or the sampling key (columns that are used in the `ENGINE` expression). Changing the type for columns that are included in the primary key is only possible if this change does not cause the data to be modified (for example, you are allowed to add values to an Enum or to change a type from `DateTime` to `UInt32`).
 
-A column that is in the sorting key but not in the primary key can get only a `DEFAULT` or `MATERIALIZED` expression that keeps the existing data parts sorted. See [MODIFY ORDER BY](/reference/statements/alter/order-by).
-
 If the `ALTER` query is not sufficient to make the table changes you need, you can create a new table, copy the data to it using the [INSERT SELECT](/reference/statements/insert-into#inserting-the-results-of-select) query, then switch the tables using the [RENAME](/reference/statements/rename#rename-table) query and delete the old table.
 
 The `ALTER` query blocks all reads and writes for the table. In other words, if a long `SELECT` is running at the time of the `ALTER` query, the `ALTER` query will wait for it to complete. At the same time, all new queries to the same table will wait while this `ALTER` is running.
