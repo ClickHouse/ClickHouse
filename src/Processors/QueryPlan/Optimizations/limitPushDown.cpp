@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -152,7 +151,7 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
 
     /// OFFSET must not drop rows before a function that depends on the other rows, such as `rowNumberInAllBlocks`.
     if (const auto * expression = typeid_cast<const ExpressionStep *>(child.get());
-        expression && limit->getOffset() != 0 && hasRowDependentFunctions(expression->getExpression()))
+        expression && limit->getOffset() != 0 && expression->getExpression().hasStatefulFunctions())
         return 0;
 
     /// Input stream for Limit have changed.
