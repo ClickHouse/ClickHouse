@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
@@ -33,7 +34,8 @@ bool ReplicatedReadImplementation::checkPattern(GroupExpressionPtr expression, c
     const auto * read_step = typeid_cast<const ReadFromMergeTree *>(expression->getQueryPlanStep());
     if (!read_step
         || required_properties.distribution.node_count <= 1
-        || !required_properties.distribution.is_replicated)
+        || !required_properties.distribution.is_replicated
+        || !QueryPlanOptimizations::givesSameRowsInEachRun(*read_step))
         return false;
 
     /// Correct only where every worker reads the same data: shared storage, or local execution

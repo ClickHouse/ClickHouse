@@ -557,6 +557,9 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFlushThrottling)
 /// without holding the writer lock, and the next append dereferenced the destroyed file buffer.
 TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFailure)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -602,11 +605,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     ASSERT_EQ(changelog_reader.next_slot(), 3);
     EXPECT_EQ(changelog_reader.entry_at(1)->get_term(), 78);
     EXPECT_EQ(changelog_reader.entry_at(2)->get_term(), 77);
+#endif
 }
 
 /// A compaction that covers a failed entry, as after a snapshot install, makes later entries durable again.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -628,10 +635,14 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
     EXPECT_EQ(changelog.append(entry), 8);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 8);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEntriesNotDurable)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -662,11 +673,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEnt
     changelog.write_at(3, entry);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 3);
+#endif
 }
 
 /// `discard_all` removes every file, so an earlier failed append must not block the appends of the new log.
 TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -690,11 +705,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend
     EXPECT_EQ(changelog.append(entry), 6);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 6);
+#endif
 }
 
 /// The failed entry is the first one appended to a file continued after a restart, so the file holds entries before it.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppendInContinuedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -748,11 +767,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppen
     EXPECT_EQ(changelog_reader.start_index(), 8);
     ASSERT_EQ(changelog_reader.next_slot(), 9);
     EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 78);
+#endif
 }
 
 /// The failed entry is the first one of a file started by rotation, so a compaction up to the entry before it keeps that file.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppendInRotatedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -791,6 +814,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppen
     ASSERT_EQ(changelog_reader.next_slot(), 7);
     EXPECT_EQ(changelog_reader.start_index(), 6);
     EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 78);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)

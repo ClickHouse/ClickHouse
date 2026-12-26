@@ -2249,6 +2249,12 @@ public:
         statements.erase(it);
     }
 
+    /// Keeps the unnamed statement, which `DEALLOCATE` does not own.
+    void deleteAllNamedStatements()
+    {
+        std::erase_if(statements, [](const auto & statement) { return !statement.first.empty(); });
+    }
+
     /// `Close` on an unknown statement is a successful no-op.
     void tryDeleteStatement(const String & function_name)
     {

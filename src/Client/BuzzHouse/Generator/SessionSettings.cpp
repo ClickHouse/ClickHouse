@@ -816,6 +816,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"use_join_disjunctions_push_down", trueOrFalseSetting},
        {"use_join_runtime_filters_for_iceberg_pruning", trueOrFalseSetting},
        {"use_lightweight_primary_key_index_analysis", trueOrFalseSetting},
+       {"use_minmax_index_bulk_filtering", trueOrFalseSetting},
        {"use_page_cache_with_distributed_cache", trueOrFalseSetting},
        {"use_paimon_partition_pruning", trueOrFalseSetting},
        {"use_partition_minmax_for_primary_key_pruning", trueOrFalseSetting},
@@ -1908,6 +1909,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 30)); }, {"0", "1", "5", "10"}, false)},
     {"optimize_throw_if_noop", trueOrFalseSettingNoOracle},
+    {"optimize_comparisons_of_monotonic_functions", trueOrFalseSetting},
     {"optimize_time_filter_with_preimage", trueOrFalseSetting},
     {"merge_tree_prefetch_json_shared_data_substreams", trueOrFalseSettingNoOracle},
     {"optimize_trivial_insert_select", trueOrFalseSetting},

@@ -378,6 +378,7 @@ ColumnPtr NaiveBayesDictionary::getColumn(
             class_attribute_name,
             attribute_name);
 
+    const auto & class_attribute = dict_struct.getAttribute(attribute_name, attribute_type);
     dict_struct.validateKeyTypes(key_types);
 
     const auto * string_col = typeid_cast<const ColumnString *>(key_columns.front().get());
@@ -407,7 +408,7 @@ ColumnPtr NaiveBayesDictionary::getColumn(
 
     query_count.fetch_add(rows, std::memory_order_relaxed);
 
-    const WhichDataType which(attribute_type);
+    const WhichDataType which(class_attribute.type);
     if (which.isUInt8())
         return classify_as.operator()<UInt8>();
     if (which.isUInt16())

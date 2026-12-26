@@ -282,8 +282,7 @@ void KeeperNodeStats::setNumChildren(uint32_t new_num_children)
 
 void KeeperNodeStats::setCTime(int64_t ctime)
 {
-    /// Check that ctime fits in 64 - NUM_FLAGS bits.
-    chassert((int64_t(uint64_t(ctime) << NUM_FLAGS) >> NUM_FLAGS) == ctime);
+    chassert(isValidCTime(ctime));
     ctime_and_flags = (ctime_and_flags & FLAGS_MASK) | (uint64_t(ctime) & ~FLAGS_MASK);
 }
 
@@ -317,7 +316,9 @@ bool checkIfRequestIncreaseMem(const Coordination::ZooKeeperRequestPtr & request
         || request->getOpNum() == Coordination::OpNum::Create2
         || request->getOpNum() == Coordination::OpNum::CreateContainer
         || request->getOpNum() == Coordination::OpNum::CreateTTL
-        || request->getOpNum() == Coordination::OpNum::CreateIfNotExists)
+        || request->getOpNum() == Coordination::OpNum::CreateIfNotExists
+        /// It creates the node if the node does not exist.
+        || request->getOpNum() == Coordination::OpNum::Increment)
     {
         return true;
     }
@@ -362,6 +363,13 @@ bool checkIfRequestIncreaseMem(const Coordination::ZooKeeperRequestPtr & request
                     Coordination::ZooKeeperCreateRequest & create_req
                         = dynamic_cast<Coordination::ZooKeeperCreateRequest &>(*sub_zk_request);
                     memory_delta += static_cast<Int64>(create_req.bytesSize());
+                    break;
+                }
+                case Coordination::OpNum::Increment: {
+                    /// It creates the node if the node does not exist. The value of the node is a number.
+                    Coordination::ZooKeeperIncrementRequest & increment_req
+                        = dynamic_cast<Coordination::ZooKeeperIncrementRequest &>(*sub_zk_request);
+                    memory_delta += static_cast<Int64>(increment_req.path.size());
                     break;
                 }
                 case Coordination::OpNum::Set: {

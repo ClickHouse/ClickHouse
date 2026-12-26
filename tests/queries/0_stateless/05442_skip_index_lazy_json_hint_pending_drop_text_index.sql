@@ -12,7 +12,9 @@ DROP TABLE IF EXISTS t_lazy_drop_text;
 CREATE TABLE t_lazy_drop_text (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_lazy_drop_text SELECT number, '{"a":"needle"}' FROM numbers(64);
-ALTER TABLE t_lazy_drop_text MODIFY COLUMN j JSON(a String) SETTINGS alter_sync = 2;
+-- ast_fuzzer_runs = 0: the Stress test's fuzzer could change the column to a type that the stored
+-- values cannot be converted to.
+ALTER TABLE t_lazy_drop_text MODIFY COLUMN j JSON(a String) SETTINGS alter_sync = 2, ast_fuzzer_runs = 0;
 ALTER TABLE t_lazy_drop_text ADD INDEX idx j.a TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 1 SETTINGS alter_sync = 2;
 ALTER TABLE t_lazy_drop_text MATERIALIZE INDEX idx SETTINGS mutations_sync = 2;
 
