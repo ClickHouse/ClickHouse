@@ -668,18 +668,29 @@ namespace
         return result;
     }
 
-    /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
-    /// otherwise the default of the setting for a table with buckets of samples (its rows are much bigger than the rows
-    /// of the tables of earlier versions, so the default is smaller), or the default of the earlier versions.
+    /// `index_granularity` of an inner samples or tags table: the `*_index_granularity` setting if set, else its default for the table's version.
     UInt64 getIndexGranularityFromSettings(const TimeSeriesSettings & settings, ViewTarget::Kind inner_table_kind)
     {
-        chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples));
-        const bool is_samples = (inner_table_kind == ViewTarget::Samples);
+        chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples) || (inner_table_kind == ViewTarget::Tags));
 
+        if (inner_table_kind == ViewTarget::Tags)
+        {
+            const auto & setting = settings[TimeSeriesSetting::tags_index_granularity];
+            if (setting.isChanged() || (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES))
+                return setting.value;
+            return 8192;
+        }
+
+        /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
+        const bool is_samples = (inner_table_kind == ViewTarget::Samples);
         const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
-        if (setting.isChanged() || settings.hasBucketedSamples())
+        if (setting.isChanged())
             return setting.value;
-        return is_samples ? 32768 : 8192;
+        if (!settings.hasBucketedSamples())
+            return is_samples ? 32768 : 8192;
+        if (is_samples && (settings[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_LARGER_SAMPLES_GRANULES))
+            return 256;
+        return setting.value;
     }
 
     ASTPtr getDefaultTagsIndex()
@@ -1614,7 +1625,7 @@ namespace
                 }
 
                 remove_settings({
-                    {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
+                    {"index_granularity", getIndexGranularityFromSettings(settings, ViewTarget::Tags)},
                     {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
 
                 /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
@@ -2439,7 +2450,7 @@ namespace
                     set_sorting_key(std::move(key_columns));
                 }
 
-                set_merge_tree_setting("index_granularity", settings[TimeSeriesSetting::tags_index_granularity], settings[TimeSeriesSetting::tags_index_granularity].value);
+                set_merge_tree_setting("index_granularity", settings[TimeSeriesSetting::tags_index_granularity], getIndexGranularityFromSettings(settings, ViewTarget::Tags));
 
                 /// The TimeSeries `tags` inner table keeps the tag columns (and the `tags` Map) outside
                 /// the sorting key, but they are functionally dependent on `id`, which is part of it: every group of
