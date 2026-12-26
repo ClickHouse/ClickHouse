@@ -26,17 +26,17 @@ settings=(
   --query_plan_join_swap_table false
   --enable_join_runtime_filters 0
 )
-query="SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k"
+query="SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(5000000)) AS r ON l.k = r.k"
 
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION)"
 
 # The tables of the join do not fit under the hard limit: without the check the scheduler kills the query. The check
 # also runs with the largest threshold.
-$CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '200Mi'"
+$CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '125Mi'"
 $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_hard" -q "$query SETTINGS max_bytes_before_external_join = 18446744073709551615"
 
 # They fit under the hard limit, but not under the soft one: the scheduler would ask the join to spill.
-$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '2Gi', max_memory_before_spill = '300Mi'"
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '150Mi'"
 $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_soft" -q "$query"
 
 # 10 thousand rows per key: their row-list nodes take about 100 MiB, which do not fit under the hard limit with the stored blocks.
