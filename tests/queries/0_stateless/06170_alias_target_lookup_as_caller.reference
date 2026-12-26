@@ -1,0 +1,65 @@
+--- without the grant on the data source
+direct
+ACCESS_DENIED
+ACCESS_DENIED
+Overlay
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+Alias
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+neither
+views
+canary
+canary
+canary
+ACCESS_DENIED
+canary
+canary
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+alias	Alias
+alias_2	Alias
+view_definer	View
+view_definer_of_two	View
+view_invoker	View
+view_none	View
+view_none_of_two	View
+--- with the grant on the data source
+direct
+canary
+Nullable(String)
+Overlay
+canary
+canary
+canary
+Nullable(String)
+Nullable(String)
+Alias
+canary
+canary
+canary
+Nullable(String)
+Nullable(String)
+Nullable(String)
+views
+canary
+canary
+canary
+canary
+canary
+canary
+canary
+canary
+canary
+canary
+canary
