@@ -272,6 +272,7 @@ void DataManifestsRewriter::collect(
     collected = true;
 
     /// The entries of each manifest are resolved under the schema their files were written with, so every schema must be known.
+    persistent_table_components.schema_processor->registerLowCardinalityFieldIds(metadata_object);
     for (UInt32 i = 0; i < schemas->size(); ++i)
         persistent_table_components.schema_processor->addIcebergTableSchema(schemas->getObject(i));
 

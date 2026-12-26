@@ -19,6 +19,8 @@
 #include <Common/SharedMutex.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 namespace DB
@@ -46,6 +48,31 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
 /// under another parent than a schema of the metadata does: such a mapping was not made for these schemas, and is not used.
 /// Throws ICEBERG_SPECIFICATION_VIOLATION if the property is not a name mapping.
 IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object);
+
+/// Iceberg has no `LowCardinality`. A `LowCardinality(T)` column is stored as a column of the type `T`, and the ids of the
+/// fields (columns, struct fields, list elements, map keys and values) that ClickHouse reads as `LowCardinality` are kept in
+/// the table property `clickhouse.low-cardinality-field-ids`. Other engines do not use the property and keep it.
+using LowCardinalityFieldIds = std::set<Int32>;
+
+/// The value of the property is a JSON object from a schema id to the ids of the `LowCardinality` fields, e.g.
+/// `{"0":[2,5],"3":[2]}`. An entry is for its schema and for the schemas with greater ids up to the next entry.
+/// So a schema keeps its types whatever is done to the table later, as a schema-id is immutable per the Iceberg spec:
+/// ClickHouse writes an entry when it adds a schema with other `LowCardinality` fields than the entry before it gives,
+/// and a schema added by another engine has the `LowCardinality` fields of the schemas before it.
+struct LowCardinalityFieldIdsBySchemaId
+{
+    std::map<Int32, LowCardinalityFieldIds> entries;
+
+    /// The `LowCardinality` fields of the schema. It may list fields that the schema does not have.
+    [[nodiscard]] const LowCardinalityFieldIds & get(Int32 schema_id) const;
+};
+
+/// Throws ICEBERG_SPECIFICATION_VIOLATION if the property is not what is described above.
+LowCardinalityFieldIdsBySchemaId getLowCardinalityFieldIds(const Poco::JSON::Object::Ptr & metadata_object);
+
+/// Makes `field_ids` the `LowCardinality` fields of the schema `schema_id`, which is a schema that is being added
+/// with the greatest id. Changes the property only if the entries before it give other fields.
+void setLowCardinalityFieldIds(Poco::JSON::Object::Ptr metadata_object, Int32 schema_id, const LowCardinalityFieldIds & field_ids);
 
 /// Partition specs of the table metadata, or nullptr if there are none. Format version 1 metadata written before
 /// `partition-specs` existed has only `partition-spec`: the fields of the only spec, whose id is 0.
@@ -145,8 +172,12 @@ public:
     /// Whether the id was made by `addIcebergTableSchemaWithoutId` for a schema that is not a schema of metadata.json.
     /// Such an id exists only inside ClickHouse and must not be written to a file. The ids of the specification are not negative.
     static bool isSchemaIdWithoutExternalIdentity(Int32 id) { return id < 0; }
+    /// The columns of the table with this schema. They have `LowCardinality` types for the fields that the table
+    /// properties name, see `LowCardinalityFieldIdsBySchemaId`, and so do the results of `getSchemaTransformationDagByIds`.
     std::shared_ptr<NamesAndTypesList> getClickHouseTableSchemaById(Int32 id);
     std::shared_ptr<const ActionsDAG> getSchemaTransformationDagByIds(Int32 old_id, Int32 new_id);
+    /// The name and the type of a field of the schema. The type is the type of its values, without `LowCardinality`:
+    /// it is for the partition values and the statistics of data files, which are values.
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     std::optional<NameAndTypePair> tryGetFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     NamesAndTypesList tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const;
@@ -255,6 +286,11 @@ public:
 
     /// Registers what metadata.json binds: the last column id, the schemas, the schema of every snapshot and the partition specs.
     void registerMetadata(const Poco::JSON::Object::Ptr & metadata_object);
+
+    /// Takes the `LowCardinality` fields of the schemas of a metadata.json from its table properties, see
+    /// `LowCardinalityFieldIdsBySchemaId`. To be called before a schema of this metadata.json is registered by
+    /// `addIcebergTableSchema`; `registerMetadata` does it itself.
+    void registerLowCardinalityFieldIds(const Poco::JSON::Object::Ptr & metadata_object);
     /// The `fields` of the partition spec with this id, nullptr if it is not registered.
     /// Throws if two metadata versions bind the id to different specs.
     Poco::JSON::Array::Ptr tryGetPartitionSpecFields(Int32 spec_id) const;
@@ -278,6 +314,10 @@ private:
     /// schema-id to a different schema, and two manifest headers disagreeing on such a schema-id is
     /// an error, because no authoritative copy is left to decide between them.
     std::unordered_set<Int32> manifest_sourced_schema_ids TSA_GUARDED_BY(mutex);
+    /// The entries of the registered metadata.json files, and the `LowCardinality` fields that every registered
+    /// schema was converted to the ClickHouse types with.
+    LowCardinalityFieldIdsBySchemaId low_cardinality_field_ids_of_metadata TSA_GUARDED_BY(mutex);
+    std::unordered_map<Int32, LowCardinalityFieldIds> low_cardinality_field_ids_of_schemas TSA_GUARDED_BY(mutex);
     VectorWithMemoryTracking<std::weak_ptr<IcebergMetadataFilesCacheCell>> processed_metadata_json_cells TSA_GUARDED_BY(mutex);
     std::mutex metadata_json_processing_mutex;
 
@@ -288,12 +328,21 @@ private:
     /// keyed by schema-id and never rebuilt once populated, so a stale entry would keep answering.
     void dropCachedSchema(Int32 schema_id) TSA_REQUIRES(mutex);
 
+    /// Whether the schema is registered and was converted with other `LowCardinality` fields than the properties give it now.
+    [[nodiscard]] bool hasOtherLowCardinalityFieldIds(Int32 schema_id) const TSA_REQUIRES_SHARED(mutex);
+
     NamesAndTypesList getSchemaType(const Poco::JSON::Object::Ptr & schema);
-    DataTypePtr getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type, String & current_full_name, bool is_subfield_of_root);
+    /// `low_cardinality_field_ids` are the `LowCardinality` fields of the schema that the type is in.
+    DataTypePtr getComplexTypeFromObject(
+        const Poco::JSON::Object::Ptr & type,
+        const LowCardinalityFieldIds & low_cardinality_field_ids,
+        String & current_full_name,
+        bool is_subfield_of_root);
     DataTypePtr getFieldType(
         const Poco::JSON::Object::Ptr & field,
         const String & type_key,
         bool required,
+        const LowCardinalityFieldIds & low_cardinality_field_ids,
         String & current_full_name = default_link,
         bool is_subfield_of_root = false);
 

@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+#include <fmt/ranges.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <Common/Exception.h>
@@ -32,6 +33,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -1221,6 +1223,20 @@ std::optional<Int64> tryGetInt64Value(const Poco::JSON::Object::Ptr & object, co
     return static_cast<Int64>(unsigned_value);
 }
 
+/// The key of the id of the field whose type is under `type_key`: of a struct field, a list element, or a map key or value.
+const char * getFieldIdKey(const String & type_key)
+{
+    if (type_key == f_type)
+        return f_id;
+    if (type_key == f_element)
+        return f_element_id;
+    if (type_key == f_key)
+        return f_key_id;
+    if (type_key == f_value)
+        return f_value_id;
+    return nullptr;
+}
+
 /// Raises `max_field_id` to the largest field id of a struct, list or map type. Returns false if the type is not valid.
 bool collectMaxFieldId(const Poco::JSON::Object::Ptr & type, Int64 & max_field_id)
 {
@@ -1351,11 +1367,18 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
         checkSchema(*schema, /*is_table_schema=*/ true);
 }
 
+bool IcebergSchemaProcessor::hasOtherLowCardinalityFieldIds(Int32 schema_id) const
+{
+    auto it = low_cardinality_field_ids_of_schemas.find(schema_id);
+    return it != low_cardinality_field_ids_of_schemas.end() && it->second != low_cardinality_field_ids_of_metadata.get(schema_id);
+}
+
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
     processed_metadata_json_cells.clear();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
+    low_cardinality_field_ids_of_schemas.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
     std::erase_if(clickhouse_types_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
     std::erase_if(clickhouse_ids_by_source_names, [schema_id](const auto & item) { return item.first.first == schema_id; });
@@ -1388,7 +1411,7 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
             const bool registered_from_manifest = manifest_sourced_schema_ids.contains(schema_id);
             if (source == SchemaSource::ManifestFile && tolerate_conflicting_manifest_schemas && !registered_from_manifest)
                 return;
-            if (source == SchemaSource::ManifestFile || !registered_from_manifest)
+            if (source == SchemaSource::ManifestFile || (!registered_from_manifest && !hasOtherLowCardinalityFieldIds(schema_id)))
                 registered_schema = it->second;
         }
     }
@@ -1396,6 +1419,16 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
         return;
 
     std::lock_guard lock(mutex);
+
+    /// A schema of metadata.json is converted again if its `LowCardinality` fields are not the ones it was converted
+    /// with. They are known from the properties of metadata.json, so a schema is registered without them when a
+    /// manifest file header is read first, or when it is registered before `registerLowCardinalityFieldIds`.
+    if (source == SchemaSource::Metadata && iceberg_table_schemas_by_ids.contains(schema_id) && hasOtherLowCardinalityFieldIds(schema_id)
+        && schemasAreIdentical(*iceberg_table_schemas_by_ids.at(schema_id), *schema_ptr, type_mapping))
+    {
+        dropCachedSchema(schema_id);
+        manifest_sourced_schema_ids.erase(schema_id);
+    }
 
     if (iceberg_table_schemas_by_ids.contains(schema_id))
     {
@@ -1479,6 +1512,7 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
     }
 
     current_schema_id = schema_id;
+    auto schema_low_cardinality_field_ids = low_cardinality_field_ids_of_metadata.get(schema_id);
     auto clickhouse_schema = std::make_shared<NamesAndTypesList>();
     String current_full_name{};
     for (size_t i = 0; i != fields->size(); ++i)
@@ -1487,13 +1521,19 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
         auto name = field->getValue<String>(f_name);
         bool required = field->getValue<bool>(f_required);
         current_full_name = name;
-        auto type = getFieldType(field, f_type, required, current_full_name, true);
-        clickhouse_schema->push_back(NameAndTypePair{name, type});
+        /// The types of the fields by their ids are for the values of partitions and of the statistics of data files,
+        /// and what is done with them: they are without `LowCardinality`. Only the columns of the table have it.
+        auto type = getFieldType(field, f_type, required, LowCardinalityFieldIds{}, current_full_name, true);
+        auto column_type = schema_low_cardinality_field_ids.empty()
+            ? type
+            : getFieldType(field, f_type, required, schema_low_cardinality_field_ids);
+        clickhouse_schema->push_back(NameAndTypePair{name, column_type});
         clickhouse_types_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, type};
         clickhouse_ids_by_source_names[{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
     }
     clickhouse_table_schemas_by_ids[schema_id] = clickhouse_schema;
     iceberg_table_schemas_by_ids[schema_id] = schema_ptr;
+    low_cardinality_field_ids_of_schemas.insert_or_assign(schema_id, std::move(schema_low_cardinality_field_ids));
     if (source == SchemaSource::ManifestFile)
         manifest_sourced_schema_ids.insert(schema_id);
     current_schema_id = std::nullopt;
@@ -1636,8 +1676,11 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
 }
 
-DataTypePtr
-IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type, String & current_full_name, bool is_subfield_of_root)
+DataTypePtr IcebergSchemaProcessor::getComplexTypeFromObject(
+    const Poco::JSON::Object::Ptr & type,
+    const LowCardinalityFieldIds & low_cardinality_field_ids,
+    String & current_full_name,
+    bool is_subfield_of_root)
 {
     /// The schema comes from the table metadata and can be nested arbitrarily deeply.
     checkStackSize();
@@ -1646,15 +1689,15 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
     if (type_name == f_list)
     {
         bool element_required = type->getValue<bool>("element-required");
-        auto element_type = getFieldType(type, f_element, element_required);
+        auto element_type = getFieldType(type, f_element, element_required, low_cardinality_field_ids);
         return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (type_name == f_map)
     {
-        auto key_type = getFieldType(type, f_key, true);
+        auto key_type = getFieldType(type, f_key, true, low_cardinality_field_ids);
         auto value_required = type->getValue<bool>("value-required");
-        auto value_type = getFieldType(type, f_value, value_required);
+        auto value_type = getFieldType(type, f_value, value_required, low_cardinality_field_ids);
         return make_intrusive<DataTypeMap>(key_type, value_type);
     }
 
@@ -1678,7 +1721,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
 
                 (current_full_name += ".").append(element_names.back());
                 scope_guard guard([&] { current_full_name.resize(current_full_name.size() - element_names.back().size() - 1); });
-                element_types.push_back(getFieldType(field, f_type, required, current_full_name, true));
+                element_types.push_back(getFieldType(field, f_type, required, low_cardinality_field_ids, current_full_name, true));
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_types_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, element_types.back()};
 
@@ -1687,7 +1730,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
             }
             else
             {
-                element_types.push_back(getFieldType(field, f_type, required));
+                element_types.push_back(getFieldType(field, f_type, required, low_cardinality_field_ids));
             }
         }
 
@@ -1698,10 +1741,15 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
 }
 
 DataTypePtr IcebergSchemaProcessor::getFieldType(
-    const Poco::JSON::Object::Ptr & field, const String & type_key, bool required, String & current_full_name, bool is_subfield_of_root)
+    const Poco::JSON::Object::Ptr & field,
+    const String & type_key,
+    bool required,
+    const LowCardinalityFieldIds & low_cardinality_field_ids,
+    String & current_full_name,
+    bool is_subfield_of_root)
 {
     if (field->isObject(type_key))
-        return getComplexTypeFromObject(field->getObject(type_key), current_full_name, is_subfield_of_root);
+        return getComplexTypeFromObject(field->getObject(type_key), low_cardinality_field_ids, current_full_name, is_subfield_of_root);
 
     auto type = field->get(type_key);
     if (type.isString())
@@ -1712,7 +1760,17 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                 "Iceberg type 'unknown' must be optional, but it is used for a required field, list element or map key or value");
-        return required || !data_type->canBeInsideNullable() ? data_type : makeNullable(data_type);
+        if (!required && data_type->canBeInsideNullable())
+            data_type = makeNullable(data_type);
+
+        if (!low_cardinality_field_ids.empty() && data_type->canBeInsideLowCardinality())
+        {
+            const char * id_key = getFieldIdKey(type_key);
+            const auto field_id = id_key ? tryGetInt32Value(field, id_key) : std::nullopt;
+            if (field_id && low_cardinality_field_ids.contains(*field_id))
+                data_type = make_intrusive<DataTypeLowCardinality>(data_type);
+        }
+        return data_type;
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected 'type' field: {}", type.toString());
@@ -1813,13 +1871,26 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
     auto old_schema_fields = old_schema->get(f_fields).extract<Poco::JSON::Array::Ptr>();
     std::shared_ptr<ActionsDAG> dag = std::make_shared<ActionsDAG>();
     auto & outputs = dag->getOutputs();
+
+    /// A field can be `LowCardinality` in one of the schemas only: the types are then different, though the Iceberg types
+    /// are the same, and the values are cast.
+    static const LowCardinalityFieldIds no_low_cardinality_field_ids;
+    auto get_low_cardinality_field_ids = [&](Int32 schema_id) -> const LowCardinalityFieldIds &
+    {
+        const auto & ids_of_schemas = TSA_SUPPRESS_WARNING_FOR_READ(low_cardinality_field_ids_of_schemas);
+        auto it = ids_of_schemas.find(schema_id);
+        return it == ids_of_schemas.end() ? no_low_cardinality_field_ids : it->second;
+    };
+    const auto & old_low_cardinality_field_ids = get_low_cardinality_field_ids(old_id);
+    const auto & new_low_cardinality_field_ids = get_low_cardinality_field_ids(new_id);
+
     for (size_t i = 0; i != old_schema_fields->size(); ++i)
     {
         auto field = old_schema_fields->getObject(static_cast<UInt32>(i));
         size_t id = field->getValue<size_t>(f_id);
         auto name = field->getValue<String>(f_name);
         bool required = field->getValue<bool>(f_required);
-        old_schema_entries[id] = {field, &dag->addInput(name, getFieldType(field, f_type, required))};
+        old_schema_entries[id] = {field, &dag->addInput(name, getFieldType(field, f_type, required, old_low_cardinality_field_ids))};
     }
     auto new_schema_fields = new_schema->get(f_fields).extract<Poco::JSON::Array::Ptr>();
     for (size_t i = 0; i != new_schema_fields->size(); ++i)
@@ -1828,7 +1899,7 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
         size_t id = field->getValue<size_t>(f_id);
         auto name = field->getValue<String>(f_name);
         bool required = field->getValue<bool>(f_required);
-        auto type = getFieldType(field, f_type, required);
+        auto type = getFieldType(field, f_type, required, new_low_cardinality_field_ids);
         auto old_node_it = old_schema_entries.find(id);
         if (old_node_it != old_schema_entries.end())
         {
@@ -1853,11 +1924,12 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                     outputs.push_back(old_json->getValue<String>(f_name) == name ? old_node : &dag->addAlias(*old_node, name));
                     continue;
                 }
-                auto old_type = getFieldType(old_json, "type", required);
-                /// EvolutionFunctionStruct does not convert primitives, so promoted nested ones are cast afterwards.
+                auto old_type = getFieldType(old_json, "type", required, old_low_cardinality_field_ids);
+                /// EvolutionFunctionStruct does not convert primitives, so promoted nested ones are cast afterwards,
+                /// and so are the ones that are `LowCardinality` in one of the schemas only.
                 Poco::JSON::Object::Ptr evolved_field = new Poco::JSON::Object(*field);
                 evolved_field->set(f_type, getTypeWithOldPrimitives(old_json, field, f_type));
-                auto evolved_type = getFieldType(evolved_field, f_type, required);
+                auto evolved_type = getFieldType(evolved_field, f_type, required, old_low_cardinality_field_ids);
                 auto transform = std::make_shared<EvolutionFunctionStruct>(DataTypes{evolved_type}, DataTypes{old_type}, old_json, field);
                 const auto * node = &dag->addFunction(transform, std::vector<const Node *>{old_node}, name);
                 if (!evolved_type->equals(*type))
@@ -1888,8 +1960,12 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                     /// Nullability is carried by the separate `required` key, so equal type strings
                     /// can still resolve to different types. Only relaxing required to optional is
                     /// legal evolution; the reverse keeps the plain passthrough.
+                    /// The same holds for `LowCardinality`, which is not a part of the Iceberg type at all.
                     const bool old_required = old_json->getValue<bool>(f_required);
-                    if (old_required && !required && !old_node->result_type->equals(*type))
+                    const bool low_cardinality_changed
+                        = old_node->result_type->lowCardinality() != type->lowCardinality()
+                        && removeLowCardinality(old_node->result_type)->equals(*removeLowCardinality(type));
+                    if (((old_required && !required) || low_cardinality_changed) && !old_node->result_type->equals(*type))
                     {
                         node = &dag->addCast(*old_node, type, name, nullptr);
                     }
@@ -1900,7 +1976,7 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                 }
                 else if (allowPrimitiveTypeConversion(old_type, new_type))
                 {
-                    node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
+                    node = &dag->addCast(*old_node, type, name, nullptr);
                 }
                 outputs.push_back(node);
             }
@@ -2083,6 +2159,93 @@ IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_ob
     return mapping;
 }
 
+const LowCardinalityFieldIds & LowCardinalityFieldIdsBySchemaId::get(Int32 schema_id) const
+{
+    static const LowCardinalityFieldIds no_field_ids;
+    auto it = entries.upper_bound(schema_id);
+    return it == entries.begin() ? no_field_ids : std::prev(it)->second;
+}
+
+LowCardinalityFieldIdsBySchemaId getLowCardinalityFieldIds(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    LowCardinalityFieldIdsBySchemaId result;
+
+    const auto properties = metadata_object->getObject(f_properties);
+    if (!properties || !properties->has(f_low_cardinality_field_ids) || properties->isNull(f_low_cardinality_field_ids))
+        return result;
+
+    auto throw_invalid = [](const String & reason)
+    {
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Table property `{}` is not a JSON object from schema ids to arrays of field ids: {}",
+            f_low_cardinality_field_ids,
+            reason);
+    };
+
+    const auto & value = properties->get(f_low_cardinality_field_ids);
+    if (!value.isString())
+        throw_invalid("it is not a string");
+
+    Poco::Dynamic::Var json;
+    try
+    {
+        json = Poco::JSON::Parser().parse(value.extract<String>());
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw_invalid(e.displayText());
+    }
+    if (json.type() != typeid(Poco::JSON::Object::Ptr))
+        throw_invalid("it is not an object");
+
+    const auto object = json.extract<Poco::JSON::Object::Ptr>();
+    for (const auto & key : object->getNames())
+    {
+        Int32 schema_id = 0;
+        if (!tryParse<Int32>(schema_id, key) || schema_id < 0)
+            throw_invalid(fmt::format("the key '{}' is not a schema id", key));
+
+        const auto field_ids = object->getArray(key);
+        if (!field_ids)
+            throw_invalid(fmt::format("the value of the key '{}' is not an array", key));
+
+        auto & entry = result.entries[schema_id];
+        for (UInt32 i = 0; i < field_ids->size(); ++i)
+        {
+            const auto & field_id = field_ids->get(i);
+            if (!field_id.isInteger() || field_id.isBoolean() || !field_id.isSigned())
+                throw_invalid(fmt::format("the value of the key '{}' has an element that is not a field id", key));
+            const auto id = field_id.convert<Int64>();
+            if (id < 0 || id > std::numeric_limits<Int32>::max())
+                throw_invalid(fmt::format("the value of the key '{}' has an element that is not a field id", key));
+            entry.insert(static_cast<Int32>(id));
+        }
+    }
+    return result;
+}
+
+void setLowCardinalityFieldIds(Poco::JSON::Object::Ptr metadata_object, Int32 schema_id, const LowCardinalityFieldIds & field_ids)
+{
+    auto all_field_ids = getLowCardinalityFieldIds(metadata_object);
+    if (all_field_ids.get(schema_id) == field_ids)
+        return;
+    all_field_ids.entries[schema_id] = field_ids;
+
+    String value = "{";
+    for (const auto & [id, entry] : all_field_ids.entries)
+        value += fmt::format("{}\"{}\":[{}]", value.size() == 1 ? "" : ",", id, fmt::join(entry, ","));
+    value += '}';
+
+    auto properties = metadata_object->getObject(f_properties);
+    if (!properties)
+    {
+        properties = new Poco::JSON::Object;
+        metadata_object->set(f_properties, properties);
+    }
+    properties->set(f_low_cardinality_field_ids, value);
+}
+
 UnorderedSetWithMemoryTracking<Int64>
 IcebergSchemaProcessor::getFieldIdsUnboundByNameMapping(const IcebergNameMapping & name_mapping, Int32 schema_id) const
 {
@@ -2131,8 +2294,21 @@ IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::getLegacySc
     return legacy_schema_scope;
 }
 
+void IcebergSchemaProcessor::registerLowCardinalityFieldIds(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    auto field_ids = getLowCardinalityFieldIds(metadata_object);
+    if (field_ids.entries.empty())
+        return;
+
+    std::lock_guard lock(mutex);
+    for (auto & [schema_id, ids] : field_ids.entries)
+        low_cardinality_field_ids_of_metadata.entries.insert_or_assign(schema_id, std::move(ids));
+}
+
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
 {
+    registerLowCardinalityFieldIds(metadata_object);
+
     if (metadata_object->has(f_schemas))
     {
         auto schemas = metadata_object->get(f_schemas).extract<Poco::JSON::Array::Ptr>();
@@ -2407,7 +2583,8 @@ IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr sch
         if (!hasInitialDefault(field) && !typeHasInitialDefault(field->get(f_type)))
             continue;
         auto name = field->getValue<String>(f_name);
-        auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+        /// A default is a value, which is the same for a `LowCardinality` field.
+        auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required), LowCardinalityFieldIds{});
         if (auto value = getIcebergInitialDefault(field, type))
             result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type});
         collectInitialDefaults(field->get(f_type), type, name, result);

@@ -6,6 +6,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
@@ -50,6 +51,15 @@ DataTypePtr icebergPartitionFieldType(
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
+/// A partition value is a value of the Iceberg type, which has no `LowCardinality`, so the transform takes the full column.
+ColumnWithTypeAndName removeLowCardinalityFromPartitionSource(ColumnWithTypeAndName column)
+{
+    column.type = removeLowCardinality(column.type);
+    if (column.column)
+        column.column = column.column->convertToFullColumnIfLowCardinality();
+    return column;
+}
+
 }
 
 ChunkPartitioner::ChunkPartitioner(
@@ -92,7 +102,7 @@ ChunkPartitioner::ChunkPartitioner(
         ColumnsWithTypeAndName columns_for_function;
         if (transform_and_argument->argument)
             columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
-        columns_for_function.push_back(sample_block_->getByName(column_name));
+        columns_for_function.push_back(removeLowCardinalityFromPartitionSource(sample_block_->getByName(column_name)));
 
         String source_iceberg_type;
         if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
@@ -155,7 +165,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
             arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
         }
-        arguments.push_back(name_to_column[columns_to_apply[transform_ind]]);
+        arguments.push_back(removeLowCardinalityFromPartitionSource(name_to_column[columns_to_apply[transform_ind]]));
         const auto & transform_result_type = transform_result_data_types[transform_ind];
         const auto & partition_field_type = result_data_types[transform_ind];
         auto result

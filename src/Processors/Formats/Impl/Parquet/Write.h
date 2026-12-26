@@ -141,6 +141,9 @@ struct ColumnChunkWriteState
     parq::ColumnChunk column_chunk;
 
     ColumnPtr primitive_column;
+    /// Set by `writeColumnChunkBody` for a `LowCardinality` column that is written from its dictionary:
+    /// `primitive_column` is then the dictionary, and this is the position in it of every value.
+    ColumnPtr dictionary_indexes;
     DataTypePtr type;
     CompressionMethod compression{}; // must match what's inside column_chunk
     int compression_level = 3;

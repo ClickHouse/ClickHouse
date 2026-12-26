@@ -95,6 +95,7 @@ DEFINE_ICEBERG_FIELD(statistics);
 DEFINE_ICEBERG_FIELD_ALIAS(blob_metadata, blob-metadata);
 DEFINE_ICEBERG_FIELD(ndv);
 DEFINE_ICEBERG_FIELD(properties);
+DEFINE_ICEBERG_FIELD_ALIAS(low_cardinality_field_ids, clickhouse.low-cardinality-field-ids);
 DEFINE_ICEBERG_FIELD(owner);
 DEFINE_ICEBERG_FIELD(column_sizes);
 DEFINE_ICEBERG_FIELD(value_counts);

@@ -7,6 +7,7 @@
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -52,6 +53,8 @@ bool canDumpIcebergStats(const Field & field, DataTypePtr type)
 {
     switch (type->getTypeId())
     {
+        case TypeIndex::LowCardinality:
+            return canDumpIcebergStats(field, removeLowCardinality(type));
         case TypeIndex::Nullable:
         {
             if (field.isNull())
@@ -219,6 +222,8 @@ std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type)
             return dumpDecimalValue<Decimal128>(field);
         case TypeIndex::Decimal256:
             return dumpDecimalValue<Decimal256>(field);
+        case TypeIndex::LowCardinality:
+            return dumpFieldToBytes(field, removeLowCardinality(type));
         case TypeIndex::Nullable:
             return dumpFieldToBytes(field, assert_cast<const DataTypeNullable *>(type.get())->getNestedType());
         case TypeIndex::Int32:

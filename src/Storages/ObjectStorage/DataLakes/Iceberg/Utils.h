@@ -190,7 +190,11 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 /// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
 String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 
-std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
+/// The Iceberg type of the field with the id `field_id` and whether it is required. `iter` is the last assigned field id:
+/// the fields nested in the type get the next ones. The fields with a `LowCardinality` type get the nested type and are
+/// added to `low_cardinality_field_ids`, see `LowCardinalityFieldIdsBySchemaId`.
+std::pair<Poco::Dynamic::Var, bool>
+getIcebergType(DataTypePtr type, Int32 & iter, Int32 field_id, LowCardinalityFieldIds & low_cardinality_field_ids);
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
 Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id);

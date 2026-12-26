@@ -9,7 +9,9 @@
 #include <DataTypes/DataTypeObject.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnTuple.h>
@@ -1481,6 +1483,26 @@ public:
             indexes[pos + i] = getOrInsert(values[i]);
     }
 
+    /// The value of `mapping` for an entry that was not put yet. No index is equal to it, see `getOrInsert`.
+    static constexpr UInt32 unmapped = std::numeric_limits<UInt32>::max();
+
+    /// Like `put`, for values that are entries of another dictionary: `values[i]` is its entry `source_indexes[i]`.
+    /// `mapping` holds, by entry of that dictionary, the index the entry has here, or `unmapped`.
+    /// So a value is looked up in the hash table only when it is put for the first time,
+    /// and the dictionary is in the order of the first occurrence of each value, as with `put`.
+    void putMapped(const T * values, const UInt32 * source_indexes, size_t count, PODArray<UInt32> & mapping)
+    {
+        size_t pos = indexes.size();
+        indexes.resize(pos + count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            UInt32 & index = mapping[source_indexes[i]];
+            if (index == unmapped)
+                index = getOrInsert(values[i]);
+            indexes[pos + i] = index;
+        }
+    }
+
     [[nodiscard]] size_t numEntries() const { return dictionary.size(); }
 
     /// The size of the PLAIN-encoded dictionary, which `writeDictionary` writes.
@@ -1547,7 +1569,8 @@ private:
         return 64 - std::countl_zero(UInt64(num_entries - 1));
     }
 
-    UInt32 getOrInsert(const T & value)
+    /// Inlined into `put` and `putMapped`: it is called for every value.
+    ALWAYS_INLINE UInt32 getOrInsert(const T & value)
     {
         typename Map::LookupResult it = nullptr;
         bool inserted = false;
@@ -1764,11 +1787,121 @@ void foldBloomFilter(ColumnChunkIndexes & indexes, BloomFilterData && unfolded_d
     header.__set_compression(comp);
 }
 
+/// With XXH_INLINE_ALL (from contrib/xxHash) every XXH function is marked as unused,
+/// so any actual use triggers this warning.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+
+/// Hash the value into its block of the split block bloom filter: 8 bits per value, one in each
+/// of the 8 words of the block, at positions derived from the lower 32 bits of the hash and the salt.
+/// Format documentation: https://parquet.apache.org/docs/file-format/bloomfilter/
+template <typename ParquetDType>
+ALWAYS_INLINE void addToBloomFilter(
+    const typename ParquetDType::c_type & value, size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    static constexpr UInt32 salt[8] = {
+        0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 0x705495c7U, 0x2df1424bU, 0x9efc4947U, 0x5c6bfb31U};
+
+    /// The hash of a string is inlined explicitly. Otherwise it is a call for every value in the functions below:
+    /// the compiler inlines a function of this size only where it expects the call to be frequent, and it expects
+    /// that inside nested loops, but not inside the single loop of a small function.
+    UInt64 h = 0;
+    constexpr UInt64 seed = 0;
+    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
+    {
+        [[clang::always_inline]] h = XXH_INLINE_XXH64(value.ptr, fixed_string_size, seed);
+    }
+    else if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
+    {
+        [[clang::always_inline]] h = XXH_INLINE_XXH64(value.ptr, value.len, seed);
+    }
+    else
+    {
+        /// Parquet bloom filters hash the `PLAIN`-encoded (little-endian) bytes of the value,
+        /// so hash a little-endian copy to produce the same digest on big-endian hosts.
+        using Value = typename ParquetDType::c_type;
+        static_assert(sizeof(Value) <= 12, "unexpected non-primitive type");
+        char le_bytes[sizeof(Value)];
+        unalignedStoreLittleEndian<Value>(le_bytes, value);
+        h = XXH_INLINE_XXH64(le_bytes, sizeof(Value), seed);
+    }
+    const size_t block_idx = ((h >> 32) * num_blocks) >> 32;
+    chassert(block_idx < num_blocks);
+    const UInt32 x = UInt32(h); // overflow to take the lower 32 bits
+    for (size_t word_idx = 0; word_idx < 8; ++word_idx)
+    {
+        /// The wrap is what the Parquet split-block bloom filter is specified to do;
+        /// `mulIgnoreOverflow` says so and keeps the check off this one multiply.
+        const UInt32 y = common::mulIgnoreOverflow(x, salt[word_idx]);
+        const size_t bit_idx = y >> 27;
+        bloom_filter_data[block_idx * 8 + word_idx] |= 1u << bit_idx;
+    }
+}
+
+/// Hash `count` values into the bloom filter.
+/// This loop runs for every value of a column, so it is a function of its own and is not inlined into
+/// `writeColumnImpl`: the code of the loop must not depend on what else that function does. As a part of it,
+/// the loop was compiled with the constants of the hash computed again for every value whenever the code around
+/// it needed more registers (55 instructions per value instead of 31 on AArch64).
+template <typename ParquetDType>
+NO_INLINE void addBatchToBloomFilter(
+    const typename ParquetDType::c_type * values, size_t count, size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    auto add = [&](size_t size) ALWAYS_INLINE
+    {
+        for (size_t i = 0; i < count; ++i)
+            addToBloomFilter<ParquetDType>(values[i], size, bloom_filter_data, num_blocks);
+    };
+
+    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
+    {
+        /// The sizes of `UUID`, `IPv6`, wide integers and `Decimal` get a loop of their own, where the size is
+        /// a constant, so the hash is computed without the branches on it.
+        switch (fixed_string_size)
+        {
+            case 4: add(4); return;
+            case 8: add(8); return;
+            case 16: add(16); return;
+            case 32: add(32); return;
+            case 64: add(64); return;
+            default: break;
+        }
+    }
+
+    add(fixed_string_size);
+}
+
+/// The same for values that are entries of a dictionary: `values[i]` is the entry `entries[i]`,
+/// and `entry_is_added` tells, by entry, whether it is in the filter already.
+/// Hashing a value into the filter again changes nothing, so every entry is hashed once.
+template <typename ParquetDType>
+NO_INLINE void addBatchOfEntriesToBloomFilter(
+    const typename ParquetDType::c_type * values, const UInt32 * entries, size_t count, UInt8 * entry_is_added,
+    size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        UInt8 & is_added = entry_is_added[entries[i]];
+        if (!is_added)
+        {
+            is_added = 1;
+            addToBloomFilter<ParquetDType>(values[i], fixed_string_size, bloom_filter_data, num_blocks);
+        }
+    }
+}
+
+#pragma clang diagnostic pop
+
 template <typename ParquetDType, typename Converter>
 void writeColumnImpl(
     ColumnChunkWriteState & s, const WriteOptions & options, WriteBuffer & out, Converter && converter)
 {
-    size_t num_values = s.max_def > 0 ? s.def.size() : s.primitive_column->size();
+    /// For a `LowCardinality` column, `s.primitive_column` is its dictionary, and `s.dictionary_indexes` has the
+    /// position in it of every value, see `writeColumnChunkBody`.
+    const bool low_cardinality = s.dictionary_indexes != nullptr;
+    /// The number of values that are written: without NULLs and the placeholders of empty arrays.
+    const size_t num_data_values = low_cardinality ? s.dictionary_indexes->size() : s.primitive_column->size();
+    size_t num_values = s.max_def > 0 ? s.def.size() : num_data_values;
     auto encoding = options.encoding;
 
     typename Converter::Statistics page_statistics;
@@ -1915,7 +2048,7 @@ void writeColumnImpl(
         /// placeholders of a repeated or nullable leaf (a sparse `Array(Nullable(T))` may have hundreds of
         /// placeholders per value).
         const double requested_num_blocks
-            = static_cast<double>(s.primitive_column->size()) * options.bloom_filter_bits_per_value / 256;
+            = static_cast<double>(num_data_values) * options.bloom_filter_bits_per_value / 256;
         size_t num_blocks = 1;
         bool too_many_blocks = false;
         while (static_cast<double>(num_blocks) < requested_num_blocks)
@@ -1937,9 +2070,72 @@ void writeColumnImpl(
         }
     }
 
+    /// A `LowCardinality` column is written without converting it to a full column. The entries of its dictionary
+    /// are converted once, and the values of a batch are taken from them by the indexes. This makes it possible to
+    /// do the expensive things once per entry instead of once per value: an entry is looked up in the dictionary
+    /// of the encoder and hashed into the bloom filter when it is seen for the first time, and it is added to the
+    /// statistics once per page. Everything else works on the values of a batch as it does for a full column,
+    /// so the result is the same, byte for byte.
+    using Value = typename ParquetDType::c_type;
+    /// The converted entries of the dictionary, also the ones that no value refers to.
+    const Value * dictionary_values = nullptr;
+    /// The values of the current batch and the entries they are taken from.
+    PODArray<Value> batch_values;
+    PODArray<UInt32> batch_entries;
+    /// By entry: its index in the dictionary of `dict_encoder`, the last page whose statistics have it,
+    /// and whether it is in the bloom filter.
+    PODArray<UInt32> entry_encoder_indexes;
+    PODArray<UInt32> entry_statistics_pages;
+    PODArray<UInt8> entry_in_bloom_filter;
+    /// Changes whenever `page_statistics` is cleared. No entry has the number of the current page until it is added.
+    UInt32 statistics_page = 1;
+
+    if (low_cardinality)
+    {
+        const size_t num_entries = s.primitive_column->size();
+        if constexpr (requires { converter.getBatch(0uz, num_entries); })
+            dictionary_values = converter.getBatch(0, num_entries);
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected LowCardinality column of type {}", s.type->getName());
+
+        entry_encoder_indexes.resize_fill(num_entries, DictionaryEncoder<ParquetDType>::unmapped);
+        entry_statistics_pages.resize_fill(num_entries, 0);
+        if (bloom_data.has_value())
+            entry_in_bloom_filter.resize_fill(num_entries, 0);
+    }
+
+    /// The values of `count` rows of a `LowCardinality` column starting from `offset`. Fills `batch_entries` too.
+    auto get_low_cardinality_batch = [&](size_t offset, size_t count) -> const Value *
+    {
+        batch_values.resize(count);
+        batch_entries.resize(count);
+
+        auto gather = [&](const auto & indexes)
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                const UInt32 entry = static_cast<UInt32>(indexes[offset + i]);
+                batch_entries[i] = entry;
+                batch_values[i] = dictionary_values[entry];
+            }
+        };
+
+        const IColumn & indexes = *s.dictionary_indexes;
+        switch (indexes.getDataType())
+        {
+            case TypeIndex::UInt8: gather(assert_cast<const ColumnUInt8 &>(indexes).getData()); break;
+            case TypeIndex::UInt16: gather(assert_cast<const ColumnUInt16 &>(indexes).getData()); break;
+            case TypeIndex::UInt32: gather(assert_cast<const ColumnUInt32 &>(indexes).getData()); break;
+            case TypeIndex::UInt64: gather(assert_cast<const ColumnUInt64 &>(indexes).getData()); break;
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes of a LowCardinality column: {}", indexes.getName());
+        }
+        return batch_values.data();
+    };
+
     /// Start of current page.
     size_t def_offset = 0; // index in def and rep
-    size_t data_offset = 0; // index in primitive_column
+    size_t data_offset = 0; // index in primitive_column, or in dictionary_indexes of a LowCardinality column
     size_t row_idx = 0;
 
     auto flush_page = [&](size_t def_count, size_t data_count)
@@ -2078,6 +2274,7 @@ void writeColumnImpl(
 
         total_statistics.merge(page_statistics);
         page_statistics.clear();
+        ++statistics_page;
 
         if (use_dictionary)
         {
@@ -2177,6 +2374,7 @@ void writeColumnImpl(
         reset_size_statistics();
         page_statistics.clear();
         total_statistics.clear();
+        ++statistics_page;
 
         dict_encoder.reset();
         make_non_dictionary_encoder();
@@ -2340,7 +2538,9 @@ void writeColumnImpl(
                 }
                 else
                 {
-                    converted = converter.getBatch(next_data_offset, data_count);
+                    converted = low_cardinality
+                        ? get_low_cardinality_batch(next_data_offset, data_count)
+                        : converter.getBatch(next_data_offset, data_count);
                     batch_size = limit_batch_by_bytes(
                         next_def_offset, def_count, data_count, sizeof(uint32_t),
                         [&](size_t i) { return static_cast<size_t>(converted[i].len); });
@@ -2381,57 +2581,48 @@ void writeColumnImpl(
             }
 
             if constexpr (!std::is_same_v<ParquetDType, ByteArrayType>)
-                converted = converter.getBatch(next_data_offset, data_count);
+                converted = low_cardinality
+                    ? get_low_cardinality_batch(next_data_offset, data_count)
+                    : converter.getBatch(next_data_offset, data_count);
 
             if (options.write_page_statistics || options.write_column_chunk_statistics)
-                for (size_t i = 0; i < data_count; ++i)
-                    page_statistics.add(converted[i]);
+            {
+                if (low_cardinality)
+                {
+                    /// Adding a value to the statistics again changes nothing, except for a NaN:
+                    /// the statistics of a float column count every NaN (`nan_count`).
+                    for (size_t i = 0; i < data_count; ++i)
+                    {
+                        UInt32 & page = entry_statistics_pages[batch_entries[i]];
+                        if (page != statistics_page)
+                        {
+                            page = statistics_page;
+                            page_statistics.add(converted[i]);
+                        }
+                        else if constexpr (std::is_floating_point_v<Value>)
+                        {
+                            if (std::isnan(converted[i]))
+                                page_statistics.add(converted[i]);
+                        }
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < data_count; ++i)
+                        page_statistics.add(converted[i]);
+                }
+            }
 
             if (bloom_data.has_value())
             {
-/// With XXH_INLINE_ALL (from contrib/xxHash) every XXH function is marked as unused,
-/// so any actual use triggers this warning.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wused-but-marked-unused"
-                /// Hash the value into its block of the split block bloom filter: 8 bits per value, one in each
-                /// of the 8 words of the block, at positions derived from the lower 32 bits of the hash and the salt.
-                /// Format documentation: https://parquet.apache.org/docs/file-format/bloomfilter/
-                auto & bd = *bloom_data;
-                const size_t num_blocks = bd.size() / 8;
-                static constexpr UInt32 salt[8] = {
-                    0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 0x705495c7U, 0x2df1424bU, 0x9efc4947U, 0x5c6bfb31U};
-
-                for (size_t i = 0; i < data_count; ++i)
-                {
-                    UInt64 h = 0;
-                    constexpr UInt64 seed = 0;
-                    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
-                        h = XXH_INLINE_XXH64(converted[i].ptr, converter.fixedStringSize(), seed);
-                    else if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
-                        h = XXH_INLINE_XXH64(converted[i].ptr, converted[i].len, seed);
-                    else
-                    {
-                        /// Parquet bloom filters hash the `PLAIN`-encoded (little-endian) bytes of the value,
-                        /// so hash a little-endian copy to produce the same digest on big-endian hosts.
-                        using T = std::decay_t<decltype(converted[i])>;
-                        static_assert(sizeof(T) <= 12, "unexpected non-primitive type");
-                        char le_bytes[sizeof(T)];
-                        unalignedStoreLittleEndian<T>(le_bytes, converted[i]);
-                        h = XXH_INLINE_XXH64(le_bytes, sizeof(T), seed);
-                    }
-                    const size_t block_idx = ((h >> 32) * num_blocks) >> 32;
-                    chassert(block_idx < num_blocks);
-                    const UInt32 x = UInt32(h); // overflow to take the lower 32 bits
-                    for (size_t word_idx = 0; word_idx < 8; ++word_idx)
-                    {
-                        /// The wrap is what the Parquet split-block bloom filter is specified to do;
-                        /// `mulIgnoreOverflow` says so and keeps the check off this one multiply.
-                        const UInt32 y = common::mulIgnoreOverflow(x, salt[word_idx]);
-                        const size_t bit_idx = y >> 27;
-                        bd[block_idx * 8 + word_idx] |= 1u << bit_idx;
-                    }
-                }
-#pragma clang diagnostic pop
+                UInt32 * bloom_filter_data = bloom_data->data();
+                const size_t num_blocks = bloom_data->size() / 8;
+                if (low_cardinality)
+                    addBatchOfEntriesToBloomFilter<ParquetDType>(
+                        converted, batch_entries.data(), data_count, entry_in_bloom_filter.data(),
+                        fixed_string_size, bloom_filter_data, num_blocks);
+                else
+                    addBatchToBloomFilter<ParquetDType>(converted, data_count, fixed_string_size, bloom_filter_data, num_blocks);
             }
 
             if (use_dictionary && would_overflow_dict(batch_size.encoded))
@@ -2443,7 +2634,17 @@ void writeColumnImpl(
             if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
                 s.column_chunk.meta_data.size_statistics.unencoded_byte_array_data_bytes += batch_size.payload;
 
-            with_encoder([&](auto & encoder) { encoder.put(converted, data_count); });
+            bool put_done = false;
+            if constexpr (can_use_dictionary)
+            {
+                if (low_cardinality && use_dictionary)
+                {
+                    dict_encoder->putMapped(converted, batch_entries.data(), data_count, entry_encoder_indexes);
+                    put_done = true;
+                }
+            }
+            if (!put_done)
+                with_encoder([&](auto & encoder) { encoder.put(converted, data_count); });
 
             if (options.data_page_row_limit)
             {
@@ -2480,7 +2681,7 @@ void writeColumnImpl(
     if (use_dictionary)
         flush_dict();
 
-    chassert(data_offset == s.primitive_column->size());
+    chassert(data_offset == num_data_values);
 
     if (options.write_column_chunk_statistics)
     {
@@ -2533,7 +2734,24 @@ void writeColumnChunkBody(
     s.column_chunk.meta_data.__set_total_uncompressed_size(0);
     s.column_chunk.meta_data.__set_data_page_offset(-1);
 
-    s.primitive_column = s.primitive_column->convertToFullColumnIfLowCardinality();
+    if (const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(s.primitive_column.get()))
+    {
+        /// The dictionary is used as it is (see `writeColumnImpl`), unless it is bigger than the column: a part of
+        /// a column with a big shared dictionary is cheaper to convert to a full column.
+        /// A `LowCardinality(Nullable)` column does not get here, see `prepareColumnRecursive`.
+        ColumnPtr dictionary = low_cardinality_column->getDictionary().getNestedColumn();
+        ColumnPtr indexes = low_cardinality_column->getIndexesPtr();
+        if (!low_cardinality_column->nestedIsNullable() && dictionary->size() <= indexes->size()
+            && dictionary->size() <= std::numeric_limits<UInt32>::max())
+        {
+            s.primitive_column = std::move(dictionary);
+            s.dictionary_indexes = std::move(indexes);
+        }
+        else
+        {
+            s.primitive_column = s.primitive_column->convertToFullColumnIfLowCardinality();
+        }
+    }
 
     switch (s.primitive_column->getDataType())
     {
@@ -2705,6 +2923,7 @@ void writeColumnChunkBody(
 
     /// Free some memory.
     s.primitive_column = {};
+    s.dictionary_indexes = {};
     s.def = {};
     s.rep = {};
 }
@@ -2957,6 +3176,8 @@ size_t ColumnChunkWriteState::allocatedBytes() const
     size_t r = def.allocated_bytes() + rep.allocated_bytes();
     if (primitive_column)
         r += primitive_column->allocatedBytes();
+    if (dictionary_indexes)
+        r += dictionary_indexes->allocatedBytes();
     return r;
 }
 

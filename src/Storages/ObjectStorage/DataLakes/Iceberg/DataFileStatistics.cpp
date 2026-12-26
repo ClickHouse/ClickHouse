@@ -145,7 +145,9 @@ void DataFileStatistics::update(const Chunk & chunk)
 
     for (size_t i = 0; i < num_columns; ++i)
     {
-        const auto & col = chunk.getColumns()[i];
+        /// The statistics are of the values, which the data file has without `LowCardinality`.
+        /// `getExtremes` of a `LowCardinality` column makes the full column anyway.
+        const auto col = chunk.getColumns()[i]->convertToFullColumnIfLowCardinality();
         const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col.get());
         std::optional<NullMapView> null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
         if (null_map)

@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -1319,7 +1320,8 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
 }
 
 /// Returns type and required
-std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter)
+std::pair<Poco::Dynamic::Var, bool>
+getIcebergType(DataTypePtr type, Int32 & iter, Int32 field_id, LowCardinalityFieldIds & low_cardinality_field_ids)
 {
     switch (type->getTypeId())
     {
@@ -1377,7 +1379,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
                 field->set(Iceberg::f_name, type_tuple->getNameByPosition(iter_names));
                 /// Recurse on the element itself: `getNormalizedType` would rename a nested
                 /// tuple's elements to "1", "2", ... (`DataTypeTuple::getNormalizedType`).
-                auto child_type = getIcebergType(element, iter);
+                auto child_type = getIcebergType(element, iter, static_cast<Int32>(iter_fields), low_cardinality_field_ids);
                 field->set(Iceberg::f_required, child_type.second);
                 field->set(Iceberg::f_type, child_type.first);
                 fields->add(field);
@@ -1391,9 +1393,10 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             auto type_array = boost::static_pointer_cast<const DataTypeArray>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
+            const Int32 element_id = ++iter;
             field->set(Iceberg::f_type, "list");
-            field->set(Iceberg::f_element_id, ++iter);
-            auto child_type = getIcebergType(type_array->getNestedType(), iter);
+            field->set(Iceberg::f_element_id, element_id);
+            auto child_type = getIcebergType(type_array->getNestedType(), iter, element_id, low_cardinality_field_ids);
             field->set(Iceberg::f_element, child_type.first);
             field->set(Iceberg::f_element_required, child_type.second);
             return {field, true};
@@ -1403,12 +1406,14 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             auto type_map = boost::static_pointer_cast<const DataTypeMap>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
+            const Int32 key_id = ++iter;
+            const Int32 value_id = ++iter;
             field->set(Iceberg::f_type, "map");
-            field->set(Iceberg::f_key_id, ++iter);
-            field->set(Iceberg::f_value_id, ++iter);
+            field->set(Iceberg::f_key_id, key_id);
+            field->set(Iceberg::f_value_id, value_id);
 
-            field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter).first);
-            auto value_type = getIcebergType(type_map->getValueType(), iter);
+            field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter, key_id, low_cardinality_field_ids).first);
+            auto value_type = getIcebergType(type_map->getValueType(), iter, value_id, low_cardinality_field_ids);
             field->set(Iceberg::f_value, value_type.first);
             field->set(Iceberg::f_value_required, value_type.second);
             return {field, true};
@@ -1416,7 +1421,15 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         case TypeIndex::Nullable:
         {
             auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
-            return {getIcebergType(type_nullable->getNestedType(), iter).first, false};
+            return {getIcebergType(type_nullable->getNestedType(), iter, field_id, low_cardinality_field_ids).first, false};
+        }
+        case TypeIndex::LowCardinality:
+        {
+            /// Iceberg has no such type: the field has the nested type, and its id is remembered.
+            auto nested = getIcebergType(
+                assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType(), iter, field_id, low_cardinality_field_ids);
+            low_cardinality_field_ids.insert(field_id);
+            return nested;
         }
         case TypeIndex::Variant:
         {
@@ -1919,12 +1932,13 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     /// column count) so a later ADD COLUMN does not reuse a nested field id.
     Int32 iter = static_cast<Int32>(columns.size());
     Int32 iter_for_initial_columns = 0;
+    LowCardinalityFieldIds low_cardinality_field_ids;
     for (const auto & column : columns)
     {
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
         field->set(Iceberg::f_id, ++iter_for_initial_columns);
         field->set(Iceberg::f_name, column.name);
-        auto type = getIcebergType(column.type, iter);
+        auto type = getIcebergType(column.type, iter, iter_for_initial_columns, low_cardinality_field_ids);
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);
         field->set(Iceberg::f_required, type.second);
         field->set(Iceberg::f_type, type.first);
@@ -1932,6 +1946,7 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
         schema_fields->add(field);
     }
     new_metadata_file_content->set(Iceberg::f_last_column_id, iter);
+    setLowCardinalityFieldIds(new_metadata_file_content, /*schema_id=*/ 0, low_cardinality_field_ids);
     schema_representation->set(Iceberg::f_fields, schema_fields);
     Poco::JSON::Array::Ptr schema_array = new Poco::JSON::Array;
     schema_array->add(schema_representation);
