@@ -21,6 +21,7 @@
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <set>
 
 
 namespace DB
@@ -36,6 +37,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int ACCESS_DENIED;
 }
 
 StorageAlias::StorageAlias(
@@ -73,6 +75,45 @@ bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType acc
         return access->isGranted(access_type, target_database, target_table);
 
     return access->isGranted(access_type, target_database, target_table, column_name);
+}
+
+void StorageAlias::checkTargetGrantedIfAlias(
+    const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id)
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(query_context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
+}
+
+std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
+{
+    std::vector<std::pair<String, String>> chain;
+    std::set<std::pair<String, String>> visited;
+    const StorageAlias * alias = this;
+    /// Owns the storage `alias` points into, from the second hop on.
+    StoragePtr alias_holder;
+
+    while (alias && visited.emplace(alias->target_database, alias->target_table).second)
+    {
+        chain.emplace_back(alias->target_database, alias->target_table);
+        alias_holder = alias->tryGetTargetTable();
+        alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
+    }
+
+    return chain;
+}
+
+std::optional<IStorage::ColumnSizeByName> StorageAlias::tryGetColumnSizes(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    if (!target)
+        return std::nullopt;
+
+    auto sizes = target->tryGetColumnSizes(query_context);
+    if (sizes)
+        std::erase_if(*sizes, [&](const auto & column_size) { return !isTargetTableGranted(query_context, AccessType::SHOW_COLUMNS, column_size.first); });
+    return sizes;
 }
 
 /// AliasSink: Writes data to the target table using full INSERT pipeline

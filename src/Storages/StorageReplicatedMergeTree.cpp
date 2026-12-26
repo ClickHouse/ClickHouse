@@ -45,6 +45,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LeaderElection.h>
@@ -178,6 +179,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool allow_replace_partition_from_empty_source;
     extern const SettingsBool allow_suspicious_primary_key;
@@ -10203,7 +10205,7 @@ bool StorageReplicatedMergeTree::dropPartImpl(
             return false;
         }
 
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             auto patch_parts = getPatchPartsVectorForPartition(part_info.getPartitionId());
             if (!assertNoPatchesForParts({part}, patch_parts, "DETACH PART " + part_name, throw_if_noop))
@@ -10283,7 +10285,7 @@ bool StorageReplicatedMergeTree::addOpsToDropAllPartsInPartition(
 
     clearBlocksInPartition(zookeeper, partition_id, drop_range_info.min_block, drop_range_info.max_block);
 
-    if (detach && supportsLightweightUpdate())
+    if (detach && supportsPatchParts())
     {
         auto sync_timeout_ms = getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         if (!waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
@@ -10431,7 +10433,7 @@ IStorage::DataValidationTasksPtr StorageReplicatedMergeTree::getCheckTaskList(
         data_parts = getVisibleDataPartsVector(local_context);
 
     auto pause = part_check_thread.temporaryPause();
-    return std::make_unique<DataValidationTasks>(std::move(data_parts), std::move(pause));
+    return std::make_unique<DataValidationTasks>(std::move(data_parts), std::move(pause), local_context);
 }
 
 std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidationTasksPtr & check_task_list)
@@ -10441,7 +10443,8 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
 
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::checkDataNext");
-    if (auto part = assert_cast<DataValidationTasks *>(check_task_list.get())->next())
+    auto * data_validation_tasks = assert_cast<DataValidationTasks *>(check_task_list.get());
+    if (auto part = data_validation_tasks->next())
     {
         try
         {
@@ -10449,7 +10452,14 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
             {
                 throw Coordination::Exception(Coordination::Error::ZCONNECTIONLOSS, "Injected retryable ZooKeeper error for the check_table_inject_retryable_zk_error failpoint");
             });
-            return part_check_thread.checkPartAndFix(part->name, /* recheck_after */nullptr, /* throw_on_broken_projection */true);
+            auto result = part_check_thread.checkPartAndFix(part->name, /* recheck_after */nullptr, /* throw_on_broken_projection */true);
+
+            /// A part which failed the check can be removed by it, see `ReplicatedCheckResult::TryFetchMissing`.
+            const auto & local_context = data_validation_tasks->context;
+            if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows]
+                && part->getState() == MergeTreeDataPartState::Active)
+                result = addProjectionContentsCheck(part, local_context, std::move(result));
+            return result;
         }
         catch (const Exception & ex)
         {
@@ -11863,6 +11873,16 @@ void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(cons
         auto zookeeper = getZooKeeper();
         auto columns_from_entry = ColumnsDescription::parse(zookeeper->get(fs::path(zookeeper_path) / "columns"));
         auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+
+        /// Comment ALTERs are not replicated through ZooKeeper, so the backup keeps the comments this replica has
+        /// applied, except for columns it does not have yet or has with another type than the snapshot.
+        for (const auto & column : current_metadata->columns)
+        {
+            const auto * entry_column = columns_from_entry.tryGet(column.name);
+            if (entry_column && entry_column->comment != column.comment && entry_column->type->equals(*column.type))
+                columns_from_entry.modify(column.name, [&](ColumnDescription & c) { c.comment = column.comment; });
+        }
+
         auto metadata_from_entry = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
             zookeeper->get(fs::path(zookeeper_path) / "metadata"), columns_from_entry,
             current_metadata->add_minmax_index_for_numeric_columns,

@@ -29,6 +29,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/Utils.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/ParallelReplicasLocalPlan.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
@@ -338,6 +339,9 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     if (is_remote_function)
     {
         const auto & address = cluster.getShardsAddresses().front().front();
+        /// The forwarded current roles are the roles of the initial user, so they cannot be passed on for another user.
+        if (new_client_info.initial_user != address.user)
+            new_client_info.current_roles.reset();
         new_client_info.initial_user = address.user;
     }
 
@@ -447,6 +451,16 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     if (context->canUseTaskBasedParallelReplicas() && cluster.replicasAsShards())
         new_settings[Setting::allow_experimental_parallel_reading_from_replicas] = 0;
 
+    /// The body of a `SQL SECURITY DEFINER` / `NONE` view must not hand its reads to the replicas of a shard,
+    /// in any parallel replicas mode: a replica cannot run them with the privileges of the view definer.
+    /// With the setting cleared, `ReadFromRemote` does not fan the shard query out with `canUseOffsetParallelReplicas` either.
+    /// A `sampling_key` follower is the exception: it must keep the setting, so that the shard reads only the slice
+    /// that `parallel_replicas_count` / `parallel_replica_offset` assign to it, otherwise the result is multiplied
+    /// by the number of replicas. Its new fan-out is prevented by `disableOffsetParallelReplicas` below instead.
+    const bool keep_sampling_key_slice = context->isSQLSecurityOverriddenBody() && context->isSamplingKeyParallelReplicasFollower();
+    if (context->isSQLSecurityOverriddenBody() && !keep_sampling_key_slice)
+        new_settings[Setting::allow_experimental_parallel_reading_from_replicas] = 0;
+
     if (settings[Setting::max_execution_time_leaf].totalMicroseconds() > 0)
     {
         /// Replace 'max_execution_time' of this sub-query with 'max_execution_time_leaf' and 'timeout_overflow_mode'
@@ -471,7 +485,7 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     new_context->setSettings(new_settings);
     new_context->setClientInfo(new_client_info);
 
-    if (context->canUseParallelReplicasCustomKeyForCluster(cluster))
+    if (context->canUseParallelReplicasCustomKeyForCluster(cluster) || keep_sampling_key_slice)
         new_context->disableOffsetParallelReplicas();
 
     return new_context;
@@ -1076,6 +1090,9 @@ void executeQueryWithParallelReplicas(
             query_plan = std::move(*local_plan);
             return;
         }
+
+        /// The replicas read these CTEs by name, so their writer must be gated above both branches.
+        removeDelayedMaterializingCTEsStepFor(*local_plan, collectMaterializedCTEsFromQueryTree(query_tree));
 
         std::shared_ptr<const QueryPlan> remote_query_plan;
         if (new_context->getSettingsRef()[Setting::serialize_query_plan])

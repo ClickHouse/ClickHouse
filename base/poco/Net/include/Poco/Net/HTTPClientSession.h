@@ -290,6 +290,10 @@ namespace Net
         /// This method should only be called if the request contains
         /// a "Expect: 100-continue" header.
 
+        bool receiveEarlyResponse(HTTPResponse & response);
+        /// After sending the request failed, drops the rest of it and reads the response header the
+        /// server has already sent. If true, receiveResponse() must be called with the same response.
+
         virtual void flushRequest();
         /// Flushes the request stream.
         ///
@@ -388,6 +392,11 @@ namespace Net
 
         HTTPClientSession(const HTTPClientSession &);
         HTTPClientSession & operator=(const HTTPClientSession &);
+
+        void readFinalResponseHeader(HTTPResponse & response);
+        /// Reads response headers until the final one, skipping interim `1xx` responses
+        /// (RFC 9110, section 15.2). A `101 Switching Protocols` is returned to the caller,
+        /// which a `WebSocket` handshake expects.
 
         friend class WebSocket;
     };

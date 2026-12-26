@@ -35,9 +35,7 @@ inline bool maskURLCredentials(String & value)
         return true;
     }
 
-    bool masked = maskURIUserinfo(value);
-    masked |= maskPresignedURLParameters(value);
-    return masked;
+    return maskURICredentials(value);
 }
 
 /// The settings of the query-level `Settings` collection whose value can carry a credential, and how

@@ -299,12 +299,16 @@ PocoAzureHTTPClient::PocoAzureHTTPClient(const PocoAzureHTTPClientConfiguration 
 {}
 
 
-ConnectionTimeouts PocoAzureHTTPClient::getTimeouts(const std::string & method, bool first_attempt, bool first_byte) const
+ConnectionTimeouts PocoAzureHTTPClient::getTimeouts(const std::string & method, bool first_attempt, bool first_byte, bool server_side_copy) const
 {
     if (!use_adaptive_timeouts)
         return timeouts;
 
-    return timeouts.getAdaptiveTimeouts(method, first_attempt, first_byte);
+    auto result = timeouts.getAdaptiveTimeouts(method, first_attempt, first_byte);
+    /// Azure answers a synchronous server-side copy only after copying the data.
+    if (server_side_copy && !first_byte)
+        result.withReceiveTimeout(timeouts.receive_timeout);
+    return result;
 }
 
 PocoAzureHTTPClient::AzureLatencyType PocoAzureHTTPClient::getByteLatencyType(size_t sdk_attempt, size_t ch_attempt) const
@@ -364,6 +368,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
     const auto & headers = request.GetHeaders();
     const auto & method = request.GetMethod().ToString();
     const auto url = request.GetUrl();
+    const bool server_side_copy = headers.contains("x-ms-copy-source");
 
     /// Enforce remote_url_allow_hosts on the host actually used: only redirects
     /// were re-checked before, but the request host can differ from the endpoint
@@ -455,7 +460,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         uri.setPort(url.GetPort());
         uri.setPath("/");
 
-        auto adaptive_timeouts = getTimeouts(method, first_attempt, true);
+        auto adaptive_timeouts = getTimeouts(method, first_attempt, /*first_byte*/ true, server_side_copy);
 
         auto group = for_disk_azure ? HTTPConnectionGroupType::DISK : HTTPConnectionGroupType::STORAGE;
         auto session = makeHTTPSession(
@@ -475,7 +480,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
 
         if (auto * body_stream = request.GetBodyStream(); body_stream != nullptr && body_stream->Length() > 0)
         {
-            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false));
+            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
             body_stream->Rewind();
 
             /// Manual copy
@@ -490,7 +495,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         }
 
         // Set timeouts for receiving response
-        setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte=*/false));
+        setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
 
         // Get response
         Poco::Net::HTTPResponse poco_response;

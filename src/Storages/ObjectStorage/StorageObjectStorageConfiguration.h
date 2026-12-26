@@ -97,6 +97,8 @@ public:
     virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     virtual std::string getEngineName() const = 0;
+    /// The keys of a named collection that choose where the engine sends the stored credentials, see `checkNamedCollectionOverride`.
+    virtual std::vector<String> getNamedCollectionDestinationKeys() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     virtual std::string getNamespaceType() const { return "namespace"; }
@@ -106,8 +108,8 @@ public:
     virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    virtual const String & getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     const Path & getPathForRead() const;
     // Path used for writing, it should not be globbed and might contain a partition key
@@ -351,6 +353,9 @@ public:
     /// S3 client build can downgrade restricted server-managed credentials to anonymous instead of aborting
     /// startup (see `getClient` and the `s3_load_table_anonymously_if_credentials_restricted` server setting).
     bool is_loading_from_existing_metadata = false;
+
+    /// Set by `initialize` when the arguments come from a named collection.
+    bool initialized_from_named_collection = false;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not

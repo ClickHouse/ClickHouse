@@ -44,7 +44,8 @@ public:
         const Block & header_,
         UInt64 server_revision_,
         std::optional<FormatSettings> format_settings_ = std::nullopt,
-        BlockMissingValues * block_missing_values_ = nullptr);
+        BlockMissingValues * block_missing_values_ = nullptr,
+        ISerialization::KindSet allowed_kinds_ = default_allowed_kinds);
 
     /// For cases when we have an index. It allows to skip columns. Only columns specified in the index will be read.
     NativeReader(ReadBuffer & istr_, UInt64 server_revision_,
@@ -78,6 +79,9 @@ private:
     IndexForNativeFormat::Blocks::const_iterator index_block_it;
     IndexForNativeFormat::Blocks::const_iterator index_block_end;
     IndexOfBlockForNativeFormat::Columns::const_iterator index_column_it;
+
+    /// Makes the header describe the current block of the index.
+    void setHeaderFromIndex();
 
     /// If an index is specified, then `istr` must be CompressedReadBufferFromFile. Unused otherwise.
     CompressedReadBufferFromFile * istr_concrete = nullptr;

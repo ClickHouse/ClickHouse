@@ -2,6 +2,7 @@
 #include <Parsers/Kusto/ParserKQLOperators.h>
 #include <Parsers/Kusto/Utilities.h>
 #include <Parsers/Kusto/ParserKQLDateTypeTimespan.h>
+#include <Common/checkStackSize.h>
 #include <boost/lexical_cast.hpp>
 #include <base/EnumReflection.h>
 #include <pcg_random.hpp>
@@ -364,6 +365,9 @@ String IParserKQLFunction::formatTimespanSQL(const String & seconds_expr)
 
 String IParserKQLFunction::getExpression(IParser::Pos & pos)
 {
+    /// Nested array indexes and function calls recurse here, and the parser depth alone does not bound the stack.
+    checkStackSize();
+
     String arg(pos->begin, pos->end);
     bool is_timespan = false;
     auto parseConstTimespan = [&]()
