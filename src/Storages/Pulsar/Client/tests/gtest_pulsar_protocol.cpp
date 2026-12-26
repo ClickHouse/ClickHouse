@@ -4,13 +4,13 @@
 
 #include <Storages/Pulsar/Client/Protocol.h>
 #include <Common/Exception.h>
+#include <IO/Deflate/Checksums.h>
 #include <base/unaligned.h>
 
 #include <gtest/gtest.h>
 
 #include <fmt/format.h>
 
-#include <crc32c/crc32c.h>
 #include <lz4.h>
 #include <snappy.h>
 #include <zlib.h>
@@ -73,7 +73,7 @@ String messageTail(const String & metadata, std::string_view payload, bool check
     if (broker_entry_metadata)
         res += be16(0x0e02) + be32(static_cast<UInt32>(broker_entry_metadata->size())) + *broker_entry_metadata;
     if (checksum)
-        res += be16(0x0e01) + be32(crc32c::Crc32c(checksummed.data(), checksummed.size()));
+        res += be16(0x0e01) + be32(DB::Deflate::crc32c(0, checksummed.data(), checksummed.size()));
     return res + checksummed;
 }
 

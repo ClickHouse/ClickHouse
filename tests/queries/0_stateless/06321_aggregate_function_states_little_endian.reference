@@ -1,0 +1,95 @@
+avgWeighted	1
+contingency	1
+corr	1
+corrMatrix	1
+corrStable	1
+covarPop	1
+covarPopMatrix	1
+covarPopStable	1
+covarSamp	1
+covarSampMatrix	1
+covarSampStable	1
+cramersV	1
+exponentialMovingAverage	1
+gini	1
+groupArrayMovingAvg	1
+groupArrayMovingSum	1
+groupBitOr	1
+groupBitXor	1
+histogram	1
+intervalLengthSum	1
+kolmogorovSmirnovTest	1
+kurtPop	1
+kurtSamp	1
+largestTriangleThreeBuckets	1
+mannWhitneyUTest	1
+maxIntersections	1
+maxIntersectionsPosition	1
+quantileBFloat16	1
+quantileBFloat16Weighted	1
+quantileDD	1
+quantileExact	1
+quantileExactExclusive	1
+quantileExactHigh	1
+quantileExactInclusive	1
+quantileExactLow	1
+quantileExactWeighted	1
+quantileExactWeightedInterpolated	1
+quantileInterpolatedWeighted	1
+quantileTDigest	1
+quantileTDigestWeighted	1
+quantileTiming	1
+quantilesBFloat16	1
+quantilesExact	1
+quantilesExactExclusive	1
+quantilesExactHigh	1
+quantilesExactInclusive	1
+quantilesExactLow	1
+quantilesTDigest	1
+quantilesTiming	1
+rankCorr	1
+simpleLinearRegression	1
+skewPop	1
+skewSamp	1
+stddevPop	1
+stddevPopStable	1
+stddevSamp	1
+stddevSampStable	1
+studentTTest	1
+studentTTestOneSample	1
+sumKahan	1
+theilsU	1
+varPop	1
+varPopStable	1
+varSamp	1
+varSampStable	1
+welchTTest	1
+stochasticLinearRegression	1
+stochasticLinearRegression, Momentum	1
+stochasticLinearRegression, Nesterov	1
+stochasticLogisticRegression	1
+analysisOfVariance	1
+categoricalInformationValue	1
+windowFunnel	1
+windowFunnel, strict_once	1
+groupNumericIndexedVector	1
+hierarchicalKMeans	1
+sequenceMatch	1
+sequenceCount	1
+sequenceNextNode	1
+retention	1
+sparkbar	1
+sparkbar with bounds	1
+groupArrayIntersect	1
+cramersV, merged	1
+contingency, merged	1
+theilsU, merged	1
+uniq of two numbers, merged	1
+uniqCombined of two numbers, merged	1
+uniqHLL12 of two numbers, merged	1
+uniqUpTo of two numbers, merged	1
+uniq of a tuple of numbers, merged	1
+uniqUpTo, merged	1
+uniqUpTo of Int64, merged	1
+cramersV of 512-bit numbers, merged	1
+uniq of 256-bit and 512-bit numbers, merged	1

@@ -262,7 +262,7 @@ void FileCacheSettings::loadFromConfig(
             (*this)[FileCacheSetting::path] = pathToGenericString(pathFromString(cache_path_prefix_if_relative) / pathFromString((*this)[FileCacheSetting::path].value));
         }
     }
-    else
+    else if (!default_cache_path.empty())
     {
         (*this)[FileCacheSetting::path] = default_cache_path;
     }

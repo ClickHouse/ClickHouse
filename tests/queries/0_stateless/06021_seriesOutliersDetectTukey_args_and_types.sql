@@ -42,3 +42,11 @@ SELECT seriesOutliersDetectTukey([1, 2, 3, 4], 0.90, 0.30, 1.5); -- { serverErro
 -- K not a number or not finite. A negative K is already covered by 02813.
 SELECT seriesOutliersDetectTukey([1, 2, 3, 4], 0.25, 0.75, nan); -- { serverError BAD_ARGUMENTS }
 SELECT seriesOutliersDetectTukey([1, 2, 3, 4], 0.25, 0.75, inf); -- { serverError BAD_ARGUMENTS }
+
+-- NaN values are ignored for the quartiles and score NaN, whatever the order. A series of at least four elements with fewer than four other values scores NaN everywhere; a shorter series is still rejected.
+SELECT seriesOutliersDetectTukey([1., 2., 3., nan, 4., 5., 100., 6., 7., 8.]);
+SELECT arrayReverse(seriesOutliersDetectTukey(arrayReverse([1., 2., 3., nan, 4., 5., 100., 6., 7., 8.])));
+SELECT seriesOutliersDetectTukey(arrayReverse([1., 2., 3., nan, 4., 5., 100., 6., 7., 8.]::Array(Float32)));
+SELECT seriesOutliersDetectTukey([1., nan, 2., nan, 3.]);
+SELECT seriesOutliersDetectTukey([nan, nan, nan, nan]);
+SELECT seriesOutliersDetectTukey([nan, 1., 2.]); -- { serverError BAD_ARGUMENTS }

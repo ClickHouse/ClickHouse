@@ -108,6 +108,10 @@ class Labels:
     # Gates the PromQL compliance dedicated job + PR comment (see promql_compliance_job.py).
     COMP_PROMQL = "comp-promql"
 
+    # Added by the AI `Code Review` for visibility when a review session was stopped as a
+    # cybersecurity risk and re-run with the daybreak cyber-access program (codex_review_job.py).
+    CYBERSECURITY_REVIEW = "cybersecurity-review"
+
     # automatic backport for critical bug fixes
     AUTO_BACKPORT = {"pr-critical-bugfix"}
 
@@ -267,13 +271,15 @@ def submodule_changed(changed_files, submodule_paths) -> bool:
 # the repository, so this hook, which runs with the CI bot's rights, adds the labels
 # and the human owner. The owner answers reviewers; the agent never does.
 # Keyed by the GitHub login of the agent account; `branch_prefix` tells the agents
-# that share one account apart. The coverage agent only adds stateless tests, so its
-# pull requests run the LLVM coverage jobs and the flaky checks (`ci-llvm-coverage`).
+# that share one account apart. The pull requests of the coverage agent run the full
+# CI (`ci-force-all`): with `ci-llvm-coverage` only the coverage shards run the
+# `DBReplicated`, `ParallelReplicas` and `AsyncInsert` configurations, and a test
+# that fails there does not fail the shard.
 AGENT_PRS = {
     "clickgapai": [
         {
             "branch_prefix": "covgap/",  # the coverage agent
-            "labels": [Labels.CI_LLVM_COVERAGE, Labels.CAN_BE_TESTED],
+            "labels": [Labels.CI_FORCE_ALL, Labels.CAN_BE_TESTED],
             "assignees": ["alexbakharew"],
         },
     ],

@@ -18,7 +18,7 @@
             <snapshot_distance>100000</snapshot_distance>
             <reserved_log_items>1000000</reserved_log_items>
             <force_sync>true</force_sync>
-            <!-- The streaming + async + new dispatcher combination is what enables
+            <!-- The streaming + async combination is what enables
                  the pipelined parallel-log-appending path in handle_append_entries.
                  nuraft_max_log_gap_in_stream MUST be > 0: that is what makes the
                  leader set ALLOW_ASYNC_LOG_APPENDING on append_entries, which in
@@ -28,7 +28,6 @@
             <nuraft_streaming_mode>true</nuraft_streaming_mode>
             <nuraft_max_log_gap_in_stream>100000</nuraft_max_log_gap_in_stream>
             <nuraft_max_bytes_in_flight_in_stream>1000000000</nuraft_max_bytes_in_flight_in_stream>
-            <use_new_dispatcher>true</use_new_dispatcher>
             <raft_logs_level>information</raft_logs_level>
             <compress_logs>false</compress_logs>
         </coordination_settings>

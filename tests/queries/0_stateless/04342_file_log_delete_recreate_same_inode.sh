@@ -65,7 +65,8 @@ function wait_for_row_count()
     local threshold="$1"
     local timeout=120
     local start=$EPOCHSECONDS
-    while [[ $(count) -lt $threshold ]]; do
+    local rows
+    while rows=$(count) || { echo "server is not responding (likely crashed)"; exit 1; }; [[ $rows -lt $threshold ]]; do
         if ((EPOCHSECONDS - start > timeout)); then
             echo "Timeout (${timeout}s) waiting for $threshold rows. Got $(count)."
             exit 1
@@ -77,12 +78,12 @@ function wait_for_row_count()
 # Stream the initial content and let the cycle persist the on-disk meta
 # (last_written_position = 6) that the recreate will contradict.
 wait_for_row_count 3
-sleep 2
+sleep 1
 
 # Detach the consumer so no streaming cycle drains the watcher's event queue
 # while we rebuild the file. The settle sleep lets any in-flight cycle finish.
 ${CLICKHOUSE_CLIENT} --query "DETACH TABLE file_log_mv"
-sleep 2
+sleep 1
 
 # Pin the inode, delete the watched name, rewrite the content through the held
 # link, then link the same inode back. With the consumer detached the watcher
@@ -92,7 +93,7 @@ ln "${logs_dir}/a.csv" "${held}"
 rm -f "${logs_dir}/a.csv"
 printf '100\n200\n' > "${held}"
 ln "${held}" "${logs_dir}/a.csv"
-sleep 3
+sleep 2
 
 # Re-attach the consumer: the next streaming cycle drains the accumulated
 # REMOVED + ADDED in one `updateFileInfos` call. With the bug the in-memory
@@ -100,14 +101,12 @@ sleep 3
 # aborts the server with a LOGICAL_ERROR.
 ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE file_log_mv"
 
-sleep 5
+# FileLog must avoid the exception AND stream the recreated content (100, 200).
+wait_for_row_count 5
 if ! ${CLICKHOUSE_CLIENT} --query "SELECT 1" >/dev/null 2>&1; then
     echo "server is not responding after delete+recreate with reused inode (likely crashed)"
     exit 1
 fi
-
-# FileLog must avoid the exception AND stream the recreated content (100, 200).
-wait_for_row_count 5
 ${CLICKHOUSE_CLIENT} --query "SELECT id FROM sink ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query="

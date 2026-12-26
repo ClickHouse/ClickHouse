@@ -1,0 +1,42 @@
+<test>
+    <settings>
+        <enable_lazy_columns_replication>1</enable_lazy_columns_replication>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <query_plan_optimize_join_order_limit>1</query_plan_optimize_join_order_limit>
+    </settings>
+
+    <create_query>CREATE TABLE lazy_sort_key_left (k UInt64, title String, section String) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE lazy_sort_key_right (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE lazy_sort_key_right_few_repeats (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE lazy_sort_key_right_skewed (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+
+    <fill_query>INSERT INTO lazy_sort_key_left SELECT number, concat('The title of the page number ', toString(cityHash64(number) % 300000)), concat('section ', toString(cityHash64(number, 1) % 100)) FROM numbers(500000)</fill_query>
+    <fill_query>INSERT INTO lazy_sort_key_right SELECT number % 500000, number FROM numbers(2000000)</fill_query>
+    <fill_query>INSERT INTO lazy_sort_key_right_few_repeats SELECT number, number FROM numbers(500000)</fill_query>
+    <fill_query>INSERT INTO lazy_sort_key_right_few_repeats SELECT number * 100, number FROM numbers(5000)</fill_query>
+    <fill_query>INSERT INTO lazy_sort_key_right_skewed SELECT number % 250 * 2000, number FROM numbers(750000)</fill_query>
+
+    <!-- The sort key is a probe-side String column, and the JOIN repeats every row of it 4 times:
+         the column stays lazily replicated, and its nested column is sorted instead of the rows -->
+    <query>SELECT l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right AS r ON l.k = r.k ORDER BY l.title FORMAT Null</query>
+    <query>SELECT l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right AS r ON l.k = r.k ORDER BY l.title DESC LIMIT 100000 FORMAT Null</query>
+
+    <!-- The same key as the first of two: it also tells the ranges of equal rows to the second key -->
+    <query>SELECT l.title, r.x FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right AS r ON l.k = r.k ORDER BY l.title, r.x LIMIT 100000 FORMAT Null</query>
+    <query>SELECT l.section, l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right AS r ON l.k = r.k ORDER BY l.section, l.title LIMIT 100000 FORMAT Null</query>
+
+    <!-- A limit less than the number of the values in a block: only the first of them are sorted -->
+    <query>SELECT l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right AS r ON l.k = r.k ORDER BY l.title LIMIT 1000 FORMAT Null</query>
+
+    <!-- Almost nothing to collapse: one row of a hundred is repeated twice, the others are not repeated -->
+    <query>SELECT l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right_few_repeats AS r ON l.k = r.k ORDER BY l.title FORMAT Null</query>
+
+    <!-- One row of two thousand has a match, 3000 times, and without a runtime filter the rows without a match stay
+         in the nested column: only the rows of it that are referred to are sorted -->
+    <query>SELECT l.title FROM lazy_sort_key_left AS l INNER JOIN lazy_sort_key_right_skewed AS r ON l.k = r.k ORDER BY l.title SETTINGS enable_join_runtime_filters = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_sort_key_left</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_sort_key_right</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_sort_key_right_few_repeats</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lazy_sort_key_right_skewed</drop_query>
+</test>

@@ -1,0 +1,4 @@
+alter	lock kept by the snapshot	1
+alter	lock after unfreeze	0
+system	lock kept by the snapshot	1
+system	lock after unfreeze	0

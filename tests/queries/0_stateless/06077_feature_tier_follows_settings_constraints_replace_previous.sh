@@ -21,11 +21,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #   disabled: `pa` gives the setting MIN 2000. The mode keeps a bound the next element does not set,
 #             so `u` has MIN 2000 before the statement and no lower bound after it: the setting moves.
 # Each asserted row is the one the session of `u` sees as well: `SettingsConstraints::set` overwrites a
-# bound only when the new element sets one (src/Access/SettingsConstraints.cpp:147-150), so dropping a
-# profile that carries the only MIN really drops that MIN, and it assigns the writability of every
-# element unconditionally (line 156), so `pb` really leaves `u` writable. The two remaining cells of
-# the matrix are the ones where the tier check and that path disagree; they are deliberately not
-# asserted, see https://github.com/ClickHouse/ClickHouse/issues/139021 .
+# bound only when the new element sets one (src/Access/SettingsConstraints.cpp), so dropping a
+# profile that carries the only MIN really drops that MIN, and with the flag enabled it assigns the
+# writability of every element, so `pb` really leaves `u` writable. The two remaining cells of
+# the matrix are deliberately not asserted, see https://github.com/ClickHouse/ClickHouse/issues/139021 .
 # `max_insert_threads` is PRODUCTION, so its READONLY and WRITABLE elements never decide the answer.
 # The profiles are written while no tier is restricted, so the access storage needs a path.
 
