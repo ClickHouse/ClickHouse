@@ -1,0 +1,9 @@
+0
+-- the first upload uses up the quota
+first 200
+-- uploads over the quota do not create a table
+refused_async 500 201
+refused_sync 500 201
+-- a deferred 100 Continue is not sent before the refusal
+refused_continue 500 201
+first	1

@@ -72,3 +72,11 @@ OK
 (QUOTA_EXCEEDED)
 1
 0
+-- an asynchronous upload over the quota does not create a table
+500 201
+0
+-- an upload over the written quota does not create a table, also with async_insert
+500 201
+500 201
+0
+0
