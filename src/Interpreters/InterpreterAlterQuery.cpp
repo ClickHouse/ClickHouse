@@ -923,14 +923,30 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             const bool has_physical_row_exists = stand_in_metadata->getColumns().has(RowExistsColumn::name);
             /// The stand-in columns bind the sampling key of `MODIFY SAMPLE BY` and the columns read by the expressions
             /// of the commands as the loaded storage does, so that they require `SELECT` only on the columns they read.
+            /// The stand-in knows its engine, so that a setting that sends the data elsewhere requires the grants of
+            /// this engine, and not those of every engine that has such a setting.
             getContext()->checkAccess(getRequiredAccess(
                 nullptr, has_physical_row_exists ? RowExistsColumnKind::Regular : RowExistsColumnKind::LightweightDeleteMarker,
-                &stand_in_metadata));
+                &stand_in_metadata, storage->getName()));
         }
         /// An `Alias` asks its target whether the commands are possible, which loads a lazily loaded target, and
-        /// checks `ALTER` on the target only after that, when it alters or mutates it.
+        /// checks `ALTER` on the target only after that, when it alters or mutates it. The alias itself needs only
+        /// the rights of the commands, which the precise check below verifies; before loading, any of them is enough.
         if (storage->as<StorageAlias>())
-            checkAccessBeforeLoadingLazyTable(storage, table_id, getContext(), {AccessType::ALTER});
+        {
+            const auto & alter_query = query_ptr->as<ASTAlterQuery &>();
+            AccessFlags alias_access;
+            for (const auto & child : alter_query.command_list->children)
+                for (const auto & element : getRequiredAccessForCommand(
+                         child->as<ASTAlterCommand &>(), alter_query.getDatabase(), alter_query.getTable(),
+                         RowExistsColumnKind::Unknown, /*context_=*/ nullptr, storage->getName()))
+                    if (element.database == alter_query.getDatabase() && element.table == alter_query.getTable())
+                        alias_access |= element.access_flags;
+            /// `SELECT` alone does not let the user alter the alias.
+            alias_access -= AccessType::SELECT;
+            checkAccessBeforeLoadingLazyTable(
+                storage, table_id, getContext(), {AccessType::ALTER}, LazyTableThroughAlias::Check, alias_access.toAccessTypes());
+        }
     };
 
     if (table_id)
@@ -1377,7 +1393,7 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
 
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
     const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind_override,
-    const StorageMetadataHandle * stand_in_metadata) const
+    const StorageMetadataHandle * stand_in_metadata, const String & stand_in_engine) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
@@ -1416,7 +1432,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
         else
             required_access.append_range(getRequiredAccessForCommand(
                 command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
-                storage && alter.cluster.empty() ? storage->getName() : ""));
+                alter.cluster.empty() ? (storage ? storage->getName() : stand_in_engine) : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);

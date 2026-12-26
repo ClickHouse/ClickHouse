@@ -3085,7 +3085,8 @@ std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
     const StorageID & table_id,
     const ContextPtr & context,
     std::initializer_list<AccessType> accesses,
-    LazyTableThroughAlias through_alias)
+    LazyTableThroughAlias through_alias,
+    const std::vector<AccessType> & named_alias_accesses)
 {
     chassert(accesses.size() != 0);
 
@@ -3120,8 +3121,11 @@ std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
         return {};
 
     /// The rights on the named alias come first: a user who may not access the alias itself must be told about
-    /// the alias, as by the checks of the named table that follow, and not learn the name of its target.
-    if (!isAnyAccessGrantedByName(table_id, context, accesses))
+    /// the alias, as by the checks of the named table that follow, and not learn the name of its target. The command
+    /// may need other rights on the named alias than on the tables it reaches, see `named_alias_accesses`.
+    if (named_alias_accesses.empty() ? !isAnyAccessGrantedByName(table_id, context, accesses)
+                                     : std::ranges::none_of(named_alias_accesses, [&](AccessType access)
+                                                            { return isAnyAccessGrantedByName(table_id, context, access); }))
         return table_id;
 
     for (const auto & hop : chain->intermediate)
@@ -3137,10 +3141,14 @@ void checkAccessBeforeLoadingLazyTable(
     const StorageID & table_id,
     const ContextPtr & context,
     std::initializer_list<AccessType> accesses,
-    LazyTableThroughAlias through_alias)
+    LazyTableThroughAlias through_alias,
+    const std::vector<AccessType> & named_alias_accesses)
 {
-    if (auto denied = findAccessDeniedBeforeLoadingLazyTable(table, table_id, context, accesses, through_alias))
-        context->checkAccess(*accesses.begin(), denied->database_name, denied->table_name);
+    if (auto denied = findAccessDeniedBeforeLoadingLazyTable(table, table_id, context, accesses, through_alias, named_alias_accesses))
+    {
+        const AccessType access = !named_alias_accesses.empty() && *denied == table_id ? named_alias_accesses.front() : *accesses.begin();
+        context->checkAccess(access, denied->database_name, denied->table_name);
+    }
 }
 
 }

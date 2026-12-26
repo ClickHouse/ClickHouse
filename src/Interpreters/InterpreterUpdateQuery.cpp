@@ -180,9 +180,12 @@ BlockIO InterpreterUpdateQuery::execute()
                 stand_in_metadata));
         }
         /// An `Alias` answers the engine facts and the metadata from its target, which loads a lazily loaded
-        /// target, and checks `ALTER` on the target only after that, in `StorageAlias::updateLightweight`.
+        /// target, and checks `ALTER` on the target only after that, in `StorageAlias::updateLightweight`. The alias
+        /// itself needs only `ALTER UPDATE` (`ALTER DELETE` for `_row_exists = 0`), which the precise check verifies.
         if (storage->as<StorageAlias>())
-            checkAccessBeforeLoadingLazyTable(storage, storage_id, getContext(), {AccessType::ALTER});
+            checkAccessBeforeLoadingLazyTable(
+                storage, storage_id, getContext(), {AccessType::ALTER}, LazyTableThroughAlias::Check,
+                {AccessType::ALTER_UPDATE, AccessType::ALTER_DELETE});
     };
 
     if (resolved_table_id)

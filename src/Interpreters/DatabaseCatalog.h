@@ -28,6 +28,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace DB
 {
@@ -465,12 +466,15 @@ enum class LazyTableThroughAlias : uint8_t
 /// Loading constructs and starts the storage under the global context, which runs expensive initialization and
 /// background work, and reports errors from the table definition. So a command that names a table explicitly
 /// checks this before loading it, and keeps its precise checks (per column, per engine) for later.
+/// If `named_alias_accesses` is not empty, the named `Alias` itself is checked for any of them instead of `accesses`:
+/// e.g. `ALTER TABLE alias ADD COLUMN` needs `ALTER ADD COLUMN` on the alias, but full `ALTER` on its target.
 void checkAccessBeforeLoadingLazyTable(
     const StoragePtr & table,
     const StorageID & table_id,
     const ContextPtr & context,
     std::initializer_list<AccessType> accesses,
-    LazyTableThroughAlias through_alias = LazyTableThroughAlias::Check);
+    LazyTableThroughAlias through_alias = LazyTableThroughAlias::Check,
+    const std::vector<AccessType> & named_alias_accesses = {});
 
 /// The same check as `checkAccessBeforeLoadingLazyTable`, without throwing: returns the table of the chain whose
 /// rights are missing, or nothing if the table may be loaded. For a caller that resolves a name with several
@@ -480,7 +484,8 @@ std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
     const StorageID & table_id,
     const ContextPtr & context,
     std::initializer_list<AccessType> accesses,
-    LazyTableThroughAlias through_alias = LazyTableThroughAlias::Check);
+    LazyTableThroughAlias through_alias = LazyTableThroughAlias::Check,
+    const std::vector<AccessType> & named_alias_accesses = {});
 
 
 /// This class is useful when creating a table or database.
