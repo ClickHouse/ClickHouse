@@ -14,12 +14,9 @@
 # distance. Each malformed file is the stream of control.orc plus one command, so the output is
 # already a complete footer when that command is read: a decoder that returned what it had decoded
 # instead of rejecting the command would read the file as control.orc does, so the error of each one
-# comes from the decoder, not from the footer parse. Two command families stay without a valid
-# fixture, because src/ reads them differently from LZO1X and a test cannot fix that:
-# Compression.cpp:93-106 swaps the two nonzero-literal states and Compression.cpp:75-77 ends the
-# block on any 0x11 before reading its trailer. Both are tracked by
-# https://github.com/ClickHouse/ClickHouse/issues/136051 and neither reading is asserted here, so
-# the far match uses the 0x10 family, which is read exactly as specified.
+# comes from the decoder, not from the footer parse. The short matches of commands 0x00..0x0F after
+# a literal run of 1 to 3 or of 4 and more bytes, and the command 0x11 as a far match rather than the
+# end-of-stream marker, are covered by 05979_orc_lzo_short_and_far_matches.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

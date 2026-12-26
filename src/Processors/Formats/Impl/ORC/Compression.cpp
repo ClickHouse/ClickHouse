@@ -73,8 +73,6 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
         while (true)
         {
             UInt32 command = read_byte();
-            if (command == 0x11)
-                break;
 
             size_t match_length = 0;
             size_t match_offset = 0;
@@ -92,25 +90,22 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
                 }
                 else if (last_literal_length <= 3)
                 {
+                    match_length = 2;
+                    match_offset = (command & 0xC) >> 2;
+                    match_offset |= read_byte() << 2;
+                    literal_length = command & 0x3;
+                }
+                else
+                {
                     match_length = 3;
                     match_offset = (command & 0xC) >> 2;
                     match_offset |= read_byte() << 2;
                     match_offset |= 0x800;
                     literal_length = command & 0x3;
                 }
-                else
-                {
-                    match_length = 2;
-                    match_offset = (command & 0xC) >> 2;
-                    match_offset |= read_byte() << 2;
-                    literal_length = command & 0x3;
-                }
             }
-            else if (first_command)
+            else if (first_command && command > 17)
             {
-                /// A first command below 17 would be a match, with nothing to match yet (17 is the end marker above).
-                if (command < 17)
-                    throwMalformedLzo(offset());
                 literal_length = command - 17;
             }
             else if ((command & 0xF0) == 0x10)
@@ -121,6 +116,13 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
                 match_length += 2;
                 UInt32 trailer = read_byte();
                 trailer |= read_byte() << 8;
+                /// The end-of-stream marker is 0x11 0x00 0x00, a match at distance 16384.
+                if ((command & 0x8) == 0 && (trailer >> 2) == 0)
+                {
+                    if (command != 0x11 || trailer != 0)
+                        throwMalformedLzo(offset());
+                    break;
+                }
                 match_offset = trailer >> 2;
                 match_offset |= (command & 0x8) ? 0x8000 : 0x4000;
                 --match_offset;
@@ -169,11 +171,6 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
             input += literal_length;
             last_literal_length = literal_length;
         }
-
-        /// The end-of-stream marker is 0x11 0x00 0x00.
-        if (input_end - input < 2 || input[0] != 0 || input[1] != 0)
-            throwMalformedLzo(offset());
-        input += 2;
     }
 
     return output - dst;
