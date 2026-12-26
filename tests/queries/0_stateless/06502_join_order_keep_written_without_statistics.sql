@@ -300,6 +300,8 @@ FROM (
 )
 WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
 
+-- `compatibility` does not change a setting that is set explicitly.
+SET query_plan_join_order_keep_written_without_statistics = DEFAULT;
 SET compatibility = '26.12';
 SELECT '-- compatibility with the previous version: reordered';
 SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
@@ -308,6 +310,7 @@ FROM (
 )
 WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
 SET compatibility = '';
+SET query_plan_join_order_keep_written_without_statistics = 1;
 
 SELECT '-- statistics under a row policy are never used: reordered';
 SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
