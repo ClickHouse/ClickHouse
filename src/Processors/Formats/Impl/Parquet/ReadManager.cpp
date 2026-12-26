@@ -531,6 +531,10 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
     RowSubgroup & row_subgroup = row_group.subgroups[row_subgroup_idx];
     VectorWithMemoryTracking<Task> add_tasks;
 
+    /// The step starts with the offset index, once per row subgroup.
+    if (stage == ReadStage::OffsetIndex && row_subgroup.filter.rows_pass > 0)
+        reader.lookUpFilteredColumns(row_group, row_subgroup, step_idx);
+
     while (true) // offset index, then data
     {
         bool is_offset_index = stage == ReadStage::OffsetIndex;
@@ -541,8 +545,8 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
                 continue;
 
             ColumnChunk & c = row_group.columns.at(i);
-            /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
-            if (c.served_from_cache)
+            /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn` and `Reader::lookUpFilteredColumns`.
+            if (c.served_from_cache || row_subgroup.columns.at(i).from_filtered_cache)
                 continue;
             /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
             if (reader.isSkippedWithFilter(row_group, i))
@@ -1321,7 +1325,7 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
         /// tell far too little (dictionary-encoded strings without size statistics: the dictionary of
         /// a cached column is not read), and the copies of the main step are made by tasks, ahead of
         /// the delivery: this memory is what bounds how many subgroups are copied in advance.
-        if (!row_group.cached_columns.empty() && row_subgroup.filter.rows_pass > 0)
+        if (row_subgroup.filter.rows_pass > 0)
         {
             for (size_t idx = 0; idx < row_group.cached_columns.size(); ++idx)
             {
@@ -1339,6 +1343,17 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
                             reader.estimateCachedColumnMemoryBytes(row_group, row_subgroup, idx), diff);
                     break;
                 }
+            }
+            /// The columns taken from the cache by the rows that passed, see `Reader::lookUpFilteredColumns`, are copied by a
+            /// later step that filters them.
+            for (size_t i = 0; i < reader.primitive_columns.size() && reader.filtered_columns_cache_possible; ++i)
+            {
+                ColumnSubchunk & subchunk = row_subgroup.columns.at(i);
+                if (!subchunk.from_filtered_cache || subchunk.column_and_offsets_memory
+                    || row_subgroup.file_steps->first_step_to_calculate[i] != task.step_idx)
+                    continue;
+                const ColumnPtr & column = row_subgroup.output.at(reader.primitive_columns[i].idx_in_output_block).column;
+                subchunk.column_and_offsets_memory = reserveEstimatedMemory(static_cast<double>(column->byteSize()), diff);
             }
         }
     }

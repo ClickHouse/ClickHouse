@@ -223,6 +223,37 @@ TEST(ColumnsCache, EvictedEntriesLeaveNoIndexBehind)
     EXPECT_EQ(cache.count(), 0u);
 }
 
+TEST(ColumnsCache, EntriesOfFilteredRowsHaveTheirOwnAdmission)
+{
+    /// Room for a few entries in every shard: almost every entry is evicted before any read finds it.
+    auto cache = makeCache(ColumnsCache::numberOfShards(20000) * 20000);
+    TestColumn c(UUIDHelpers::generateV4(), "part_1", "col");
+    const auto generation = cache.getInvalidationGeneration(c.table_uuid);
+
+    auto admitted = [&](bool rows_of_filter)
+    {
+        size_t n = 0;
+        for (size_t i = 0; i < 1000; ++i)
+            n += cache.shouldAdmit(rows_of_filter);
+        return n;
+    };
+
+    for (size_t stripe = 0; stripe < 10000; ++stripe)
+    {
+        auto entry = makeEntry(c, stripe, stripe * 8, stripe * 8 + 8);
+        entry->rows_span = entry->rows + 1;
+        cache.setMany({entry}, generation);
+    }
+    EXPECT_LT(admitted(/*rows_of_filter=*/ true), 500u);
+    EXPECT_EQ(admitted(/*rows_of_filter=*/ false), 1000u);
+
+    cache.clearAll();
+    for (size_t stripe = 0; stripe < 10000; ++stripe)
+        cache.setMany({makeEntry(c, stripe, stripe * 8, stripe * 8 + 8)}, cache.getInvalidationGeneration(c.table_uuid));
+    EXPECT_LT(admitted(/*rows_of_filter=*/ false), 500u);
+    EXPECT_EQ(admitted(/*rows_of_filter=*/ true), 1000u);
+}
+
 TEST(ColumnsCache, ClearAllIsStickyAgainstInFlightReaders)
 {
     auto cache = makeCache();

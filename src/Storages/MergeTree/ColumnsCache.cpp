@@ -260,23 +260,23 @@ std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const std::vector<Key
     return result;
 }
 
-bool ColumnsCache::shouldAdmit()
+bool ColumnsCache::shouldAdmit(bool rows_of_filter)
 {
     if (effective_max_size_in_bytes.load(std::memory_order_relaxed) == 0)
         return false;
 
-    const UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
+    const UInt64 log2 = admission[rows_of_filter].admission_log2.load(std::memory_order_relaxed);
     if (log2 == 0)
         return true;
     return (thread_local_rng() & ((UInt64(1) << log2) - 1)) == 0;
 }
 
-void ColumnsCache::accountAdmitted(size_t entries, size_t bytes)
+void ColumnsCache::accountAdmitted(Admission & state, size_t entries, size_t bytes)
 {
-    const size_t total_entries = recent_admitted.fetch_add(entries, std::memory_order_relaxed) + entries
-        + recent_evicted_unused.load(std::memory_order_relaxed);
-    const size_t total_bytes = recent_admitted_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes
-        + recent_evicted_unused_bytes.load(std::memory_order_relaxed);
+    const size_t total_entries = state.recent_admitted.fetch_add(entries, std::memory_order_relaxed) + entries
+        + state.recent_evicted_unused.load(std::memory_order_relaxed);
+    const size_t total_bytes = state.recent_admitted_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes
+        + state.recent_evicted_unused_bytes.load(std::memory_order_relaxed);
 
     /// See `ADMISSION_WINDOW`.
     const bool window_is_over = total_entries >= ADMISSION_WINDOW
@@ -286,19 +286,19 @@ void ColumnsCache::accountAdmitted(size_t entries, size_t bytes)
 
     /// Several threads can get here at once; each of them adjusts by what it takes out of the
     /// counters, which is a fair enough approximation.
-    recent_admitted.store(0, std::memory_order_relaxed);
-    recent_evicted_unused.store(0, std::memory_order_relaxed);
-    const size_t window_admitted_bytes = recent_admitted_bytes.exchange(0, std::memory_order_relaxed);
-    const size_t window_evicted_unused_bytes = recent_evicted_unused_bytes.exchange(0, std::memory_order_relaxed);
+    state.recent_admitted.store(0, std::memory_order_relaxed);
+    state.recent_evicted_unused.store(0, std::memory_order_relaxed);
+    const size_t window_admitted_bytes = state.recent_admitted_bytes.exchange(0, std::memory_order_relaxed);
+    const size_t window_evicted_unused_bytes = state.recent_evicted_unused_bytes.exchange(0, std::memory_order_relaxed);
     if (window_admitted_bytes == 0)
         return;
 
     const double unused_ratio = static_cast<double>(window_evicted_unused_bytes) / static_cast<double>(window_admitted_bytes);
-    UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
+    UInt64 log2 = state.admission_log2.load(std::memory_order_relaxed);
     if (unused_ratio > 0.75 && log2 < MAX_ADMISSION_LOG2)
-        admission_log2.store(log2 + 1, std::memory_order_relaxed);
+        state.admission_log2.store(log2 + 1, std::memory_order_relaxed);
     else if (unused_ratio < 0.25 && log2 > 0)
-        admission_log2.store(log2 - 1, std::memory_order_relaxed);
+        state.admission_log2.store(log2 - 1, std::memory_order_relaxed);
 }
 
 UInt64 ColumnsCache::getInvalidationGeneration(const UUID & table_uuid)
@@ -553,23 +553,26 @@ size_t ColumnsCache::setManyImpl(
         return 0;
     }
 
-    size_t bytes_admitted = 0;
-    size_t entries_admitted = 0;
+    size_t entries_admitted[2] = {0, 0};
+    size_t bytes_admitted[2] = {0, 0};
     for (size_t i = 0; i < keys.size(); ++i)
     {
         if (resident[i])
         {
-            bytes_admitted += weights[i];
-            ++entries_admitted;
+            const bool rows_of_filter = to_store[i]->rows_span != 0;
+            ++entries_admitted[rows_of_filter];
+            bytes_admitted[rows_of_filter] += weights[i];
         }
     }
-    accountAdmitted(entries_admitted, bytes_admitted);
+    for (size_t rows_of_filter = 0; rows_of_filter < 2; ++rows_of_filter)
+        if (entries_admitted[rows_of_filter])
+            accountAdmitted(admission[rows_of_filter], entries_admitted[rows_of_filter], bytes_admitted[rows_of_filter]);
 
     if (entries_resident)
         for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
             (*entries_resident)[entry_idx] = already_resident[entry_idx] || (stored_at[entry_idx] && resident[*stored_at[entry_idx]]);
 
-    return bytes_admitted;
+    return bytes_admitted[0] + bytes_admitted[1];
 }
 
 void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & mapped)
@@ -582,8 +585,9 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
 
     if (!mapped->used.load(std::memory_order_relaxed))
     {
-        parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
-        parent.recent_evicted_unused_bytes.fetch_add(weight_loss, std::memory_order_relaxed);
+        auto & state = parent.admission[mapped->rows_span != 0];
+        state.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
+        state.recent_evicted_unused_bytes.fetch_add(weight_loss, std::memory_order_relaxed);
     }
 
     /// Runs under the mutex of the shard; `index_mutex` is taken second, see `part_index`.
@@ -875,11 +879,14 @@ void ColumnsCache::clearAll()
         part_index.clear();
     }
 
-    recent_admitted.store(0, std::memory_order_relaxed);
-    recent_evicted_unused.store(0, std::memory_order_relaxed);
-    recent_admitted_bytes.store(0, std::memory_order_relaxed);
-    recent_evicted_unused_bytes.store(0, std::memory_order_relaxed);
-    admission_log2.store(0, std::memory_order_relaxed);
+    for (auto & state : admission)
+    {
+        state.recent_admitted.store(0, std::memory_order_relaxed);
+        state.recent_evicted_unused.store(0, std::memory_order_relaxed);
+        state.recent_admitted_bytes.store(0, std::memory_order_relaxed);
+        state.recent_evicted_unused_bytes.store(0, std::memory_order_relaxed);
+        state.admission_log2.store(0, std::memory_order_relaxed);
+    }
 
     /// A write that started before the stamp was advanced cannot land after this point:
     /// `setMany` checks the stamp again once its entries are in and removes them if it changed.
@@ -1028,7 +1035,7 @@ std::vector<ColumnsCache::EntryMetadata> ColumnsCache::getAllEntriesMetadata()
             /// `bytes` reports the memory the entry retains, the same quantity the cache is bounded
             /// by, so that the sum over `system.columns_cache` can be compared with
             /// `columns_cache_size`. See `ColumnsCacheWeightFunction`.
-            result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.source, entry.row_begin, entry.rows, ColumnsCacheWeightFunction{}(entry)});
+            result.push_back(EntryMetadata{entry.table_uuid, entry.part_name, entry.column_name, entry.source, entry.row_begin, entry.rows, ColumnsCacheWeightFunction{}(entry), entry.rows_span});
         }
     }
     return result;
