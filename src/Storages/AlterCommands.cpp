@@ -2957,53 +2957,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     /// committed the query, maybe with a version that did not have the check.
     const bool check_default_cycles = !isSecondaryDDLReplay(context);
 
-    /// The ALIAS columns after the query, for the cycle check.
-    NameSet alias_columns;
-    for (const auto & column : all_columns.getAliases())
-        alias_columns.insert(column.name);
-    for (const auto & command : *this)
-    {
-        if ((command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN) && command.default_expression)
-        {
-            if (command.default_kind == ColumnDefaultKind::Alias)
-                alias_columns.insert(command.column_name);
-            else
-                alias_columns.erase(command.column_name);
-        }
-    }
-
-    validateColumnsDefaultsAndGetSampleBlock(
-        default_expr_list, all_columns.getAll(), context, insert_time_default_columns, check_default_cycles, alias_columns);
-
-    /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
-    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
-    /// checked for cycles: the query does not change them.
-    if (!stored_default_expr_list->children.empty())
-    {
-        auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(
-            stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns, /* check_cycles = */ false);
-    }
-
-    /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
-    auto txn = context->getZooKeeperMetadataTransaction();
-    if (!background_default_expr_list->children.empty() && castStorage<MergeTreeData>(table, DeferredTable::Load)
-        && (!txn || txn->isInitialQuery()))
-    {
-        auto background_context = Context::createCopy(context);
-        background_context->setAnalyzingBackgroundExpressions(true);
-        validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
-    }
-
     /// A cycle through a default that the query sets is rejected. A cycle through stored defaults only is left alone: a table
     /// may hold one from before that check, and the whole resulting metadata is analysed again without it (`validateCreateQuery`).
-    /// It is checked last, as that analysis checked it before, so the other errors of the query come first.
+    /// The cycles are those of the defaults after the query, not of `default_expr_list`: it keeps the defaults that a later
+    /// command of the query removes (`REMOVE DEFAULT`, a column dropped and added again).
     const bool sets_defaults = std::ranges::any_of(*this, [](const AlterCommand & command)
     {
         return (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN) && command.default_expression;
     });
-    if (check_default_cycles && sets_defaults)
+    auto check_resulting_default_cycles = [&]
     {
+        if (!check_default_cycles || !sets_defaults)
+            return;
+
         /// The defaults after the query, from the column commands applied as `apply` applies them (renames, a column dropped
         /// and added again), to a copy of the columns. The commands get their own expressions: `apply` renames in place.
         AlterCommands commands = *this;
@@ -3064,7 +3030,45 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// The stored defaults among them are bound as stored definitions, as they are analysed above.
         checkNoDefaultCyclesThrough(
             resulting_defaults, resulting_metadata.columns, columns_with_new_default, createContextForStoredDefinition(context));
+    };
+
+    try
+    {
+        validateColumnsDefaultsAndGetSampleBlock(
+            default_expr_list, all_columns.getAll(), context, insert_time_default_columns, /* check_cycles = */ false);
     }
+    catch (...)
+    {
+        /// A cycle is reported first: it may be what the analysis failed on.
+        check_resulting_default_cycles();
+        throw;
+    }
+
+    /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
+    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
+    /// checked for cycles: the query does not change them.
+    if (!stored_default_expr_list->children.empty())
+    {
+        auto stored_defaults_context = createContextForStoredDefinition(context);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns, /* check_cycles = */ false);
+    }
+
+    /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
+    auto txn = context->getZooKeeperMetadataTransaction();
+    if (!background_default_expr_list->children.empty() && castStorage<MergeTreeData>(table, DeferredTable::Load)
+        && (!txn || txn->isInitialQuery()))
+    {
+        auto background_context = Context::createCopy(context);
+        background_context->setAnalyzingBackgroundExpressions(true);
+        /// Under their temporary names, the defaults are not the defaults of the columns: not checked for cycles.
+        validateColumnsDefaultsAndGetSampleBlock(
+            background_default_expr_list, all_columns.getAll(), background_context, {}, /* check_cycles = */ false);
+    }
+
+    /// It is checked last, as the analysis of the whole resulting metadata checked it before, so the other errors of the query
+    /// come first.
+    check_resulting_default_cycles();
 }
 
 bool AlterCommands::hasNonReplicatedAlterCommand() const

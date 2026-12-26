@@ -113,6 +113,19 @@ CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a UInt32, b UInt32 DEF
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN c UInt32, DROP COLUMN c, ADD COLUMN c UInt32 DEFAULT b, MODIFY COLUMN a DEFAULT c; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 
+-- Only the defaults after the `ALTER` count: a default that a later command of the same `ALTER` removes does not close a
+-- cycle, whether by `REMOVE DEFAULT` or by dropping the column and adding it again without one. Only `b DEFAULT a.x` remains.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a Tuple(x UInt32) DEFAULT tuple(0), b UInt32) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a DEFAULT tuple(b), MODIFY COLUMN b DEFAULT a.x, MODIFY COLUMN a REMOVE DEFAULT;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (a) VALUES ((7));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a Tuple(x UInt32), b UInt32) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a DEFAULT tuple(b), MODIFY COLUMN b DEFAULT a.x, DROP COLUMN a, ADD COLUMN a Tuple(x UInt32);
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (a) VALUES ((8));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
 
 -- With `flatten_nested`, `ADD COLUMN` of a `Nested` column adds its fields, each with the default: `n.x` reads itself.
 SET flatten_nested = 1;

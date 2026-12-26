@@ -412,8 +412,9 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
-/// check_cycles = false skips the `CYCLIC_ALIASES` check, for stored defaults analysed again: a table may hold a cycle
-/// from before that check, and an unrelated ALTER must not fail on it (`checkNoDefaultCyclesThrough` checks what the ALTER changes).
+/// check_cycles = false skips the `CYCLIC_ALIASES` check, for the defaults of an ALTER: a table may hold a cycle from before
+/// that check, which an unrelated ALTER must not fail on, and the defaults that the commands set are not the defaults after the
+/// query (`checkNoDefaultCyclesThrough` checks those).
 /// alias_columns are the ALIAS columns of all_columns: the cycle check does not register their subcolumns, as the table does not.
 Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool check_cycles = true, const NameSet & alias_columns = {});
 
