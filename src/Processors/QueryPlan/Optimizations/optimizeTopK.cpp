@@ -29,7 +29,7 @@ namespace DB::QueryPlanOptimizations
 
 bool dependsOnItsBlock(const ActionsDAG & actions)
 {
-    return actions.hasNonDeterministicOrStatefulFunctions();
+    return actions.hasBlockDependentFunctions() || actions.hasNonDeterministicOrStatefulFunctions();
 }
 
 /// A deterministic hash of the planning-time parameters of a TopK. The query condition cache keys

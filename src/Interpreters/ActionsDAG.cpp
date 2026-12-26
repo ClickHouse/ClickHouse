@@ -2802,6 +2802,15 @@ bool ActionsDAG::hasNonDeterministicOrStatefulFunctions() const
     return std::ranges::any_of(nodes, isNonDeterministicOrStateful);
 }
 
+bool ActionsDAG::hasBlockDependentFunctions() const
+{
+    for (const auto & node : nodes)
+        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return !function.isBlockDependent(); }))
+            return true;
+
+    return false;
+}
+
 bool ActionsDAG::trivial() const noexcept
 {
     for (const auto & node : nodes)

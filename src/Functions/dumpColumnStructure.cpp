@@ -34,6 +34,7 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isBlockDependent(const DataTypes & /*arguments*/) const override { return true; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
