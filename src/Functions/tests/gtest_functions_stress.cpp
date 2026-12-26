@@ -1158,11 +1158,11 @@ bool typeCanHaveNanOrIncomparableFields(const DataTypePtr & type)
     return found;
 }
 
-/// With a scale other than 0, the rounding of floats is not exactly idempotent: `floor(0.29, 2)` is 0.28, because `0.29 * 100` is
-/// less than 29. These functions implement `getPossibleResults` for this reason.
+/// With a scale other than 0, `floor`, `ceil` and `trunc` of floats are not exactly idempotent: `floor(0.29, 2)` is 0.28, because
+/// `0.29 * 100` is less than 29. They implement `getPossibleResults` for this reason.
 bool isInexactRounding(const String & function_name, const ColumnsWithTypeAndName & args)
 {
-    static const std::unordered_set<String> rounding_functions = {"floor", "ceil", "trunc", "round", "roundBankers"};
+    static const std::unordered_set<String> rounding_functions = {"floor", "ceil", "trunc"};
     return args.size() == 2 && rounding_functions.contains(function_name) && isFloat(removeLowCardinalityAndNullable(args[0].type))
         && args[1].column->getInt(0) != 0;
 }
@@ -1626,6 +1626,9 @@ struct FunctionsStressTestThread
         /// Generate simple types more often because most functions don't support complex types.
         bool allow_complex_types = thread_local_rng() % 2 == 0;
         String type_name = FunctionGenerateRandomStructure::generateRandomDataType(thread_local_rng, /*allow_suspicious_lc_types=*/ true, allow_complex_types);
+        /// `generateRandomStructure` does not know this type.
+        if (type_name == "Float32" && thread_local_rng() % 2 == 0)
+            type_name = "BFloat16";
         res.type = DataTypeFactory::instance().get(type_name);
 
         res.column = fillColumnWithRandomData(res.type, options.rows_per_batch, /*max_array_length=*/ 4, /*max_string_length=*/ 80, thread_local_rng, /*fuzzy=*/ true);

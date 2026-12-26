@@ -216,6 +216,8 @@ SELECT 'involution, LowCardinality(Nullable)', count() FROM (EXPLAIN actions = 1
 SELECT 'not changed: other constants', count() FROM (EXPLAIN actions = 1 SELECT trimBoth(t, '0') FROM keys_view) WHERE explain ILIKE '%FUNCTION trimBoth%';
 SELECT 'not changed: other captured settings', count() FROM (EXPLAIN actions = 1 SELECT least(l, '5') FROM legacy_least_view) WHERE explain ILIKE '%FUNCTION least%';
 SELECT 'not changed: not idempotent', count() FROM (EXPLAIN actions = 1 SELECT cutWWW(cutWWW(s)) FROM keys) WHERE explain ILIKE '%FUNCTION cutWWW%';
+SELECT 'not changed: round of BFloat16', count() FROM (EXPLAIN actions = 1 SELECT round(round(toBFloat16(n), 2), 2) FROM keys) WHERE explain ILIKE '%FUNCTION round(%';
+SELECT 'not changed: roundBankers of BFloat16', count() FROM (EXPLAIN actions = 1 SELECT roundBankers(roundBankers(toBFloat16(n), 2), 2) FROM keys) WHERE explain ILIKE '%FUNCTION roundBankers(%';
 SELECT 'not changed: the setting', count() FROM (EXPLAIN actions = 1 SELECT lower(l) FROM keys_view SETTINGS optimize_idempotent_and_involutive_functions = 0) WHERE explain ILIKE '%FUNCTION lower%';
 
 SELECT least(l, '5') FROM legacy_least_view;
@@ -228,6 +230,10 @@ SELECT
     countIf(ceil(ceil(number / 1000., 2), 2) != ceil(number / 1000., 2)) AS ceil,
     countIf(trunc(trunc(number / 1000., 2), 2) != trunc(number / 1000., 2)) AS trunc
 FROM numbers(1000);
+
+-- A second call with a scale changes many `BFloat16` values, so it is kept.
+SELECT count() FROM numbers(1) WHERE round(round(toBFloat16(number + 1.06), 2), 2) = 1.0390625;
+SELECT count() FROM numbers(1) WHERE roundBankers(roundBankers(toBFloat16(number + 1.06), 2), 2) = 1.0390625;
 
 SELECT '-- Index analysis: the granules that are left after each index';
 SELECT 'involution, =', groupArray(extract(explain, '\\d+/\\d+')) FROM (EXPLAIN indexes = 1 SELECT * FROM keys WHERE reverse(s) = '32100k') WHERE explain ILIKE '%Granules: %/%';

@@ -933,8 +933,12 @@ public:
         if (!scale)
             return false;
 
-        /// Next to the limits of a signed type, the result of rounding away from zero wraps around and is not a rounded value.
         const WhichDataType which(removeLowCardinalityAndNullable(sample_columns[0].type));
+        /// `BFloat16` loses digits in each multiplication and division by the scale: `round(1000, 2)` is 996.
+        if (which.isBFloat16() && *scale != 0)
+            return false;
+
+        /// Next to the limits of a signed type, the result of rounding away from zero wraps around and is not a rounded value.
         return rounding_mode == RoundingMode::Trunc || which.isFloat() || which.isUInt() || (which.isInt() && *scale >= 0);
     }
 
@@ -944,11 +948,11 @@ public:
     {
         const WhichDataType which(removeLowCardinalityAndNullable(arguments[0].type));
         const auto scale = arguments.size() > 1 ? tryGetConstantScale(*arguments[1].column) : std::optional<Scale>(0);
-        if (!which.isFloat() || !scale || *scale == 0)
+        if (!which.isNativeFloat() || !scale || *scale == 0)
             return nullptr;
 
         /// `FloatRoundingLargeScale` computes in another way.
-        if (which.isBFloat16() || std::abs(*scale) > std::numeric_limits<UInt64>::digits10)
+        if (std::abs(*scale) > std::numeric_limits<UInt64>::digits10)
             return ColumnUInt8::create(input_rows_count, UInt8(1));
 
         const ColumnPtr values = removeNullable(arguments[0].column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality());

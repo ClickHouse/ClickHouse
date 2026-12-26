@@ -125,6 +125,8 @@ involution, LowCardinality(Nullable)	0
 not changed: other constants	2
 not changed: other captured settings	2
 not changed: not idempotent	2
+not changed: round of BFloat16	2
+not changed: roundBankers of BFloat16	2
 not changed: the setting	2
 5
 3
@@ -132,6 +134,8 @@ not changed: the setting	2
 k00120	k00120	02100k	12	String
 128	UInt8
 0	0	0
+1
+1
 -- Index analysis: the granules that are left after each index
 involution, =	['1/20']
 involution, the constant is on the left	['1/20']
