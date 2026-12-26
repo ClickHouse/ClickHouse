@@ -5,8 +5,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/memory.h>
+#include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeNullable.h>
+
+#include <algorithm>
+#include <cstring>
 
 
 namespace DB
@@ -30,18 +34,100 @@ private:
     AggregateFunctionPtr nested_function;
 
     size_t size_of_data;
+    InputPresenceTracking input_presence_tracking;
+
     bool inner_nullable;
     bool result_is_nullable;
+    VectorWithMemoryTracking<size_t> nested_if_argument_positions;
+    bool nested_if_has_only_null_condition;
+
+    UInt8 & inputPresence(AggregateDataPtr place) const /// NOLINT(readability-non-const-parameter)
+    {
+        return *reinterpret_cast<UInt8 *>(place + size_of_data);
+    }
+
+
+    bool isNestedRowAccepted(const IColumn ** columns, size_t row_num) const
+    {
+        if (nested_if_has_only_null_condition)
+            return false;
+
+        for (auto position : nested_if_argument_positions)
+            if (!assert_cast<const ColumnUInt8 &>(*columns[position]).getData()[row_num])
+                return false;
+        return true;
+    }
+
+    const UInt8 * getNestedIfFlags(
+        const IColumn ** columns, size_t row_begin, size_t row_end, PaddedPODArray<UInt8> & combined_flags) const
+    {
+        if (nested_if_argument_positions.empty() || row_begin == row_end)
+            return nullptr;
+
+        if (nested_if_has_only_null_condition)
+        {
+            combined_flags.resize_fill(row_end - row_begin);
+            return combined_flags.data();
+        }
+
+        /// Returned flags start at `row_begin`, so a short window update does not allocate for the preceding rows.
+        const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_positions.front()]).getData().data() + row_begin;
+        if (nested_if_argument_positions.size() == 1)
+            return flags;
+
+        combined_flags.resize(row_end - row_begin);
+        memcpy(combined_flags.data(), flags, row_end - row_begin);
+        for (size_t arg = 1; arg < nested_if_argument_positions.size(); ++arg)
+        {
+            flags = assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_positions[arg]]).getData().data() + row_begin;
+            for (size_t row = 0; row < row_end - row_begin; ++row)
+                combined_flags[row] = combined_flags[row] && flags[row];
+        }
+        return combined_flags.data();
+    }
+
+    void setFlagIfAnyRowAccepted(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_begin, size_t row_end,
+        const UInt8 * null_map, ssize_t if_argument_pos) const
+    {
+        if (row_begin == row_end)
+            return;
+
+        PaddedPODArray<UInt8> combined_flags;
+        const auto * nested_flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
+        const auto * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
+        if (!nested_flags && !flags && !null_map)
+        {
+            place[size_of_data] = 1;
+            return;
+        }
+
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            if ((!nested_flags || nested_flags[row - row_begin]) && (!flags || flags[row]) && (!null_map || !null_map[row]))
+            {
+                place[size_of_data] = 1;
+                break;
+            }
+        }
+    }
 
 public:
     AggregateFunctionOrFill(AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params)
         : IAggregateFunctionHelper<AggregateFunctionOrFill>{arguments, params, createResultType(nested_function_->getResultType())}
         , nested_function{nested_function_}
         , size_of_data{nested_function->sizeOfData()}
+        , input_presence_tracking{nested_function->getInputPresenceTracking()}
         , inner_nullable{nested_function->getResultType()->isNullable()}
         , result_is_nullable{createResultType(nested_function_->getResultType())->isNullable()}
+        , nested_if_argument_positions{nested_function->getIfArgumentPositions()}
+        , nested_if_has_only_null_condition{std::any_of(
+            nested_if_argument_positions.begin(), nested_if_argument_positions.end(),
+            [&](size_t position)
+            {
+                return arguments[position]->onlyNull();
+            })}
     {
-        // nothing
     }
 
     [[nodiscard]] String getName() const override
@@ -120,8 +206,15 @@ public:
         size_t row_num,
         Arena * arena) const override
     {
+        if (input_presence_tracking != InputPresenceTracking::Arguments)
+        {
+            nested_function->addWithInputPresence(place, columns, row_num, arena, inputPresence(place));
+            return;
+        }
+
         nested_function->add(place, columns, row_num, arena);
-        place[size_of_data] = 1;
+        if (isNestedRowAccepted(columns, row_num))
+            place[size_of_data] = 1;
     }
 
     void addBatch( /// NOLINT
@@ -133,6 +226,13 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        if (input_presence_tracking != InputPresenceTracking::Arguments)
+        {
+            IAggregateFunctionHelper<AggregateFunctionOrFill>::addBatch(
+                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+            return;
+        }
+
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
@@ -144,9 +244,11 @@ public:
         }
         else
         {
+            PaddedPODArray<UInt8> combined_flags;
+            const auto * flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
             nested_function->addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
             for (size_t i = row_begin; i < row_end; ++i)
-                if (places[i])
+                if (places[i] && (!flags || flags[i - row_begin]))
                     (places[i] + place_offset)[size_of_data] = 1;
         }
     }
@@ -160,6 +262,13 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        if (input_presence_tracking != InputPresenceTracking::Arguments)
+        {
+            IAggregateFunctionHelper<AggregateFunctionOrFill>::addBatchWithNonNullPlaces(
+                row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+            return;
+        }
+
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
@@ -171,10 +280,13 @@ public:
         }
         else
         {
+            PaddedPODArray<UInt8> combined_flags;
+            const auto * flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
             nested_function->addBatchWithNonNullPlaces(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
             for (size_t i = row_begin; i < row_end; ++i)
-                (places[i] + place_offset)[size_of_data] = 1;
+                if (!flags || flags[i - row_begin])
+                    (places[i] + place_offset)[size_of_data] = 1;
         }
     }
 
@@ -186,27 +298,15 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        if (if_argument_pos >= 0)
+        if (input_presence_tracking != InputPresenceTracking::Arguments)
         {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (flags[i])
-                {
-                    place[size_of_data] = 1;
-                    break;
-                }
-            }
+            IAggregateFunctionHelper<AggregateFunctionOrFill>::addBatchSinglePlace(
+                row_begin, row_end, place, columns, arena, if_argument_pos);
+            return;
         }
-        else
-        {
-            if (row_end != row_begin)
-            {
-                nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-                place[size_of_data] = 1;
-            }
-        }
+
+        nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+        setFlagIfAnyRowAccepted(place, columns, row_begin, row_end, nullptr, if_argument_pos);
     }
 
     void addBatchSinglePlaceNotNull( /// NOLINT
@@ -218,34 +318,15 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        if (if_argument_pos >= 0)
+        if (input_presence_tracking != InputPresenceTracking::Arguments)
         {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (flags[i] && !null_map[i])
-                {
-                    place[size_of_data] = 1;
-                    break;
-                }
-            }
+            IAggregateFunctionHelper<AggregateFunctionOrFill>::addBatchSinglePlaceNotNull(
+                row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
+            return;
         }
-        else
-        {
-            if (row_end != row_begin)
-            {
-                nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
-                for (size_t i = row_begin; i < row_end; ++i)
-                {
-                    if (!null_map[i])
-                    {
-                        place[size_of_data] = 1;
-                        break;
-                    }
-                }
-            }
-        }
+
+        nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
+        setFlagIfAnyRowAccepted(place, columns, row_begin, row_end, null_map, if_argument_pos);
     }
 
     void mergeImpl(
@@ -253,13 +334,21 @@ public:
         ConstAggregateDataPtr rhs,
         Arena * arena) const override
     {
+        if (input_presence_tracking == InputPresenceTracking::State)
+        {
+            nested_function->mergeWithInputPresence(place, rhs, arena, inputPresence(place), rhs[size_of_data]);
+            return;
+        }
+
         nested_function->merge(place, rhs, arena);
         place[size_of_data] |= rhs[size_of_data];
     }
 
-    /// The state is the nested state followed by one presence byte, so the parallel merge is forwarded to the
-    /// nested function (with the same places) and the presence byte is folded separately.
-    [[nodiscard]] bool isAbleToParallelizeMerge() const override { return nested_function->isAbleToParallelizeMerge(); }
+    /// State-selecting combinators must update admission together with each nested merge.
+    [[nodiscard]] bool isAbleToParallelizeMerge() const override
+    {
+        return input_presence_tracking != InputPresenceTracking::State && nested_function->isAbleToParallelizeMerge();
+    }
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return nested_function->isParallelizeMergePrepareNeeded(); }
     [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override { return nested_function->getEstimatedMergeWork(place); }
     [[nodiscard]] size_t getStateBytesPerDistinctInput() const override { return nested_function->getStateBytesPerDistinctInput(); }
@@ -282,12 +371,25 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const override
     {
+        if (input_presence_tracking == InputPresenceTracking::State)
+        {
+            nested_function->mergeWithInputPresence(place, rhs, arena, inputPresence(place), rhs[size_of_data]);
+            return;
+        }
+
         nested_function->merge(place, rhs, thread_pool, is_cancelled, arena);
         place[size_of_data] |= rhs[size_of_data];
     }
 
     void parallelizeMergeMulti(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
+        if (input_presence_tracking == InputPresenceTracking::State)
+        {
+            for (size_t i = 1; i < places.size(); ++i)
+                mergeImpl(places[0], places[i], arena);
+            return;
+        }
+
         for (size_t i = 1; i < places.size(); ++i)
             places[0][size_of_data] |= places[i][size_of_data];
 
@@ -304,6 +406,13 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const override
     {
+        if (input_presence_tracking == InputPresenceTracking::State)
+        {
+            IAggregateFunctionHelper<AggregateFunctionOrFill>::mergeBatch(
+                row_begin, row_end, places, place_offset, rhs, thread_pool, is_cancelled, arena);
+            return;
+        }
+
         nested_function->mergeBatch(row_begin, row_end, places, place_offset, rhs, thread_pool, is_cancelled, arena);
         for (size_t i = row_begin; i < row_end; ++i)
             if (places[i])
