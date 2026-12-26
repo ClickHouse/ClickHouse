@@ -332,10 +332,11 @@ namespace Net
         /// `SocketImpl::sendNow`, for `SendNowScope`, which calls the send data hooks around the whole transfer.
 
         int prepareBufferSpace();
-        /// Creates the read buffer, or moves its unread bytes to its beginning. Returns its free space.
+        /// Moves the unread bytes of the read buffer to its beginning. Returns its free space.
 
         StreamSocket _socket;
         std::unique_ptr<char[]> _pBuffer;
+        /// Allocated by the constructor, so it is accounted to whoever creates the session, not to its first reader.
         char * _pCurrent;
         char * _pEnd;
         bool _keepAlive;

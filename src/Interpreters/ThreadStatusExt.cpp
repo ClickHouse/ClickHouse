@@ -256,7 +256,7 @@ ThreadGroup::~ThreadGroup()
 #ifdef DEBUG_OR_SANITIZER_BUILD
     if (Int64 drift = memory_tracker.unexpectedDrift())
     {
-        /// Debug, not warning: some sites still drift (e.g. pooled connections) and must be fixed before raising it.
+        /// Debug, not warning: some sites still drift and must be fixed before raising it.
         LOG_DEBUG(
             getLogger("ThreadGroup"),
             "{} ended {} {} (`{}`): it allocated memory that outlives it, which should be accounted where it belongs, "
