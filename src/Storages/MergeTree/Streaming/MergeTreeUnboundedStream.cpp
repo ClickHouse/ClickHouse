@@ -81,7 +81,7 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
     , read_state(reading_context.context, stream_settings, clock)
     , read_budget(reading_context.context, query_info_.storage_limits)
-    , read_manager(reading_context, read_budget, clock)
+    , read_manager(reading_context, clock, read_budget)
 {
 }
 

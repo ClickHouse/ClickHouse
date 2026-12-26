@@ -1,11 +1,14 @@
 #include <Common/MonotonicClock.h>
 
+#include <base/defines.h>
+
 namespace DB
 {
 
 MonotonicClock::MonotonicClock(std::chrono::system_clock::time_point start_time)
     : last_time(start_time)
 {
+    chassert(last_time.is_lock_free());
 }
 
 std::chrono::system_clock::time_point MonotonicClock::now() const
