@@ -12,7 +12,7 @@ class Field;
 class IDataType;
 
 /// The length of one time unit of the time attribute type: a day for Date and Date32, a second for DateTime, a tick for DateTime64.
-std::chrono::nanoseconds getTimeUnit(const IDataType & time_attribute_type);
+ALWAYS_INLINE std::chrono::nanoseconds getTimeUnit(const IDataType & time_attribute_type);
 
 /// value + delta.
 ALWAYS_INLINE Int64 addTimeUnits(Int64 value, Int64 delta);
