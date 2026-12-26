@@ -59,6 +59,7 @@ RelationStats estimateAggregatingStepStats(const AggregatingStep & aggregating_s
 {
     const auto & aggregator_params = aggregating_step.getAggregatorParameters();
     std::optional<Float64> total_number_of_distinct_values = 1;
+    bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
@@ -79,12 +80,18 @@ RelationStats estimateAggregatingStepStats(const AggregatingStep & aggregating_s
             continue;
         }
 
+        multiplies_clamped_ndv |= key_stats->second.ndv_capped_at_estimated_rows;
         UInt64 key_number_of_distinct_values = key_stats->second.num_distinct_values;
+        bool key_ndv_capped = key_stats->second.ndv_capped_at_estimated_rows;
 
-        if (input_stats.estimated_rows)
-            key_number_of_distinct_values = std::min(key_number_of_distinct_values, *input_stats.estimated_rows);
+        if (input_stats.estimated_rows && key_number_of_distinct_values > *input_stats.estimated_rows)
+        {
+            key_number_of_distinct_values = *input_stats.estimated_rows;
+            key_ndv_capped = true;
+        }
 
         aggregation_stats.column_stats[key].num_distinct_values = key_number_of_distinct_values;
+        aggregation_stats.column_stats[key].ndv_capped_at_estimated_rows = key_ndv_capped;
 
         /// For now assume that aggregation columns are independent, so multiply their NDVs
         if (total_number_of_distinct_values)
@@ -98,6 +105,9 @@ RelationStats estimateAggregatingStepStats(const AggregatingStep & aggregating_s
 
     if (total_number_of_distinct_values)
         aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+        && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     return aggregation_stats;
 }
@@ -150,7 +160,7 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
 
 }
 
-RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::Node * filter, bool for_runtime_filter_transport)
+RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::Node * filter, const RelationStatsOptions & options)
 {
     if (prunesNothingAtPlanTime(filter))
         filter = nullptr;
@@ -166,13 +176,30 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
         ReadFromMergeTree::AnalysisResultPtr analyzed_result = reading->getAnalyzedResult();
         if (!analyzed_result)
         {
-            /// Range analysis normally enforces throwing read limits and memoizes its result.
-            /// At this stage, however, later planning may make the executed read exempt from those
-            /// limits. In that case use an estimation-only analysis; execution will analyze again
-            /// after its final read mode is known.
-            analyzed_result = reading->hasThrowingReadRowLimit()
-                ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
-                : reading->selectRangesToRead();
+            /// A read of the probe plan of automatic parallel replicas has no index conditions, and takes the
+            /// analysis of its single-node read if that plan is chosen. Estimate from that analysis as well, or from
+            /// the one the single-node estimate ran under a throwing read limit, which it does not keep as the read's,
+            /// so that the probe chooses what the single-node plan chose. Without either, leave the read without an
+            /// estimate rather than analyze it here, which would repeat the work and prune nothing.
+            if (options.find_single_node_read && *options.find_single_node_read)
+            {
+                if (const auto * single_node_read = (*options.find_single_node_read)(*reading))
+                {
+                    analyzed_result = single_node_read->getAnalyzedResult();
+                    if (!analyzed_result)
+                        analyzed_result = single_node_read->getAnalyzedResultForEstimation();
+                }
+            }
+            else
+            {
+                /// Range analysis normally enforces throwing read limits and memoizes its result.
+                /// At this stage, however, later planning may make the executed read exempt from those
+                /// limits. In that case use an estimation-only analysis; execution will analyze again
+                /// after its final read mode is known.
+                analyzed_result = reading->hasThrowingReadRowLimit()
+                    ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
+                    : reading->selectRangesToRead();
+            }
         }
 
         /// An exact empty range selection proves that the relation is empty. Other empty
@@ -230,7 +257,7 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
         /// unindexed plan-time filter, column statistics still produce a number, but it is only a guess
         /// and would override the exact limit from the settings. So the transport gets no estimate and
         /// keeps the settings geometry. Join-order estimation keeps using statistics.
-        if (for_runtime_filter_transport && has_filter && !is_filtered_by_index)
+        if (options.for_runtime_filter_transport && has_filter && !is_filtered_by_index)
         {
             return RelationStats{
                 .estimated_rows = {},
@@ -301,7 +328,7 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
 
     if (const auto * reading = typeid_cast<const CommonSubplanReferenceStep *>(step))
     {
-        return estimateReadRowsCount(*reading->getSubplanReferenceRoot(), filter, for_runtime_filter_transport);
+        return estimateReadRowsCount(*reading->getSubplanReferenceRoot(), filter, options);
     }
 
     /// A join that has already been optimized enters its parent's join graph as a single relation,
@@ -320,7 +347,8 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = filter != nullptr || join_step->hasImpreciseEstimate(),
-            .composite = true};
+            .composite = true,
+            .estimate_assumes_unique_key = filter == nullptr && join_step->estimateAssumesUniqueKey()};
     }
 
     if (node.children.size() != 1)
@@ -328,10 +356,16 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
 
     if (const auto * limit_step = typeid_cast<const LimitStep *>(step))
     {
-        auto estimated = estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        auto estimated = estimateReadRowsCount(*node.children.front(), filter, options);
         auto limit = limit_step->getLimit();
         if (!estimated.estimated_rows || estimated.estimated_rows > limit)
+        {
             estimated.estimated_rows = limit;
+            estimated.estimate_assumes_unique_key = false;
+        }
+        /// A limit without `WITH TIES` equal to the estimate bounds it, whatever join key was assumed unique.
+        else if (!limit_step->withTies() && *estimated.estimated_rows == limit)
+            estimated.estimate_assumes_unique_key = false;
         clearColumnValueRanges(estimated.column_stats);
         return estimated;
     }
@@ -341,7 +375,7 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
     if (array_join_step || (expression_step && expression_step->getExpression().hasArrayJoin()))
     {
         /// A filter above the array join can read its output, which the statistics of the input do not describe.
-        auto stats = estimateReadRowsCount(*node.children.front(), nullptr, for_runtime_filter_transport);
+        auto stats = estimateReadRowsCount(*node.children.front(), nullptr, options);
         if (stats.estimated_rows && *stats.estimated_rows != 0)
         {
             /// Such a filter, like the element filter of the step, leaves the row count unknown unless the input is empty.
@@ -363,7 +397,7 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
 
     if (expression_step)
     {
-        auto stats = estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        auto stats = estimateReadRowsCount(*node.children.front(), filter, options);
         remapColumnStats(stats.column_stats, expression_step->getExpression());
         return stats;
     }
@@ -372,25 +406,30 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
     {
         const auto & dag = filter_step->getExpression();
         const auto * predicate = static_cast<const ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
-        auto stats = estimateReadRowsCount(*node.children.front(), predicate, for_runtime_filter_transport);
+        auto stats = estimateReadRowsCount(*node.children.front(), predicate, options);
         remapColumnStats(stats.column_stats, filter_step->getExpression());
         return stats;
     }
 
     if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(step))
     {
-        auto stats = estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        auto stats = estimateReadRowsCount(*node.children.front(), filter, options);
         auto aggregation_stats = estimateAggregatingStepStats(*aggregating_step, stats);
         return aggregation_stats;
     }
 
     if (const auto * sorting_step = typeid_cast<const SortingStep *>(step))
     {
-        auto stats = estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        auto stats = estimateReadRowsCount(*node.children.front(), filter, options);
         if (sorting_step->getLimit())
         {
             if (!stats.estimated_rows || stats.estimated_rows > sorting_step->getLimit())
+            {
                 stats.estimated_rows = sorting_step->getLimit();
+                stats.estimate_assumes_unique_key = false;
+            }
+            else if (*stats.estimated_rows == sorting_step->getLimit())
+                stats.estimate_assumes_unique_key = false;
             clearColumnValueRanges(stats.column_stats);
         }
         return stats;
@@ -402,11 +441,11 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, const ActionsDAG::No
     /// exact phase from this estimate, and the build filter sits below the join shuffle, so
     /// the walk has to cross exchanges on every build.
     if (dynamic_cast<LogicalExchangeStep *>(step))
-        return estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        return estimateReadRowsCount(*node.children.front(), filter, options);
 
     if (const auto * transform = dynamic_cast<const ITransformingStep *>(step);
         transform && transform->getTransformTraits().preserves_number_of_rows)
-        return estimateReadRowsCount(*node.children.front(), filter, for_runtime_filter_transport);
+        return estimateReadRowsCount(*node.children.front(), filter, options);
 
     return {};
 }

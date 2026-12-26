@@ -953,6 +953,11 @@ void BackupCoordinationOnCluster::addFileInfos(BackupFileInfos && file_infos_)
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addFileInfos");
     /// Serialize `file_infos_` and write it to ZooKeeper's nodes.
     String file_infos_str = FileInfos::serialize(file_infos_);
+
+    /// Release the infos as soon as they are serialized: for millions of files they are gigabytes, and the
+    /// caller reads them back from the coordination. `swap`, not `clear`, which keeps the capacity.
+    BackupFileInfos{}.swap(file_infos_);
+
     serializeToMultipleZooKeeperNodes(zookeeper_path + "/file_infos/" + current_host, file_infos_str, "addFileInfos");
 }
 
@@ -970,6 +975,22 @@ void BackupCoordinationOnCluster::forEachFileInfoForAllHosts(const std::function
     std::lock_guard lock{file_infos_mutex};
     prepareFileInfos();
     file_infos->forEachFileInfoForAllHosts(callback);
+}
+
+size_t BackupCoordinationOnCluster::getNumEntries() const
+{
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getNumEntries");
+    std::lock_guard lock{file_infos_mutex};
+    prepareFileInfos();
+    return file_infos->getNumEntries();
+}
+
+UInt64 BackupCoordinationOnCluster::getSizeOfEntries() const
+{
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getSizeOfEntries");
+    std::lock_guard lock{file_infos_mutex};
+    prepareFileInfos();
+    return file_infos->getSizeOfEntries();
 }
 
 void BackupCoordinationOnCluster::prepareFileInfos() const

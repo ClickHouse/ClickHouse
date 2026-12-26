@@ -56,6 +56,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <base/sleep.h>
@@ -125,6 +126,7 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsBool allow_replace_partition_from_empty_source;
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
     extern const SettingsSeconds lock_acquire_timeout;
@@ -262,6 +264,11 @@ StorageMergeTree::StorageMergeTree(
                         "of CREATE TABLE if you need to use those parts");
 
     increment.set(getMaxBlockNumber());
+
+    /// Block numbers restart from the parts on disk, so new parts can get the names of removed ones,
+    /// which the query condition cache still holds verdicts for.
+    if (mode == LoadingStrictnessLevel::ATTACH && getStorageID().hasUUID())
+        getContext()->clearQueryConditionCache();
 
     loadMutations();
     loadDeduplicationLog();
@@ -2418,7 +2425,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     const CommittingBlocksSet committing_blocks_snapshot = getCommittingBlocks();
 
     std::vector<Int64> pending_update_blocks;
-    if (supportsLightweightUpdate())
+    if (supportsPatchParts())
     {
         for (const auto & block : committing_blocks_snapshot)
         {
@@ -3797,7 +3804,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
 
         /// Only the base part is detached; the pending patch is left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             if (auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active}))
             {
@@ -3871,7 +3878,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
 
         /// Only base parts are detached; pending patches are left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             auto data_parts_lock = lockParts();
             DataPartsVector parts_to_detach;
@@ -4560,6 +4567,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
         /// If the checksums file is not present, calculate the checksums and write them to disk.
         static constexpr auto checksums_path = "checksums.txt";
         bool noop = false;
+        CheckResult result(part->name, true, "");
         if (!part->getDataPartStorage().existsFile(checksums_path))
         {
             try
@@ -4570,7 +4578,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                 auto & part_mutable = const_cast<IMergeTreeDataPart &>(*part);
                 part_mutable.writeChecksums(part->checksums, local_context->getWriteSettings());
 
-                return CheckResult(part->name, true, "Checksums recounted and written to disk.");
+                result = CheckResult(part->name, true, "Checksums recounted and written to disk.");
             }
             catch (...)
             {
@@ -4578,7 +4586,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                     throw;
 
                 tryLogCurrentException(log, __PRETTY_FUNCTION__);
-                return CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
+                result = CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
             }
         }
         else
@@ -4586,16 +4594,20 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
             try
             {
                 checkDataPart(part, true, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
-                return CheckResult(part->name, true, "");
             }
             catch (...)
             {
                 if (isRetryableException(std::current_exception()))
                     throw;
 
-                return CheckResult(part->name, false, getCurrentExceptionMessage(false));
+                result = CheckResult(part->name, false, getCurrentExceptionMessage(false));
             }
         }
+
+        /// The checksums say only that the files are the ones that were written, so the projections are verified in both cases.
+        if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows])
+            result = addProjectionContentsCheck(part, local_context, std::move(result));
+        return result;
     }
 
     return {};

@@ -604,10 +604,15 @@ NameSet checkAccessRights(
                 all_columns.push_back(column.name);
             chain_granted = alias->filterColumnsGrantedThroughChain(query_context, AccessType::SELECT, all_columns);
         }
-        for (const auto & column : storage_snapshot->metadata->getColumns())
+        const auto & columns = storage_snapshot->metadata->getColumns();
+        for (const auto & column : columns)
         {
             /// An `Alias` also requires access to the selected column of its target table.
-            if (access->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, column.name)
+            if (access->isGranted(
+                    AccessType::SELECT,
+                    storage_id.database_name,
+                    storage_id.table_name,
+                    columns.getColumnNamesForSelectAccessCheck({column.name}, query_context, storage_id).front())
                 && (!alias || chain_granted.contains(column.name)))
                 accessible_columns.insert(column.name);
         }
@@ -626,7 +631,10 @@ NameSet checkAccessRights(
     // `storage_id.hasDatabase()` can return false only on the initiator node.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
     if (storage_id.hasDatabase())
-        query_context->checkAccess(AccessType::SELECT, storage_id, column_names);
+        query_context->checkAccess(
+            AccessType::SELECT,
+            storage_id,
+            storage_snapshot->metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, query_context, storage_id));
 
     return {};
 }
@@ -902,23 +910,34 @@ ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate)
     return conjuncts;
 }
 
-bool optimizePlanForExists(QueryPlan & query_plan)
+bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
 {
     auto * node = query_plan.getRootNode();
+    /// `arrayJoin` can make the result empty, so the plan is kept from the topmost such step.
+    QueryPlan::Node * changes_number_of_rows = nullptr;
     while (true)
     {
-        if (typeid_cast<ExpressionStep *>(node->step.get()))
+        if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
         {
+            if (!changes_number_of_rows && !expression->getTransformTraits().preserves_number_of_rows)
+                changes_number_of_rows = node;
             node = node->children[0];
             continue;
         }
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
             const auto & params = aggregation->getParams();
-            if (params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set)
+            bool always_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
+            /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
+            if (is_correlated && (always_one_row || params.max_rows_to_group_by != 0))
+                changes_number_of_rows = nullptr;
+            if (always_one_row)
             {
-                /// Subquery will always produce at least one row
-                return true;
+                /// Subquery will always produce at least one row.
+                if (!changes_number_of_rows)
+                    return true;
+                break;
             }
             node = node->children[0];
             continue;
@@ -937,6 +956,9 @@ bool optimizePlanForExists(QueryPlan & query_plan)
         }
         break;
     }
+
+    if (changes_number_of_rows)
+        node = changes_number_of_rows;
 
     if (node != query_plan.getRootNode())
     {

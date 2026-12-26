@@ -13,7 +13,6 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/stripQuerySettings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -26,7 +25,9 @@
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
+#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -71,6 +72,8 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
+extern const SettingsBool parallel_replicas_plan_based;
 }
 
 namespace
@@ -158,6 +161,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
+    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
+    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
+
     /// Injecting `ORDER BY rand()` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
     /// `SELECT * FROM (...) ORDER BY rand()`, and if the query is planned only up to an intermediate stage
@@ -186,6 +194,7 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     const SelectQueryOptions & select_options,
     const QueryTreeNodePtr & single_node_query_tree,
     const BuiltSetsByHashPtr & built_sets,
+    const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence,
     const LoggerPtr & logger,
     Args &&... interpreter_args)
 {
@@ -209,13 +218,14 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         LOG_TRACE(logger, "The query is a secondary query. Skipping building query plan with parallel replicas.");
         return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
     }
-    // We shouldn't apply heuristic since this plan is meant to be a plan with enforced parallel replicas usage
-    ctx->setSetting("automatic_parallel_replicas_mode", Field{0});
-    // We don't want to analyze primaty key at all, see `query_plan_optimize_primary_key` below.
-    ctx->setSetting("force_primary_key", false);
+    /// Every context of this plan inherits this mark. The plan is meant to use parallel replicas, so the automatic mode
+    /// is off in it (`Context::getAutomaticParallelReplicasMode`). It does not analyze the primary key (see
+    /// `query_plan_optimize_primary_key` below), so it does not check `force_primary_key` (`Context::forcesPrimaryKey`).
     /// The automatic mode decides with its own cost model, and the row estimate that
     /// `parallel_replicas_min_number_of_rows_per_replica` asks for is a full index analysis of the read, repeated on
-    /// every build of this plan. Every context of the plan inherits this mark, and the planner skips the estimate there.
+    /// every build of this plan, so the planner skips the estimate here. The settings themselves stay the query's: the
+    /// plan can replace the single-node plan as a whole, and what it computes must not change, such as
+    /// `getSetting('automatic_parallel_replicas_mode')` in its `HAVING` or in a condition the replicas evaluate.
     ctx->setIsAutomaticParallelReplicasProbe(true);
 
     /// Building the plan below re-analyzes and re-plans the query from scratch, and for a query parallel
@@ -234,10 +244,35 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
 
+        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
+        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
+
+        /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
+        /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
+        if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+        {
+            LOG_TRACE(
+                logger,
+                "Setting 'enable_shared_storage_snapshot_in_query' is disabled. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {
             LOG_TRACE(logger, "Parallel replicas cannot be used for this query. Skipping building query plan with parallel replicas.");
             return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
+
+        /// A correlated subquery makes `DisableParallelReplicasPass` turn parallel replicas off in the query tree of
+        /// this plan. When it turns them off everywhere, the planner reads nothing with them. Plan-based parallel
+        /// replicas choose the read while optimizing the plan instead, so leave that to the build.
+        if (!eligibility_context->getSettingsRef()[Setting::parallel_replicas_plan_based]
+            && disablesParallelReplicasInWholeTree(single_node_query_tree))
+        {
+            LOG_TRACE(logger, "A correlated subquery disables parallel replicas in the whole query. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
         }
 
         if (!canQueryPossiblyUseParallelReplicas(single_node_query_tree, eligibility_context))
@@ -246,22 +281,6 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
             return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
         }
     }
-
-    /// Setting them on the context is not enough: the nested interpreter re-applies the query's own
-    /// `SETTINGS` clause on top of the context it is handed (`QueryTreeBuilder::buildSelectExpression`),
-    /// which would put `automatic_parallel_replicas_mode` back and make `buildContext` clear
-    /// `enable_parallel_replicas` for the nested build. The nested plan would then contain no read from
-    /// the other replicas and the optimization would give up. Settings written after `FORMAT` land on
-    /// `ASTQueryWithOutput` and are not re-applied, which is why the very same query used to be
-    /// optimized or not depending on where its `SETTINGS` clause was written. Drop the overridden
-    /// settings from the top-level `SETTINGS` carriers of the (cloned) AST so that the overrides above
-    /// actually hold. A subquery's `SETTINGS` clause is part of its query-node tree hash, and that hash
-    /// is the identity its prepared set and its read step are matched by against the single-node plan.
-    static constexpr std::array settings_overridden_for_this_plan{
-        std::string_view{"automatic_parallel_replicas_mode"},
-        std::string_view{"force_primary_key"},
-    };
-    removeSettingsFromQueryTopLevel(ast, settings_overridden_for_this_plan);
 
     InterpreterSelectQueryAnalyzer interpreter(ast, ctx, select_options, std::forward<Args>(interpreter_args)...);
 
@@ -282,14 +301,18 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     /// This has to stay below the interpreter. The answer turns on `distributed_product_mode`,
     /// `prefer_global_in_and_join` and `parallel_replicas_prefer_local_join`, and a query carries its
     /// own `SETTINGS` for those. `QueryTreeBuilder::buildSelectExpression` applies them to the context
-    /// it is handed - `ctx` - while building the tree above, which is the same mechanism
-    /// `removeSettingsFromQueryTopLevel` had to counteract. Asking before that would read pre-query settings
+    /// it is handed - `ctx` - while building the tree above. Asking before that would read pre-query settings
     /// and could answer no for a query that does materialize.
     if (shippingQueryMaterializesSubqueries(interpreter.getQueryTree(), ctx))
     {
         LOG_TRACE(logger, "Shipping this query would materialize its subqueries. Skipping building a plan to cost");
         return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::QueryShape};
     }
+    /// Taken from the trees rather than from the plans' reads: a plan may prune one of two occurrences that share
+    /// an identity, and the survivor would look unique.
+    auto single_node_table_occurrences = std::make_shared<TableOccurrences>(collectTableOccurrences(single_node_query_tree));
+    auto replicas_table_occurrences = std::make_shared<TableOccurrences>(collectTableOccurrences(interpreter.getQueryTree()));
+
     auto plan = std::move(interpreter).extractQueryPlan();
     auto optimization_settings = QueryPlanOptimizationSettings(ctx);
     // We should build sets and create `CreatingSetsStep` only in the original plan. The automatic parallel replicas optimization happens before building sets,
@@ -299,6 +322,8 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     optimization_settings.materialize_ctes = false;
     // If the parallel replicas plan will be chosen, the index analysis result will be reused from the single-replica plan.
     optimization_settings.query_plan_optimize_primary_key = false;
+    optimization_settings.find_single_node_read
+        = std::bind_front(find_single_node_read_by_occurrence, single_node_table_occurrences, replicas_table_occurrences);
     // Depends on PK optimizations that we don't perform here
     optimization_settings.optimize_projection = false;
     optimization_settings.force_use_projection = false;
@@ -309,7 +334,10 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     reuseBuiltSets(plan, built_sets);
     plan.optimize(optimization_settings);
     return PlanWithParallelReplicas{
-        .plan = std::make_unique<QueryPlan>(std::move(plan)), .skip_reason = PlanWithParallelReplicas::SkipReason::None};
+        .plan = std::make_unique<QueryPlan>(std::move(plan)),
+        .skip_reason = PlanWithParallelReplicas::SkipReason::None,
+        .single_node_table_occurrences = std::move(single_node_table_occurrences),
+        .replicas_table_occurrences = std::move(replicas_table_occurrences)};
 }
 }
 
@@ -463,8 +491,8 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
            ctx = Context::createCopy(context_),
            select_options = select_query_options_,
            single_node_tree = query_tree,
-           column_names](const BuiltSetsByHashPtr & built_sets, const LoggerPtr & logger)
-          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, logger, column_names); })
+           column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, column_names); })
 {
     tweakSettingsForStreamingQuery(context, query_tree);
 }
@@ -487,8 +515,8 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
            storage = storage_,
            select_options = select_query_options_,
            single_node_tree = query_tree,
-           column_names](const BuiltSetsByHashPtr & built_sets, const LoggerPtr & logger)
-          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, logger, storage, column_names); })
+           column_names](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(ast, ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger, storage, column_names); })
 {
     tweakSettingsForStreamingQuery(context, query_tree);
 }
@@ -508,8 +536,8 @@ InterpreterSelectQueryAnalyzer::InterpreterSelectQueryAnalyzer(
           [tree = query_tree_->clone(),
            ctx = Context::createCopy(context_),
            select_options = select_query_options_,
-           single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const LoggerPtr & logger)
-          { return buildQueryPlanForAutomaticParallelReplicas(tree->toAST(), ctx, select_options, single_node_tree, built_sets, logger); })
+           single_node_tree = query_tree](const BuiltSetsByHashPtr & built_sets, const FindSingleNodeReadByOccurrence & find_single_node_read_by_occurrence, const LoggerPtr & logger)
+          { return buildQueryPlanForAutomaticParallelReplicas(tree->toAST(), ctx, select_options, single_node_tree, built_sets, find_single_node_read_by_occurrence, logger); })
 {
     tweakSettingsForStreamingQuery(context, query_tree);
 }

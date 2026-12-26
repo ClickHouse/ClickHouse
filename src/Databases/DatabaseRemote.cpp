@@ -21,6 +21,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Common/NetException.h>
@@ -170,6 +171,13 @@ struct LocalTraversalGuard
 
 DatabasePtr DatabaseRemote::tryGetLocalDatabase() const
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never proxied. It is refused when the database is created,
+    /// and a database that already refers to it finds nothing on the local server. A remote server
+    /// does not show its temporary tables either.
+    if (remote_database == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     /// A database that refers back to itself (directly or through a chain) is handled by
     /// `LocalTraversalGuard` at the call sites, so no self-reference check is needed here.
     return DatabaseCatalog::instance().tryGetDatabase(remote_database);
@@ -777,7 +785,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ true,
+        /* is_remote_function_ = */ hasOwnCredentials(),
         /* is_remote_database_proxy_ = */ true);
 }
 
@@ -1015,12 +1023,11 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
                 /// replayed. Emit the positional form instead, carrying the stored credentials
                 /// explicitly; the password is masked by the usual secret hiding of
                 /// `SHOW CREATE TABLE`, exactly as in a positional definition.
-                engine_arguments = {
-                    make_intrusive<ASTLiteral>(effective_addresses),
-                    make_intrusive<ASTLiteral>(remote_database),
-                    make_intrusive<ASTLiteral>(table_name),
-                    make_intrusive<ASTLiteral>(username),
-                    make_intrusive<ASTLiteral>(password)};
+                auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+                engine_arguments = {make_intrusive<ASTLiteral>(effective_addresses)};
+                engine_arguments.insert(engine_arguments.end(), remote_table_arguments.begin(), remote_table_arguments.end());
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(username));
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(String(password)));
                 if (has_implicit_sharding_key)
                     engine_arguments.push_back(makeASTFunction("rand"));
             }
@@ -1036,10 +1043,13 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
         }
         else
         {
-            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> insert the table name at index 2.
+            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> replace `remote_db` with the remote
+            /// table, which is `remote_db, table`, or one `` `remote_db`.`table` `` argument for a database name with a dot.
             if (!effective_addresses.empty())
                 engine_arguments[0] = make_intrusive<ASTLiteral>(effective_addresses);
-            engine_arguments.insert(engine_arguments.begin() + 2, make_intrusive<ASTLiteral>(table_name));
+            auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+            engine_arguments.erase(engine_arguments.begin() + 1);
+            engine_arguments.insert(engine_arguments.begin() + 1, remote_table_arguments.begin(), remote_table_arguments.end());
             if (has_implicit_sharding_key)
                 engine_arguments.push_back(makeASTFunction("rand"));
         }
@@ -1206,7 +1216,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         String password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,
@@ -1247,6 +1257,12 @@ void registerDatabaseRemote(DatabaseFactory & factory)
                 password = safeGetLiteralValue<String>(engine_args[3], engine_name);
         }
 
+        /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
+        const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
+
+        /// A stored definition is not refused, so that the server starts: see `tryGetLocalDatabase`.
+        if (!is_stored_definition)
+            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
         auto clusters = buildClusters(addresses_expr, username, password, secure, args.context);
 
         auto database = std::make_shared<DatabaseRemote>(

@@ -141,6 +141,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
     extern const MergeTreeSettingsBool merge_use_batch_sorting_queue;
     extern const MergeTreeSettingsUInt64 min_merge_bytes_to_use_direct_io;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool share_nested_offsets;
@@ -687,6 +688,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         ctx->need_remove_expired_values = false;
     }
 
+    /// `time_of_merge` is the same on all replicas; without the setting, drop the times to match older versions byte by byte.
+    auto & new_part_ttl_infos = global_ctx->new_data_part->ttl_infos;
+    if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
+    {
+        new_part_ttl_infos.delete_ttl_applied_at = 0;
+        new_part_ttl_infos.recompression_ttl_applied_at = 0;
+    }
+    else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
+        new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
+    else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
+        new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
+
     const auto & patch_parts = global_ctx->future_part->patch_parts;
 
     /// Snapshot of pending mutations for the source parts, fetched once and reused for
@@ -923,7 +936,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
 
     const bool has_block_columns = enabledBlockNumberColumn(global_ctx) && enabledBlockOffsetColumn(global_ctx);
-    global_ctx->minmax_idx_columns = MergeTreeData::getMinMaxColumns(global_ctx->metadata_snapshot->getPartitionKey(), global_ctx->data_settings, has_block_columns ? MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET : MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+    global_ctx->minmax_idx_columns = MergeTreeData::getMinMaxColumns(*global_ctx->metadata_snapshot, global_ctx->data_settings, has_block_columns ? MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET : MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
     extractMergingAndGatheringColumns(exclude_index_names);
 
     const auto & expired_columns = global_ctx->new_data_part->expired_columns;
@@ -1236,9 +1249,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
         /// Reset all ttl_infos and mark table TTL as finished, matching what
         /// TTLTransform::finalize produces in the normal all_data_dropped path:
-        /// it clears everything with `data_part->ttl_infos = {}`, then
+        /// it clears the bounds with `data_part->ttl_infos.resetBounds()`, then
         /// TTLDeleteAlgorithm::finalize sets table_ttl = {0, 0, finished}.
-        global_ctx->new_data_part->ttl_infos = {};
+        global_ctx->new_data_part->ttl_infos.resetBounds();
         global_ctx->new_data_part->ttl_infos.table_ttl = {0, 0, true};
 
         /// No rows means no projection data to merge or rebuild, and the bookkeeping that would
@@ -2151,6 +2164,8 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
     /// Collect statistics transforms for this column separately.
     BuildStatisticsTransformMap column_build_statistics_transforms;
 
+    const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, Names{column_name}, global_ctx->context);
+
     for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
     {
         auto plan_for_part = std::make_unique<QueryPlan>();
@@ -2169,6 +2184,7 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
             /*filter=*/ std::nullopt,
             ctx->read_with_direct_io,
             ctx->use_prefetch,
+            allow_remote_fs_prefetch,
             global_ctx->context,
             getLogger("VerticalMergeStage"));
 
@@ -3376,7 +3392,7 @@ void MergeTask::addBuildTextIndexesStep(QueryPlan & plan, const IMergeTreeDataPa
         std::move(writer_settings),
         global_ctx->compression_codec,
         global_ctx->new_data_part->index_granularity_info.mark_type.getFileExtension(),
-        *global_ctx->data->getSettings());
+        global_ctx->data->getSettings());
 
     /// Pass original header as output header to remove temporary columns added by the transform.
     /// This is important to make this part's plan compatible with other parts' plans that don't materialize indexes.
@@ -3497,6 +3513,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         merging_column_names.push_back(RowExistsColumn::name);
     }
 
+    const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, merging_column_names, global_ctx->context);
+
     /// Read from all parts
     std::vector<QueryPlanPtr> plans;
     size_t part_starting_offset = 0;
@@ -3521,7 +3539,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             apply_deleted_mask,
             /*filter=*/ std::nullopt,
             ctx->read_with_direct_io,
-            /*prefetch=*/ false,
+            /*prefetch_begin_of_range=*/ false,
+            allow_remote_fs_prefetch,
             global_ctx->context,
             ctx->log);
 

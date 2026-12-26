@@ -246,7 +246,14 @@ StorageMaterializedView::StorageMaterializedView(
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "SQL SECURITY INVOKER can't be specified for MATERIALIZED VIEW");
 
     if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+    {
+        if (!storage_metadata.definer)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                getName(), table_id_.getNameForLogs());
         DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+    }
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -544,15 +551,24 @@ void StorageMaterializedView::readImpl(
     auto target_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     auto target_storage_snapshot = storage->getStorageSnapshot(target_metadata_snapshot, context);
 
-    if (!view_metadata->select.select_table_id.empty())
-        context->checkAccess(AccessType::SELECT, view_metadata->select.select_table_id, column_names);
+    /// Reading a view column requires `SELECT` on the source-table column with the same name. The names are classified
+    /// with the view's own columns, which they were resolved against, as the source table may differ.
+    const auto & select_table_id = view_metadata->select.select_table_id;
+    if (!select_table_id.empty())
+        context->checkAccess(
+            AccessType::SELECT,
+            select_table_id,
+            storage_snapshot->metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, select_table_id));
 
     auto storage_id = storage->getStorageID();
 
     /// TODO: remove sql_security_type check after we turn `ignore_empty_sql_security_in_create_view_query=false`
     /// We don't need to check access if the inner table was created automatically.
     if (!has_inner_table && !storage_id.empty() && view_metadata->sql_security_type)
-        context->checkAccess(AccessType::SELECT, storage_id, column_names);
+        context->checkAccess(
+            AccessType::SELECT,
+            storage_id,
+            target_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
@@ -675,7 +691,7 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         /// DDLGuard for table "<name><suffix>" while holding DDLGuard for table "<name>".)
         auto table_exists = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext()) != nullptr;
         if (table_exists)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, inner_table_id,
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
                                                    sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
     }
 }
@@ -683,7 +699,7 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
 void StorageMaterializedView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
     if (has_inner_table)
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, getContext(), local_context, getTargetTableId(), true);
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, local_context, getTargetTableId(), true);
 }
 
 void StorageMaterializedView::checkTableSizeBelowDropLimit(ContextPtr query_context) const
@@ -872,7 +888,14 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     rename_query->exchange = exchange;
     rename_query->addElement(fresh_table.database_name, fresh_table.table_name, stale_table_id.database_name, stale_table_id.table_name);
 
-    InterpreterRenameQuery(rename_query, refresh_context).execute();
+    InterpreterRenameQuery interpreter(rename_query, refresh_context);
+    /// The check of the row policies of a rename is about the user who renames: a user for whom a row policy restricts
+    /// the rows of a table must not get the table under a name without the policy. A refresh gives no table to the user:
+    /// the fresh table gets the name of the target table, with the row policies of this name, and the stale table gets
+    /// the name of the temporary table of the refresh only to be dropped (see `dropTempTable`). The temporary table is
+    /// not under the row policies of the target table at any time, with this check or without it.
+    interpreter.setSkipRowPolicyCheck(true);
+    interpreter.execute();
 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }
@@ -971,10 +994,7 @@ void StorageMaterializedView::alter(
             /// As in InterpreterAlterQuery: the query-scoped cache can hold a snapshot pinned before
             /// this lock, and the alter below reads the inner table's metadata through that cache.
             if (auto metadata_cache = local_context->getQueryMetadataCache())
-            {
-                auto [cache, cache_lock] = metadata_cache->getStorageMetadataCache();
-                cache->clear();
-            }
+                metadata_cache->clear();
             target_table->checkAlterIsPossible(column_comment_commands, local_context);
             /// Not `local_context`: a `Replicated` database has a single ZooKeeper transaction per query
             /// and commits it at the first metadata change made from the query context itself, which has

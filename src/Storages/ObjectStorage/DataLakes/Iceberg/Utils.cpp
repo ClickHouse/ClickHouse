@@ -273,8 +273,16 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     const String & table_path,
     const ObjectStoragePtr & object_storage,
     CompressionMethod known_compression_method,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    const std::function<void(const String & path)> & check_access = {})
 {
+    auto exists = [&](const String & path)
+    {
+        if (check_access)
+            check_access(path);
+        return object_storage->exists(StoredObject(path));
+    };
+
     String metadata_file = version_hint_content;
     if (metadata_file.ends_with(".metadata.json"))
         return metadata_file;
@@ -288,7 +296,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
     auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
+    if (exists(candidate_path))
         return candidate;
 
     /// Try with known compression method.
@@ -306,7 +314,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
             auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
+            if (exists(compressed_path))
                 return compressed_candidate;
         }
     }
@@ -522,6 +530,14 @@ bool writeMetadataFileAndVersionHint(
         /* create */ try_write_version_hint,
         /* assert_version_exactly */ false);
     return true;
+}
+
+void removeRejectedMetadataFile(
+    const IcebergPathResolver & resolver,
+    const GeneratedMetadataFileWithInfo & metadata_file_info,
+    ObjectStoragePtr object_storage)
+{
+    object_storage->removeObjectIfExists(StoredObject(resolver.resolve(metadata_file_info.path)));
 }
 
 
@@ -1274,6 +1290,18 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     return {new_metadata_file_content, stringifyJSON(new_metadata_file_content, 4)};
 }
 
+static String readVersionHint(
+    const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
+{
+    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
+    if (check_access)
+        check_access(version_hint_path);
+    String content;
+    auto buf = object_storage->readObject(StoredObject(version_hint_path), ReadSettings{});
+    readString(content, *buf);
+    return content;
+}
+
 /**
  * Each version of table metadata is stored in a `metadata` directory and
  * has one of 2 formats:
@@ -1292,10 +1320,13 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     std::optional<String> table_uuid,
     bool use_table_uuid_for_metadata_file_selection,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     auto load_fn = [&]()
     {
+        if (check_access)
+            check_access((std::filesystem::path(table_path) / "metadata" / "").string());
         auto log = getLogger("IcebergMetadataFileResolver");
         MostRecentMetadataFileSelectionWay selection_way
             = data_lake_settings[DataLakeStorageSetting::iceberg_recent_metadata_file_by_last_updated_ms_field].value
@@ -1342,9 +1373,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A hint that cannot be read leaves the scheme unknown, and guessing it here would
                 /// widen what a destructive caller may delete, so the read is allowed to throw.
-                StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
+                pointer_content = readVersionHint(object_storage, table_path, check_access);
                 pointer_is_version_hint = true;
             }
             else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
@@ -1419,10 +1448,12 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                 continue;
             if (own_scheme_is_version_numbered && isVersionNumberedCommitScheme(filename) != *own_scheme_is_version_numbered)
                 continue;
-            auto [version, metadata_file_path, compression_method] = getMetadataFileAndVersion(path);
+            auto [version, metadata_file_path, compression_method, _] = getMetadataFileAndVersion(path);
 
             if (need_all_metadata_files_parsing)
             {
+                if (check_access)
+                    check_access(metadata_file_path);
                 auto metadata_file_object = getMetadataJSONObject(
                     metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid);
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
@@ -1593,7 +1624,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed && !ignore_metadata_pointer_overrides)
     {
@@ -1639,17 +1671,14 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             normalizeUuid(explicit_table_uuid),
             true,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
     else if (data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint].value && !ignore_metadata_pointer_overrides)
     {
-        auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
-        std::string metadata_file;
-        StoredObject version_hint(version_hint_path);
-        auto buf = object_storage->readObject(version_hint, ReadSettings{});
-        readString(metadata_file, *buf);
-        auto resolved
-            = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
+        const String metadata_file = readVersionHint(object_storage, table_path, check_access);
+        auto resolved = resolveMetadataFilenameFromVersionHint(
+            metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
         if (resolved.has_value())
         {
             LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
@@ -1669,11 +1698,12 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             table_uuid,
             false,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
 }
 
-String getCatalogMetadataFilePath(const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier)
+CatalogMetadataFilePath getCatalogMetadataFilePath(const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier)
 {
     DataLake::TableMetadata table_metadata;
     table_metadata.withDataLakeSpecificProperties().withLocation();
@@ -1687,7 +1717,9 @@ String getCatalogMetadataFilePath(const std::shared_ptr<DataLake::ICatalog> & ca
             "Catalog did not return a metadata file location for table '{}.{}'",
             namespace_name, table_name);
 
-    return table_metadata.getMetadataLocation(specific_properties->iceberg_metadata_file_location);
+    return {
+        .location = specific_properties->iceberg_metadata_file_location,
+        .path = table_metadata.getMetadataLocation(specific_properties->iceberg_metadata_file_location)};
 }
 
 MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
@@ -1701,7 +1733,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (!catalog)
         return getLatestOrExplicitMetadataFileAndVersion(
@@ -1714,13 +1747,15 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
             table_uuid,
             known_compression_method,
             /* force_fetch_latest_metadata */ true,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
 
+    const auto catalog_metadata_file = getCatalogMetadataFilePath(catalog, table_identifier);
     DataLakeStorageSettings effective_settings = data_lake_settings;
-    effective_settings[DataLakeStorageSetting::iceberg_metadata_file_path] = getCatalogMetadataFilePath(catalog, table_identifier);
+    effective_settings[DataLakeStorageSetting::iceberg_metadata_file_path] = catalog_metadata_file.path;
 
     /// A catalog's pointer IS the committed state, so it is resolved rather than overridden.
-    return getLatestOrExplicitMetadataFileAndVersion(
+    auto result = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         table_path,
         effective_settings,
@@ -1730,7 +1765,10 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
         table_uuid,
         known_compression_method,
         /* force_fetch_latest_metadata */ true,
-        /* ignore_metadata_pointer_overrides */ false);
+        /* ignore_metadata_pointer_overrides */ false,
+        check_access);
+    result.catalog_metadata_location = catalog_metadata_file.location;
+    return result;
 }
 
 

@@ -20,6 +20,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
@@ -141,6 +142,12 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
     return names;
 }
 
+bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet & columns, const String & top_k_filter_column)
+{
+    return !top_k_filter_column.empty() && columns.size() == 1 && *columns.begin() == top_k_filter_column
+        && conjunct.getDAGNode() && canBeMovedToTheFrontOfAndChain(conjunct.getDAGNode());
+}
+
 }
 
 MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
@@ -177,7 +184,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     const std::string & filter_column_name,
     const ContextPtr & context,
     bool is_final,
-    const NameSet & columns_read_before_filter)
+    const NameSet & columns_read_before_filter,
+    const String & top_k_filter_column)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -204,6 +212,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
             storage_columns_read_before_filter.insert(column_name);
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
+    where_optimizer_context.top_k_filter_column = top_k_filter_column;
 
     RPNBuilderTreeNode node(&filter_dag.findInOutputs(filter_column_name), context);
 
@@ -387,6 +396,56 @@ static bool isJoinRuntimeFilter(const RPNBuilderTreeNode & node)
     return false;
 }
 
+static bool isPlainColumn(const RPNBuilderTreeNode & node)
+{
+    return !node.isConstant() && !node.isSubqueryOrSet() && !node.isFunction();
+}
+
+/// A column, or `CAST(column, T)` where `T` is its type without `LowCardinality` (not `Bool`): the key analysis matches it as the column.
+static bool isColumn(const RPNBuilderTreeNode & node)
+{
+    if (isPlainColumn(node))
+        return true;
+
+    auto cast = node.toFunctionNodeOrNull();
+    if (!cast || (cast->getFunctionName() != "CAST" && cast->getFunctionName() != "_CAST") || cast->getArgumentsSize() != 2)
+        return false;
+
+    auto argument = cast->getArgumentAt(0);
+    if (!isPlainColumn(argument))
+        return false;
+
+    const auto & argument_type = argument.getDAGNode()->result_type;
+    const auto values_type = removeLowCardinalityAndNullable(argument_type);
+    return argument_type->lowCardinality() && !isBool(values_type)
+        && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
+/// Whether the condition keeps only a finite set of values of its column: `column = constant` or `column IN set`.
+static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
+{
+    auto function_node = node.toFunctionNodeOrNull();
+    if (!function_node)
+        return false;
+
+    const auto function_name = function_node->getFunctionName();
+    /// `column = ''` is rewritten to `empty(column)`.
+    if (function_name == "empty")
+        return function_node->getArgumentsSize() == 1 && isColumn(function_node->getArgumentAt(0));
+    if (function_node->getArgumentsSize() != 2)
+        return false;
+
+    auto lhs = function_node->getArgumentAt(0);
+    auto rhs = function_node->getArgumentAt(1);
+    if (function_name == "equals" || function_name == "isNotDistinctFrom")
+        return (isColumn(lhs) && rhs.isConstant()) || (lhs.isConstant() && isColumn(rhs));
+    if (function_name == "in" || function_name == "globalIn" || function_name == "nullIn" || function_name == "globalNullIn")
+        return isColumn(lhs) && (rhs.isConstant() || rhs.isSubqueryOrSet());
+    if (function_name == "has")
+        return lhs.isConstant() && isColumn(rhs);
+    return false;
+}
+
 static void collectConjuncts(const RPNBuilderTreeNode & node, std::vector<RPNBuilderTreeNode> & conjuncts)
 {
     auto fn = node.toFunctionNodeOrNull();
@@ -423,14 +482,16 @@ static bool conditionMayThrow(const ActionsDAG::Node * node)
 ///   2. Build a temporary `ConjunctInfo` for each conjunct: collect referenced columns,
 ///      check primary-index usability, and determine whether the conjunct is viable
 ///      (i.e., eligible to be moved to PREWHERE).
-///   3. Group viable conjuncts by their exact `NameSet` of referenced columns so that
-///      conditions on the same column set are scored together (better selectivity estimate).
+///   3. Group viable conjuncts by their exact `NameSet` of referenced columns and by whether they can use
+///      the primary key, so that conditions on the same column set are scored together (better selectivity estimate).
 ///      Conjuncts over physical columns where a condition that may throw follows another condition
 ///      are grouped by these physical columns instead, so that the throwing one is not moved ahead.
 ///   4. Emit non-viable conjuncts individually as single-node `Condition` objects (viable=false).
 ///   5. Emit each viable group as a single multi-node `Condition`, computing `good`,
-///      `estimated_row_count`, and `min_position_in_primary_key` for the whole group.
-void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context, std::set<Int64> & pk_positions) const
+///      `estimated_row_count`, and `min_position_in_primary_key` for the whole group;
+///      `pk_positions` gets the key position of each member that can use the primary key,
+///      and whether some member keeps only a finite set of values of that key column.
+void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context, MapWithMemoryTracking<Int64, bool> & pk_positions) const
 {
     /// Flatten the top-level AND chain into individual conjuncts.
     std::vector<RPNBuilderTreeNode> conjuncts;
@@ -478,8 +539,10 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             && columnsSupportPrewhere(info.columns)
             /// Do not move conditions involving all queried columns,
             /// unless the condition can be used as a string filter during the scan:
-            /// then it is beneficial on its own, because the reader skips copying the non-matching values.
+            /// then it is beneficial on its own, because the reader skips copying the non-matching values,
+            /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule.
             && (info.columns.size() < queried_columns.size()
+                || isReadByTopKFilterOnly(conjunct, info.columns, where_optimizer_context.top_k_filter_column)
                 || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
 
         info.expensive = isExpensiveExpression(conjunct);
@@ -503,7 +566,9 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
     std::vector<NameSet> storage_columns_guarding_throwing_condition;
     for (size_t i = 0; i < infos.size(); ++i)
     {
-        if (!infos[i].viable || infos[i].expensive || !conditionMayThrow(infos[i].node.getDAGNode()))
+        /// The AST-based optimization (the old analyzer with `query_plan_optimize_prewhere` disabled) has no DAG nodes.
+        const auto * dag_node = infos[i].node.getDAGNode();
+        if (!infos[i].viable || infos[i].expensive || !dag_node || !conditionMayThrow(dag_node))
             continue;
         for (size_t j = 0; j < i; ++j)
         {
@@ -515,25 +580,38 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         }
     }
 
+    auto is_guarded = [&](const ConjunctInfo & info)
+    {
+        return std::ranges::find(storage_columns_guarding_throwing_condition, info.storage_columns)
+            != storage_columns_guarding_throwing_condition.end();
+    };
+
     auto group_key = [&](const ConjunctInfo & info) -> const NameSet &
     {
-        if (std::ranges::find(storage_columns_guarding_throwing_condition, info.storage_columns)
-            != storage_columns_guarding_throwing_condition.end())
+        if (is_guarded(info))
             return info.storage_columns;
         return info.columns;
+    };
+
+    /// The end of PREWHERE is chosen per group, so a conjunct that cannot use the primary key must not share a group with one that can.
+    auto uses_primary_key = [&](const ConjunctInfo & info)
+    {
+        return where_optimizer_context.move_primary_key_columns_to_end_of_prewhere && !is_guarded(info) && info.may_use_primary_index
+            && findMinPosition(info.columns, primary_key_names_positions) != std::numeric_limits<Int64>::max() - 1;
     };
 
     struct Group
     {
         NameSet columns;
+        bool uses_primary_key = false;
         std::vector<size_t> indices;
     };
     std::vector<Group> groups;
 
-    auto find_group_idx = [&](const NameSet & cols) -> std::optional<size_t>
+    auto find_group_idx = [&](const NameSet & cols, bool uses_pk) -> std::optional<size_t>
     {
         for (size_t g = 0; g < groups.size(); ++g)
-            if (groups[g].columns == cols && !infos[groups[g].indices.front()].expensive)
+            if (groups[g].columns == cols && groups[g].uses_primary_key == uses_pk && !infos[groups[g].indices.front()].expensive)
                 return g;
         return std::nullopt;
     };
@@ -546,11 +624,12 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         if (!infos[i].viable)
             continue;
         const auto & key = group_key(infos[i]);
-        auto g = infos[i].expensive ? std::nullopt : find_group_idx(key);
+        const bool uses_pk = uses_primary_key(infos[i]);
+        auto g = infos[i].expensive ? std::nullopt : find_group_idx(key, uses_pk);
         if (!g.has_value())
         {
             group_of[i] = groups.size();
-            groups.push_back({key, {i}});
+            groups.push_back({key, uses_pk, {i}});
         }
         else
         {
@@ -627,7 +706,15 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 cond.min_position_in_primary_key = findMinPosition(group_columns, primary_key_names_positions);
                 if (!group_may_use_primary_index)
                     cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
-                pk_positions.emplace(cond.min_position_in_primary_key);
+                /// A guard group cannot be split by key usability, so the prefix of the key counts each of its members that can use the key.
+                for (size_t idx : group.indices)
+                {
+                    if (infos[idx].may_use_primary_index)
+                    {
+                        bool & keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
+                        keeps_finite_set = keeps_finite_set || keepsFiniteSetOfValues(infos[idx].node);
+                    }
+                }
             }
 
             /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
@@ -680,26 +767,31 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
                 && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
                 && columnsSupportPrewhere(columns)
                 && (columns.size() < queried_columns.size()
+                    || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
                     || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
             res.emplace_back(std::move(cond));
         }
         return res;
     }
 
-    std::set<Int64> pk_positions;
+    MapWithMemoryTracking<Int64, bool> pk_positions;
     analyzeImpl(res, node, where_optimizer_context, pk_positions);
 
     /// E.g., if the primary key is (a, b, c) but the condition is a = 1 and c = 1,
     /// we should only put (a = 1) to the tail of PREWHERE,
     /// and treat (c = 1) as a normal column.
+    /// Likewise, for a > 1 and b = 1 only (a > 1) goes to the tail of PREWHERE.
     if (where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
     {
         Int64 min_valid_pk_pos = -1;
-        for (auto pk_pos : pk_positions)
+        for (const auto & [pk_pos, keeps_finite_set] : pk_positions)
         {
             if (pk_pos != min_valid_pk_pos + 1)
                 break;
             min_valid_pk_pos = pk_pos;
+            /// The rows that pass a range on a key column are in general not sorted by the next key columns, so the key analysis usually cannot filter by them.
+            if (!keeps_finite_set)
+                break;
         }
         for (auto & cond : res)
         {

@@ -6,6 +6,7 @@
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupFactory.h>
+#include <Backups/BackupFileInfo.h>
 #include <Backups/BackupInMemory.h>
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSettings.h>
@@ -15,7 +16,6 @@
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Backups/RestoreSettings.h>
 #include <Backups/RestorerFromBackup.h>
-#include <Backups/getBackupDataFileName.h>
 #include <Core/UUID.h>
 #if CLICKHOUSE_CLOUD
 #include <Backups/BackupsHelper.h>
@@ -37,6 +37,7 @@
 #include <Common/setThreadName.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ThreadPool.h>
+#include <Common/ThreadPoolTaskTracker.h>
 #include <Common/thread_local_rng.h>
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
@@ -75,6 +76,8 @@ namespace ServerSetting
 
 namespace FailPoints
 {
+    extern const char backup_fail_writing_file[];
+    extern const char backup_pause_before_writing_file[];
     extern const char backup_pause_on_start[];
     extern const char backups_pause_before_publishing_progress[];
     extern const char restore_pause_before_publishing_final_progress[];
@@ -85,6 +88,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
@@ -430,6 +434,9 @@ struct BackupsWorker::BackupStarter
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
 
+        /// `BACKUP ... ASYNC` works after the request has ended.
+        backup_context->resetClientRequestCallbacks();
+
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
         /// so they reach the `used_privileges`/`missing_privileges` columns of `system.query_log`.
@@ -679,8 +686,6 @@ BackupMutablePtr BackupsWorker::openBackupForWriting(
     backup_create_params.is_internal_backup = backup_settings.internal;
     backup_create_params.is_lightweight_snapshot = backup_settings.experimental_lightweight_snapshot;
     backup_create_params.data_file_name_generator = backup_settings.data_file_name_generator;
-    chassert(backup_settings.data_file_name_prefix_length);
-    backup_create_params.data_file_name_prefix_length = *backup_settings.data_file_name_prefix_length;
     backup_create_params.backup_coordination = backup_coordination;
     backup_create_params.backup_uuid = backup_settings.backup_uuid;
     /// The logical backup id, not BackupStarter's `-internal-` suffixed infos-map key -- internal ON CLUSTER
@@ -717,6 +722,19 @@ void BackupsWorker::doBackup(
         auto zookeeper = context->getGlobalContext()->getZooKeeper();
         if (zookeeper->exists(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Backup ID {} has existed. Please unlock this backup or change another name", backup_id);
+    }
+
+    /// Fail fast, before collecting backup entries and building file infos for the whole table: a lightweight
+    /// snapshot backup only references object keys in the original object storage and stores no data, so using
+    /// it as the base of an incremental backup would compute diffs against data that is not present in the base.
+    if (backup_settings.base_backup_info)
+    {
+        auto base_backup = backup->getBaseBackup();
+        if (base_backup && !base_backup->getOriginalEndpoint().empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A lightweight snapshot backup {} cannot be used as the base backup of an incremental backup",
+                backup_settings.base_backup_info->toStringForLogging());
     }
 #endif
 
@@ -757,25 +775,37 @@ void BackupsWorker::doBackup(
 
         auto read_settings = getReadSettingsForBackup(context, backup_settings);
 
-        /// Prepare backup entries.
-        BackupEntries backup_entries;
-        {
-            BackupEntriesCollector backup_entries_collector(
-                backup_query->elements,
-                backup_settings,
-                backup_id,
-                backup_coordination,
-                read_settings,
-                context,
-                getThreadPool(backup_thread_pool_id));
-            backup_entries = backup_entries_collector.run();
-        }
-
-        /// Write the backup entries to the backup.
         chassert(backup);
         chassert(backup_coordination);
         chassert(context);
-        buildFileInfosForBackupEntries(backup, backup_entries, read_settings, backup_coordination, backup_thread_pool_id, context->getProcessListElement());
+
+        /// The entries without their names: building the file infos moves each name into the info it
+        /// belongs to. Scoped so that the pairs are gone before the backup is written, and so that a
+        /// reader of a name added between the two phases does not compile.
+        std::vector<BackupEntryPtr> backup_entries;
+        {
+            /// Prepare backup entries.
+            BackupEntries entries_with_names;
+            {
+                BackupEntriesCollector backup_entries_collector(
+                    backup_query->elements,
+                    backup_settings,
+                    backup_id,
+                    backup_coordination,
+                    read_settings,
+                    context,
+                    getThreadPool(backup_thread_pool_id));
+                entries_with_names = backup_entries_collector.run();
+            }
+
+            auto built = buildFileInfosForBackupEntries(
+                backup, std::move(entries_with_names), read_settings, backup_coordination, backup_thread_pool_id,
+                context->getProcessListElement());
+            backup_coordination->addFileInfos(std::move(built.file_infos));
+            backup_entries = std::move(built.entries);
+        }
+
+        /// Write the backup entries to the backup.
         writeBackupEntries(backup, std::move(backup_entries), backup_id, backup_coordination, is_internal_backup, backup_thread_pool_id, context->getProcessListElement());
 
         /// We have written our backup entries (there is no need to sync it with other hosts because it's the last stage).
@@ -814,16 +844,17 @@ void BackupsWorker::doBackup(
 }
 
 
-void BackupsWorker::buildFileInfosForBackupEntries(const BackupPtr & backup, const BackupEntries & backup_entries, const ReadSettings & read_settings, std::shared_ptr<IBackupCoordination> backup_coordination, ThreadPoolId thread_pool_id, QueryStatusPtr process_list_element)
+BackupFileInfosAndEntries BackupsWorker::buildFileInfosForBackupEntries(const BackupPtr & backup, BackupEntries && backup_entries, const ReadSettings & read_settings, std::shared_ptr<IBackupCoordination> backup_coordination, ThreadPoolId thread_pool_id, QueryStatusPtr process_list_element)
 {
     backup_coordination->setStage(Stage::BUILDING_FILE_INFOS, "", /* sync = */ true);
-    backup_coordination->addFileInfos(::DB::buildFileInfosForBackupEntries(backup_entries, backup->getBaseBackup(), read_settings, getThreadPool(thread_pool_id), process_list_element));
+    return ::DB::buildFileInfosForBackupEntries(
+        std::move(backup_entries), backup->getBaseBackup(), read_settings, getThreadPool(thread_pool_id), process_list_element);
 }
 
 
 void BackupsWorker::writeBackupEntries(
     BackupMutablePtr backup,
-    BackupEntries && backup_entries,
+    std::vector<BackupEntryPtr> && backup_entries,
     const OperationID & backup_id,
     std::shared_ptr<IBackupCoordination> backup_coordination,
     bool is_internal_backup,
@@ -858,7 +889,30 @@ void BackupsWorker::writeBackupEntries(
         std::shuffle(writing_order.begin(), writing_order.end(), thread_local_rng);
     }
 
-    ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::BACKUP_WORKER);
+    /// A task per entry, so that a slow one holds up nothing, bounded so that millions of them do not keep a
+    /// task each: `TaskTracker::add` admits one while fewer than this are in flight, and rethrows the first
+    /// failure. The runner it replaces tracked one task - a future and its shared state - per entry until the
+    /// whole phase was over, so a backup of many files spent memory proportional to their number on nothing
+    /// but bookkeeping.
+    const size_t max_tasks_inflight = 2 * std::max<size_t>(1, thread_pool.getMaxThreads());
+
+    LogSeriesLimiterPtr limited_log = std::make_shared<LogSeriesLimiter>(log, 1, 5);
+
+    /// Capturing by reference is fine: everything captured outlives the tracker, being created before it.
+    TaskTracker task_tracker(threadPoolCallbackRunnerUnsafe<void>(thread_pool, ThreadName::BACKUP_WORKER), max_tasks_inflight, limited_log);
+
+    /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to drain
+    /// it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds. The tracker cannot
+    /// take back a task the pool has already accepted, so `failed` is what keeps those from writing anything more.
+    /// Declared after the tracker, so it runs before `~TaskTracker`.
+    bool drained = false;
+    SCOPE_EXIT({
+        if (drained)
+            return;
+        failed = true;
+        task_tracker.safeWaitAll();
+    });
+
     for (size_t i = 0; i != backup_entries.size(); ++i)
     {
         if (failed)
@@ -866,7 +920,7 @@ void BackupsWorker::writeBackupEntries(
 
         size_t index = !writing_order.empty() ? writing_order[i] : i;
 
-        auto & entry = backup_entries[index].second;
+        auto & entry = backup_entries[index];
 
         if (entry->isFromRemoteFile())
         {
@@ -877,7 +931,7 @@ void BackupsWorker::writeBackupEntries(
         const auto & file_info = file_infos[index];
 
         /// Using references here is fine as the variables reference objects either belonging to `this` or passed as references in the
-        /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the runner (so it will be
+        /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the tracker (so it will be
         /// destroyed after)
         auto job = [&failed, &process_list_element, &backup, &file_info, &entry, this, is_internal_backup, &backup_id,
                     current_component = Coordination::getCurrentComponent()]()
@@ -889,6 +943,19 @@ void BackupsWorker::writeBackupEntries(
             {
                 if (process_list_element)
                     process_list_element->checkTimeLimit();
+
+                /// Holds the first write to get here, so that a test can have one outstanding while a
+                /// later one fails below. It is first so that it cannot be skipped: once a write has
+                /// failed, the ones that have not started return at the top of this job instead.
+                /// `pauseFailPoint` takes a `String`, which is not free once per written file, so ask
+                /// the cheap global flag before building one.
+                if (FailPointInjection::hasAnyFailPointBeenRegistered())
+                    FailPointInjection::pauseFailPoint(FailPoints::backup_pause_before_writing_file);
+
+                fiu_do_on(FailPoints::backup_fail_writing_file,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_writing_file is triggered");
+                });
 
                 backup->writeFile(file_info, std::move(entry));
 
@@ -915,18 +982,19 @@ void BackupsWorker::writeBackupEntries(
         };
 
         /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
-        /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
-        /// mostly such entries.
+        /// the counters, so it runs inline rather than costing a task and a round trip through the pool, and an
+        /// incremental backup is mostly such entries.
         if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
         {
             job();
             continue;
         }
 
-        runner.enqueueAndKeepTrack(std::move(job));
+        task_tracker.add(std::move(job));
     }
 
-    runner.waitForAllToFinishAndRethrowFirstError();
+    task_tracker.waitAll();
+    drained = true;
 }
 
 
@@ -956,6 +1024,9 @@ struct BackupsWorker::RestoreStarter
     {
         restore_settings = RestoreSettings::fromRestoreQuery(*restore_query);
         restore_context->makeQueryContext();
+
+        /// `RESTORE ... ASYNC` works after the request has ended.
+        restore_context->resetClientRequestCallbacks();
 
         /// `makeQueryContext` above reset `restore_context` to a fresh, empty `QueryPrivilegesInfo`. Account the
         /// privileges checked while restoring (in `RestorerFromBackup::checkAccessForObjectsFoundInBackup` and

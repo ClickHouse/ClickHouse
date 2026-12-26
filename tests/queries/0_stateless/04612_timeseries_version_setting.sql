@@ -56,6 +56,31 @@ SELECT count() FROM prometheusQuery(ts_version_5, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_6, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_7, 'up', 1000);
 
+SELECT '--- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---';
+SELECT extract(create_table_query, 'version = (\d+)')
+    FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version_0';
+ALTER TABLE ts_version_0 MODIFY COMMENT 'c';
+ALTER TABLE ts_version_0 MODIFY SETTING filter_by_min_time_and_max_time = 0;
+SELECT extract(create_table_query, 'version = (\d+)'), position(create_table_query, 'filter_by_min_time_and_max_time') > 0
+    FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version_0';
+ALTER TABLE ts_version_0 RESET SETTING filter_by_min_time_and_max_time;
+SELECT extract(create_table_query, 'version = (\d+)')
+    FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version_0';
+DETACH TABLE ts_version_0;
+ATTACH TABLE ts_version_0;
+-- Still version 0 after the reload: that version names the column with samples `time_series`.
+SELECT name FROM system.columns
+    WHERE database = currentDatabase() AND table = 'ts_version_0' AND name IN ('time_series', 'samples');
+-- Another version keeps the setting.
+ALTER TABLE ts_version_1 MODIFY COMMENT 'c';
+SELECT extract(create_table_query, 'version = (\d+)')
+    FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version_1';
+
+SELECT '--- a stored definition without the setting is formatted as version 0 ---';
+SELECT formatQuerySingleLine('ATTACH TABLE ts ENGINE = TimeSeries METRIC FAMILIES db.m');
+SELECT formatQuerySingleLine('ATTACH TABLE ts ENGINE = TimeSeries SETTINGS version = 4 METRIC FAMILIES db.m');
+SELECT formatQuerySingleLine('CREATE TABLE ts ENGINE = TimeSeries METRIC FAMILIES db.m');
+
 DROP TABLE ts_version_0;
 DROP TABLE ts_version_1;
 DROP TABLE ts_version_2;

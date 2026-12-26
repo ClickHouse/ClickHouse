@@ -255,7 +255,8 @@ static ContextPtr applyObfuscateSeedChanges(const ASTPtr & settings_ast, const C
     if (!resets.empty())
     {
         SettingsChanges clamped_resets;
-        updated_context->clampSettingsConstraintsForSettingsReset(resets, clamped_resets, SettingSource::QUERY);
+        std::vector<String> unchanged_resets;
+        updated_context->clampSettingsConstraintsForSettingsReset(resets, clamped_resets, unchanged_resets, SettingSource::QUERY);
         updated_context->resetSettingsToDefaultValue(resets);
         updated_context->applySettingsChanges(clamped_resets);
     }

@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <memory>
 
 namespace DB
 {
@@ -23,8 +24,19 @@ struct BuiltSetsByHash;
 using BuiltSetsByHashPtr = std::shared_ptr<BuiltSetsByHash>;
 
 class QueryPlan;
+class ReadFromMergeTree;
 
 struct DistributedPlanLocalObject;
+class QueryFoldedConstantsCache;
+
+struct TableOccurrences;
+
+/// The read of the single-node plan that a read of the plan with parallel replicas stands for, or nullptr.
+using FindSingleNodeRead = std::function<const ReadFromMergeTree *(const ReadFromMergeTree &)>;
+/// `FindSingleNodeRead` before the builder of the plan with parallel replicas binds it the tables of both query trees,
+/// the single-node one first (`collectTableOccurrences`).
+using FindSingleNodeReadByOccurrence = std::function<const ReadFromMergeTree *(
+    const std::shared_ptr<const TableOccurrences> &, const std::shared_ptr<const TableOccurrences> &, const ReadFromMergeTree &)>;
 
 /// What the builder of the plan with parallel replicas for automatic parallel replicas produced. When
 /// it built nothing, `skip_reason` says which kind of reason stopped it, so that the optimization can
@@ -42,9 +54,14 @@ struct PlanWithParallelReplicas
 
     std::unique_ptr<QueryPlan> plan;
     SkipReason skip_reason = SkipReason::None;
+    /// The tables of the single-node query tree and of the tree `plan` was built from (`collectTableOccurrences`),
+    /// which tell apart the reads of a table read more than once.
+    std::shared_ptr<const TableOccurrences> single_node_table_occurrences = nullptr;
+    std::shared_ptr<const TableOccurrences> replicas_table_occurrences = nullptr;
 };
 
-using QueryPlanWithParallelReplicasBuilder = std::function<PlanWithParallelReplicas(const BuiltSetsByHashPtr &, const LoggerPtr &)>;
+using QueryPlanWithParallelReplicasBuilder
+    = std::function<PlanWithParallelReplicas(const BuiltSetsByHashPtr &, const FindSingleNodeReadByOccurrence &, const LoggerPtr &)>;
 
 struct QueryPlanOptimizationSettings
 {
@@ -112,6 +129,7 @@ struct QueryPlanOptimizationSettings
     bool convert_any_join_to_semi_or_anti_join;
     bool try_use_top_k_optimization;
     bool top_k_through_join;
+    bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
     bool enable_group_by_top_k_optimization;
@@ -119,6 +137,9 @@ struct QueryPlanOptimizationSettings
     bool aggregation_having_prefilter;
     UInt64 top_k_optimization_observation_rows = 65536;
     bool top_k_optimization_shared_boundary = true;
+    /// The `distributed_group_by_top_k` of the initiator, on a parallel replicas follower only.
+    UInt64 distributed_group_by_top_k = 0;
+    UInt64 max_rows_to_group_by = 0;
 
     /// If we can swap probe/build tables in join
     /// true/false - always/never swap
@@ -134,6 +155,8 @@ struct QueryPlanOptimizationSettings
     /// default per-relation ON-clause restriction. CD-A is correct but incomplete; CD-C is correct
     /// and complete.
     JoinOrderConflictDetector query_plan_optimize_join_order_conflict_detector = JoinOrderConflictDetector::NONE;
+    /// DPsub chooses between hash and sort-merge joins using the sort order of the inputs.
+    bool query_plan_join_order_use_interesting_orders = true;
 
     /// Whether unmatched outer-join rows are padded with real SQL NULLs (true) rather than type
     /// defaults (false). The conflict detectors' null-rejection analysis only
@@ -205,6 +228,8 @@ struct QueryPlanOptimizationSettings
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
+    /// The plan is hidden from the user, so an exception must not name its projections.
+    bool hide_projection_reject_reasons = false;
     String force_projection_name;
 
     /// Bounds the cost of content-hashing IN-clause sets in projection matchers (today: aggregate
@@ -244,6 +269,8 @@ struct QueryPlanOptimizationSettings
     bool use_top_k_dynamic_filtering;
     bool use_top_k_dynamic_filtering_for_variable_length_types;
     bool use_skip_indexes_on_data_read;
+    /// `use_skip_indexes_on_data_read` of the query as it runs: `EXPLAIN` turns the setting off for its own planning.
+    bool use_skip_indexes_on_data_read_at_execution;
     size_t max_limit_for_top_k_optimization = 0;
 
     /// Setting needed for Sets (JOIN -> IN optimization)
@@ -289,13 +316,24 @@ struct QueryPlanOptimizationSettings
 
     size_t max_parallel_replicas = 1;
     size_t automatic_parallel_replicas_mode;
-    size_t min_bytes_per_task_for_reading;
+    /// Testing only: ignore what otherwise decides a small read before the cost model is consulted, the requirement
+    /// of a read task for every thread of every replica and the automatic
+    /// `automatic_parallel_replicas_min_bytes_per_replica`. A threshold set explicitly still applies.
+    bool automatic_parallel_replicas_ignore_thresholds;
+    /// The threshold in force, 0 if there is none. The automatic one is
+    /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
+    size_t automatic_parallel_replicas_max_counted_ranges;
+    float automatic_parallel_replicas_statistics_drift_ratio;
     bool automatic_parallel_replicas_remember_boundary = true;
+    UInt64 automatic_parallel_replicas_undecided_retry_after_executions = 0;
     /// Folded into the key under which automatic parallel replicas remembers the boundary of the single-replica
     /// plan; see `parallelReplicasBoundarySettingsHash`.
     UInt64 parallel_replicas_boundary_settings_hash = 0;
+    /// What the query folded its non-deterministic constants from, for the keys of the statistics automatic
+    /// parallel replicas collect (see `QueryFoldedConstantsCache::recordSource`). Null unless they consider the query.
+    std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
 
@@ -308,8 +346,15 @@ struct QueryPlanOptimizationSettings
     mutable UInt64 join_reorder_next_cluster_id = 0;
 
     /// Takes the sets the single-node plan already filled, so the probe plan can adopt them instead
-    /// of re-running the same subqueries, and the logger to say why it could not build a plan on.
+    /// of re-running the same subqueries, the reads of the single-node plan, and the logger to say why
+    /// it could not build a plan on.
     QueryPlanWithParallelReplicasBuilder query_plan_with_parallel_replicas_builder;
+
+    /// Set only while the probe plan of automatic parallel replicas is optimized. That plan is optimized without
+    /// `query_plan_optimize_primary_key`, so its reads have no index conditions, and direct read from a text
+    /// index takes them from the single-node read instead: building them would execute the `IN` subqueries
+    /// the probe plan could not adopt.
+    FindSingleNodeRead find_single_node_read;
 
     bool enable_parallel_replicas = false;
 };

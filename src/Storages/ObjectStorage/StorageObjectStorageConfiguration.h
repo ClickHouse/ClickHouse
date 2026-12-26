@@ -6,6 +6,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/StorageID.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/MutationCommands.h>
@@ -98,6 +99,8 @@ public:
     virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     virtual std::string getEngineName() const = 0;
+    /// The spec of the engine, for the checks of named collection overrides.
+    virtual SecretArgumentsSpec getSecretArgumentsSpec() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     virtual std::string getNamespaceType() const { return "namespace"; }
@@ -107,8 +110,13 @@ public:
     virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    virtual const String & getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
+
+    /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
+    /// write to a path computed at write time is checked against the same filtered grants. An empty string means that
+    /// only an unfiltered grant allows the write, e.g. when the raw URI does not end with the raw path.
+    [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     const Path & getPathForRead() const;
     // Path used for writing, it should not be globbed and might contain a partition key
@@ -152,8 +160,16 @@ public:
 
     virtual bool isDataLakeConfiguration() const { return false; }
     virtual bool isIcebergConfiguration() const { return false; }
+    virtual bool isDeltaLakeConfiguration() const { return false; }
 
     virtual bool supportsFullyQualifiedPaths() const { return false; }
+
+    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows, before the metadata is built.
+    /// It checks the grant for a path in the storage, or for a URI in another bucket.
+    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
+    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check = std::move(check); }
+    const SourceAccessCheck & getSourceAccessCheck() const { return source_access_check; }
+    bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check); }
 
     virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr) { return {}; }
@@ -398,6 +414,9 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set by `initialize` when the arguments come from a named collection.
+    bool initialized_from_named_collection = false;
+
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
     /// apply the `file_like_engine_default_partition_strategy` default to such tables: a pre-26.6
@@ -440,6 +459,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    SourceAccessCheck source_access_check;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;

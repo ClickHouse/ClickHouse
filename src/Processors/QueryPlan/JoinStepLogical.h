@@ -154,6 +154,7 @@ public:
     std::optional<double> getEstimatedCost() const { return estimated_cost; }
     std::optional<double> getEstimatedSelectivity() const { return estimated_selectivity; }
     bool hasImpreciseEstimate() const { return imprecise_estimate; }
+    bool estimateAssumesUniqueKey() const { return estimate_assumes_unique_key; }
     const std::unordered_map<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
 
@@ -163,7 +164,8 @@ public:
         bool imprecise_estimate_ = false,
         std::optional<double> estimated_cost_ = {},
         std::optional<double> estimated_selectivity_ = {},
-        UInt64 cluster_id_ = 0)
+        UInt64 cluster_id_ = 0,
+        bool estimate_assumes_unique_key_ = false)
     {
         optimized = true;
         result_rows_estimation = estimated_rows_;
@@ -172,6 +174,7 @@ public:
         estimated_cost = estimated_cost_;
         estimated_selectivity = estimated_selectivity_;
         cluster_id = cluster_id_;
+        estimate_assumes_unique_key = estimate_assumes_unique_key_;
     }
 
     UInt64 getClusterId() const { return cluster_id; }
@@ -219,8 +222,15 @@ public:
     bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
     void setDisjunctionsOptimizationApplied(bool v) { disjunctions_optimization_applied = v; }
 
+    /// The algorithm the join order optimizer chose for this join, if any. `join_algorithms` stays the user's list: the
+    /// physical join tries the planned algorithm first and falls back to that list.
+    std::optional<JoinAlgorithm> getPlannedAlgorithm() const { return planned_algorithm; }
+    void setPlannedAlgorithm(JoinAlgorithm algorithm) { planned_algorithm = algorithm; }
+
     /// Swap left and right sides
     void swapInputs();
+
+    static bool isDummyResultColumn(const ActionsDAG::Node & node);
 
     UInt64 getRightHashTableCacheKey() const { return right_hash_table_cache_key; }
     void setRightHashTableCacheKey(UInt64 right_hash_table_cache_key_) { right_hash_table_cache_key = right_hash_table_cache_key_; }
@@ -292,6 +302,7 @@ protected:
     /// True when the row count estimation used by join reordering was derived from the primary index
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
+    bool estimate_assumes_unique_key = false;
     UInt64 right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 
@@ -308,6 +319,7 @@ protected:
 private:
 
     bool disjunctions_optimization_applied = false;
+    std::optional<JoinAlgorithm> planned_algorithm;
 };
 
 

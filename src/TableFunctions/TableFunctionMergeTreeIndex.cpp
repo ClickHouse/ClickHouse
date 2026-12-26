@@ -167,8 +167,7 @@ ColumnsDescription TableFunctionMergeTreeIndex::getActualTableStructure(ContextP
 
     if (with_minmax)
     {
-        const auto & partition_key = metadata_snapshot->getPartitionKey();
-        for (const auto & column : MergeTreeData::getMinMaxColumns(partition_key, merge_tree->getSettings()))
+        for (const auto & column : MergeTreeData::getMinMaxColumns(*metadata_snapshot, merge_tree->getSettings()))
             columns.add({fmt::format("minmax_{}", column.name), std::make_shared<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)})});
     }
 
@@ -240,6 +239,8 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `table`       | The table name to read index and marks from.      |
 | `with_marks`  | Whether include columns with marks to the result. |
 | `with_minmax` | Whether include min-max index to the result.      |
+
+A key expression column needs `SELECT` on the columns it is computed from, and the marks columns need `SELECT` on all physical columns of the table.
 
 ## Returned value {#returned-value}
 

@@ -170,7 +170,8 @@ Pipe makePartPipe(
         std::make_shared<std::atomic<size_t>>(0),
         false,
         false,
-        false);
+        /*prefetch_begin_of_range=*/ false,
+        /*allow_remote_fs_prefetch=*/ true);
 
     /// keep speed limits, the caller checks sizes
     if (auto query_limits = read_step->getQueryInfo().storage_limits)
@@ -881,7 +882,10 @@ std::optional<ProjectionDescription> refreshHypotheticalProjection(
     String & reason)
 {
     if (!stored.required_columns.empty())
-        context->checkAccess(AccessType::SELECT, data.getStorageID(), stored.required_columns);
+        context->checkAccess(
+            AccessType::SELECT,
+            data.getStorageID(),
+            metadata->getColumns().getColumnNamesForSelectAccessCheck(stored.required_columns, context, data.getStorageID()));
     context->checkAccess(AccessType::ALTER_ADD_PROJECTION, data.getStorageID());
 
     std::optional<ProjectionDescription> fresh;
@@ -899,7 +903,10 @@ std::optional<ProjectionDescription> refreshHypotheticalProjection(
 
     /// an ALTER may retarget an ALIAS, so check the columns actually read
     if (!fresh->required_columns.empty())
-        context->checkAccess(AccessType::SELECT, data.getStorageID(), fresh->required_columns);
+        context->checkAccess(
+            AccessType::SELECT,
+            data.getStorageID(),
+            metadata->getColumns().getColumnNamesForSelectAccessCheck(fresh->required_columns, context, data.getStorageID()));
     return fresh;
 }
 

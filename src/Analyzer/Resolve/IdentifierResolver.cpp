@@ -372,12 +372,21 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// keep the catalog storage so engine checks (FINAL, SAMPLE, `_shard_num`) see the real table.
     /// `replaceStorageInQueryTree` swaps the view source in for execution after the passes.
     /// An analysis that does not swap it in (`replaced_storage`), like the inner query of an ordinary view, reads the table itself.
+    ///
+    /// If this analysis swaps the view source in, the real table is needed only for its metadata,
+    /// so skip taking a snapshot of its data. For `MergeTree` tables that snapshot covers all active
+    /// parts, and taking it for every block and every view is expensive on tables with many parts.
+    StorageSnapshotPtr storage_snapshot;
     if (auto view_source = context->getViewSource();
         view_source && view_source == replaced_storage && !context->isViewInnerQuery()
         && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted())
+    {
         metadata_snapshot = view_source->getInMemoryMetadataPtr(context, false);
+        storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, context);
+    }
+    else
+        storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
 
-    auto storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
     /// Pass the user-requested storage_id explicitly instead of letting the
     /// TableNode ctor read storage->getStorageID(), which can be mutated by
     /// a concurrent renameInMemory between tryGetTable and this point.

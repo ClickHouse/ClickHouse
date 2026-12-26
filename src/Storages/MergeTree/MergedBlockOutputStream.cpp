@@ -412,7 +412,7 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         writeIntText(rows_count, buffer);
     });
 
-    if (!new_part->ttl_infos.empty())
+    if (new_part->ttl_infos.needWriteTTLFile())
     {
         write_hashed_file("ttl.txt", [&](auto & buffer)
         {

@@ -39,3 +39,13 @@ function dumpServerLogs {
   rm -rf "$tmp" || true
   return 0
 }
+
+# The helpers below inspect a container from the host: the default image is built `FROM scratch` and has no
+# `sed`, `test`, or `stat` to run inside it.
+
+# The uid of the container's main process.
+function serverUid {
+  local cid="$1" pid
+  pid="$(docker inspect -f '{{.State.Pid}}' "$cid")"
+  docker top "$cid" -eo pid,uid | awk -v pid="$pid" '$1 == pid { print $2 }'
+}
