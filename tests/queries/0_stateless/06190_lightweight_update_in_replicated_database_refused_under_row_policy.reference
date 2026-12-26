@@ -1,0 +1,7 @@
+--- the subqueries read a restricted table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the subqueries do not read a restricted table
+1	init
+2	init
+3	3
