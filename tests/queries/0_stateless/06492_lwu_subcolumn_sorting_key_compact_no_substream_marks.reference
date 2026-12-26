@@ -1,0 +1,9 @@
+t_lwu_compact_key_array	k.size0	Sparse	Compact
+t_lwu_compact_key_json	k.a.b	Default	Compact
+t_lwu_compact_key_tuple	k.a	Default	Compact
+json	1000	500499500	2997
+array	1000	500499500	40
+tuple	1000	500499500	21
+json merged	1000	500499500	2997
+array merged	1000	500499500	40
+tuple merged	1000	500499500	21

@@ -192,15 +192,16 @@ IMergeTreeReader::IMergeTreeReader(
         if (data_part_info_for_read->isCompactPart()
             && !data_part_info_for_read->getIndexGranularityInfo().mark_type.with_substreams)
         {
+            /// A requested subcolumn can be stored as a column of its own, like the sorting key columns of a patch part.
             auto it = serializations_of_full_columns.find(column_to_read.getNameInStorage());
             if (it == serializations_of_full_columns.end())
             {
                 NameAndTypePair requested_column_in_storage{column.getNameInStorage(), column.getTypeInStorage()};
                 it = serializations_of_full_columns.emplace(
                     column_to_read.getNameInStorage(),
-                    column.isSubcolumn() ? getSerializationInPart(requested_column_in_storage) : serialization).first;
+                    column_to_read.isSubcolumn() ? getSerializationInPart(requested_column_in_storage) : serialization).first;
             }
-            serializations.emplace_back(column.isSubcolumn() ? std::move(serialization) : it->second);
+            serializations.emplace_back(column_to_read.isSubcolumn() ? std::move(serialization) : it->second);
         }
         else
             serializations.emplace_back(std::move(serialization));
