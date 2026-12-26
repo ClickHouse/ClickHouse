@@ -3624,7 +3624,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
         if (has_subcolumns_of_missing_columns)
         {
             auto extract_subcolumns_dag = createSubcolumnsExtractionActions(
-                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns);
+                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns,
+                /*with_ephemeral=*/ false);
             adding_missing_defaults_dag = ActionsDAG::merge(std::move(adding_missing_defaults_dag), std::move(extract_subcolumns_dag));
         }
 
