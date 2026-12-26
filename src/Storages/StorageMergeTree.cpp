@@ -203,7 +203,6 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_ENOUGH_SPACE;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
@@ -2912,7 +2911,8 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         if (isTTLMergeType(future_part->merge_type))
             ttl_merge_slot = MergeList::TTLMergeSlot(getContext()->getMergeList());
 
-        /// Test hook: a selected merge that fails before it starts, as when the parts cannot be tagged.
+        /// Test hook: a selected merge that fails before it starts, as when the parts cannot be
+        /// tagged or the disk space for the result cannot be reserved.
         fiu_do_on(FailPoints::mt_fail_selected_merge_before_start_once,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
@@ -2921,16 +2921,19 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
         auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot);
 
-        /// The merge is selected by the free space of the disk that has the most of it, but the result usually has to be written
-        /// to the volume of the source parts or to a later one. If there is no space there, do not throw an exception,
+        /// The volume of the parts can be full even if another one has space. Do not throw an exception,
         /// otherwise the background job would never get to the selection of mutations.
         if (!tagger->reserved_space)
+        {
+            auto explanation = PreformattedMessage::create(
+                "Not enough space for merging parts from {} to {}, the estimated size of the result is {}",
+                future_part->parts.front()->name, future_part->parts.back()->name, ReadableSize(needed_disk_space));
+            LOG_WARNING(LogFrequencyLimiter(log.load(), 300), explanation);
             return std::unexpected(SelectMergeFailure{
-                .reason = SelectMergeFailure::Reason::NOT_ENOUGH_SPACE,
-                .explanation = PreformattedMessage::create(
-                    "Not enough space for merging parts from {} to {}, the estimated size of the result is {}",
-                    future_part->parts.front()->name, future_part->parts.back()->name, ReadableSize(needed_disk_space)),
+                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                .explanation = std::move(explanation),
             });
+        }
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
@@ -3208,11 +3211,6 @@ bool StorageMergeTree::merge(
         if (!merge_select_result.has_value())
         {
             auto error = std::move(merge_select_result.error());
-
-            /// Unlike a background merge, `OPTIMIZE` reports the lack of space to the user.
-            if (error.reason == SelectMergeFailure::Reason::NOT_ENOUGH_SPACE)
-                throw Exception(std::move(error.explanation), ErrorCodes::NOT_ENOUGH_SPACE);
-
             out_disable_reason = std::move(error.explanation);
 
             /// If there is nothing to merge then we treat this merge as successful (needed for optimize final optimization).
@@ -3748,8 +3746,6 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         {
             if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
-            else if (merge_select_result.error().reason == SelectMergeFailure::Reason::NOT_ENOUGH_SPACE)
-                LOG_WARNING(LogFrequencyLimiter(log.load(), 300), "Cannot start merge: {}", merge_select_result.error().explanation.text);
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
         }

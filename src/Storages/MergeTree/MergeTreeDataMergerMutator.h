@@ -21,8 +21,6 @@ struct SelectMergeFailure
     {
         CANNOT_SELECT = 0,
         NOTHING_TO_MERGE = 1,
-        /// A merge is selected, but the space for its result cannot be reserved.
-        NOT_ENOUGH_SPACE = 2,
     };
 
     Reason reason = Reason::CANNOT_SELECT;

@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # If a disk is full, only the parts on it have to wait. The parts on the other disks of the storage policy are still
 # mutated, although the background job looks for a merge first, and a merge of the parts on the full disk cannot get
-# space either. `system.mutations` shows why the remaining parts are postponed, and `OPTIMIZE` reports an error.
+# space either. `system.mutations` shows why the remaining parts are postponed, and `OPTIMIZE` tells why it did nothing.
 #
 # A policy with several disks needs a configuration file, so the test runs `clickhouse-local`. With
 # `keep_free_space_ratio` = 1 a disk reports no free space, whatever the real disk has. With `move_factor` = 0
@@ -77,8 +77,9 @@ local_query no_space "
     $(wait_until "parts_to_do = 10 AND length(parts_postpone_reasons) = 10")
     SELECT p, sum(x), count() FROM t GROUP BY p ORDER BY p;
     SELECT is_done, parts_to_do, arrayDistinct(mapValues(parts_postpone_reasons)) FROM system.mutations WHERE database = currentDatabase();
-    OPTIMIZE TABLE t PARTITION 1 FINAL; -- { serverError NOT_ENOUGH_SPACE }
 "
+local_query no_space "OPTIMIZE TABLE t PARTITION 1 FINAL SETTINGS optimize_throw_if_noop = 1" 2>&1 \
+    | grep -o -m1 'Not enough space for merging parts from 1_1_1_0 to 1_10_10_0'
 
 echo 'There is space again'
 local_query enough_space "
