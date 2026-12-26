@@ -142,12 +142,13 @@ void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
 
     pushed_down_filter.clear();
     const auto * select = query_to_send->as<ASTSelectQuery>();
-    /// Only then is the header the select list: otherwise it holds the aggregation keys and states,
-    /// the arguments of the window functions, or the columns read.
+    /// Pair header columns with the `SELECT` list only when the first stage preserves the projection's column layout.
+    /// The actions before `ORDER BY` or `LIMIT BY` can put their keys first and omit constants or
+    /// repeated columns, so even headers of the same size can map a filter to the wrong column.
     const bool header_is_select_list = processed_stage == QueryProcessingStage::WithMergeableState
-        && !query_info.need_aggregate && !query_info.has_window;
-    if (storage->isObjectStorage() && header_is_select_list && filter_actions_dag && !filter_actions_dag->getOutputs().empty()
-        && select && select->select())
+        && !query_info.need_aggregate && !query_info.has_window
+        && select && select->select() && !select->orderBy() && !select->shuffle && !select->limitByLength();
+    if (storage->isObjectStorage() && header_is_select_list && filter_actions_dag && !filter_actions_dag->getOutputs().empty())
     {
         const auto & header_columns = getOutputHeader()->getColumnsWithTypeAndName();
         const auto & select_expressions = select->select()->children;
