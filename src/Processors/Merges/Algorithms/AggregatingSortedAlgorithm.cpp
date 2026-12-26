@@ -178,10 +178,7 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::initialize(const DB::Blo
 
     /// Just to make startGroup() simpler.
     if (def.allocates_memory_in_arena)
-    {
         def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 }
 
 void AggregatingSortedAlgorithm::AggregatingMergedData::startGroup(const ColumnRawPtrs & raw_columns, size_t row)
@@ -194,23 +191,13 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::startGroup(const ColumnR
     for (auto & column_to_aggregate : def.columns_to_aggregate)
         column_to_aggregate.column->insertDefault();
 
+    /// Previous group states were finalized and destroyed in `finishGroup`.
+    if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
+        def.arena->clear();
+
     /// Reset simple aggregation states for next row
     for (auto & desc : def.columns_to_simple_aggregate)
         desc.createState();
-
-    /// Frequent Arena creation may be too costly, because we have to increment the atomic
-    /// ProfileEvents counters when creating the first Chunk -- e.g. SELECT with
-    /// SimpleAggregateFunction(String) in PK and lots of groups may produce ~1.5M of
-    /// ArenaAllocChunks atomic increments, while LOCK is too costly for CPU
-    /// (~10% overhead here).
-    /// To avoid this, reset arena if and only if:
-    /// - arena is required (i.e. SimpleAggregateFunction(any, String) in PK),
-    /// - arena was used in the previous groups.
-    if (def.allocates_memory_in_arena && def.arena->allocatedBytes() > def.arena_size)
-    {
-        def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 
     is_group_started = true;
 }
