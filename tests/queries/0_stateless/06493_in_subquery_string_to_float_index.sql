@@ -105,6 +105,9 @@ SELECT 'a set of integers', count() FROM t_bloom_exact WHERE f IN (SELECT toUInt
 SELECT 'Decimal', f FROM t_bloom_exact WHERE f IN (SELECT toDecimal32('1.67', 2));
 SELECT 'Decimal, Array', count() FROM t_bloom_array WHERE a IN (SELECT [toDecimal32('1.67', 2)]);
 SELECT 'Bool', count() FROM t_bloom_exact WHERE f IN (SELECT true);
+SELECT 'SimpleAggregateFunction of Bool', count() FROM t_bloom_exact WHERE f IN (SELECT anySimpleState(true));
+SELECT 'SimpleAggregateFunction of Bool, Array', count() FROM t_bloom_array WHERE a IN (SELECT [anySimpleState(true)]);
+SELECT 'SimpleAggregateFunction of Bool, mapValues', count() FROM t_bloom_map WHERE m['k'] IN (SELECT anySimpleState(true));
 
 DROP TABLE t_order;
 DROP TABLE t_bloom;

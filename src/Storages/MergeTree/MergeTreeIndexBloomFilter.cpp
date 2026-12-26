@@ -9,6 +9,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -198,7 +199,7 @@ bool setMatchesFloatIndexByValue(DataTypePtr set_type, DataTypePtr index_type)
     if (const auto * set_array_type = typeid_cast<const DataTypeArray *>(set_type.get()))
         set_type = set_array_type->getNestedType();
     set_type = removeLowCardinalityAndNullable(set_type);
-    return (isInteger(set_type) || isFloat(set_type)) && !isBool(set_type);
+    return (isInteger(set_type) || isFloat(set_type)) && !isBool(set_type) && !isSimpleAggregateFunctionOfBool(*set_type);
 }
 
 ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)

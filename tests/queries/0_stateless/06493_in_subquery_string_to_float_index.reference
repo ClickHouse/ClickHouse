@@ -35,3 +35,6 @@ a set of integers	1
 Decimal	1.6725
 Decimal, Array	1
 Bool	3
+SimpleAggregateFunction of Bool	3
+SimpleAggregateFunction of Bool, Array	1
+SimpleAggregateFunction of Bool, mapValues	1
