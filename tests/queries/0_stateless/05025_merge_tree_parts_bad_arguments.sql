@@ -123,3 +123,18 @@ SELECT * FROM mergeTreeParts(
     parts(),
     disk(equals(type)),
     table_settings(index_granularity_bytes = 10485760)); -- { serverError BAD_ARGUMENTS }
+
+-- An `include` adds elements from the substitutions file of the server, which the description does not show,
+-- so the disk of the query does not take it, with or without `dynamic_disk_allow_include`.
+SELECT * FROM mergeTreeParts(
+    structure('x UInt8'),
+    parts(),
+    disk(type = s3_plain, endpoint = 'http://localhost:11111/test/mtp_bad_arguments/', include = 'some_section'),
+    table_settings(index_granularity_bytes = 10485760)); -- { serverError BAD_ARGUMENTS }
+
+SELECT * FROM mergeTreeParts(
+    structure('x UInt8'),
+    parts(),
+    disk(type = s3_plain, endpoint = 'http://localhost:11111/test/mtp_bad_arguments/', include = 'some_section'),
+    table_settings(index_granularity_bytes = 10485760))
+SETTINGS dynamic_disk_allow_include = 1; -- { serverError BAD_ARGUMENTS }

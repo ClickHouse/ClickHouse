@@ -708,6 +708,12 @@ static ValidatedDiskConfig getValidatedTransientDiskConfig(
     const auto & disk_args = function_args_expr->children;
     serialization = function->formatWithSecretsOneLine();
 
+    /// The caller has checked access for the source that the description names. An `include` adds elements from the
+    /// substitutions file of the server, which the description does not show, so a query-local disk does not take it,
+    /// whatever `dynamic_disk_allow_include` says.
+    if (usesInclude(disk_args))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The description of a query-local disk cannot have an `include`");
+
     auto validated = getValidatedDiskConfig(
         disk_args, serialization, context, /* attach */ false, /* for_system_database */ false, /* stored_definition */ false);
     auto & config = validated.config;
