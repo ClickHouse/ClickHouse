@@ -37,11 +37,20 @@ bool joinsByPartOfKey(
     if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
         return false;
 
-    /// An equality of two constant columns is no part of a key: it holds for every pair of rows or for none.
+    const BitSet joined = left | right;
+
+    /// A constant column distinguishes no rows, so the key of its table is complete without it. When the table of
+    /// the constant is not joined yet, the other column may still be a part of the key of a joined table.
     auto is_key_equality = [&](const JoinActionRef & edge)
     {
-        const auto op = std::get<0>(edge.asBinaryPredicate());
-        return (op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals) && query_graph.constantSides(edge) < 2;
+        auto [op, lhs, rhs] = edge.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+            return false;
+        const bool lhs_constant = query_graph.isConstantColumn(lhs);
+        const bool rhs_constant = query_graph.isConstantColumn(rhs);
+        if (lhs_constant == rhs_constant)
+            return !lhs_constant;
+        return !isSubsetOf((lhs_constant ? lhs : rhs).getSourceRelations(), joined);
     };
 
     auto connected_by_equivalence = [&](const JoinActionRef & edge)
@@ -63,7 +72,6 @@ bool joinsByPartOfKey(
         return has_member_in(left) && has_member_in(right);
     };
 
-    const BitSet joined = left | right;
     const auto left_relation = left.getSingleBit();
     const auto right_relation = right.getSingleBit();
     NameSet left_columns;

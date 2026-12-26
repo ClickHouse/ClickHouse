@@ -169,6 +169,20 @@ SELECT 'constant next to a key, greedy', count() FROM (EXPLAIN PLAN
     SETTINGS query_plan_optimize_join_order_algorithm = 'greedy', query_plan_join_swap_table = 'auto', use_statistics = 0)
 WHERE explain ILIKE '%p[%] ⋈ (%';
 
+-- The same when only `r` and `w` have the constant.
+SELECT 'constant next to a key, against a column, greedy', count() FROM (EXPLAIN PLAN
+    SELECT count() FROM tp_small AS p JOIN r ON r.src = p.k AND r.id = p.id
+    JOIN (SELECT materialize('wlr') AS src, toUInt64(substring(k, 2)) AS n FROM tw) AS w ON w.src = p.k AND w.n = r.x
+    SETTINGS query_plan_optimize_join_order_algorithm = 'greedy', query_plan_join_swap_table = 'auto', use_statistics = 0)
+WHERE explain ILIKE '%p[%] ⋈ (%';
+
+-- Here `w.src` is a column, so it can be a part of the key of `w`: `r` and `w` are not joined by `w.n` alone.
+SELECT 'column of a key against a constant, greedy', count() FROM (EXPLAIN PLAN
+    SELECT count() FROM (SELECT materialize('wlr') AS src, id FROM tp_small) AS p JOIN r ON r.src = p.src AND r.id = p.id
+    JOIN (SELECT src, toUInt64(substring(k, 2)) AS n FROM tw) AS w ON w.src = p.src AND w.n = r.x
+    SETTINGS query_plan_optimize_join_order_algorithm = 'greedy', query_plan_join_swap_table = 'auto', use_statistics = 0)
+WHERE explain ILIKE '%p[%] ⋈ (%';
+
 SELECT count() FROM p JOIN w ON w.src = p.src AND w.k = p.k JOIN r ON r.src = p.src AND r.id = p.id;
 
 DROP VIEW p_limit_by;

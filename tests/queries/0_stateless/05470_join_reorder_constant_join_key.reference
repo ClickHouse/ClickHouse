@@ -22,4 +22,6 @@ any join, greedy	1	1
 semi join	1
 written, with a semi join	0
 constant next to a key, greedy	1
+constant next to a key, against a column, greedy	1
+column of a key against a constant, greedy	0
 100000
