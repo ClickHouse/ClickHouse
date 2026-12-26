@@ -1223,7 +1223,12 @@ std::optional<FilterDAGInfo> buildCustomKeyFilterIfNeeded(const StoragePtr & sto
         /*check_access_rights=*/ true);
     checkCustomKeyQueryTreeReadsOnlyRow(filter_query_tree, parallel_replicas_custom_filter_ast);
 
-    return buildFilterInfo(std::move(filter_query_tree), table_expression_query_info.table_expression, planner_context, {});
+    auto filter_info = buildFilterInfo(std::move(filter_query_tree), table_expression_query_info.table_expression, planner_context, {});
+
+    if (const auto * filter_node = filter_info.actions.tryFindInOutputs(filter_info.column_name))
+        checkCustomKeyFilterType(filter_node->result_type, settings[Setting::parallel_replicas_custom_key].value);
+
+    return filter_info;
 }
 
 /// Parse `additional_table_filters` for this table expression and assign the AST into
