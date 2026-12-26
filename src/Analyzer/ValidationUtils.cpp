@@ -131,7 +131,14 @@ public:
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
         , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
-    {}
+    {
+        for (const auto & key : group_by_keys_nodes)
+        {
+            group_by_keys_node_types |= nodeTypeMask(*key);
+            if (const auto * function_key = key->as<FunctionNode>())
+                group_by_keys_function_names.insert(function_key->getFunctionName());
+        }
+    }
 
     void visitImpl(const QueryTreeNodePtr & node)
     {
@@ -245,13 +252,31 @@ private:
 
         const auto * function_node = node->as<FunctionNode>();
         bool result = (function_node && function_node->isAggregationCall())
-            || (!group_by_keys.empty() && group_by_keys.contains(node));
+            || (canBeEqualToGroupByKey(*node) && group_by_keys.contains(node));
         node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
         return result;
     }
 
+    static UInt32 nodeTypeMask(const IQueryTreeNode & node)
+    {
+        return UInt32(1) << static_cast<UInt32>(node.getNodeType());
+    }
+
+    /// The lookup hashes the whole subtree of the node, and it is asked for every node of an expression.
+    /// Equal nodes have the same type, and equal functions have the same name, so most nodes need no hash.
+    [[nodiscard]] bool canBeEqualToGroupByKey(const IQueryTreeNode & node) const
+    {
+        if (!(group_by_keys_node_types & nodeTypeMask(node)))
+            return false;
+
+        const auto * function_node = node.as<FunctionNode>();
+        return !function_node || group_by_keys_function_names.contains(function_node->getFunctionName());
+    }
+
     const QueryTreeNodes & group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
+    UInt32 group_by_keys_node_types = 0;
+    NameSet group_by_keys_function_names;
     const QueryTreeNodes & original_group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
