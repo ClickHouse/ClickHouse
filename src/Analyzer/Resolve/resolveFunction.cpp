@@ -50,6 +50,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -2048,6 +2049,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
+                rethrowIfQueryCancelled(e);
                 apply_constant_if_optimization = true;
             }
 
@@ -2185,6 +2187,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                             throw;
+                        rethrowIfQueryCancelled(e);
                         apply_constant_multi_if_optimization = true;
                     }
                 }
