@@ -12,17 +12,18 @@ namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-struct WatermarkSettings
+struct TimeAttributeSettings
 {
-    String time_attribute_column;
-    ASTPtr expression;
+    bool proctime = false;
+    String event_time_column;
+    ASTPtr watermark_expression;
     std::chrono::milliseconds idle_timeout{0};
 
 public:
-    [[nodiscard]] std::shared_ptr<WatermarkSettings> clone() const;
-    bool operator==(const WatermarkSettings & rhs) const;
+    [[nodiscard]] std::shared_ptr<TimeAttributeSettings> clone() const;
+    bool operator==(const TimeAttributeSettings & rhs) const;
 };
-using WatermarkSettingsPtr = std::shared_ptr<WatermarkSettings>;
+using TimeAttributeSettingsPtr = std::shared_ptr<TimeAttributeSettings>;
 
 ///////////////////////////////////////////////////////////////////////////////////
 struct WindowSettings
@@ -46,7 +47,7 @@ struct StreamSettings
     bool unordered = false;
     bool tail = false;
     CursorTreeNodePtr cursor;
-    WatermarkSettingsPtr watermark;
+    TimeAttributeSettingsPtr time_attribute;
     WindowSettingsPtr window;
 
 public:
