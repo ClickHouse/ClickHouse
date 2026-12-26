@@ -11,13 +11,13 @@
 #include <boost/noncopyable.hpp>
 
 #include <Common/logger_useful.h>
-#include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/saturatedDuration.h>
+#include <Common/waitCancellable.h>
 
 namespace ProfileEvents
 {
@@ -181,27 +181,13 @@ public:
             else
                 LOG_INFO(log, "No free connections in pool. Waiting indefinitely.");
 
-            while (true)
-            {
-                DB::CurrentThread::checkIfNotCancelled();
-
-                const auto now = std::chrono::steady_clock::now();
-                auto slice = std::chrono::duration_cast<std::chrono::steady_clock::duration>(wait_slice);
-                if (has_deadline)
-                {
-                    if (now >= deadline)
-                        throw DB::Exception(
-                            DB::ErrorCodes::NO_FREE_CONNECTION,
-                            "No free connection in pool of size {} after waiting {} ms",
-                            max_items,
-                            max_wait.count());
-                    /// Clamped, so the total wait cannot overrun the deadline by up to a slice.
-                    slice = std::min(slice, deadline - now);
-                }
-
-                if (available.wait_for(lock, slice, object_available))
-                    break;
-            }
+            auto wait_available = [&](auto slice) { return available.wait_for(lock, slice, object_available); };
+            if (!DB::waitCancellable(wait_available, has_deadline ? std::optional(deadline) : std::nullopt, wait_slice))
+                throw DB::Exception(
+                    DB::ErrorCodes::NO_FREE_CONNECTION,
+                    "No free connection in pool of size {} after waiting {} ms",
+                    max_items,
+                    max_wait.count());
         }
     }
 
