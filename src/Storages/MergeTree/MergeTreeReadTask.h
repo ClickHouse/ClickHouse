@@ -93,6 +93,9 @@ struct IndexReadTask
 
     std::vector<Column> columns;
     MergeTreeIndexWithCondition index;
+    /// The names of the conditions of the filter that reads from the indexes, in the order in which they would run in PREWHERE
+    /// without the direct read. It is the same in all tasks of a read. Empty if the order must not be changed.
+    Names conditions_order;
 
     [[nodiscard]] NamesAndTypesList getNamesAndTypesList() const;
 };

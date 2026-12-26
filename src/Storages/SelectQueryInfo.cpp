@@ -86,7 +86,6 @@ PrewhereInfo PrewhereInfo::clone() const
     prewhere_info.prewhere_column_name = prewhere_column_name;
     prewhere_info.remove_prewhere_column = remove_prewhere_column;
     prewhere_info.need_filter = need_filter;
-    prewhere_info.condition_ranks_without_text_index = condition_ranks_without_text_index;
 
     return prewhere_info;
 }

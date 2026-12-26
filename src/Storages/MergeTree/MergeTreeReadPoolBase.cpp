@@ -484,7 +484,7 @@ PartPrewherePtr MergeTreeReadPoolBase::buildPartPrewhereWithTextIndexPredicates(
         return makePartPrewhere(prewhere_info, column_names, std::move(part_index_read_tasks));
 
     PartPrewhereRewriter rewriter(*prewhere_info);
-    replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, columns, prewhere_info->condition_ranks_without_text_index);
+    replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, columns);
 
     /// The PREWHERE passes on only its outputs, so it has to return the inputs of the predicates that the query needs as well.
     NameSet query_inputs;

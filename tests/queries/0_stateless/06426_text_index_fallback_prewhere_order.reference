@@ -10,6 +10,12 @@ phrase
 100
 100
 pattern before a wider column
+pattern on a Nullable column
+9
+9
+pattern and a hint
+3
+3
 PREWHERE of the user keeps its order
 11
 11
@@ -17,8 +23,12 @@ absent	1	0	10300	0
 absent on data read	1	0	20400	0
 absent on data read scan	0	0	20400	0
 absent scan	0	0	10300	0
+hint	1	0	20200	0
+hint scan	0	0	10200	0
 like	1	0	10100	0
 like scan	0	0	10100	0
+nullable	1	0	10100	0
+nullable scan	0	0	10100	0
 phrase	1	1	10100	0
 phrase scan	0	0	10100	0
 user	1	0	20000	0

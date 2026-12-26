@@ -9,6 +9,7 @@ SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET max_rows_to_read = 0; -- the limit disables `use_skip_indexes_on_data_read`
 SET query_plan_direct_read_from_text_index = 1;
+SET query_plan_text_index_add_hint = 1;
 SET use_text_index_like_evaluation_by_dictionary_scan = 1;
 -- Abandon the dictionary scan on the first token with a non-embedded posting list.
 SET text_index_like_max_postings_to_read = 0;
@@ -27,6 +28,7 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_partial;
+DROP TABLE IF EXISTS tab_expressions;
 
 -- `k = 1` and the word `first` only in the first granule.
 CREATE TABLE tab
@@ -52,6 +54,23 @@ INSERT INTO tab_partial SELECT id, k, s FROM tab;
 ALTER TABLE tab_partial ADD INDEX idx(s) TYPE text(tokenizer = splitByNonAlpha);
 INSERT INTO tab_partial SELECT id, k, s FROM tab ORDER BY id LIMIT 100;
 
+-- The index of `t` does not know the order of the words, so it is only a hint for `t = 'x y'`.
+CREATE TABLE tab_expressions
+(
+    id UInt64,
+    k UInt8,
+    s String,
+    n Nullable(String),
+    t String,
+    INDEX idx_s(s) TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_n(n) TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_t(t) TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO tab_expressions SELECT id, k, s, if(id % 7 = 0, NULL, s), if(id % 3 = 0, 'x y', 'y x') FROM tab;
+
 -- With `use_skip_indexes_on_data_read = 1` the rows of the index reader are counted as well, with the direct read or without it.
 SELECT 'part without the index';
 SELECT count() FROM tab_partial WHERE hasToken(s, 'payload') AND k = 1 SETTINGS log_comment = 'absent';
@@ -71,6 +90,15 @@ SELECT 'pattern before a wider column';
 SELECT count() FROM tab WHERE body LIKE '%a%' AND s LIKE '%first%' SETTINGS log_comment = 'wide' FORMAT Null;
 SELECT count() FROM tab WHERE body LIKE '%a%' AND s LIKE '%first%' SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'wide scan' FORMAT Null;
 
+SELECT 'pattern on a Nullable column';
+SELECT count() FROM tab_expressions WHERE n LIKE '%token4%' AND k = 1 SETTINGS log_comment = 'nullable';
+SELECT count() FROM tab_expressions WHERE n LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'nullable scan';
+
+-- The rows of the hint are counted as well.
+SELECT 'pattern and a hint';
+SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND t = 'x y' AND k = 1 SETTINGS log_comment = 'hint';
+SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND t = 'x y' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'hint scan';
+
 SELECT 'PREWHERE of the user keeps its order';
 SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS log_comment = 'user';
 SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'user scan';
@@ -85,8 +113,9 @@ SELECT
     ProfileEvents['RowsReadByMainReader']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
-    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|user)( scan)?$')
+    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|nullable|hint|user)( scan)?$')
 ORDER BY log_comment;
 
 DROP TABLE tab;
 DROP TABLE tab_partial;
+DROP TABLE tab_expressions;

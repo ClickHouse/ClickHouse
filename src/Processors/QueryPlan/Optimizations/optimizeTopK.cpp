@@ -536,7 +536,6 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
 
         prewhere_info->prewhere_actions = std::move(combined);
         prewhere_info->prewhere_column_name = and_node->result_name;
-        prewhere_info->condition_ranks_without_text_index = existing_prewhere_info->condition_ranks_without_text_index;
     }
     else
     {

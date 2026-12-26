@@ -62,12 +62,15 @@ IndexReadTasks removeColumnsFromIndexReadTasks(const IndexReadTasks & index_read
 }
 
 void replaceTextIndexColumnsByPredicates(
-    PartPrewhereRewriter & rewriter,
-    const IndexReadTasks & index_read_tasks,
-    const NameOrderedSet & columns,
-    const PrewhereInfo::ConditionRanks & condition_ranks)
+    PartPrewhereRewriter & rewriter, const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns)
 {
+    chassert(!index_read_tasks.empty());
     auto & conjuncts = rewriter.getConjuncts();
+
+    /// From 1, the lower the earlier.
+    UnorderedMapWithMemoryTracking<String, size_t> condition_ranks;
+    for (const auto & name : index_read_tasks.begin()->second.conditions_order)
+        condition_ranks.emplace(name, condition_ranks.size() + 1);
 
     NameSet index_columns;
     for (const auto & [_, index_task] : index_read_tasks)
@@ -79,7 +82,7 @@ void replaceTextIndexColumnsByPredicates(
     {
         const ActionsDAG::Node * node;
         bool is_computed;
-        /// Not set if the optimizer did not order the conjunct, then it stays in place and is not overtaken.
+        /// Not set if the order of the conjunct must not be changed, then it stays in place and is not overtaken.
         std::optional<size_t> rank;
     };
 
@@ -87,21 +90,21 @@ void replaceTextIndexColumnsByPredicates(
     infos.reserve(conjuncts.size());
     for (const auto * conjunct : conjuncts)
     {
-        auto reads_only = [&](auto && is_allowed)
+        NameSet inputs;
+        visitReachableNodes({conjunct}, [&](const ActionsDAG::Node * node)
         {
-            return allReachableNodes({conjunct}, [&](const ActionsDAG::Node * node)
-            {
-                return node->type != ActionsDAG::ActionType::INPUT || is_allowed(node->result_name);
-            });
-        };
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                inputs.insert(node->result_name);
+            return VisitResult::Continue;
+        });
 
-        ConjunctInfo info{conjunct, !reads_only([&](const String & name) { return !columns.contains(name); }), std::nullopt};
-        if (auto it = condition_ranks.find(conjunct->result_name); it != condition_ranks.end())
-        {
-            /// A conjunct that is still filled from the index is the cheapest one.
-            const bool is_filled_from_index = reads_only([&](const String & name) { return index_columns.contains(name); });
-            info.rank = is_filled_from_index ? 0 : it->second;
-        }
+        ConjunctInfo info{conjunct, std::ranges::any_of(inputs, [&](const auto & name) { return columns.contains(name); }), std::nullopt};
+        /// A conjunct that is still filled from the index is the cheapest one. It can be a hint, which the filter did not have
+        /// before the rewrite.
+        if (!inputs.empty() && std::ranges::all_of(inputs, [&](const auto & name) { return index_columns.contains(name); }))
+            info.rank = 0;
+        else if (auto it = condition_ranks.find(conjunct->result_name); it != condition_ranks.end())
+            info.rank = it->second;
         infos.push_back(info);
     }
 
