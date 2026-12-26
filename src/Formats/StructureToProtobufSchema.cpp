@@ -10,6 +10,7 @@
 #include <Common/StringUtils.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -173,6 +174,8 @@ String prepareEnumAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & 
 
 String prepareAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent)
 {
+    checkStackSize();
+
     TypeIndex type_id = data_type->getTypeId();
 
     switch (data_type->getTypeId())
