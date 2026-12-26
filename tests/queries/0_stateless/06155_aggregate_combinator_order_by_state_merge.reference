@@ -1,0 +1,5 @@
+3
+3
+3
+AggregateFunction(sumOrderBy(\'0 ASC LIMIT 2\'), UInt8, UInt8)
+[4,2,1]
