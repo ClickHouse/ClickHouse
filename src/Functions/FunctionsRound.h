@@ -267,6 +267,8 @@ struct FloatRoundingComputation
     {
         Float64 scale;
         Float64 inverse;
+        /// Values with a magnitude from `limit` have no digits below `10^-N`: the next `Float64` is a step away or more.
+        Float64 limit;
     };
 
     static auto prepare(int digits)
@@ -280,6 +282,11 @@ struct FloatRoundingComputation
                 {
                     item.scale = static_cast<Float64>(intExp10(i++));
                     item.inverse = 1.0 / item.scale;
+                    /// The smallest power of two `p` with `p * 2^-52 * scale >= 1` (`p * 2^-52 >= scale` for a negative `N`).
+                    /// It is below 1 for `N > 15`. The products are exact, because `scale` is exact.
+                    item.limit = 0x1p-64;
+                    while (scale_mode == ScaleMode::Positive ? item.limit * 0x1p-52 * item.scale < 1.0 : item.limit * 0x1p-52 < item.scale)
+                        item.limit *= 2.0;
                 }
                 return res;
             }();
@@ -294,7 +301,7 @@ struct FloatRoundingComputation
         if constexpr (scale_mode == ScaleMode::Zero)
             return roundWithMode(val, rounding_mode);
         else if constexpr (is_directed)
-            return computeDirected(val, scale.scale, scale.inverse);
+            return computeDirected(val, scale);
         else if constexpr (scale_mode == ScaleMode::Positive)
         {
             /// `val * scale` overflows only if `val` has no digits after the N-th decimal place.
@@ -313,46 +320,33 @@ struct FloatRoundingComputation
 private:
     /// `floor(val)` is the largest value not above `val` among all `k / scale` (`k * scale` for a negative `N`) rounded to `Float64`.
     /// `ceil` is the smallest value not below `val`, and `trunc` is `floor` of the magnitude.
-    static ALWAYS_INLINE Float64 computeDirected(Float64 val, Float64 scale, Float64 inverse)
+    static ALWAYS_INLINE Float64 computeDirected(Float64 val, const Scales & scales)
     {
         const Float64 argument = rounding_mode == RoundingMode::Trunc ? std::abs(val) : val;
-        const Float64 scaled = scale_mode == ScaleMode::Positive ? argument * scale : divide(argument, scale, inverse);
-
-        /// Half of the distance between `val` and the next `Float64`, in steps.
-        const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
-        const Float64 half_gap = power_of_two * ((scale_mode == ScaleMode::Positive ? scale : inverse) * 0x1p-53);
+        const Float64 scaled
+            = scale_mode == ScaleMode::Positive ? argument * scales.scale : divide(argument, scales.scale, scales.inverse);
 
         /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or one step further in the rounding direction.
-        Float64 k = rounding_mode == RoundingMode::Ceil ? std::floor(scaled) : std::ceil(scaled);
-        if constexpr (rounding_mode == RoundingMode::Ceil)
-            k += isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
-        else
-            k -= isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
-        const Float64 res = scale_mode == ScaleMode::Positive ? divide(k, scale, inverse) : k * scale;
+        /// Both candidates are computed at once, which is cheaper than deciding first.
+        const Float64 k = rounding_mode == RoundingMode::Ceil ? std::floor(scaled) : std::ceil(scaled);
+        const Float64 next = rounding_mode == RoundingMode::Ceil ? k + 1.0 : k - 1.0;
+        const Float64 at_k = unscale(k, scales);
+        const Float64 at_next = unscale(next, scales);
+        const Float64 res = (rounding_mode == RoundingMode::Ceil ? at_k < argument : at_k > argument) ? at_next : at_k;
 
-        /// If the next `Float64` is a step away or more, `val` is one of these values.
-        /// Otherwise the result is `res` with the sign of `val`, which matters for a zero.
-        const UInt64 mask = half_gap < 0.5 ? 0x7FFFFFFFFFFFFFFFULL : 0;
+        /// For a large `val` the result is `val`. Otherwise it is `res` with the sign of `val`, which matters for a zero.
+        const UInt64 mask = std::abs(val) < scales.limit ? 0x7FFFFFFFFFFFFFFFULL : 0;
         const UInt64 bits = std::bit_cast<UInt64>(val);
         return std::bit_cast<Float64>(bits ^ ((bits ^ std::bit_cast<UInt64>(res)) & mask));
     }
 
-    /// Whether the value at `k` is above `argument` (below it for `ceil`).
-    static ALWAYS_INLINE bool isBeyond(Float64 k, Float64 argument, Float64 scale, [[maybe_unused]] Float64 half_gap)
+    /// `k / scale` (`k * scale` for a negative `N`) rounded to `Float64`, for an integer `k` up to 2^53.
+    static ALWAYS_INLINE Float64 unscale(Float64 k, const Scales & scales)
     {
-#if defined(__FMA__) || defined(__FP_FAST_FMA)
         if constexpr (scale_mode == ScaleMode::Positive)
-        {
-            /// `k / scale` rounds to `argument` if it is at most half of the last binary digit away.
-            /// The difference is exact when it is that small, and a tie is not possible.
-            if constexpr (rounding_mode == RoundingMode::Ceil)
-                return std::fma(argument, scale, -k) > half_gap;
-            else
-                return std::fma(-argument, scale, k) > half_gap;
-        }
-#endif
-        const Float64 value = scale_mode == ScaleMode::Positive ? k / scale : k * scale;
-        return rounding_mode == RoundingMode::Ceil ? value < argument : value > argument;
+            return divide(k, scales.scale, scales.inverse);
+        else
+            return k * scales.scale;
     }
 
     /// `a / scale` without a division. It is correctly rounded for an integer `a` up to 2^53: `scale` is `10^N` with `5^N < 2^45`,
