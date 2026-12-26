@@ -686,7 +686,7 @@ private:
             element.is_internal = true;
 
             if (settings[Setting::log_query_settings])
-                element.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                element.query_settings = settings.changedToPackedString();
 
             if (type == QueryLogElementType::EXCEPTION_WHILE_PROCESSING)
             {
@@ -724,7 +724,7 @@ public:
         bool synchronous_,
         ContextPtr job_context_,
         QueryStatusPtr query_status_)
-        : SinkToStorage(header)
+        : SinkToStorage(std::move(header))
         , dispatcher(dispatcher_)
         , synchronous(synchronous_)
         , job_context(std::move(job_context_))

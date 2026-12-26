@@ -235,7 +235,7 @@ MongoDBDictionarySource::MongoDBDictionarySource(
     const RemoteHostFilter * remote_host_filter_)
     : dict_struct{dict_struct_}
     , configuration{configuration_}
-    , sample_block{sample_block_}
+    , sample_block{std::move(sample_block_)}
     , remote_host_filter{remote_host_filter_}
 {
 }

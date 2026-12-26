@@ -373,14 +373,14 @@ public:
                 if (depth_current_argument != 2)
                     throw Exception(
                         ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "{} must be a array of arrays of tuples because an array of arrays of"
+                        "{} must be an array of arrays of tuples because an array of arrays of"
                         " tuples of first polygon indicates that it is part of MultiPolygon.",
                         getMessagePrefix(i));
             }
             else /// Polygon with holes case
             {
                 if (depth_current_argument != 1)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be a array of tuples.", getMessagePrefix(i));
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be an array of tuples.", getMessagePrefix(i));
             }
         }
 
