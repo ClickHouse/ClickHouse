@@ -6,7 +6,6 @@
 #include <boost/noncopyable.hpp>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/NameValueCollection.h>
-#include <Poco/Net/PartSource.h>
 #include <Poco/URI.h>
 
 namespace DB
@@ -73,31 +72,35 @@ public:
     /// Note that read() does not clear the form before reading the new values.
     void read(ReadBuffer & in);
 
+    /// Takes the limits for the fields of the request body from `settings`, e.g. the query context once user and
+    /// URL settings are applied. The URL parameters keep the limits the form was created with, also when `load`
+    /// parses them again.
+    void setBodyLimits(const Settings & settings);
+
     static const std::string ENCODING_URL; /// "application/x-www-form-urlencoded"
     static const std::string ENCODING_MULTIPART; /// "multipart/form-data"
     static const int UNKNOWN_CONTENT_LENGTH;
 
 protected:
-    void readQuery(ReadBuffer & in);
+    struct Limits
+    {
+        explicit Limits(const Settings & settings);
+
+        size_t max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size;
+    };
+
+    void readQuery(ReadBuffer & in, const Limits & limits);
     void readMultipart(ReadBuffer & in, PartHandler & handler);
 
 private:
     /// This buffer provides data line by line to check for boundary line in a convenient way.
     class MultipartReadBuffer;
 
-    struct Part
-    {
-        std::string name;
-        std::unique_ptr<Poco::Net::PartSource> source;
-    };
-
-    using PartVec = std::vector<Part>;
-
-    const size_t max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size;
+    const Limits url_limits;
+    Limits body_limits;
 
     std::string encoding;
     std::string boundary;
-    PartVec parts;
 };
 
 class HTMLForm::PartHandler
@@ -115,7 +118,7 @@ public:
     /// Returns false if last boundary found.
     bool skipToNextBoundary();
 
-    bool isActualEOF() const { return found_last_boundary; }
+    [[nodiscard]] bool isActualEOF() const { return found_last_boundary; }
 
 private:
     PeekableReadBuffer in;

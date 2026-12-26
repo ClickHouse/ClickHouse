@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Core/Field.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 
@@ -12,23 +13,20 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
-#include <Common/AlignedBuffer.h>
-#include <Common/Arena.h>
 #include <Common/NaNUtils.h>
 
 #include <Core/Settings.h>
 
-#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 
-#include <base/scope_guard.h>
+#include <Interpreters/FillingRow.h>
+#include <Interpreters/convertFieldToType.h>
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
@@ -54,10 +52,13 @@ Field zeroField(const Field & value)
         case Field::Types::Int128: return static_cast<Int128>(0);
         case Field::Types::UInt256: return static_cast<UInt256>(0);
         case Field::Types::Int256: return static_cast<Int256>(0);
+        case Field::Types::UInt512: return static_cast<UInt512>(0);
+        case Field::Types::Int512: return static_cast<Int512>(0);
         case Field::Types::Decimal32: return static_cast<Decimal32>(0);
         case Field::Types::Decimal64: return static_cast<Decimal64>(0);
         case Field::Types::Decimal128: return static_cast<Decimal128>(0);
         case Field::Types::Decimal256: return static_cast<Decimal256>(0);
+        case Field::Types::Decimal512: return static_cast<Decimal512>(0);
         default:
             break;
     }
@@ -75,147 +76,225 @@ bool isFiniteNonZero(const Field & value)
     return value != zeroField(value);
 }
 
-bool hasNonConstantKey(const QueryTreeNodes & keys)
+/// Whether `constant` fits the result type of `function_node`: otherwise `x + c` and `x * c` wrap around for every `x`, also where
+/// they are monotonic.
+bool fitsResultType(const FunctionNode & function_node, const Field & constant)
 {
-    for (const auto & key : keys)
-    {
-        if (!key->as<ConstantNode>())
-            return true;
-    }
-    return false;
+    return !constant.isNull()
+        && !convertFieldToType(constant, *removeNullable(removeLowCardinality(function_node.getResultType()))).isNull();
 }
 
-/// A keyless aggregation and the WITH TOTALS grand total emit a row even over empty input; a key set with a
-/// non-constant key cannot. `empty_result_for_aggregation_by_empty_set` suppresses all of these rows but the grand
-/// total, and the constant-keys setting suppresses them only when the whole query has no non-constant key.
-bool aggregationMayBeEmpty(const QueryNode & query_node, bool empty_result_for_empty_set, bool empty_result_for_constant_keys)
+/// Whether `function_node` with `constant` overflows for no value of `argument_type`.
+bool cannotOverflow(const FunctionNode & function_node, const Field & constant, const DataTypePtr & argument_type)
 {
-    if (query_node.isGroupByWithTotals())
-        return true;
-
-    if (empty_result_for_empty_set)
+    const auto function = function_node.getFunction();
+    if (!function || !function->hasInformationAboutMonotonicity() || !fitsResultType(function_node, constant))
         return false;
 
-    if (!query_node.hasGroupBy())
-        return true;
-
-    if (query_node.isGroupByWithGroupingSets())
-    {
-        for (const auto & grouping_set : query_node.getGroupBy().getNodes())
-        {
-            const auto * grouping_set_keys = grouping_set->as<ListNode>();
-            if (!grouping_set_keys || !hasNonConstantKey(grouping_set_keys->getNodes()))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// ROLLUP and CUBE keep constant keys to derive their grouping levels, so their key set stays keyed.
-    if (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube())
-        return false;
-
-    if (hasNonConstantKey(query_node.getGroupBy().getNodes()))
-        return false;
-
-    return !empty_result_for_constant_keys;
+    const auto type = removeNullable(removeLowCardinality(argument_type));
+    const auto [min, max] = fillRepresentableRangeOfColumnType(*type);
+    return !min.isNull() && function->getMonotonicityForRange(*type, min, max).is_monotonic;
 }
 
-bool hasNonConstantGroupingKey(const QueryNode & query_node)
+bool isWideInteger(const DataTypePtr & type)
 {
-    if (!query_node.hasGroupBy())
-        return false;
-
-    if (!query_node.isGroupByWithGroupingSets())
-        return hasNonConstantKey(query_node.getGroupBy().getNodes());
-
-    for (const auto & grouping_set : query_node.getGroupBy().getNodes())
-    {
-        const auto * grouping_set_keys = grouping_set->as<ListNode>();
-        if (grouping_set_keys && hasNonConstantKey(grouping_set_keys->getNodes()))
-            return true;
-    }
-    return false;
+    const auto stripped_type = removeNullable(removeLowCardinality(type));
+    return isInteger(stripped_type) && !isNativeInteger(stripped_type);
 }
 
-bool constantKeepsZeroAtZero(const Field & value, bool zero_has_no_sign)
+/// Whether the pass moves `arithmetic_function_node` out of the aggregate function `lower_aggregate_function_name` applied to it,
+/// before the checks of `enterImpl` for the integer accumulators of `sum` and `avg`.
+bool canMoveOutOfAggregateFunction(std::string_view lower_aggregate_function_name, const FunctionNode & arithmetic_function_node)
 {
-    switch (value.getType())
+    static const std::unordered_map<std::string_view, std::unordered_set<std::string_view>> supported_aggregate_functions
+        = {{"sum", {"multiply", "divide", "divideExact"}},
+           {"min", {"multiply", "divide", "divideExact", "plus", "minus"}},
+           {"max", {"multiply", "divide", "divideExact", "plus", "minus"}},
+           {"avg", {"multiply", "divide", "divideExact", "plus", "minus"}}};
+
+    const auto & arithmetic_function_arguments_nodes = arithmetic_function_node.getArguments().getNodes();
+    if (arithmetic_function_arguments_nodes.size() != 2)
+        return false;
+
+    auto supported_aggregate_function_it = supported_aggregate_functions.find(lower_aggregate_function_name);
+    if (supported_aggregate_function_it == supported_aggregate_functions.end())
+        return false;
+
+    const auto & arithmetic_function_name = arithmetic_function_node.getFunctionName();
+    if (!supported_aggregate_function_it->second.contains(arithmetic_function_name))
+        return false;
+
+    /// Exact integer division must retain per-row truncation and overflow checks.
+    if (arithmetic_function_name == "divideExact"
+        && isInteger(removeNullable(removeLowCardinality(arithmetic_function_node.getResultType()))))
+        return false;
+
+    const auto * left_argument_constant_node = arithmetic_function_arguments_nodes[0]->as<ConstantNode>();
+    const auto * right_argument_constant_node = arithmetic_function_arguments_nodes[1]->as<ConstantNode>();
+
+    if (!left_argument_constant_node && !right_argument_constant_node)
+        return false;
+
+    /// Do not rewrite `sum(1/n)` with `sum(1) * div(1/n)` because of lose accuracy
+    if (!right_argument_constant_node && (arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact"))
+        return false;
+
+    /** Arithmetic with a `Decimal` operand does not distribute over these aggregate functions. It computes
+      * in the native width of the decimal, into which the other operand is truncated, with an overflow
+      * check on every row, and `divide` drops the fractional digits beyond the scale of the decimal on
+      * every row. The hoisted operation runs once, on the aggregate, often in a wider type: for
+      * `a Decimal32(0)`, `sum(a / 2)` over `{1, 1}` is `0`, but `sum(a) / 2` is `1`, and `sum(a * 3)`
+      * throws `DECIMAL_OVERFLOW` for a row `999999999`, but `sum(a) * 3` does not.
+      */
+    /// Nor with an operand that is not an integer or a float: `min` and `max` order an `Array` or a `Tuple`
+    /// lexicographically, which an element-wise operation does not preserve, `sum` and `avg` reject an IP address,
+    /// and the arithmetic of a date, a time or an interval wraps around or throws at the bounds of its type.
+    for (const auto & argument : arithmetic_function_arguments_nodes)
     {
-        case Field::Types::UInt64:
-        case Field::Types::Int64:
-        case Field::Types::UInt128:
-        case Field::Types::Int128:
-        case Field::Types::UInt256:
-        case Field::Types::Int256:
-            break;
-        case Field::Types::Float64:
-            if (!isFinite(value.safeGet<Float64>()))
-                return false;
-            break;
-        default:
+        const WhichDataType which(removeNullable(removeLowCardinality(argument->getResultType())));
+        if (!which.isInteger() && !which.isFloat())
             return false;
     }
 
-    const Field zero = zeroField(value);
-    return zero < value || (zero_has_no_sign && value < zero);
-}
+    const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
+    if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
+        && !isFiniteNonZero(constant_node->getValue()))
+        return false;
 
-enum class EmptyStateHoist
-{
-    Keep,
-    Guard,
-    Decline,
-};
+    /// Nor a non-finite constant: `x + inf` is `nan` for `x = -inf`, so it does not keep the order of `x`.
+    if (constant_node->getValue().getType() == Field::Types::Float64 && !isFinite(constant_node->getValue().safeGet<Float64>()))
+        return false;
 
-EmptyStateHoist hoistOverEmptyState(
-    const String & arithmetic_function_name,
-    const Field & constant_value,
-    const IDataType & aggregate_result_type,
-    bool aggregated_argument_is_nullable,
-    bool aggregation_has_one_state,
-    bool date_time_overflow_throws)
-{
-    /// An aggregate over a Nullable operand has NULL as its empty state, and NULL survives the operation.
-    if (aggregated_argument_is_nullable)
-        return EmptyStateHoist::Keep;
-
-    /// Nullability can come from the other operand: then only the unrewritten aggregate is NULL over empty input.
-    /// It can also come from a `Variant` operand, which `min` and `max` do not accept, so this is not guarded.
-    if (aggregate_result_type.isNullable())
-        return EmptyStateHoist::Decline;
-
-    if (arithmetic_function_name == "plus" || arithmetic_function_name == "minus")
+    /// Integer arithmetic wraps around on overflow, so moved out of `min` or `max` it must overflow for no value of its argument.
+    /// `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own type: `sum(x) * c`
+    /// wraps around like `sum(x * c)` only in the same width. `avg(x) * c` is the mean of `x * c` unless the sum of `x` overflows,
+    /// which, in the same width, needs the sum of `x * c` to overflow too, except for `c = -1` (2^63 against -2^63), but not the
+    /// sum of `x + c`.
+    const auto result_type = removeNullable(removeLowCardinality(arithmetic_function_node.getResultType()));
+    const auto argument_type = removeNullable(removeLowCardinality(
+        arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType()));
+    if (isInteger(result_type))
     {
-        /// The guard adds a count() state to every group, and its hoisted expression is still computed from the empty
-        /// state, where checked date arithmetic can overflow.
-        if (!aggregation_has_one_state
-            || (date_time_overflow_throws && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(aggregate_result_type)))
-            return EmptyStateHoist::Decline;
-        return EmptyStateHoist::Guard;
+        if (lower_aggregate_function_name == "sum")
+        {
+            if (!(isNativeInteger(argument_type) && isNativeInteger(result_type)) && !argument_type->equals(*result_type))
+                return false;
+        }
+        else if (lower_aggregate_function_name == "avg")
+        {
+            if (arithmetic_function_name != "multiply"
+                || !((isNativeInteger(argument_type) && isNativeInteger(result_type)) || argument_type->equals(*result_type))
+                || constant_node->getValue() == Field(Int64(-1))
+                || !fitsResultType(arithmetic_function_node, constant_node->getValue()))
+                return false;
+        }
+        else if (!cannotOverflow(arithmetic_function_node, constant_node->getValue(), argument_type))
+            return false;
     }
 
-    /// In floating point a negative constant maps zero to a negative zero, which `1 / x` tells apart from zero.
-    if (constantKeepsZeroAtZero(constant_value, WhichDataType(aggregate_result_type).isInteger()))
-        return EmptyStateHoist::Keep;
-
-    return EmptyStateHoist::Decline;
+    return true;
 }
 
-Field emptyStateResult(const IAggregateFunction & function)
+/// Whether `sum` or `avg` must keep `node` inside because of `node` itself or of an operation below it that
+/// `canMoveOutOfAggregateFunction` moves out after `node`.
+bool mustStayInsideSumOrAvg(std::string_view lower_aggregate_function_name, const FunctionNode & node)
 {
-    Arena arena;
-    AlignedBuffer place(function.sizeOfData(), function.alignOfData());
-    function.create(place.data());
-    SCOPE_EXIT(function.destroy(place.data()));
+    const auto & function_name = node.getFunctionName();
+    const auto & arguments = node.getArguments().getNodes();
+    const auto * right_constant_node = arguments[1]->as<ConstantNode>();
+    const auto * constant_node = right_constant_node ? right_constant_node : arguments[0]->as<ConstantNode>();
+    const auto & moved_argument = arguments[right_constant_node ? 0 : 1];
 
-    auto column = function.getResultType()->createColumn();
-    function.insertResultInto(place.data(), *column, &arena);
-    return (*column)[0];
+    /// `sum` and `avg` of a float add up floats, but `sum(x)` and `avg(x)` add up an integer `x` in an integer type,
+    /// which can overflow: `sum(x / 1e10)` or `sum(x * 0.5)` for large `UInt64` values.
+    if (isFloat(removeNullable(removeLowCardinality(node.getResultType())))
+        && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
+        return true;
+
+    /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
+    if (lower_aggregate_function_name == "avg" && function_name != "divide" && function_name != "divideExact"
+        && isWideInteger(constant_node->getResultType()))
+        return true;
+
+    const auto * moved_function_node = moved_argument->as<FunctionNode>();
+    return moved_function_node && canMoveOutOfAggregateFunction(lower_aggregate_function_name, *moved_function_node)
+        && mustStayInsideSumOrAvg(lower_aggregate_function_name, *moved_function_node);
+}
+
+/// The states of an aggregation that return a row even if they have consumed none.
+enum class EmptyStates
+{
+    None,
+    /// The aggregation has no keys.
+    WithoutKeys,
+    /// For example the grand total of WITH TOTALS.
+    NextToGroups,
+};
+
+/// The planner removes constant keys.
+bool hasKeys(const QueryTreeNodes & nodes)
+{
+    return std::ranges::any_of(nodes, [](const auto & node) { return node->getNodeType() != QueryTreeNodeType::CONSTANT; });
+}
+
+EmptyStates getEmptyStates(const QueryNode & query_node, const Settings & settings)
+{
+    const auto & group_by_nodes = query_node.getGroupBy().getNodes();
+    size_t sets = 1;
+    size_t sets_without_keys = 0;
+    if (query_node.isGroupByWithGroupingSets())
+    {
+        sets = group_by_nodes.size();
+        sets_without_keys = std::ranges::count_if(group_by_nodes, [](const auto & set) { return !hasKeys(set->template as<ListNode &>().getNodes()); });
+    }
+    /// ROLLUP and CUBE keep constant keys and derive the rows without keys from the groups.
+    else if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !hasKeys(group_by_nodes))
+    {
+        sets_without_keys = 1;
+    }
+
+    bool returns_empty_state = sets_without_keys && !settings[Setting::empty_result_for_aggregation_by_empty_set];
+    if (query_node.hasGroupBy() && !query_node.isGroupByWithGroupingSets()
+        && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+        returns_empty_state = false;
+
+    /// No setting removes the grand total.
+    if (!returns_empty_state && !query_node.isGroupByWithTotals())
+        return EmptyStates::None;
+    return sets_without_keys == sets ? EmptyStates::WithoutKeys : EmptyStates::NextToGroups;
+}
+
+/// Whether moving `x op constant` out of the aggregate function keeps its result over no rows: NULL for a `Nullable` argument,
+/// `nan` for `avg`, and zero for `min`, `max` and `sum`.
+bool keepsResultOverNoRows(
+    std::string_view lower_aggregate_function_name,
+    const DataTypePtr & aggregate_function_result_type,
+    std::string_view arithmetic_function_name,
+    const DataTypePtr & argument_type,
+    const Field & constant)
+{
+    if (isNullableOrLowCardinalityNullable(argument_type))
+        return true;
+
+    /// Only the constant is `Nullable`, so the result over `x` is not NULL.
+    if (aggregate_function_result_type->isNullable())
+        return false;
+
+    if (lower_aggregate_function_name == "avg")
+        return true;
+
+    if (arithmetic_function_name == "plus" || arithmetic_function_name == "minus")
+        return false;
+
+    /// A negative constant turns a floating-point zero into a negative zero.
+    return isInteger(aggregate_function_result_type) || zeroField(constant) < constant;
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
   *             [min|max|avg]([multiply|divide|plus|minus]) -> [multiply|divide|plus|minus]([min|max|avg])
+  *
+  * If the aggregation can return a row over no rows, whose value the rewrite changes, for example `min(x + 1)` without GROUP BY:
+  *             min(x + 1) -> if(count() = 0, 0, min(x) + 1)
   *
   * TODO: Support `groupBitAnd`, `groupBitOr`, `groupBitXor` functions.
   * TODO: Support rewrite `f((2 * n) * n)` into '2 * f(n * n)'.
@@ -229,25 +308,14 @@ public:
     void enterImpl(QueryTreeNodePtr & node)
     {
         if (const auto * query_node = node->as<QueryNode>())
-            query_aggregations.push_back(
-                {aggregationMayBeEmpty(
-                     *query_node,
-                     getSettings()[Setting::empty_result_for_aggregation_by_empty_set],
-                     getSettings()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]),
-                 !hasNonConstantGroupingKey(*query_node)});
+            empty_states_of_queries.push_back(getEmptyStates(*query_node, getSettings()));
 
         if (!getSettings()[Setting::optimize_arithmetic_operations_in_aggregate_functions])
             return;
 
         auto * aggregate_function_node = node->as<FunctionNode>();
-        if (!aggregate_function_node || !aggregate_function_node->isAggregateFunction())
+        if (!aggregate_function_node || !aggregate_function_node->isAggregationCall())
             return;
-
-        static std::unordered_map<std::string_view, std::unordered_set<std::string_view>> supported_aggregate_functions
-            = {{"sum", {"multiply", "divide"}},
-               {"min", {"multiply", "divide", "plus", "minus"}},
-               {"max", {"multiply", "divide", "plus", "minus"}},
-               {"avg", {"multiply", "divide", "plus", "minus"}}};
 
         auto & aggregate_function_arguments_nodes = aggregate_function_node->getArguments().getNodes();
         if (aggregate_function_arguments_nodes.size() != 1)
@@ -258,75 +326,33 @@ public:
         if (!arithmetic_function_node_typed)
             return;
 
-        const auto & arithmetic_function_arguments_nodes = arithmetic_function_node_typed->getArguments().getNodes();
-        if (arithmetic_function_arguments_nodes.size() != 2)
-            return;
-
         /// Aggregate functions[sum|min|max|avg] is case-insensitive, so we use lower cases name
         auto lower_aggregate_function_name = Poco::toLower(aggregate_function_node->getFunctionName());
-
-        auto supported_aggregate_function_it = supported_aggregate_functions.find(lower_aggregate_function_name);
-        if (supported_aggregate_function_it == supported_aggregate_functions.end())
+        if (!canMoveOutOfAggregateFunction(lower_aggregate_function_name, *arithmetic_function_node_typed))
             return;
 
         const auto & arithmetic_function_name = arithmetic_function_node_typed->getFunctionName();
-        if (!supported_aggregate_function_it->second.contains(arithmetic_function_name))
-            return;
-
+        const auto & arithmetic_function_arguments_nodes = arithmetic_function_node_typed->getArguments().getNodes();
         const auto * left_argument_constant_node = arithmetic_function_arguments_nodes[0]->as<ConstantNode>();
         const auto * right_argument_constant_node = arithmetic_function_arguments_nodes[1]->as<ConstantNode>();
 
-        if (!left_argument_constant_node && !right_argument_constant_node)
+        /// The operations that would be moved out before one that must stay inside stay inside too,
+        /// so the aggregate function keeps the whole expression.
+        if ((lower_aggregate_function_name == "sum" || lower_aggregate_function_name == "avg")
+            && mustStayInsideSumOrAvg(lower_aggregate_function_name, *arithmetic_function_node_typed))
             return;
 
-        /** Arithmetic with a `Decimal` operand does not distribute over these aggregate functions. It computes
-          * in the native width of the decimal, into which the other operand is truncated, with an overflow
-          * check on every row, and `divide` drops the fractional digits beyond the scale of the decimal on
-          * every row. The hoisted operation runs once, on the aggregate, often in a wider type: for
-          * `a Decimal32(0)`, `sum(a / 2)` over `{1, 1}` is `0`, but `sum(a) / 2` is `1`, and `sum(a * 3)`
-          * throws `DECIMAL_OVERFLOW` for a row `999999999`, but `sum(a) * 3` does not.
-          */
-        /// Nor with an operand that is not an integer or a float, except a date, a time or an interval under `min` or `max`:
-        /// `min` and `max` order an `Array` or a `Tuple` lexicographically, which an element-wise operation does not preserve,
-        /// `sum` and `avg` reject an IP address, and `avg` of a date, a time or an interval is rounded to its unit.
-        const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
-        bool has_date_time_argument = false;
-        bool has_day_or_longer_interval = false;
-        for (const auto & argument : arithmetic_function_arguments_nodes)
-        {
-            const auto argument_type = removeNullable(removeLowCardinality(argument->getResultType()));
-            const WhichDataType which(argument_type);
-            if (!which.isInteger() && !which.isFloat()
-                && !(is_min_or_max && (which.isInterval() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())))
-                return;
+        const auto empty_states = empty_states_of_queries.empty() ? EmptyStates::NextToGroups : empty_states_of_queries.back();
+        const bool need_guard = empty_states != EmptyStates::None
+            && !keepsResultOverNoRows(
+                lower_aggregate_function_name,
+                aggregate_function_node->getResultType(),
+                arithmetic_function_name,
+                arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType(),
+                (right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node)->getValue());
 
-            has_date_time_argument |= which.isDateTimeOrDateTime64() || which.isTime64();
-            if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(argument_type.get()))
-                has_day_or_longer_interval |= interval_type->getKind() >= IntervalKind(IntervalKind::Kind::Day);
-        }
-
-        /// A day or longer is added to a `DateTime` or a `Time64` in the calendar of its time zone, which is not monotone
-        /// across a DST change or a month end: a month before both `12-30 23:55` and `12-31 00:00` is on `11-30`.
-        if (has_date_time_argument && has_day_or_longer_interval)
-            return;
-
-        const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
-        if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide") && !isFiniteNonZero(constant_node->getValue()))
-            return;
-
-        const auto query_aggregation = query_aggregations.empty() ? QueryAggregation{} : query_aggregations.back();
-        const auto & aggregated_argument_node
-            = right_argument_constant_node ? arithmetic_function_arguments_nodes[0] : arithmetic_function_arguments_nodes[1];
-        const auto empty_state_hoist = query_aggregation.may_be_empty
-            ? hoistOverEmptyState(
-                  arithmetic_function_name,
-                  constant_node->getValue(),
-                  *aggregate_function_node->getResultType(),
-                  aggregated_argument_node->getResultType()->isNullable(),
-                  query_aggregation.has_one_state,
-                  getSettings()[Setting::date_time_overflow_behavior] == FormatSettings::DateTimeOverflowBehavior::Throw)
-            : EmptyStateHoist::Keep;
-        if (empty_state_hoist == EmptyStateHoist::Decline)
+        /// The guard would add a `count()` to the state of every group.
+        if (need_guard && empty_states == EmptyStates::NextToGroups)
             return;
 
         /** Need reverse max <-> min for:
@@ -348,10 +374,6 @@ public:
 
         if (left_argument_constant_node && !right_argument_constant_node)
         {
-            /// Do not rewrite `sum(1/n)` with `sum(1) * div(1/n)` because of lose accuracy
-            if (arithmetic_function_name == "divide")
-                return;
-
             /// Rewrite `aggregate_function(inner_function(constant, argument))` into `inner_function(constant, aggregate_function(argument))`
             const auto & left_argument_constant_value_literal = left_argument_constant_node->getValue();
 
@@ -368,7 +390,8 @@ public:
             /// Rewrite `aggregate_function(inner_function(argument, constant))` into `inner_function(aggregate_function(argument), constant)`
             const auto & right_argument_constant_value_literal = right_argument_constant_node->getValue();
 
-            bool need_reverse = (arithmetic_function_name == "multiply" || arithmetic_function_name == "divide") && right_argument_constant_value_literal < zeroField(right_argument_constant_value_literal);
+            bool need_reverse = (arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
+                && right_argument_constant_value_literal < zeroField(right_argument_constant_value_literal);
 
             if (need_reverse)
                 lower_aggregate_function_name = get_reverse_aggregate_function_name(lower_aggregate_function_name);
@@ -383,12 +406,12 @@ public:
         if (!optimized_function_node->getResultType()->equals(*node->getResultType()))
             return;
 
-        /// Within a guard's hoisted expression the aggregation is non-empty wherever its value is used.
-        const bool inside_guard = !open_guards.empty() && open_guards.back().second == query_aggregations.size();
-        if (empty_state_hoist == EmptyStateHoist::Guard && !inside_guard)
+        /// The operations moved out below a guard are already covered by it.
+        const bool is_guarded = !guards.empty() && guards.back().second == getSubqueryDepth();
+        if (need_guard && !is_guarded)
         {
-            optimized_function_node = guardEmptyState(std::move(optimized_function_node), *aggregate_function_node);
-            open_guards.emplace_back(&node, query_aggregations.size());
+            optimized_function_node = guardAgainstNoRows(std::move(optimized_function_node));
+            guards.emplace_back(&node, getSubqueryDepth());
         }
 
         node = std::move(optimized_function_node);
@@ -396,41 +419,37 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (!open_guards.empty() && open_guards.back().first == &node)
-            open_guards.pop_back();
+        if (!guards.empty() && guards.back().first == &node)
+            guards.pop_back();
 
         if (node->as<QueryNode>())
-            query_aggregations.pop_back();
+            empty_states_of_queries.pop_back();
     }
 
 private:
-    struct QueryAggregation
-    {
-        bool may_be_empty = true;
-        bool has_one_state = false;
-    };
+    /// For the queries that enclose the current node.
+    std::vector<EmptyStates> empty_states_of_queries;
+    /// The guards that enclose the current node, each with its subquery depth.
+    std::vector<std::pair<const QueryTreeNodePtr *, size_t>> guards;
 
-    std::vector<QueryAggregation> query_aggregations;
-    std::vector<std::pair<const QueryTreeNodePtr *, size_t>> open_guards;
-
-    /// if(count() = 0, <result of the unrewritten aggregate over an empty state>, hoisted)
-    QueryTreeNodePtr guardEmptyState(QueryTreeNodePtr hoisted_node, const FunctionNode & aggregate_function_node)
+    /// if(count() = 0, <zero or NULL>, node)
+    QueryTreeNodePtr guardAgainstNoRows(QueryTreeNodePtr node)
     {
+        const auto result_type = node->getResultType();
+
         auto count_node = std::make_shared<FunctionNode>("count");
         resolveAggregateFunctionNodeByName(*count_node, count_node->getFunctionName());
 
-        auto is_empty_node = std::make_shared<FunctionNode>("equals");
-        is_empty_node->markAsOperator();
-        is_empty_node->getArguments().getNodes() = {std::move(count_node), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
-        resolveOrdinaryFunctionNodeByName(*is_empty_node, is_empty_node->getFunctionName(), getContext());
+        auto equals_node = std::make_shared<FunctionNode>("equals");
+        equals_node->markAsOperator();
+        equals_node->getArguments().getNodes() = {std::move(count_node), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
+        resolveOrdinaryFunctionNodeByName(*equals_node, equals_node->getFunctionName(), getContext());
 
-        auto empty_state_result_node = std::make_shared<ConstantNode>(
-            emptyStateResult(*aggregate_function_node.getAggregateFunction()), aggregate_function_node.getResultType());
-
-        auto guard_node = std::make_shared<FunctionNode>("if");
-        guard_node->getArguments().getNodes() = {std::move(is_empty_node), std::move(empty_state_result_node), std::move(hoisted_node)};
-        resolveOrdinaryFunctionNodeByName(*guard_node, guard_node->getFunctionName(), getContext());
-        return guard_node;
+        auto if_node = std::make_shared<FunctionNode>("if");
+        if_node->getArguments().getNodes()
+            = {std::move(equals_node), std::make_shared<ConstantNode>(result_type->getDefault(), result_type), std::move(node)};
+        resolveOrdinaryFunctionNodeByName(*if_node, if_node->getFunctionName(), getContext());
+        return if_node;
     }
 
     QueryTreeNodePtr cloneArithmeticFunctionAndWrapArgumentIntoAggregateFunction(

@@ -1,10 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <IO/ReadBuffer.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
+#include <base/scope_guard.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 namespace DB
@@ -13,10 +16,9 @@ namespace DB
 /// Wrapper around KafkaConsumer2 that manages locks, committed offsets and intent sizes in Keeper.
 ///
 /// It assigns a specific list of topic partitions to KafkaConsumer2 without relying on the rebalance logic of Kafka.
-/// The general workflow how to use this class is quite error-prone, but a lot of this boils down to the quirks of
-/// librdkafka:
+/// The general workflow to use this class:
 ///   1. If `isInUse()` returns false, `startUsing` must be called before calling `prepareToPoll` or `poll`. This will
-/// create the librdkafka consumer inside KafkaConsumer2 if necessary
+/// create the Kafka client inside KafkaConsumer2 if necessary
 ///   2. If `needsKeeper()` returns true, then `setKeeper` must be called to set the new Keeper session.
 ///   3. If `prepareToPoll` returns an empty optional, then it is possible to call `poll` to start to consume some
 /// messages.
@@ -24,7 +26,7 @@ namespace DB
 /// `OffsetGuard`.
 ///
 /// From thread-safety perspective the functions of this class falls into three categories:
-///   a) Functions `startUsing`, `stopUsing` and `moveConsumer`: they need exclusive access to the object, so they
+///   a) Functions `startUsing` and `stopUsing`: they need exclusive access to the object, so they
 /// cannot be called simultaneously with other functions. No exceptions.
 ///   b) Function `getStat`: it can be called simultaneously with any other functions (including itself), except for
 /// the functions of category a).
@@ -45,13 +47,15 @@ public:
     public:
         explicit MessageInfo(const KafkaConsumer2 & kafka_consumer_);
 
-        String currentTopic() const;
-        int32_t currentPartition() const;
-        int64_t currentOffset() const;
-        String currentKey() const;
-        String currentPayload() const;
-        boost::optional<cppkafka::MessageTimestamp> currentTimestamp() const;
-        const cppkafka::Message::HeaderListType & currentHeaderList() const;
+        [[nodiscard]] String currentTopic() const;
+        [[nodiscard]] int32_t currentPartition() const;
+        [[nodiscard]] int64_t currentOffset() const;
+        /// Views into the message, see `KafkaConsumer2::currentKey`.
+        [[nodiscard]] std::string_view currentKey() const;
+        [[nodiscard]] std::string_view currentPayload() const;
+        /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
+        [[nodiscard]] std::optional<int64_t> currentTimestampMs() const;
+        [[nodiscard]] const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const;
 
     private:
         const KafkaConsumer2 & kafka_consumer;
@@ -60,19 +64,29 @@ public:
     class OffsetGuard
     {
     public:
-        OffsetGuard(KeeperHandlingConsumer & consumer_, int64_t new_offset_);
+        OffsetGuard(KeeperHandlingConsumer & consumer_, int64_t new_offset_, bool replays_existing_intent_);
         OffsetGuard(OffsetGuard && other) noexcept;
         ~OffsetGuard();
 
         void commit();
+        /// Rolls back the offsets. Only valid when the insert of the batch has not started in this
+        /// attempt. If the batch is fresh, its intent is discarded too: nobody tried to insert its
+        /// messages, so there is nothing to deduplicate, and the intent would only force the next
+        /// batch to replay the same messages for no reason. If the batch replays an existing
+        /// intent, the intent is preserved: the insert of an earlier attempt may have committed the
+        /// rows (e.g. it reported an unknown status), so a later batch must still replay the same
+        /// messages for deduplication.
+        void rollbackBeforeInsert();
     private:
         bool needs_rollback{true};
         KeeperHandlingConsumer * consumer;
         int64_t new_offset;
+        /// Whether the intent existed before the batch of this guard was collected.
+        bool replays_existing_intent;
     };
 
-    using MessageSinkFunction
-        = std::function<bool(ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/)>;
+    using MessageSinkFunction = std::function<bool(
+        ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/, bool /*retry*/)>;
 
     KeeperHandlingConsumer(
         const KafkaConsumer2Ptr & kafka_consumer_,
@@ -82,6 +96,7 @@ public:
         size_t idx_,
         const LoggerPtr & log_,
         size_t num_consumers_,
+        std::atomic<bool> & replica_holds_tmp_lock_,
         UInt64 partition_shard_num_ = 0,
         UInt64 shard_count_ = 0);
 
@@ -108,23 +123,32 @@ public:
     ///   - Couldn't lock any topic partitions
     /// In case of these reasons it doesn't make sense to set up the whole pipeline, which not the lightest operation.
     /// As a result we have the the MessageSink callback. In the end I think the extra complexity worth it.
-    std::optional<CannotPollReason> prepareToPoll();
+    /// `locks_refresh_polls` is how many extra poll cycles the consumer may keep its current
+    /// assignment before this does a full Keeper round (refresh locks + rebalance). It is passed in
+    /// rather than captured in the constructor because consumers are built once in
+    /// `StorageKafka2::startup()` and reused across Keeper sessions, so a captured value would stay
+    /// frozen for the lifetime of the attachment. 0 refreshes on every cycle.
+    std::optional<CannotPollReason> prepareToPoll(UInt64 locks_refresh_polls);
 
     /// Returns empty optional if polling it not possible or no messages were polled.
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
     std::optional<OffsetGuard> poll(MessageSinkFunction & message_sink);
 
-    using ConfigCreator = std::function<cppkafka::Configuration(IKafkaExceptionInfoSinkPtr)>;
+    /// Only from the message sink of `poll`: until a batch is sealed, batches of that partition read one message or the intent.
+    void markCurrentPartitionForRetry() noexcept;
+
+    using ConfigCreator = std::function<KafkaConsumer2::Configuration()>;
     /// Returns true if a new consumer was created
     bool startUsing(const ConfigCreator & config_creator);
     void stopUsing();
     bool isInUse() const { return in_use; }
     UInt64 getLastUsedUsec() const { return last_used_usec; }
     bool hasConsumer() const { return kafka_consumer->hasConsumer(); }
-    CppKafkaConsumerPtr moveConsumer() const;
 
     /// Can be called simultaneously with most of the functions, see the class comment for details.
     StorageKafkaUtils::ConsumerStatistics getStat() const;
+    /// The same. Makes a poll that waits for a broker look at the flag that stops the consumer.
+    void notifyStopped() const { kafka_consumer->notifyStopped(); }
     IKafkaExceptionInfoSinkPtr getExceptionInfoSink() const;
 private:
     using TopicPartition = KafkaConsumer2::TopicPartition;
@@ -134,6 +158,8 @@ private:
 
     struct LockedTopicPartitionInfo
     {
+        /// Gives back the temporary lock of the replica. Declared before `lock`, so it runs after the lock node is removed.
+        scope_guard release_replica_tmp_lock;
         zkutil::EphemeralNodeHolderPtr lock;
         std::optional<int64_t> committed_offset;
         std::optional<uint64_t> intent_size;
@@ -149,6 +175,8 @@ private:
     {
         UInt64 active_replica_count{0};
         bool has_replica_without_locks{false};
+        /// The fewest locks held by an active replica that holds some.
+        size_t min_locks_of_replica_with_locks{std::numeric_limits<size_t>::max()};
     };
 
     std::filesystem::path keeper_path;
@@ -158,6 +186,11 @@ private:
     /// Consumers configured on this node (`kafka_num_consumers`). Fixed for the lifetime of
     /// the storage; used to split the node's lock quota. See `computeConsumerQuota`.
     const size_t num_consumers;
+
+    /// Shared by the consumers of the storage on this replica, so the replica holds at most one temporary lock while every
+    /// active replica holds locks and none of them stays below its permanent quota. Owned by the storage, which outlives
+    /// its consumers.
+    std::atomic<bool> & replica_holds_tmp_lock;
 
     /// Partition affinity settings (enabled when shard_count > 0)
     UInt64 partition_shard_num = 0;
@@ -169,6 +202,7 @@ private:
     // TODO: handle KafkaAssignedPartitions and KafkaConsumersWithAssignment metric when assigned_topic_partitions is modified
     TopicPartitions assigned_topic_partitions{};
     size_t poll_count = 0;
+    TopicPartitionSet partitions_to_retry;
 
     /// Protects access to the locks, because they are accessed simultaneously when statistics are collected
     mutable std::mutex topic_partition_locks_mutex;
@@ -178,6 +212,8 @@ private:
 
     // Quota, how many temporary locks can be taken in current round
     size_t tmp_locks_quota{};
+    // Consecutive rounds, in which this consumer polled its assignment, with an active replica below its permanent quota
+    size_t rounds_with_replica_below_quota{};
 
     std::atomic<UInt64> last_poll_timestamp = 0;
     std::atomic<UInt64> last_commit_timestamp = 0;
@@ -191,13 +227,17 @@ private:
     size_t computeConsumerQuota(size_t node_quota) const;
 
     std::pair<TopicPartitionSet, ActiveReplicasInfo> getLockedTopicPartitions();
-    ActiveReplicasInfo getActiveReplicasInfo(const std::unordered_set<String> & replicas_with_lock);
+    ActiveReplicasInfo getActiveReplicasInfo(const std::unordered_map<String, size_t> & lock_count_by_replica);
     std::pair<TopicPartitions, ActiveReplicasInfo> getAvailableTopicPartitions(const TopicPartitionOffsets & all_topic_partitions);
     std::optional<LockedTopicPartitionInfo> createLocksInfoIfFree(const TopicPartition & partition_to_lock);
 
     LockedTopicPartitionInfo & getTopicPartitionLockLocked(const TopicPartition & topic_partition) TSA_REQUIRES(topic_partition_locks_mutex);
     void updatePermanentLocksLocked(const TopicPartitions & available_topic_partitions, size_t topic_partitions_count, size_t active_replica_count) TSA_REQUIRES(topic_partition_locks_mutex);
-    void lockTemporaryLocksLocked(const TopicPartitions & available_topic_partitions, bool has_replica_without_locks) TSA_REQUIRES(topic_partition_locks_mutex);
+    void lockTemporaryLocksLocked(
+        const TopicPartitions & available_topic_partitions,
+        bool has_replica_without_locks,
+        bool has_replica_below_quota,
+        bool polled_assignment) TSA_REQUIRES(topic_partition_locks_mutex);
 
     void rollbackToCommittedOffsets();
     /// Callable while an exception is propagating, where a throw would terminate the server.
@@ -205,8 +245,12 @@ private:
 
     void saveCommittedOffset(int64_t new_offset);
     void saveIntentSize(const KafkaConsumer2::TopicPartition & topic_partition, const std::optional<int64_t> & offset, uint64_t intent);
-    // To save commit and intent nodes
-    void writeTopicPartitionInfoToKeeper(const std::filesystem::path & keeper_path_to_data, const String & data);
+    /// Drops the intent of a batch that was abandoned before its insert started. Callable while an
+    /// exception is propagating, where a throw would terminate the server.
+    void discardIntentSizeNoThrow() noexcept;
+    // To build and execute the transactions that save the commit and intent nodes
+    void addSetOrCreateRequest(Coordination::Requests & ops, const std::filesystem::path & path, const String & data);
+    void executeMultiInKeeper(Coordination::Requests ops);
     // Searches first in permanent_locks, then in tmp_locks.
 
 

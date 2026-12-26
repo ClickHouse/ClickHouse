@@ -29,6 +29,17 @@ namespace
 /// falls through here.
 bool constantEqualsTypeDefault(const Field & value, const DataTypePtr & value_type, const DataTypePtr & column_type)
 {
+    /// A comparison of an integer column with a constant string reads the string as a value of
+    /// the type of the column (`FunctionComparison::executeWithConstString`), so `n = '0'` is
+    /// `n = 0`. There is no supertype to compare in, so the string is read here the same way.
+    /// A string that is not such a value is left to the comparison, which rejects it or answers
+    /// by its own rules for a value outside of the range of the type.
+    if (const WhichDataType which_column(*column_type); isString(value_type) && (which_column.isInt() || which_column.isUInt()))
+    {
+        Field converted = tryConvertFieldToType(value, *column_type, value_type.get());
+        return !converted.isNull() && converted == column_type->getDefault();
+    }
+
     auto common_type = tryGetLeastSupertype(DataTypes{value_type, column_type});
     if (!common_type)
         return false;
@@ -63,8 +74,8 @@ bool isStringLike(const DataTypePtr & type)
 
 /// `num_defaults` is produced by `IColumn::isDefaultAt`, which is bitwise: row is
 /// counted iff its underlying storage equals zero. For these types SQL equality to
-/// `default(type)` matches the same row set. Excluded: Enum (type default is a named
-/// value, not bitwise 0), Float (treats -0.0 and +0.0 separately, handled at the
+/// `default(type)` matches the same row set. Excluded: Enum and Date32 (type default is not bitwise 0:
+/// a named value, 1900-01-01), Float (treats -0.0 and +0.0 separately, handled at the
 /// caller), Nullable / LowCardinality / composite (Tuple, Array, Map, ...) where the
 /// "default" partition does not coincide with SQL equality to the type default.
 bool typeMatchesDefaultnessStat(const DataTypePtr & type)
@@ -77,7 +88,6 @@ bool typeMatchesDefaultnessStat(const DataTypePtr & type)
         || w.isString()
         || w.isFixedString()
         || w.isDate()
-        || w.isDate32()
         || w.isDateTime()
         || w.isDateTime64()
         || w.isDecimal()
