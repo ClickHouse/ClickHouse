@@ -3754,7 +3754,10 @@ static BlockIO executeQueryImpl(
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         QueryResultCacheOnDiskPtr query_result_cache_on_disk;
         if (can_use_query_result_cache)
+        {
             query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
+            checkQueryResultCacheForPartialCancellation(context, query_result_cache_on_disk);
+        }
 
         /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
         /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both

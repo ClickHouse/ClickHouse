@@ -177,8 +177,8 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
 
     chunk = lazy_format->getChunk(effective_timeout);
 
-    if (cancel_callback)
-        cancel_callback();
+    if (cancel_callback && cancel_callback())
+        cancelReading();
 
     data->rethrowExceptionIfHas();
     return true;
