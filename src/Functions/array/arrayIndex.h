@@ -25,9 +25,13 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/HashTable/HashMap.h>
+#include <Common/NaNUtils.h>
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalComparison.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/TypeLists.h>
+#include <base/bit_cast.h>
 #include <base/memcmpSmall.h>
 #include <Common/assert_cast.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -1533,12 +1537,125 @@ private:
         return result;
     }
 
+    template <typename T>
+    static UInt64 numberKey(T value)
+    {
+        if (value == 0)
+            value = 0; /// -0.0 to 0.0
+        return bit_cast<UInt64>(value);
+    }
+
+    template <typename Key>
+    static ColumnPtr executeWithHashTable(
+        size_t elements_size, std::optional<NullMapView> elements_null_map, size_t rows, std::optional<NullMapView> null_map,
+        auto && element_key, auto && row_key)
+    {
+        auto apply = [](ResultType & current, size_t i)
+        {
+            if (ConcreteAction::resume_execution || !current)
+                ConcreteAction::apply(current, i);
+        };
+
+        HashMap<Key, ResultType> table(elements_size);
+        ResultType null_result = 0;
+        for (size_t i = 0; i < elements_size; ++i)
+        {
+            if (elements_null_map && (*elements_null_map)[i])
+                apply(null_result, i);
+            else if (auto key = element_key(i))
+                apply(table[*key], i);
+        }
+
+        auto col_res = ResultColumnType::create(rows);
+        auto & result = col_res->getData();
+        for (size_t row = 0; row < rows; ++row)
+        {
+            if (null_map && (*null_map)[row])
+                result[row] = null_result;
+            else if (const auto * it = table.find(row_key(row)))
+                result[row] = it->getMapped();
+            else
+                result[row] = 0;
+        }
+        return col_res;
+    }
+
+    /// Looks each row up in a hash table of the elements of the constant array, instead of comparing it with every element.
+    /// Numbers are keyed by the element converted exactly to the needle's field type.
+    static ColumnPtr executeConstWithHashTable(const IColumn & array_data, const ColumnsWithTypeAndName & arguments)
+    {
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(&array_data);
+        const IColumn & elements = nullable ? nullable->getNestedColumn() : array_data;
+        const auto elements_null_map = nullable ? nullable->tryGetNullMapData() : std::nullopt;
+        const auto null_map = getNullMaps(arguments).second;
+        const IColumn & needle = *arguments[1].column;
+
+        if (const auto * strings = checkAndGetColumn<ColumnString>(&needle))
+        {
+            const auto * element_strings = checkAndGetColumn<ColumnString>(&elements);
+            if (!element_strings)
+                return nullptr;
+
+            size_t max_size = 0;
+            for (size_t i = 0; i < elements.size(); ++i)
+                max_size = std::max(max_size, element_strings->getDataAt(i).size());
+
+            /// Hashing a long value costs more than comparing it with the element it matches.
+            if (max_size > 256)
+                return nullptr;
+
+            return executeWithHashTable<std::string_view>(
+                elements.size(), elements_null_map, needle.size(), null_map,
+                [&](size_t i) { return std::optional(element_strings->getDataAt(i)); },
+                [&](size_t row) { return strings->getDataAt(row).substr(0, max_size + 1); });
+        }
+
+        const WhichDataType which(elements.getDataType());
+        if (!which.isNativeNumber())
+            return nullptr;
+
+        ColumnPtr res;
+        TypeListUtils::forEach(TypeListNativeNumber{}, [&]<typename T>(TypeList<T>)
+        {
+            const auto * column = checkAndGetColumn<ColumnVector<T>>(&needle);
+            if (res || !column)
+                return;
+
+            using FieldType = NearestFieldType<T>;
+            auto key = [](auto element) -> std::optional<UInt64>
+            {
+                FieldType value{};
+                if (!accurate::convertNumeric(element, value) || isNaN(value))
+                    return {};
+                return numberKey(value);
+            };
+
+            const auto & values = column->getData();
+            res = executeWithHashTable<UInt64>(
+                elements.size(), elements_null_map, values.size(), null_map,
+                [&](size_t i)
+                {
+                    if (which.isNativeUInt())
+                        return key(elements.getUInt(i));
+                    if (which.isNativeInt())
+                        return key(elements.getInt(i));
+                    return key(elements.getFloat64(i));
+                },
+                [&](size_t row) { return numberKey(FieldType(values[row])); });
+        });
+        return res;
+    }
+
     static ColumnPtr executeConst(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
     {
         const ColumnConst * col_array = checkAndGetColumnConst<ColumnArray>(arguments[0].column.get());
 
         if (!col_array)
             return nullptr;
+
+        if constexpr (!std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
+            if (auto res = executeConstWithHashTable(assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData(), arguments))
+                return res;
 
         Array arr = col_array->getValue<Array>();
         const IColumn * item_arg = arguments[1].column.get();
