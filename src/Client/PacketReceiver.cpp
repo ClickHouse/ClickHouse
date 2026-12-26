@@ -19,7 +19,7 @@ bool PacketReceiver::checkBeforeTaskResume()
     return connection->hasReadPendingData() || checkTimeout();
 }
 
-void PacketReceiver::processAsyncEvent(int fd [[maybe_unused]], Poco::Timespan socket_timeout, AsyncEventTimeoutType, const std::string &, uint32_t)
+void PacketReceiver::processAsyncEvent(int fd, Poco::Timespan socket_timeout, AsyncEventTimeoutType, const std::string &, uint32_t)
 {
     chassert(fd == socket_fd);
     timeout_descriptor.setRelative(socket_timeout);

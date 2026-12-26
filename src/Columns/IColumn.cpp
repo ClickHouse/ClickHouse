@@ -519,7 +519,7 @@ void compareWithIndexImpl(
     const Derived & lhs,
     const IColumn & rhs,
     size_t rhs_row_num,
-    PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
+    PaddedPODArray<UInt64> * row_indexes,
     PaddedPODArray<Int8> & compare_results,
     int nan_direction_hint)
 {

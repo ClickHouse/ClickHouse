@@ -189,7 +189,7 @@ DictionaryPtr createCacheDictionaryLayout(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     DictionarySourcePtr source_ptr,
-    ContextPtr global_context [[maybe_unused]],
+    ContextPtr global_context,
     bool created_from_ddl [[maybe_unused]])
 {
     String layout_type;

@@ -2305,7 +2305,7 @@ void NO_INLINE Aggregator::executeImplBatch(
     AggregateFunctionInstruction * aggregate_instructions,
     bool no_more_keys,
     bool all_keys_are_const,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
@@ -5791,7 +5791,7 @@ Chunks Aggregator::convertToBlockImplFinal(
     Table & data,
     Arena * arena,
     Arenas & aggregates_pools,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     bool return_single_block,
     size_t max_rows_per_block,
     bool allow_having_prefilter,
@@ -6482,7 +6482,7 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     DeferredMerges * deferred,
     Arena * arena,
     std::atomic<bool> & is_cancelled,
-    [[maybe_unused]] bool skip_compiled) const
+    bool skip_compiled) const
 {
     auto is_skipped = [&](size_t i)
     {

@@ -48,7 +48,7 @@ bool allKeysUsed(const Map & map, const JoinStuff::JoinUsedFlags & used_flags, s
 
 /// Appends one hash map cell's not-joined rows as a flat run of encoded ref words. Returns the rows appended.
 template <typename Mapped>
-size_t collectNonJoinedRefWords([[maybe_unused]] const Mapped & mapped, [[maybe_unused]] PaddedPODArray<UInt64> & words)
+size_t collectNonJoinedRefWords(const Mapped & mapped, PaddedPODArray<UInt64> & words)
 {
     if constexpr (std::is_same_v<Mapped, AsofRowRefs>)
     {

@@ -444,7 +444,7 @@ private:
     }
 
     /// Keys are ordered numerically if they are UInt64 and by `IColumn::compareAt` otherwise (`a` and `b` are row indices in `keys` then).
-    static bool keyLess(UInt64 a, UInt64 b, [[maybe_unused]] const IColumn * keys)
+    static bool keyLess(UInt64 a, UInt64 b, const IColumn * keys)
     {
         if constexpr (is_generic_key)
             return keys->compareAt(a, b, *keys, /* nan_direction_hint= */ 1) < 0;

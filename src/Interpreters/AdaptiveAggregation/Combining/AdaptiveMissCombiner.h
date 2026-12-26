@@ -170,7 +170,7 @@ protected:
     /// Whether the miss of `key` with `hash` has the key of the previous miss, which `rememberKey` kept. A
     /// fixed-width key determines its hash, so only a string-like key compares the hash first, as a cheap
     /// filter. The caller guarantees that it kept a previous miss.
-    [[nodiscard]] bool ALWAYS_INLINE hasPreviousKey([[maybe_unused]] UInt64 hash, const RecordKey & key) const
+    [[nodiscard]] bool ALWAYS_INLINE hasPreviousKey(UInt64 hash, const RecordKey & key) const
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
         {
@@ -180,7 +180,7 @@ protected:
         return key == previous_key;
     }
 
-    void ALWAYS_INLINE rememberKey([[maybe_unused]] UInt64 hash, const RecordKey & key)
+    void ALWAYS_INLINE rememberKey(UInt64 hash, const RecordKey & key)
     {
         previous_key = key;
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
@@ -194,7 +194,7 @@ protected:
     /// full. Each slot moves to the miss's row when that row is better in the slot's ordering group.
     /// `kept_ranks` are the ranks of the rows of the record's slots, which a move replaces. The caller
     /// guarantees that the row is ranked and its arguments are prepared.
-    [[nodiscard]] bool ALWAYS_INLINE combineIntoPending(UInt32 descriptor, UInt32 row, UInt32 rows, [[maybe_unused]] Int64 * kept_ranks)
+    [[nodiscard]] bool ALWAYS_INLINE combineIntoPending(UInt32 descriptor, UInt32 row, UInt32 rows, Int64 * kept_ranks)
     {
         static_assert(kind.selectsRows());
         if constexpr (kind.compares)
@@ -708,7 +708,7 @@ private:
     /// Takes the ranks of `row` as those of the last record's rows, every slot of which holds it: a record
     /// that starts, or a record at its first repeat. The caller guarantees that the row is ranked and that the
     /// combiner took the ranks.
-    void ALWAYS_INLINE keepRanksOf([[maybe_unused]] UInt32 row)
+    void ALWAYS_INLINE keepRanksOf(UInt32 row)
     {
         if constexpr (kind.orders())
         {
@@ -767,7 +767,7 @@ public:
 
     /// Takes the `rows` rows from `row` on, all of `key`. The caller guarantees that they follow every row
     /// that the combiner took and that it made room for them.
-    void ALWAYS_INLINE add(size_t row, const RecordKey & key, [[maybe_unused]] UInt32 rows = 1)
+    void ALWAYS_INLINE add(size_t row, const RecordKey & key, UInt32 rows = 1)
     {
         if (has_previous && key == previous_key)
         {

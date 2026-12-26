@@ -27,7 +27,7 @@ struct BitBoolMaskOrImpl
     static constexpr auto signature = "(UInt8, UInt8) -> UInt8";
 
     template <typename Result = ResultType>
-    static Result apply([[maybe_unused]] A left, [[maybe_unused]] B right)
+    static Result apply(A left, B right)
     {
         if constexpr (!std::is_same_v<A, ResultType> || !std::is_same_v<B, ResultType>)
             // Should be a logical error, but this function is callable from SQL.

@@ -64,7 +64,7 @@ namespace FailPoints
     extern const char slowdown_system_parts_enumeration[];
 }
 
-void slowDownSystemPartsEnumeration([[maybe_unused]] const String & table_name)
+void slowDownSystemPartsEnumeration(const String & table_name)
 {
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,
     {
@@ -78,7 +78,7 @@ void slowDownSystemPartsEnumeration([[maybe_unused]] const String & table_name)
     });
 }
 
-void slowDownSystemPartsColumnsEnumeration([[maybe_unused]] const String & table_name, [[maybe_unused]] size_t column_position)
+void slowDownSystemPartsColumnsEnumeration(const String & table_name, size_t column_position)
 {
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,
     {
@@ -93,7 +93,7 @@ void slowDownSystemPartsColumnsEnumeration([[maybe_unused]] const String & table
     });
 }
 
-void slowDownSystemPartsDiscovery([[maybe_unused]] const String & table_name)
+void slowDownSystemPartsDiscovery(const String & table_name)
 {
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,
     {
@@ -109,7 +109,7 @@ void slowDownSystemPartsDiscovery([[maybe_unused]] const String & table_name)
     });
 }
 
-void slowDownSystemPartsMetadataEnumeration([[maybe_unused]] const String & table_name, [[maybe_unused]] size_t column_position)
+void slowDownSystemPartsMetadataEnumeration(const String & table_name, size_t column_position)
 {
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,
     {

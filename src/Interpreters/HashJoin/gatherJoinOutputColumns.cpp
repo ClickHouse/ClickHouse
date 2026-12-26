@@ -478,7 +478,7 @@ void gatherNullableRows(
 /// selection degrades to runs of one for one compare per row. Only one key's rows ever form a run,
 /// and only if the build side stored them next to each other.
 void gatherStringChars(
-    UInt8 * out_chars, [[maybe_unused]] const UInt8 * chars_end, const UInt64 * words, size_t count,
+    UInt8 * out_chars, const UInt8 * chars_end, const UInt64 * words, size_t count,
     const void * const * offsets_by_block, const void * const * chars_by_block)
 {
     const UInt64 * run_offsets = nullptr; /// non-null while a run is open

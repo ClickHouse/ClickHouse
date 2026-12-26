@@ -376,8 +376,8 @@ private:
         ColumnArray::OffsetsView offsets,
         const Target & target,
         ResultArr & result,
-        [[maybe_unused]] const UInt8 * null_map_data,
-        [[maybe_unused]] const UInt8 * null_map_item)
+        const UInt8 * null_map_data,
+        const UInt8 * null_map_item)
     {
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
@@ -433,7 +433,7 @@ struct Null
     static void process(
         ColumnArray::OffsetsView offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] std::optional<NullMapView> null_map_data)
+        std::optional<NullMapView> null_map_data)
     {
         const size_t size = offsets.size();
 
@@ -486,8 +486,8 @@ private:
         ColumnString::CharsView item_values,
         OffsetT<IsConst> item_offsets,
         PaddedPODArray<ResultType> & result,
-        [[maybe_unused]] std::optional<NullMapView> data_map,
-        [[maybe_unused]] std::optional<NullMapView> item_map)
+        std::optional<NullMapView> data_map,
+        std::optional<NullMapView> item_map)
     {
         const size_t size = offsets.size();
         result.resize(size);

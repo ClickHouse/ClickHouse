@@ -61,7 +61,7 @@ struct ArraySortImpl
     static ColumnPtr execute(
         const ColumnArray & array,
         ColumnPtr mapped,
-        const ColumnWithTypeAndName * fixed_arguments [[maybe_unused]] = nullptr);
+        const ColumnWithTypeAndName * fixed_arguments = nullptr);
 };
 
 struct NameArraySort
