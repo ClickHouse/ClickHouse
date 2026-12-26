@@ -53,6 +53,11 @@ replace-with = "vendored-sources"
 git = "https://github.com/ClickHouse/crc-fast-rust"
 branch = "ClickHouse/1.10.0"
 replace-with = "vendored-sources"
+# crossbeam
+[source."git+https://github.com/ClickHouse/crossbeam?branch=ClickHouse/crossbeam-epoch-0.9.21"]
+git = "https://github.com/ClickHouse/crossbeam"
+branch = "ClickHouse/crossbeam-epoch-0.9.21"
+replace-with = "vendored-sources"
 # chdig
 [source."git+https://github.com/azat-rust/clickhouse-rs?branch=next"]
 git = "https://github.com/azat-rust/clickhouse-rs"
