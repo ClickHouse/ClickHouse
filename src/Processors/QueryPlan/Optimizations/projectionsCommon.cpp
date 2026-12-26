@@ -493,6 +493,21 @@ static bool partHasPendingMetadataMutationsOnColumns(
     return false;
 }
 
+static bool partHasProjectionOfRetypedColumns(
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const MergeTreeData::DataPartPtr & part,
+    const ProjectionDescription & projection,
+    const StorageMetadataPtr & parent_metadata,
+    const ContextPtr & context)
+{
+    AlterConversionsPtr alter_conversions;
+    if (mutations_snapshot->hasMetadataMutations())
+        alter_conversions = std::make_shared<AlterConversions>(
+            mutations_snapshot->getOnFlyMutationCommandsForPart(part), PatchPartsForReader{}, context);
+
+    return part->hasProjectionOfRetypedColumns(projection, parent_metadata->getColumns(), alter_conversions);
+}
+
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain
 /// a projection's primary key, the candidate is rejected, not the query. The `force_primary_key`
 /// and `force_index_by_date` guardrails apply to the main table read, which is analyzed with the
@@ -549,7 +564,9 @@ bool analyzeProjectionCandidate(
             && projectionPartHasRequiredColumns(
                 *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
-                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names))
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names)
+            && !partHasProjectionOfRetypedColumns(
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, parent_metadata, context))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,
@@ -668,7 +685,9 @@ void filterPartsAndCollectProjectionCandidates(
             && projectionPartHasRequiredColumns(
                 *it->second, *part_with_ranges.data_part, projection, parent_metadata, filter_required_columns)
             && !partHasPendingMetadataMutationsOnColumns(
-                reading.getMutationsSnapshot(), part_with_ranges.data_part, projection, filter_required_columns))
+                reading.getMutationsSnapshot(), part_with_ranges.data_part, projection, filter_required_columns)
+            && !partHasProjectionOfRetypedColumns(
+                reading.getMutationsSnapshot(), part_with_ranges.data_part, projection, parent_metadata, context))
         {
             RangesInDataPart projection_part(
                 it->second,

@@ -112,6 +112,9 @@ struct IMergeTreeIndex;
 struct MergeTreeReadTaskInfo;
 using MergeTreeReadTaskInfoPtr = std::shared_ptr<const MergeTreeReadTaskInfo>;
 
+class AlterConversions;
+using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
 class PrimaryIndexCache;
 using PrimaryIndexCachePtr = std::shared_ptr<PrimaryIndexCache>;
 
@@ -707,6 +710,22 @@ public:
 
     /// The projection part lacks a column that the projection has now: its description changed after the part was written.
     bool hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+
+    /// The type that this part records for a column that it stores, or that it omits because all the values were defaults.
+    /// Unlike `tryGetColumn`, which answers from a cache shared by parts whose types are `equals`, it tells a time zone.
+    DataTypePtr tryGetRecordedColumnType(const String & column_name) const;
+
+    /// The projection part holds what was computed from a column when its type was not the one in `table_columns`: this part
+    /// or the projection part records the old type, under the old name while a rename in `alter_conversions` is pending.
+    bool hasProjectionOfRetypedColumns(
+        const ProjectionDescription & projection,
+        const ColumnsDescription & table_columns,
+        const AlterConversionsPtr & alter_conversions) const;
+    bool isProjectionPartOfRetypedColumns(
+        const ProjectionDescription & projection,
+        const IMergeTreeDataPart & projection_part,
+        const ColumnsDescription & table_columns,
+        const AlterConversionsPtr & alter_conversions) const;
 
     /// True if the row counts allow the projection part `projection_part` of this part to hold lightweight-deleted rows.
     /// Does not read the `_row_exists` mask.

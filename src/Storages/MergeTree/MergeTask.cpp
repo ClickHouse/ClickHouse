@@ -1986,15 +1986,19 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// not count.
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
+        bool projection_part_has_old_types = false;
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
-        for (const auto & part : global_ctx->future_part->parts)
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
+            const auto & part = global_ctx->future_part->parts[part_num];
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
                 projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
+                projection_part_has_old_types |= part->hasProjectionOfRetypedColumns(
+                    projection, parent_table_columns, global_ctx->alter_conversions[part_num]);
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))
@@ -2007,6 +2011,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                 ctx->log,
                 "Projection {} will be rebuilt because some projection parts miss columns the projection now expects",
                 projection.name);
+            global_ctx->projections_to_rebuild.push_back(&projection);
+        }
+        else if (projection_part_has_old_types && projection_parts.size() == global_ctx->future_part->parts.size())
+        {
+            /// Also in the IGNORE mode: the merged part records the new types, so nothing would tell that the projection is stale.
+            LOG_DEBUG(ctx->log, "Projection {} will be rebuilt because it was computed from old types of its columns", projection.name);
             global_ctx->projections_to_rebuild.push_back(&projection);
         }
         else if (projection_parts.size() == global_ctx->future_part->parts.size())

@@ -22,6 +22,9 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/hasNullable.h>
 #include <IO/HashingWriteBuffer.h>
@@ -36,6 +39,7 @@
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnKeeper.h>
 #endif
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -4605,6 +4609,149 @@ bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projec
             return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
         return true;        /// not a table column, e.g. `sum(plus(d, 1))`
     });
+}
+
+DataTypePtr IMergeTreeDataPart::tryGetRecordedColumnType(const String & column_name) const
+{
+    if (getColumnPosition(column_name))
+        return getColumns().tryGetByName(column_name)->type;
+    const auto * missing = getSerializationInfos().getMissingColumnInfo(column_name);
+    return missing && !missing->type_name.empty() ? getStoredDataType(missing->type_name) : nullptr;
+}
+
+bool IMergeTreeDataPart::hasProjectionOfRetypedColumns(
+    const ProjectionDescription & projection,
+    const ColumnsDescription & table_columns,
+    const AlterConversionsPtr & alter_conversions) const
+{
+    auto it = projection_parts.find(projection.name);
+    return it != projection_parts.end() && !it->second->is_broken
+        && isProjectionPartOfRetypedColumns(projection, *it->second, table_columns, alter_conversions);
+}
+
+bool IMergeTreeDataPart::isProjectionPartOfRetypedColumns(
+    const ProjectionDescription & projection,
+    const IMergeTreeDataPart & projection_part,
+    const ColumnsDescription & table_columns,
+    const AlterConversionsPtr & alter_conversions) const
+{
+    auto get_name_in_part = [&](const String & column_name)
+    {
+        return alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
+    };
+
+    auto is_extended_enum = [](const DataTypePtr & from, const DataTypePtr & to)
+    {
+        auto from_enum = removeNullable(from);
+        auto to_enum = removeNullable(to);
+        const auto * extended = dynamic_cast<const IDataTypeEnum *>(to_enum.get());
+        return extended && from->isNullable() == to->isNullable() && from_enum->getTypeId() == to_enum->getTypeId() && extended->contains(*from_enum);
+    };
+
+    auto get_name_in_storage = [&](const String & column_name)
+    {
+        auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+        return column ? column->getNameInStorage() : column_name;
+    };
+
+    Names columns_to_check;
+    NameSet seen;
+    auto add_column = [&](const String & column_name)
+    {
+        auto name_in_storage = get_name_in_storage(column_name);
+        if (seen.emplace(name_in_storage).second)
+            columns_to_check.push_back(name_in_storage);
+    };
+
+    auto add_identifiers = [&](const ASTPtr & expression)
+    {
+        /// `requiredColumns` leaves out the name of an alias, but it can also be the column: outside of the lambda that has the
+        /// alias, and everywhere with `prefer_column_name_to_alias`.
+        RequiredSourceColumnsVisitor::Data identifiers;
+        RequiredSourceColumnsVisitor(identifiers).visit(expression);
+        for (const auto & [identifier, _] : identifiers.required_names)
+            add_column(identifier);
+    };
+
+    const bool stores_only_table_columns = projection.type == ProjectionDescription::Type::Normal && !projection.index
+        && std::ranges::all_of(projection.sample_block, [&](const auto & column)
+        {
+            return table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name);
+        });
+
+    if (stores_only_table_columns)
+    {
+        /// A stored copy of a column of this part is converted on read as the column itself. The order of the rows, the choice
+        /// of the rows and a copy of a column that this part does not have are not.
+        for (const auto & column : projection.sample_block)
+        {
+            auto name_in_storage = get_name_in_storage(column.name);
+            auto name_in_part = get_name_in_part(name_in_storage);
+            if (!getColumnPosition(name_in_part) && projection_part.tryGetRecordedColumnType(name_in_part))
+                add_column(name_in_storage);
+        }
+
+        for (const auto & key : projection.metadata->getPrimaryKey().expression_list_ast->children)
+        {
+            /// The order by a column itself is kept when only the meaning of the stored values changes.
+            if (const auto * identifier = key->as<ASTIdentifier>())
+            {
+                auto type = tryGetRecordedColumnType(get_name_in_part(identifier->name()));
+                auto table_column = table_columns.tryGetPhysical(identifier->name());
+                if (type && table_column && isRepresentationPreservingConversion(type.get(), table_column->type.get()))
+                    continue;
+            }
+            add_identifiers(key);
+        }
+
+        if (projection.where_clause_ast)
+            add_identifiers(projection.where_clause_ast);
+    }
+    else
+    {
+        for (const auto & column_name : projection.required_columns)
+            add_column(column_name);
+    }
+
+    while (!columns_to_check.empty())
+    {
+        String column_name = std::move(columns_to_check.back());
+        columns_to_check.pop_back();
+
+        if (auto table_column = table_columns.tryGetPhysical(column_name))
+        {
+            auto name_in_part = get_name_in_part(column_name);
+            auto type_in_this_part = tryGetRecordedColumnType(name_in_part);
+            auto recorded_type = type_in_this_part ? type_in_this_part : projection_part.tryGetRecordedColumnType(name_in_part);
+
+            /// `equals` ignores a time zone and a custom name, the names of the types do not. The values that this part stores for
+            /// an `Enum` stay what they were when it gets more of them, but its default is the smallest one.
+            if (recorded_type
+                && (!recorded_type->equals(*table_column->type) || recorded_type->getName() != table_column->type->getName())
+                && !(getColumnPosition(name_in_part) && is_extended_enum(recorded_type, table_column->type)))
+                return true;
+
+            if (type_in_this_part)
+                continue;
+        }
+
+        /// A column that this part does not have is computed from its default, and an `ALIAS` always is.
+        if (auto column_default = table_columns.getDefault(column_name))
+        {
+            add_identifiers(column_default->expression);
+        }
+        else if (!table_columns.has(column_name))
+        {
+            /// The name of a flattened `Nested` is not a column, its value is built from the members.
+            for (const auto & member : table_columns.getNested(column_name))
+                if (isArray(member.type))
+                    add_column(member.name);
+        }
+    }
+
+    return false;
 }
 
 bool IMergeTreeDataPart::projectionPartMayHaveDeletedRows(const IMergeTreeDataPart & projection_part) const
