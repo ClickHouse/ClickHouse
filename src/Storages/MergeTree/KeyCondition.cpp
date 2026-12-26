@@ -1756,7 +1756,7 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
 }
 
 std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(
-    const ExpressionActions & key_expr, const ColumnIndices & key_columns, const NameSet & key_subexpr_names)
+    const ExpressionActions & key_expr, const ColumnIndices & key_columns, const NameSet & unusable_key_expressions)
 {
     auto result = std::make_shared<KeyStructure>();
     /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
@@ -1769,7 +1769,7 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
     for (const auto & node : key_dag.getNodes())
     {
-        if (!key_subexpr_names.contains(node.result_name))
+        if (unusable_key_expressions.contains(node.result_name))
             continue;
         auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
         if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
@@ -1942,14 +1942,13 @@ KeyCondition::KeyCondition(
     for (const auto & name : unusable_key_expressions_)
         key_subexpr_names.erase(name);
 
-    auto key_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
-        ? makeKeyStructure(*key_expr_, key_columns, key_subexpr_names) : nullptr;
+    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_subexpr_names = std::move(key_subexpr_names),
-        .key_structure = key_structure,
+        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns, unusable_key_expressions_) : nullptr,
         /// A filter column matches only a key column with its name when the nodes match by structure.
-        .columns_named_like_key_expressions = key_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 

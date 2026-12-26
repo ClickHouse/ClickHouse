@@ -804,7 +804,7 @@ private:
 
     /// The classes of the key nodes for the matching by structure.
     static std::shared_ptr<KeyStructure> makeKeyStructure(
-        const ExpressionActions & key_expr, const ColumnIndices & key_columns, const NameSet & key_subexpr_names);
+        const ExpressionActions & key_expr, const ColumnIndices & key_columns, const NameSet & unusable_key_expressions);
 
     /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
     /// a `moduloLegacy` of a partition key.

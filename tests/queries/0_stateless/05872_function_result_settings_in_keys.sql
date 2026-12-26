@@ -131,6 +131,9 @@ SET formatdatetime_parsedatetime_m_is_month_name = 0, function_locate_has_mysql_
 SELECT 'changed session';
 SELECT 'primary key', count() FROM t_sort WHERE formatDateTime(dt, '%M') = '05';
 SELECT 'primary key expected', count() FROM t_sort WHERE formatDateTime(dt, '%M') = '05' SETTINGS use_primary_key = 0;
+-- The filter pushed into the subquery uses the outer setting for `%M`.
+SELECT 'pushed filter', count() FROM (SELECT * FROM t_sort SETTINGS formatdatetime_parsedatetime_m_is_month_name = 1)
+WHERE formatDateTime(dt, '%M') = '05' SETTINGS analyze_index_match_key_by_structure = 1, use_query_condition_cache = 0;
 SELECT 'primary key forced', count() FROM t_sort WHERE formatDateTime(dt, '%M') = '05' SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SELECT 'shared prefix uses the index', count() FROM t_shared_prefix WHERE lower(s) = '5' SETTINGS force_primary_key = 1;
 SELECT 'distinct in order', count() FROM (SELECT DISTINCT b, formatDateTime(dt, '%M') FROM t_sort) SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1;

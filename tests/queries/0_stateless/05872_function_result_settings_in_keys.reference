@@ -8,6 +8,7 @@ skip index	2
 changed session
 primary key	336
 primary key expected	336
+pushed filter	336
 shared prefix uses the index	1
 distinct in order	10000
 read in order	1
