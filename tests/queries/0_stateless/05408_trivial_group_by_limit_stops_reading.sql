@@ -50,8 +50,10 @@ INSERT INTO t_group_by_limit_stops_reading SELECT number FROM numbers(2000000);
 SELECT k FROM t_group_by_limit_stops_reading GROUP BY k LIMIT 5
 SETTINGS max_threads = 4, log_comment = 'gbl_stop_merge_tree' FORMAT Null;
 
+-- With aggregate functions the whole table is read. With parallel replicas, once the first merged bucket fills the `LIMIT`,
+-- a replica can be cancelled before its last progress packet, and `read_rows` then misses some of the rows it read.
 SELECT k, count() FROM t_group_by_limit_stops_reading GROUP BY k LIMIT 5
-SETTINGS max_threads = 4, log_comment = 'gbl_stop_merge_tree_aggregate' FORMAT Null;
+SETTINGS max_threads = 4, enable_parallel_replicas = 0, log_comment = 'gbl_stop_merge_tree_aggregate' FORMAT Null;
 
 -- Aggregation in order of the sorting key, whose only value makes a single run of the whole table.
 DROP TABLE IF EXISTS t_group_by_limit_stops_reading_in_order;
