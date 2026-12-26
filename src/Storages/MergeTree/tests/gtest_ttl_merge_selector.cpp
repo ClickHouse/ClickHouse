@@ -31,7 +31,7 @@ PartProperties makeExpiredPart(const std::string & name)
             .has_any_non_finished_row_delete_ttls = true,
             .has_any_non_finished_group_by_ttls = false,
             .has_any_non_finished_column_ttls = false,
-            .part_max_ttl = now - 10,
+            .drop_ttl = now - 10,
             .row_delete_min_ttl = now - 10,
             .group_by_min_ttl = 0,
             .group_by_min_of_max_ttl = 0,

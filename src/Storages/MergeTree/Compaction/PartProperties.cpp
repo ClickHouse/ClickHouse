@@ -31,7 +31,7 @@ std::optional<PartProperties::GeneralTTLInfo> buildGeneralTTLInfo(StorageMetadat
         .has_any_non_finished_row_delete_ttls = part->ttl_infos.hasAnyNonFinishedRowDeleteTTLs(),
         .has_any_non_finished_group_by_ttls = part->ttl_infos.hasAnyNonFinishedGroupByTTLs(),
         .has_any_non_finished_column_ttls = part->ttl_infos.hasAnyNonFinishedColumnTTLs(),
-        .part_max_ttl = part->ttl_infos.part_max_ttl,
+        .drop_ttl = getPartDropTTL(*metadata_snapshot, part->ttl_infos),
         .row_delete_min_ttl = part->ttl_infos.getMinimalNonFinishedRowDeleteTTL(),
         .group_by_min_ttl = part->ttl_infos.getMinimalNonFinishedGroupByTTL(),
         .group_by_min_of_max_ttl = part->ttl_infos.getMinimalNonFinishedGroupByMaxTTL(),
@@ -87,6 +87,15 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
     return projection_names;
 }
 
+}
+
+time_t getPartDropTTL(const StorageInMemoryMetadata & metadata_snapshot, const MergeTreeDataPartTTLInfos & ttl_infos)
+{
+    /// A `GROUP BY`, `WHERE` or column TTL writes the rows back, so only the DELETE TTL empties the part.
+    if (!metadata_snapshot.hasRowsTTL() || !ttl_infos.table_ttl.min)
+        return 0;
+
+    return std::max(ttl_infos.part_max_ttl, ttl_infos.table_ttl.max);
 }
 
 PartProperties buildPartProperties(
