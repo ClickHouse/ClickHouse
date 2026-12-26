@@ -41,10 +41,11 @@ show_table() {
     echo "SELECT 'reloaded', engine FROM system.tables WHERE database = 'd' AND name = '$1';"
 }
 
-# Both candidate storages report engine `URL` in system.tables, so the engine name cannot say which
-# one a reload picked. The read step names them apart: ReadFromURL is the plain storage,
-# ReadFromObjectStorage the index-page-listing one. EXPLAIN stops before the pipeline, so no request
-# is issued.
+# A table function table is reloaded lazily, so system.tables reports engine `Proxy` until the table
+# is used, and both candidate storages report engine `URL` anyway: the engine name cannot say which
+# one a reload picked. The read step builds the storage and names them apart: ReadFromURL is the plain
+# storage, ReadFromObjectStorage the index-page-listing one. EXPLAIN stops before the pipeline, so no
+# request is issued.
 show_table_and_plan() {
     echo "$(show_table "$1")
           SELECT 'plan', countIf(explain ILIKE '%ReadFromURL%') > 0,
@@ -94,7 +95,7 @@ run_local "$D" "
     CREATE DATABASE d;
     CREATE TABLE d.t (x Int32) AS url('http://127.0.0.1:1/data', JSONEachRow, 'x Int32');
     SELECT 'created', engine FROM system.tables WHERE database = 'd' AND name = 't';"
-run_local "$D" "$(show_table t)"
+run_local "$D" "$(show_table_and_plan t)"
 
 echo '--- E: INSERT INTO FUNCTION reaches a writable storage'
 # A zero-row insert builds the write storage and commits without opening a connection, so a clean
@@ -113,7 +114,8 @@ run_local "$D" "
     CREATE DATABASE d;
     CREATE TABLE d.t (x Int32) AS url('file:///nonexistent/x*.json', JSONEachRow, 'x Int32');
     SELECT 'created', engine FROM system.tables WHERE database = 'd' AND name = 't';"
-run_local "$D" "$(show_table t)"
+run_local "$D" "$(show_table t)
+          SELECT 'plan', countIf(explain ILIKE '%ReadFromFile%') > 0 FROM (EXPLAIN SELECT count() FROM d.t);"
 
 echo '--- G: a query against url() still requires the setting'
 D="${WORKING_FOLDER}/g"; mkdir -p "$D"
