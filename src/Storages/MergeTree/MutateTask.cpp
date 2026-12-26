@@ -5550,7 +5550,6 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("apply_mutations_on_fly", false);
     /// Skip using large sets in KeyCondition
     context_for_reading->setSetting("use_index_for_in_with_subqueries_max_values", 100000);
-    context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
@@ -5698,8 +5697,8 @@ bool MutateTask::prepare()
         if (ctx->metadata_snapshot->hasUniqueKey())
         {
             const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part, sync))
-                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+            DeleteBitmapFileOps::removeClonedBitmaps(*part, sync);
+            ctx->hardlinked_files.hardlinks_from_source_part.erase(DeleteBitmapFileOps::PACKED_FILE_NAME);
         }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
@@ -6116,8 +6115,7 @@ bool MutateTask::prepare()
 
         /// The UNIQUE KEY commit writes the result's bitmaps.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
-                ctx->files_to_rename.emplace_back(file.fileName(), "");
+            ctx->files_to_rename.emplace_back(DeleteBitmapFileOps::PACKED_FILE_NAME, "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state

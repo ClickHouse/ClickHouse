@@ -60,6 +60,8 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -1842,7 +1844,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context)
 {
-    if (!scope.parent_scope)
+    /// An `ALIAS` expression is stored SQL: the names of the query that reads the column are not visible in it.
+    if (!scope.parent_scope || scope.table_expression_data_for_alias_resolution)
         return {};
 
     bool initial_scope_is_query = scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY;
@@ -3988,7 +3991,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 {
                     if (!node) return;
 
-                    std::function<void(QueryTreeNodePtr &)> replace_recursive = [&](QueryTreeNodePtr & current) -> void
+                    [&](this const auto& self, QueryTreeNodePtr & current) -> void
                     {
                         if (!current) return;
 
@@ -4006,11 +4009,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
                             for (auto & child : current->getChildren())
-                                replace_recursive(child);
+                                self(child);
                         }
-                    };
-
-                    replace_recursive(node);
+                    }(node);
                 };
 
                 if (query_node->getWhere())
@@ -6464,6 +6465,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 scope_it->second = IdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
             IdentifierResolveScope & alias_column_resolve_scope = scope_it->second;
             alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
+            alias_column_resolve_scope.global_with_aliases = {};
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
             alias_column_resolve_scope.allow_compound_table_identifier_qualification = false;
 
@@ -6654,6 +6656,65 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function_name);
     }
 
+    /// The key of a `key = value` argument does not resolve, so the argument stays unresolved, or a table function skips
+    /// its analysis: fold a constant value as positional arguments are, otherwise other servers re-evaluate it in their own context.
+    auto fold_key_value_argument = [&](QueryTreeNodePtr & table_function_argument)
+    {
+        auto * key_value_argument = table_function_argument->as<FunctionNode>();
+        if (!positional_arguments_already_resolved && key_value_argument && key_value_argument->getFunctionName() == "equals")
+        {
+            auto & key_and_value = key_value_argument->getArguments().getNodes();
+            const auto * value_function = key_and_value.size() == 2 && key_and_value[0]->as<IdentifierNode>()
+                ? key_and_value[1]->as<FunctionNode>() : nullptr;
+
+            auto refers_to_scope = [](const QueryTreeNodePtr & root)
+            {
+                std::vector<const IQueryTreeNode *> nodes_to_process{root.get()};
+                while (!nodes_to_process.empty())
+                {
+                    const auto * node = nodes_to_process.back();
+                    nodes_to_process.pop_back();
+                    auto node_type = node->getNodeType();
+                    if (node_type == QueryTreeNodeType::IDENTIFIER || node_type == QueryTreeNodeType::MATCHER
+                        || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION
+                        || node_type == QueryTreeNodeType::LAMBDA)
+                        return true;
+                    for (const auto & child : node->getChildren())
+                    {
+                        if (child)
+                            nodes_to_process.push_back(child.get());
+                    }
+                }
+                return false;
+            };
+
+            if (value_function && !TableFunctionFactory::instance().isTableFunctionName(value_function->getFunctionName())
+                && !refers_to_scope(key_and_value[1]))
+            {
+                auto value = key_and_value[1]->clone();
+                resolveExpressionNode(value, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                if (const auto * constant = value->as<ConstantNode>())
+                {
+                    /// Other servers parse the printed value and `IN` set names hash the tree, so build it the same way.
+                    auto value_text = std::make_shared<ConstantNode>(constant->getColumn(), constant->getResultType())
+                                          ->toAST()->formatWithSecretsOneLine();
+                    ParserExpression value_parser;
+                    auto printed_value = buildQueryTree(
+                        parseQuery(value_parser, value_text, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+                        scope.context);
+
+                    /// Keep the value as written if it prints as another constant, e.g. an aggregate state prints as a `String`.
+                    auto printed_constant = printed_value->clone();
+                    resolveExpressionNode(printed_constant, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                    const auto * reparsed = printed_constant->as<ConstantNode>();
+                    if (reparsed && reparsed->getResultType()->equals(*constant->getResultType())
+                        && reparsed->getValue() == constant->getValue())
+                        key_and_value[1] = std::move(printed_value);
+                }
+            }
+        }
+    };
+
     QueryTreeNodes result_table_function_arguments;
 
     auto skip_analysis_arguments_indexes = table_function_ptr->skipAnalysisForArguments(table_function_node, scope_context);
@@ -6674,6 +6735,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             table_function_argument_index);
         if (skip_argument_index_it != skip_analysis_arguments_indexes.end())
         {
+            try
+            {
+                fold_key_value_argument(table_function_argument);
+            }
+            catch (const Exception & exception)
+            {
+                if (exception.code() != ErrorCodes::UNKNOWN_IDENTIFIER)
+                    throw;
+            }
+
             result_table_function_arguments.push_back(table_function_argument);
             continue;
         }
@@ -6758,6 +6829,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
           */
         try
         {
+            fold_key_value_argument(table_function_argument);
             resolveExpressionNode(table_function_argument, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
         }
         catch (const Exception & exception)
@@ -9159,6 +9231,11 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
+    auto reads_working_table = [](const QueryTreeNodePtr & query_node, const StoragePtr & storage, const StoragePtr & settled_storage)
+    {
+        return isStorageUsedInTree(storage, query_node.get()) || (settled_storage && isStorageUsedInTree(settled_storage, query_node.get()));
+    };
+
     std::optional<RecursiveCTETable> recursive_cte_table;
     TableNodePtr recursive_cte_table_node;
 
@@ -9221,9 +9298,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         const size_t max_widening_steps = non_recursive_query_mutable_context->getSettingsRef()[Setting::recursive_cte_max_steps_in_type_inference];
 
         std::vector<QueryTreeNodePtr> original_recursive_queries;
-        if (max_widening_steps > 0)
-            for (size_t i = 1; i < queries_nodes.size(); ++i)
-                original_recursive_queries.push_back(queries_nodes[i]->clone());
+        for (size_t i = 1; i < queries_nodes.size(); ++i)
+            original_recursive_queries.push_back(queries_nodes[i]->clone());
 
         TemporaryTableHolderPtr final_temporary_table_holder;
         StoragePtr final_temporary_table_storage;
@@ -9242,6 +9318,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
             recursive_cte_table_node = std::make_shared<TableNode>(temporary_table_storage, non_recursive_query_mutable_context);
             recursive_cte_table_node->setTemporaryTableName(union_node_typed.getCTEName());
+            recursive_cte_table_node->setIsRecursiveCTETable(true);
 
             /// USING KEY: additionally expose the accumulated keyed state (one row per key)
             /// to the recursive members as the `<cte_name>_settled` table.
@@ -9260,6 +9337,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
                 settled_table_node = std::make_shared<TableNode>(settled_table_storage, non_recursive_query_mutable_context);
                 settled_table_node->setTemporaryTableName(union_node_typed.getCTEName() + "_settled");
+                /// The accumulated state changes on every step of the recursion, as the working table does.
+                settled_table_node->setIsRecursiveCTETable(true);
             }
 
             /// Scalar subqueries and `EXISTS` reading these tables cannot be folded during analysis.
@@ -9333,33 +9412,60 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             final_settled_table_storage = std::move(settled_table_storage);
         };
 
+        auto merge_into_working_table_types = [&](const QueryTreeNodePtr & query_node)
+        {
+            NamesAndTypes projection;
+            if (auto * qn = query_node->as<QueryNode>())
+                projection = qn->getProjectionColumns();
+            else if (auto * un = query_node->as<UnionNode>())
+                projection = un->computeProjectionColumns();
+
+            bool types_changed = false;
+            for (size_t col = 0; col < temporary_table_columns.size() && col < projection.size(); ++col)
+            {
+                DataTypes types_to_merge = {temporary_table_columns[col].type, projection[col].type};
+                auto merged_type = getLeastSupertype(types_to_merge);
+                if (!merged_type->equals(*temporary_table_columns[col].type))
+                {
+                    temporary_table_columns[col].type = merged_type;
+                    types_changed = true;
+                }
+            }
+            return types_changed;
+        };
+
         /// Initial resolve with column types from the non-recursive query.
         resolve_recursive_queries_with_current_types();
+
+        bool reads_itself = false;
+        for (size_t i = 1; i < queries_nodes.size() && !reads_itself; ++i)
+            reads_itself = reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage);
+
+        /// The queries that do not read the working table run once with the first one, so they also set its types.
+        bool seed_types_changed = false;
+        if (reads_itself)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                if (!reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage)
+                    && merge_into_working_table_types(queries_nodes[i]))
+                    seed_types_changed = true;
+        }
+
+        if (seed_types_changed)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                queries_nodes[i] = original_recursive_queries[i - 1]->clone();
+
+            resolve_recursive_queries_with_current_types();
+        }
 
         /// Iteratively widen column types via getLeastSupertype, re-resolving the recursive queries each time.
         for (size_t step = 0; step < max_widening_steps; ++step)
         {
             bool types_changed = false;
             for (size_t i = 1; i < queries_nodes.size(); ++i)
-            {
-                auto & query_node = queries_nodes[i];
-                NamesAndTypes recursive_projection;
-                if (auto * qn = query_node->as<QueryNode>())
-                    recursive_projection = qn->getProjectionColumns();
-                else if (auto * un = query_node->as<UnionNode>())
-                    recursive_projection = un->computeProjectionColumns();
-
-                for (size_t col = 0; col < temporary_table_columns.size() && col < recursive_projection.size(); ++col)
-                {
-                    DataTypes types_to_merge = {temporary_table_columns[col].type, recursive_projection[col].type};
-                    auto merged_type = getLeastSupertype(types_to_merge);
-                    if (!merged_type->equals(*temporary_table_columns[col].type))
-                    {
-                        temporary_table_columns[col].type = merged_type;
-                        types_changed = true;
-                    }
-                }
-            }
+                if (merge_into_working_table_types(queries_nodes[i]))
+                    types_changed = true;
 
             if (!types_changed)
                 break;
@@ -9423,12 +9529,20 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 union_node_typed.getCTEName(),
                 scope.scope_node->formatASTForErrorMessage());
 
+        auto & is_recursive_query = recursive_cte_table->is_recursive_query;
+        is_recursive_query.assign(queries_nodes_size, false);
+        for (size_t i = 1; i < queries_nodes_size; ++i)
+            is_recursive_query[i] = reads_working_table(queries_nodes[i], recursive_cte_table->storage, recursive_cte_table->settled_storage);
+
         /// Materialized CTEs referenced from the recursive members are read once per recursion step, so they
         /// must stay materialized even with a single reference site; otherwise `inlineMaterializedCTEIfNeeded`
-        /// would inline them and the subquery would be re-executed on every step. The non-recursive member
-        /// `queries_nodes[0]` is executed once, so a materialized CTE referenced only from it is not affected.
+        /// would inline them and the subquery would be re-executed on every step. The non-recursive term is
+        /// executed once, so a materialized CTE referenced only from it is not affected.
         for (size_t i = 1; i < queries_nodes_size; ++i)
         {
+            if (!is_recursive_query[i])
+                continue;
+
             traverseQueryTree(queries_nodes[i], Everything{}, [&](const QueryTreeNodePtr & node)
             {
                 auto * table_node = node->as<TableNode>();

@@ -462,7 +462,7 @@ public:
     }
 
     template <typename It1, typename It2>
-    void assertNotIntersects(It1 from_begin [[maybe_unused]], It2 from_end [[maybe_unused]])
+    void assertNotIntersects(It1 from_begin, It2 from_end)
     {
 #if !defined(NDEBUG)
         const char * ptr_begin = reinterpret_cast<const char *>(&*from_begin);
@@ -470,6 +470,8 @@ public:
 
         /// Also it's safe if the range is empty.
         chassert(!((ptr_begin >= c_start && ptr_begin < c_end) || (ptr_end > c_start && ptr_end <= c_end)) || (ptr_begin == ptr_end));
+#else
+        UNUSED(from_begin, from_end);
 #endif
     }
 
@@ -597,7 +599,7 @@ public:
     template <typename U, typename ... TAllocatorParams>
     void push_back(U && x, TAllocatorParams &&... allocator_params) /// NOLINT
     {
-        if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
+        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
             this->reserveForNextSize(std::forward<TAllocatorParams>(allocator_params)...);
         T * old_end = t_end();
         this->setEnd(this->c_end + sizeof(T));
@@ -610,7 +612,7 @@ public:
     template <typename... Args>
     void emplace_back(Args &&... args) /// NOLINT
     {
-        if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
+        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
             this->reserveForNextSize();
 
         T * old_end = t_end();

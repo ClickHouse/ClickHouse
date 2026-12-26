@@ -1,0 +1,12 @@
+no_static_threshold
+reclaimable: 1
+spilled: 1
+spilling stopped: 1
+0
+262144
+high_static_threshold
+reclaimable: 1
+spilled: 1
+spilling stopped: 1
+0
+125000
