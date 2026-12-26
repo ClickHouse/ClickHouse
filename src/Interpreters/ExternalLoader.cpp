@@ -8,12 +8,14 @@
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/scope_guard_safe.h>
@@ -34,6 +36,16 @@ namespace ErrorCodes
     extern const int ABORTED;
 }
 
+namespace ActionLocks
+{
+    extern const StorageActionBlockType ReloadExternalDictionaries;
+}
+
+namespace FailPoints
+{
+    extern const char external_loader_pause_before_loading[];
+    extern const char external_loader_pause_before_checking_modified[];
+}
 
 namespace
 {
@@ -704,10 +716,10 @@ public:
 
     /// Tries to load a specified object during the timeout.
     template <typename ReturnType>
-    ReturnType tryLoad(const String & name, Duration timeout)
+    ReturnType tryLoad(const String & name, Duration timeout, const std::function<void()> & check_cancelled = {})
     {
         std::unique_lock lock{mutex};
-        Info * info = loadImpl(name, timeout, false, lock);
+        Info * info = loadImpl(name, timeout, false, lock, check_cancelled);
         if (!info)
             return notExists<ReturnType>(name);
         return info->getLoadResult<ReturnType>();
@@ -781,10 +793,35 @@ public:
         }
     }
 
+    ActionLock getActionLock()
+    {
+        std::lock_guard lock{mutex};
+        return reload_blocker.cancel();
+    }
+
+    void reloadBlockedObjects()
+    {
+        std::lock_guard lock{mutex};
+        /// Each one as forced as the attempt that was blocked: a reload for a changed config must stay forced,
+        /// or it would clone the previous version and keep its old config, and a periodic update must stay incremental.
+        /// One `min_id` for all of them, as `loadImpl` does for `SYSTEM RELOAD DICTIONARIES`: an object
+        /// that loads another one while reloading then waits for that one's new version, not its old one.
+        size_t min_id = getMinIDToFinishLoading(/* forced_to_reload = */ true);
+        for (auto & [name, info] : infos)
+            if (info.blocked)
+                startLoading(info, info.forced_to_reload, min_id);
+    }
+
     /// Starts reloading all the object which update time is earlier than now.
     /// The function doesn't touch the objects which were never tried to load.
     void reloadOutdated()
     {
+        if (reload_blocker.isCancelled())
+        {
+            LOG_DEBUG(log, "Reloading of outdated dictionaries is stopped.");
+            return;
+        }
+
         /// Iterate through all the objects and find loaded ones which should be checked if they need update.
         std::unordered_map<LoadablePtr, bool> should_update_map;
         {
@@ -803,6 +840,7 @@ public:
         /// the `mutex` should be unlocked while we're calling the function object->isModified()
         for (auto & [object, should_update_flag] : should_update_map)
         {
+            FailPointInjection::pauseFailPoint(FailPoints::external_loader_pause_before_checking_modified);
             try
             {
                 /// Maybe already true, if we have an exception
@@ -932,6 +970,8 @@ private:
         size_t error_count = 0; /// Numbers of errors since last successful loading.
         std::exception_ptr exception; /// Last error occurred.
         TimePoint next_update_time = TimePoint::max(); /// Time of the next update, `TimePoint::max()` means "never".
+        bool blocked = false; /// Loading was blocked
+        bool forced_to_reload = false; /// The current or last loading attempt was forced.
         StopSource stop_source; /// Asked to stop when the current loading is no longer needed.
     };
 
@@ -943,6 +983,8 @@ private:
         info.exception = nullptr;
         info.state_id = 0;
         info.loading_id = 0;
+        /// So that `SYSTEM START RELOAD DICTIONARIES` does not reload what was unloaded explicitly.
+        info.blocked = false;
     }
 
     bool unload(Info * info)
@@ -1006,7 +1048,7 @@ private:
 
     /// Parks this thread's CPU lease while waiting: the loading may run in the same workload and need its CPU slot.
     template <typename Pred>
-    void waitForLoading(std::unique_lock<std::mutex> & lock, Duration timeout, Pred & pred)
+    void waitForLoading(std::unique_lock<std::mutex> & lock, Duration timeout, Pred & pred, const std::function<void()> & check_cancelled = {})
     {
         if (pred() || timeout == NO_WAIT)
             return;
@@ -1016,7 +1058,19 @@ private:
         CPULeaseParkGuard park_guard;
         lock.lock();
 
-        if (timeout == WAIT)
+        if (timeout == WAIT && check_cancelled)
+        {
+            /// One wait with periodic checks rather than a series of waits with timeouts: a wait that times out returns the object as it is,
+            /// which for a dependency loaded while reloading another object is the previous version, still loaded, while the newer one
+            /// that `pred` waits for is still loading.
+            while (!event.wait_for(lock, std::chrono::seconds(1), pred))
+            {
+                lock.unlock();
+                check_cancelled();
+                lock.lock();
+            }
+        }
+        else if (timeout == WAIT)
             event.wait(lock, pred);
         else
             event.wait_for(lock, timeout, pred);
@@ -1027,27 +1081,33 @@ private:
     std::optional<String> findLoadingWaitCycle(const String & name, size_t loading_id) const
     {
         UnorderedSetWithMemoryTracking<size_t> visited;
-        const String * next = &name;
-        while (next)
+        VectorWithMemoryTracking<const String *> next{&name};
+        while (!next.empty())
         {
-            const Info * info = getInfo(*next);
-            next = nullptr;
+            const Info * info = getInfo(*next.back());
+            next.pop_back();
             if (!info || !info->isLoading() || !visited.insert(info->loading_id).second)
-                break;
+                continue;
             if (info->loading_id == loading_id)
                 return info->name;
-            auto waited = object_waited_by_loading.find(info->loading_id);
-            if (waited == object_waited_by_loading.end())
-                break;
-            /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
-            const Info * waited_info = getInfo(waited->second.name);
-            if (waited_info && waited_info->state_id < waited->second.min_id)
-                next = &waited->second.name;
+            auto [begin, end] = object_waited_by_loading.equal_range(info->loading_id);
+            for (auto waited = begin; waited != end; ++waited)
+            {
+                /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
+                const Info * waited_info = getInfo(waited->second.name);
+                if (waited_info && waited_info->state_id < waited->second.min_id)
+                    next.push_back(&waited->second.name);
+            }
         }
         return {};
     }
 
-    Info * loadImpl(const String & name, Duration timeout, bool forced_to_reload, std::unique_lock<std::mutex> & lock)
+    Info * loadImpl(
+        const String & name,
+        Duration timeout,
+        bool forced_to_reload,
+        std::unique_lock<std::mutex> & lock,
+        const std::function<void()> & check_cancelled = {})
     {
         std::optional<size_t> min_id;
         Info * info = nullptr;
@@ -1060,6 +1120,23 @@ private:
             if (!min_id)
                 min_id = getMinIDToFinishLoading(forced_to_reload);
 
+            bool reload_blocked = reload_blocker.isCancelled();
+
+            /// Stop immediately once a previous attempt within this wait already determined reload
+            /// is blocked, instead of re-triggering startLoading() below: a blocked attempt resets
+            /// loading_id back down to state_id (so retrying is possible once unblocked), which would
+            /// otherwise make this predicate see loading_id < min_id again on every wake-up and spawn
+            /// another doomed loading attempt forever.
+            if (reload_blocked && info->blocked)
+            {
+                /// The blocked attempt can be a periodic update: a forced reload requested after it (`SYSTEM RELOAD DICTIONARY`)
+                /// must still be replayed as forced by `SYSTEM START RELOAD DICTIONARIES`, not as an incremental update.
+                info->forced_to_reload |= forced_to_reload;
+                return true; /// Stop if blocked
+            }
+
+            /// While reload is blocked, a loaded object is still returned: it already has `state_id >= min_id`,
+            /// unless this thread is loading another object that needs its newer version, which is then blocked.
             if (info->loading_id < min_id)
                 startLoading(*info, forced_to_reload, *min_id);
 
@@ -1068,7 +1145,7 @@ private:
         };
 
         /// A loading thread must not wait for an object whose loading waits, directly or through other loadings, for its own.
-        std::optional<size_t> registered_wait;
+        std::optional<decltype(object_waited_by_loading)::iterator> registered_wait;
         SCOPE_EXIT({
             if (registered_wait)
             {
@@ -1079,10 +1156,9 @@ private:
         });
         if (timeout != NO_WAIT && !pred())
         {
-            if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
+            if (const auto current_loading_id = getCurrentLoadingID())
             {
-                size_t current_loading_id = current.loading_id;
-                if (auto blocked = findLoadingWaitCycle(name, current_loading_id))
+                if (auto blocked = findLoadingWaitCycle(name, *current_loading_id))
                 {
                     if (*blocked == name)
                         throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
@@ -1092,17 +1168,22 @@ private:
                         "Circular dependency detected: {} '{}' cannot be loaded before {} '{}', which is being loaded"
                         " by the current thread, and waiting for it would cause a deadlock", type_name, name, type_name, *blocked);
                 }
-                if (object_waited_by_loading.emplace(current_loading_id, WaitedObject{name, *min_id}).second)
-                    registered_wait = current_loading_id;
+                registered_wait = object_waited_by_loading.emplace(*current_loading_id, WaitedObject{name, *min_id});
             }
         }
 
-        waitForLoading(lock, timeout, pred);
+        waitForLoading(lock, timeout, pred, check_cancelled);
         return info;
     }
 
     void loadImpl(const FilterByNameFunction & filter, Duration timeout, bool forced_to_reload, std::unique_lock<std::mutex> & lock)
     {
+        if (reload_blocker.isCancelled())
+        {
+            LOG_DEBUG(log, "Cannot reload, dictionary reload is stopped.");
+            return;
+        }
+
         std::optional<size_t> min_id;
         auto pred = [&]
         {
@@ -1115,6 +1196,11 @@ private:
                 if (filter && !filter(name))
                     continue;
 
+                /// As in the overload for a single object: a blocked attempt is final while reloads are stopped,
+                /// and `startLoading` would clear `blocked` and schedule another attempt on every wake-up.
+                if (reload_blocker.isCancelled() && info.blocked)
+                    continue;
+
                 if (info.loading_id < min_id)
                     startLoading(info, forced_to_reload, *min_id);
 
@@ -1124,6 +1210,37 @@ private:
         };
 
         waitForLoading(lock, timeout, pred);
+    }
+
+    /// The loading and its `min_id` by the group of the loading thread, which is created for that loading
+    /// and which the pipeline threads of its source query are attached to.
+    struct LoadingOfThreadGroup
+    {
+        size_t loading_id;
+        size_t min_id;
+    };
+
+    /// The loading whose group the current thread is attached to: a pipeline thread of its source query runs no loading itself.
+    const LoadingOfThreadGroup * findLoadingOfCurrentThreadGroup() const
+    {
+        if (loadings_by_thread_group.empty())
+            return nullptr;
+        auto thread_group = CurrentThread::getGroup();
+        if (!thread_group)
+            return nullptr;
+        auto it = loadings_by_thread_group.find(thread_group.get());
+        return it == loadings_by_thread_group.end() ? nullptr : &it->second;
+    }
+
+    /// The ID of the loading run by the current thread, or of the loading whose source query it runs in a pipeline thread,
+    /// so that a wait there is a wait of that loading for the cycle check.
+    std::optional<size_t> getCurrentLoadingID() const
+    {
+        if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
+            return current.loading_id;
+        if (const auto * loading = findLoadingOfCurrentThreadGroup())
+            return loading->loading_id;
+        return {};
     }
 
     /// When state_id >= getMinIDToFinishLoading() the loading is considered as finished.
@@ -1142,6 +1259,11 @@ private:
         auto it = min_id_to_finish_loading_dependencies.find(std::this_thread::get_id());
         if (it != min_id_to_finish_loading_dependencies.end())
             return it->second;
+
+        /// The source query of a loading can run in other threads (`dictionary_use_async_executor`), attached to the group
+        /// of the loading thread.
+        if (const auto * loading = findLoadingOfCurrentThreadGroup())
+            return loading->min_id;
 
         /// We just need the first loading to be finished, that's why we return 1 here
         /// (because info.state_id >= 1 since the first loading is finished, successfully or not).
@@ -1162,6 +1284,12 @@ private:
             cancelLoading(info);
         }
 
+        /// A blocked forced attempt (a reload for a changed config, or `SYSTEM RELOAD DICTIONARY`) is owed until an unblocked
+        /// attempt runs, as a forced attempt in progress is not replaced above: a non-forced request meanwhile, such as a periodic
+        /// update, must not downgrade it, or it would clone the previous version, keeping its old config.
+        if (info.blocked && info.forced_to_reload)
+            forced_to_reload = true;
+
         putBackFinishedThreadsToPool();
 
         info.stop_source = StopSource();
@@ -1172,6 +1300,10 @@ private:
         info.loading_id = loading_id;
         info.loading_start_time = std::chrono::system_clock::now();
         info.loading_end_time = TimePoint{};
+        /// Reset the stale flag from a previous blocked attempt: this attempt has not been
+        /// decided yet, so a wait for it must not stop as if it was blocked.
+        info.blocked = false;
+        info.forced_to_reload = forced_to_reload;
 
         LOG_TRACE(log, "Will load the object '{}' {}, force = {}, loading_id = {}", info.name, (enable_async_loading ? std::string("in background") : "immediately"), forced_to_reload, info.loading_id);
 
@@ -1262,16 +1394,31 @@ private:
         ServerOwnedMemoryScope memory_blocker;
 
         LOG_TRACE(log, "Start loading object '{}'", name);
+        FailPointInjection::pauseFailPoint(FailPoints::external_loader_pause_before_loading);
         try
         {
             /// Prepare for loading.
             std::optional<Info> info;
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
-                info = prepareToLoadSingleObject(name, loading_id, min_id_to_finish_loading_dependencies_, lock);
+                info = prepareToLoadSingleObject(name, loading_id, min_id_to_finish_loading_dependencies_, thread_group.get(), lock);
                 if (!info)
                 {
                     LOG_TRACE(log, "Could not lock object '{}' for loading", name);
+                    return;
+                }
+
+                /// While reload is blocked no loading runs, forced or not: a non-forced one of a loaded object
+                /// (a periodic update) still reads the source to build the new version.
+                /// A loaded object stays accessible: reading it does not start a loading.
+                /// Checked here rather than when the loading was queued, which can be before `SYSTEM START RELOAD DICTIONARIES`,
+                /// and under the same lock as setting `blocked`: `START` lifts the blocker before it takes this lock to requeue
+                /// the blocked objects, so either it sees `blocked` set here or this thread sees the blocker lifted.
+                if (reload_blocker.isCancelled())
+                {
+                    LOG_TRACE(log, "Could not load object '{}': Reload is blocked", name);
+                    finishLoadingSingleObject(name, loading_id, /* blocked = */ true, thread_group.get(), lock);
+                    event.notify_all();
                     return;
                 }
             }
@@ -1305,19 +1452,23 @@ private:
             new_object.reset();
 
             LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, lock);
+            finishLoadingSingleObject(name, loading_id, false, thread_group.get(), lock);
         }
         catch (...)
         {
             LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, lock);
+            finishLoadingSingleObject(name, loading_id, false, thread_group.get(), lock);
             throw;
         }
     }
 
     /// Returns single object info, checks loading_id and name.
     std::optional<Info> prepareToLoadSingleObject(
-        const String & name, size_t loading_id, size_t min_id_to_finish_loading_dependencies_, const LoadingGuardForAsyncLoad &)
+        const String & name,
+        size_t loading_id,
+        size_t min_id_to_finish_loading_dependencies_,
+        const ThreadGroup * loading_thread_group,
+        const LoadingGuardForAsyncLoad &)
     {
         Info * info = getInfo(name);
         /// We check here if this is exactly the same loading as we planned to perform.
@@ -1326,6 +1477,8 @@ private:
             return {};
 
         min_id_to_finish_loading_dependencies[std::this_thread::get_id()] = min_id_to_finish_loading_dependencies_;
+        if (loading_thread_group)
+            loadings_by_thread_group[loading_thread_group] = LoadingOfThreadGroup{loading_id, min_id_to_finish_loading_dependencies_};
         return *info;
     }
 
@@ -1433,14 +1586,19 @@ private:
     }
 
     /// Removes the references to the loading thread from the maps.
-    void finishLoadingSingleObject(const String & name, size_t loading_id, const LoadingGuardForAsyncLoad &)
+    void finishLoadingSingleObject(
+        const String & name, size_t loading_id, bool blocked, const ThreadGroup * loading_thread_group, const LoadingGuardForAsyncLoad &)
     {
         Info * info = getInfo(name);
         if (info && (info->loading_id == loading_id))
         {
             info->loading_id = info->state_id;
+            info->blocked = blocked;
         }
+
         min_id_to_finish_loading_dependencies.erase(std::this_thread::get_id());
+        if (loading_thread_group)
+            loadings_by_thread_group.erase(loading_thread_group);
 
         /// Add `loading_id` to the list of recently finished loadings.
         /// This list is used to later put the threads which finished loading back to the thread pool.
@@ -1518,15 +1676,19 @@ private:
     std::unordered_map<size_t, ThreadFromGlobalPool> loading_threads;
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
-    /// The object a loading thread waits for in `loadImpl` and the `state_id` that ends the wait, by the ID of its loading.
+    /// The same and the loading by the group of the loading thread (see `LoadingOfThreadGroup`).
+    std::unordered_map<const ThreadGroup *, LoadingOfThreadGroup> loadings_by_thread_group;
+    /// The objects the threads of a loading wait for in `loadImpl` and the `state_id` that ends each wait, by the ID of the loading.
+    /// A loading waits in several threads when its source query runs in pipeline threads (`dictionary_use_async_executor`).
     struct WaitedObject
     {
         String name;
         size_t min_id;
     };
-    UnorderedMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
+    MultiMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
     size_t next_id_counter = 1; /// should always be > 0
     mutable pcg64 rnd_engine{randomSeed()};
+    ActionBlocker reload_blocker;
 };
 
 
@@ -1774,9 +1936,9 @@ ReturnType ExternalLoader::tryLoadAllExceptLazy(Duration timeout) const
 }
 
 template <typename ReturnType, typename>
-ReturnType ExternalLoader::load(const String & name) const
+ReturnType ExternalLoader::load(const String & name, const std::function<void()> & check_cancelled) const
 {
-    auto result = tryLoad<LoadResult>(name);
+    auto result = loading_dispatcher->tryLoad<LoadResult>(name, WAIT, check_cancelled);
     checkLoaded(result, false);
     return convertTo<ReturnType>(result);
 }
@@ -1912,6 +2074,16 @@ void ExternalLoader::reloadConfig(const String & repository_name, const String &
     loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name, path); });
 }
 
+ActionLock ExternalLoader::getActionLock()
+{
+    return loading_dispatcher->getActionLock();
+}
+
+void ExternalLoader::reloadBlockedObjects()
+{
+    loading_dispatcher->reloadBlockedObjects();
+}
+
 ExternalLoader::LoadableMutablePtr ExternalLoader::createOrCloneObject(
     const String & name, const ObjectConfig & config, const LoadablePtr & previous_version) const
 {
@@ -1933,8 +2105,8 @@ template ExternalLoader::LoadResults ExternalLoader::tryLoad<ExternalLoader::Loa
 template ExternalLoader::Loadables ExternalLoader::tryLoadAllExceptLazy<ExternalLoader::Loadables>(Duration) const;
 template ExternalLoader::LoadResults ExternalLoader::tryLoadAllExceptLazy<ExternalLoader::LoadResults>(Duration) const;
 
-template ExternalLoader::LoadablePtr ExternalLoader::load<ExternalLoader::LoadablePtr>(const String &) const;
-template ExternalLoader::LoadResult ExternalLoader::load<ExternalLoader::LoadResult>(const String &) const;
+template ExternalLoader::LoadablePtr ExternalLoader::load<ExternalLoader::LoadablePtr>(const String &, const std::function<void()> &) const;
+template ExternalLoader::LoadResult ExternalLoader::load<ExternalLoader::LoadResult>(const String &, const std::function<void()> &) const;
 template ExternalLoader::Loadables ExternalLoader::load<ExternalLoader::Loadables>(const FilterByNameFunction &) const;
 template ExternalLoader::LoadResults ExternalLoader::load<ExternalLoader::LoadResults>(const FilterByNameFunction &) const;
 

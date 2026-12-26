@@ -26,6 +26,8 @@ namespace ActionLocks
     extern const StorageActionBlockType ReduceBlockingParts = 12;
     extern const StorageActionBlockType ViewRefreshPause = 13;
     extern const StorageActionBlockType StreamConsume = 14;
+    extern const StorageActionBlockType ReloadExternalDictionaries = 15;
+    extern const StorageActionBlockType ReloadEmbeddedDictionaries = 16;
 }
 
 
@@ -81,6 +83,12 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
     }
 }
 
+void ActionLocksManager::add(StorageActionBlockType action_type, ActionLock && action_lock)
+{
+    std::lock_guard lock(mutex);
+    global_locks[action_type] = std::move(action_lock);
+}
+
 void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockType action_type)
 {
     if (auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext()))
@@ -94,6 +102,14 @@ void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType
 
     if (auto it = storage_locks.find(key); it != storage_locks.end())
         it->second.erase(action_type);
+}
+
+void ActionLocksManager::remove(StorageActionBlockType action_type)
+{
+    std::lock_guard lock(mutex);
+
+    if (global_locks.contains(action_type))
+        global_locks.erase(action_type);
 }
 
 bool ActionLocksManager::hasAny(const StoragePtr & table) const
