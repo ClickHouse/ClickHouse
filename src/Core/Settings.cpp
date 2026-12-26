@@ -13083,6 +13083,19 @@ decide which join reorderings are valid. The following values are available:
         {"26.11", "c", "c", "The change was backported to 26.10 and is recorded there."}, \
         {"26.10", "", "c", "New setting selecting the conflict detector that decides join reordering validity in the DPsub join order algorithm: `a` for the (correct but incomplete) CD-A, `c` for the (correct and complete) CD-C, empty for none. It defaults to CD-C, together with the `dpsub` default of `query_plan_optimize_join_order_algorithm`, which also lets semi and anti joins take part in reordering."}, \
         {"26.9", "", "", "New setting selecting the conflict detector that decides join reordering validity in the DPsub join order algorithm: `a` for the (correct but incomplete) CD-A, `c` for the (correct and complete) CD-C, empty for none."}) \
+    DECLARE(Bool, query_plan_join_order_keep_written_without_statistics, true, R"(
+If the number of rows that an input of a join of three or more tables produces is unknown because a `MergeTree` table has no column statistics, keep the joins in the order in which the query lists them instead of searching for a better order. The sides of a join of two tables can still be swapped if the row counts of both are known, see `query_plan_join_swap_table`.
+
+A row count is unknown when the table is filtered by a condition that its primary key and other indexes cannot use, or when the input is itself a join of tables without column statistics. A table read with `use_statistics = 0` counts as a table without column statistics. Tables under a row policy, for which statistics are never used, and sources that have no column statistics do not keep the written order.
+
+If the written order has a cross product that another order avoids, the order is searched for as usual.
+
+Possible values:
+
+- `0`: Always search for a join order. Unknown row counts are treated as small.
+- `1`: Keep the written join order when a row count is unknown for lack of column statistics.
+)", 0, \
+        {"27.1", false, true, "New setting, enabled by default: joins keep their written order when a row count is unknown for lack of column statistics."}) \
     DECLARE(Bool, query_plan_join_order_use_interesting_orders, true, R"(
 Only affects the `dpsub` join order algorithm. Makes it aware of the sort order of the joined tables: for each inner equi-join it chooses between a hash join and `full_sorting_merge` by cost, and keeps partial plans whose result is sorted by a join key that a later join can use.
 

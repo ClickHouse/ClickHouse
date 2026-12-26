@@ -911,6 +911,9 @@ public:
     /// a projection, or direct text index tasks); such a read stays serial.
     bool supportsBucketedRead() const;
 
+    /// Whether a row policy hides rows of this read. Its conditions are then never estimated from column statistics.
+    bool hasRowPolicy() const;
+
     void serialize(Serialization & ctx) const override;
     bool isSerializable() const override { return true; }
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);

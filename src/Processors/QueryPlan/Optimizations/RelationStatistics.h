@@ -34,6 +34,11 @@ struct RelationStats
     /// `NoSource` means the producer of the estimate did not track it; set it wherever it is known.
     RowEstimateSource source = RowEstimateSource::NoSource;
 
+    /// A `MergeTree` read below was estimated without column statistics, and with them it could have been estimated better:
+    /// they are not created, not materialized, or turned off by `use_statistics = 0`. If `estimated_rows` is empty as well, it is
+    /// for lack of statistics. Not set for a read under a row policy, whose statistics are never used.
+    bool lacks_column_statistics = false;
+
     /// The number of rows produced by this node, if it is known exactly.
     [[nodiscard]] std::optional<UInt64> exactRows() const { return rows_exact ? estimated_rows : std::nullopt; }
 

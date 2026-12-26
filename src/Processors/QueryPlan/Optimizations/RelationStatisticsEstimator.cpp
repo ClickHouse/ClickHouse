@@ -72,6 +72,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
     aggregation_stats.source = input_stats.source;
+    aggregation_stats.lacks_column_statistics = input_stats.lacks_column_statistics;
     for (const auto & key : aggregator_params.keys)
     {
         auto key_stats = input_stats.column_stats.find(key);
@@ -137,6 +138,8 @@ void floorReadWithRows(RelationProfile & profile)
 /// A filter on the elements or on the output of an array join leaves its row count unknown unless the input is empty.
 void forgetFilteredArrayJoinRows(RelationStats & stats)
 {
+    /// The row count would be unknown with column statistics as well.
+    stats.lacks_column_statistics = false;
     if (!stats.estimated_rows || *stats.estimated_rows == 0)
         return;
     stats.estimated_rows.reset();
@@ -649,6 +652,8 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 .imprecise_estimate = true,
                 .source = RowEstimateSource::NoStatistics};
 
+        const bool lacks_column_statistics = !reading->hasRowPolicy();
+
         /// If any conditions are pushed down to storage but not used in the index,
         /// we cannot precisely estimate the row count
         if (has_filter && !is_filtered_by_index)
@@ -656,14 +661,16 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 .estimated_rows = {},
                 .table_name = table_display_name,
                 .imprecise_estimate = true,
-                .source = RowEstimateSource::NoStatistics};
+                .source = RowEstimateSource::NoStatistics,
+                .lacks_column_statistics = lacks_column_statistics};
 
         return RelationStats{
             .estimated_rows = analyzed_result->selected_rows,
             .table_name = table_display_name,
             .imprecise_estimate = true,
             .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
-            .source = RowEstimateSource::PrimaryIndex};
+            .source = RowEstimateSource::PrimaryIndex,
+            .lacks_column_statistics = lacks_column_statistics};
     }
 
     if (const auto * reading = typeid_cast<const ReadFromObjectStorageStep *>(step))
@@ -810,7 +817,9 @@ std::optional<RelationStats> estimateDirectRelationStats(
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
-            .composite = true};
+            .composite = true,
+            /// A filter that hides the count of any join, also of one with statistics, does not count as a lack of them.
+            .lacks_column_statistics = join_step->lacksColumnStatistics() && (!has_plan_time_filter || filter_is_join_condition)};
         /// How a join transforms the column statistics of its inputs is not modeled.
         stats.addTransformation(Unmodeled);
         return stats;

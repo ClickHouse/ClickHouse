@@ -450,8 +450,30 @@ std::shared_ptr<DPJoinEntry> JoinOrderOptimizer::solve()
     return best_plan;
 }
 
+/// Whether the conditions of all the joins connect `left` and `right`, directly or through other relations.
+static bool areConnectedByPredicates(const QueryGraph & query_graph, const BitSet & left, const BitSet & right)
+{
+    BitSet reached = left;
+    for (bool grown = true; grown;)
+    {
+        grown = false;
+        for (const auto & edge : query_graph.edges)
+        {
+            if (!edge)
+                continue;
+            const auto relations = edge.getSourceRelations();
+            if (areIntersecting(relations, reached) && !isSubsetOf(relations, reached))
+            {
+                reached = reached | relations;
+                grown = true;
+            }
+        }
+    }
+    return areIntersecting(reached, right);
+}
+
 /// The join tree as the query wrote it: `conflict_ops` lists its joins in post-order, and each join takes the predicates of
-/// its own ON clause (`edge_conflict_ops`).
+/// its own ON clause (`edge_conflict_ops`). Returns nullptr if the written order has a cross product that another order avoids.
 static DPJoinEntryPtr buildWrittenJoinOrder(QueryGraph & query_graph)
 {
     if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
@@ -488,9 +510,22 @@ static DPJoinEntryPtr buildWrittenJoinOrder(QueryGraph & query_graph)
                 edges.push_back(&query_graph.edges[i]);
         const auto selectivity = computeSelectivity(query_graph, entries, expression_selectivity, edges, op.left, op.right);
 
-        JoinKind kind = isCrossOrComma(op.kind) ? JoinKind::Cross : op.kind;
-        if (kind == JoinKind::Inner && edges.empty() && !query_graph.areTransitivelyConnected(op.left, op.right))
-            kind = JoinKind::Cross;
+        JoinKind kind = op.kind;
+        if (isInner(kind) || isCrossOrComma(kind))
+        {
+            /// `cleanupJoinPredicates` gives an inner join between transitively connected sides its condition, so
+            /// `a CROSS JOIN b JOIN c ON c.x = a.x AND c.x = b.x` joins `a` and `b` on `a.x = b.x`.
+            const bool connected = query_graph.areTransitivelyConnected(op.left, op.right)
+                || std::ranges::any_of(edges, [&](const auto * edge)
+                {
+                    const auto relations = edge->getSourceRelations();
+                    return areIntersecting(relations, op.left) && areIntersecting(relations, op.right);
+                });
+            /// A cross product is the most expensive join there is, whatever the row counts are.
+            if (!connected && areConnectedByPredicates(query_graph, op.left, op.right))
+                return nullptr;
+            kind = connected || !edges.empty() ? JoinKind::Inner : JoinKind::Cross;
+        }
 
         const double cost = computeJoinCost(left, right, selectivity);
         /// The count of a join over tables without column statistics is a guess, so the join above must not choose its
@@ -542,8 +577,11 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     if (query_graph.keep_written_order)
     {
         best_plan = buildWrittenJoinOrder(query_graph);
+        LOG_DEBUG(getJoinOrderOptimizerLogger(),
+            "The row count of some of the {} joined relations is unknown without column statistics: {}", query_graph.relation_stats.size(),
+            best_plan ? "keeping the written join order" : "but the written join order has an avoidable cross product, reordering");
     }
-    else
+    if (!best_plan)
     {
         JoinOrderOptimizer reorderer(
             std::move(query_graph),

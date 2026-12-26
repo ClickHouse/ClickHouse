@@ -683,6 +683,7 @@ static size_t addChildQueryGraph(
         /// A previous run's count, not necessarily this one's.
         stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
+        stats.lacks_column_statistics = false;
     }
 
     if (!label.empty())
@@ -1231,31 +1232,6 @@ static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes
     return prefixes;
 }
 
-static bool readsMergeTree(const QueryPlan::Node & node)
-{
-    checkStackSize();
-    return typeid_cast<const ReadFromMergeTree *>(node.step.get())
-        || std::ranges::any_of(node.children, [](const auto * child) { return readsMergeTree(*child); });
-}
-
-/// Whether `input` of a join graph has no row count because a `MergeTree` table below it has no column statistics: a read
-/// under a filter that the primary key cannot estimate, or a join optimized on its own over such tables. Sources that never
-/// have statistics (data lakes without manifest statistics, `Log`, table functions) do not count: this is their normal state.
-/// Neither does a sub-join over tables with statistics that has no row count because of a filter above it.
-static bool isRowCountMissingWithoutStatistics(const QueryPlan::Node & input, const RelationStats & stats)
-{
-    /// A hint or a measured size of a hash table has set the row count by now.
-    if (stats.estimated_rows)
-        return false;
-
-    const auto * node = &input;
-    while (node->children.size() == 1)
-        node = node->children.front();
-    const auto * join_step = typeid_cast<const JoinStepLogical *>(node->step.get());
-    const bool without_statistics = join_step ? join_step->isEstimatedWithoutStatistics() : stats.source == RowEstimateSource::NoStatistics;
-    return without_statistics && readsMergeTree(*node);
-}
-
 static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation, bool keep_sides)
 {
     const bool disjunctions_optimization_applied = query_graph_builder.disjunctions_optimization_applied;
@@ -1308,14 +1284,19 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     Strings relations_estimated_from_data_lake_metadata;
     VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
     VectorWithMemoryTracking<UInt8> leaf_without_statistics(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_lacks_column_statistics(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_unknown_with_statistics(query_graph.relation_stats.size());
+    /// Two relations have no order to keep: only their sides can be swapped, which takes both row counts.
+    const bool can_keep_written_order = query_graph.relation_stats.size() > 2
+        && query_graph_builder.context->optimization_settings.query_plan_join_order_keep_written_without_statistics;
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
         leaf_imprecise[i] = rel.imprecise_estimate;
-        const bool row_count_missing = isRowCountMissingWithoutStatistics(*query_graph_builder.inputs[i], rel);
-        leaf_without_statistics[i] = row_count_missing || isMissingStatisticsSource(rel.source);
-        /// Two relations have no order to keep: only their sides can be swapped, which takes both row counts.
-        query_graph.keep_written_order |= row_count_missing && query_graph.relation_stats.size() > 2;
+        leaf_without_statistics[i] = isMissingStatisticsSource(rel.source);
+        leaf_lacks_column_statistics[i] = rel.lacks_column_statistics;
+        leaf_unknown_with_statistics[i] = !rel.lacks_column_statistics && !rel.estimated_rows;
+        query_graph.keep_written_order |= can_keep_written_order && rel.lacks_column_statistics && !rel.estimated_rows;
 
         relation_infos[BitSet().set(i)] = RelationEstimateInfo{
             .name = rel.table_name.empty() ? fmt::format("R{}", i) : rel.table_name,
@@ -1350,12 +1331,6 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             "The chosen join order may be suboptimal. Consider creating column statistics for the joined tables "
             "(for example, `ALTER TABLE <table> MATERIALIZE STATISTICS ALL`) and enabling the 'use_statistics' setting",
             fmt::join(relations_without_statistics, ", "));
-
-    if (query_graph.keep_written_order)
-        LOG_DEBUG(
-            getLogger("optimizeJoin"),
-            "Keeping the written order of {} joined relations: the row count of some of them is unknown without column statistics",
-            query_graph.relation_stats.size());
 
     auto global_expression_actions = std::move(query_graph_builder.expression_actions);
     auto global_actions_dag = global_expression_actions.getActionsDAG();
@@ -1702,12 +1677,16 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
             bool estimated_without_statistics = false;
+            bool lacks_column_statistics = false;
+            bool unknown_with_statistics = false;
             for (size_t i = 0; i < leaf_imprecise.size(); ++i)
             {
                 if (entry->relations.test(i))
                 {
                     imprecise_estimate |= leaf_imprecise[i];
                     estimated_without_statistics |= leaf_without_statistics[i];
+                    lacks_column_statistics |= leaf_lacks_column_statistics[i];
+                    unknown_with_statistics |= leaf_unknown_with_statistics[i];
                 }
             }
 
@@ -1721,6 +1700,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             join_step->setOptimized(entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id);
             join_step->setEstimatedWithoutStatistics(estimated_without_statistics);
+            /// An input whose row count statistics cannot give leaves the row count of the join unknown with them as well.
+            join_step->setLacksColumnStatistics(lacks_column_statistics && !unknown_with_statistics);
 
             auto & new_node = nodes.emplace_back();
 

@@ -1090,6 +1090,43 @@ TEST(ColumnStatsProvenance, JoinEstimatesArePropagated)
     EXPECT_TRUE(propagated_stats.composite);
 }
 
+TEST(ColumnStatsProvenance, LackOfColumnStatisticsIsPropagatedUnlessTheyWouldNotHelp)
+{
+    const auto header = makeHeader("l");
+    auto input = inputRelationStats(/*rows_exact=*/false);
+    input.estimated_rows.reset();
+    input.lacks_column_statistics = true;
+
+    const auto aggregated = estimateUnaryStepStats(*makeAggregationStep(makeHeader(), false, false), input);
+    ASSERT_TRUE(aggregated.has_value());
+    EXPECT_TRUE(aggregated->lacks_column_statistics);
+
+    for (const auto kind : {JoinKind::Inner, JoinKind::Left})
+    {
+        SCOPED_TRACE(toString(kind));
+        auto join_step = makeOptimizedJoinStep(kind, JoinStrictness::All, "l");
+        join_step->setLacksColumnStatistics(true);
+        QueryPlan::Node join_node;
+        join_node.step = std::move(join_step);
+        EXPECT_TRUE(estimateReadRowsCount(join_node).lacks_column_statistics);
+
+        /// A filter above an outer join leaves its row count unknown with column statistics as well.
+        QueryPlan::Node filter_node;
+        filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        filter_node.children = {&join_node};
+        EXPECT_EQ(estimateReadRowsCount(filter_node).lacks_column_statistics, kind == JoinKind::Inner);
+
+        /// So does a filter above an array join.
+        QueryPlan::Node array_join_node;
+        array_join_node.step = makeArrayJoinExpressionStep("l");
+        array_join_node.children = {&join_node};
+        QueryPlan::Node array_join_filter_node;
+        array_join_filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        array_join_filter_node.children = {&array_join_node};
+        EXPECT_FALSE(estimateReadRowsCount(array_join_filter_node).lacks_column_statistics);
+    }
+}
+
 TEST(ColumnStatsProvenance, JoinEstimateUnderJoinConditionFilterIsKept)
 {
     QueryPlan::Node join_node;

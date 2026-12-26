@@ -8110,6 +8110,11 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     return result;
 }
 
+bool ReadFromMergeTree::hasRowPolicy() const
+{
+    return query_info.row_level_filter || getEffectiveRowPolicyFilter(data, getContext());
+}
+
 bool ReadFromMergeTree::canEstimateFromStatistics() const
 {
     /// Reading statistics files can increase query latencies, so check the in-memory metadata first.
@@ -8118,7 +8123,7 @@ bool ReadFromMergeTree::canEstimateFromStatistics() const
 
     /// The statistics also describe the rows a row policy hides, so estimates made from them would reveal their values,
     /// see `filterPartsByStatistics`.
-    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getContext());
+    return !hasRowPolicy();
 }
 
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(

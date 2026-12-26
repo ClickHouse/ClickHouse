@@ -140,6 +140,7 @@ namespace Setting
     extern const SettingsJoinOrderAlgorithm query_plan_optimize_join_order_algorithm;
     extern const SettingsJoinOrderConflictDetector query_plan_optimize_join_order_conflict_detector;
     extern const SettingsBool query_plan_join_order_use_interesting_orders;
+    extern const SettingsBool query_plan_join_order_keep_written_without_statistics;
     extern const SettingsBool join_use_nulls;
     extern const SettingsUInt64 query_plan_min_columns_for_join_lazy_indexing;
     extern const SettingsMaxThreads max_threads;
@@ -498,6 +499,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     query_plan_optimize_join_order_algorithm = from[Setting::query_plan_optimize_join_order_algorithm];
     query_plan_optimize_join_order_conflict_detector = from[Setting::query_plan_optimize_join_order_conflict_detector];
     query_plan_join_order_use_interesting_orders = from[Setting::query_plan_join_order_use_interesting_orders];
+    query_plan_join_order_keep_written_without_statistics = from[Setting::query_plan_join_order_keep_written_without_statistics];
     join_use_nulls = from[Setting::join_use_nulls];
     if (query_plan_optimize_join_order_algorithm.empty())
         query_plan_optimize_join_order_algorithm.push_back(JoinOrderAlgorithm::GREEDY); /// Use greedy by default
