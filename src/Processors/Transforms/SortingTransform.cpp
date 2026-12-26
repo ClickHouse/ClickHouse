@@ -51,11 +51,11 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
-/// Appends the rows [start, start + length) of the column to `merged`, a full column: a sparse column is materialized
-/// for these rows only.
+/// Appends the rows [start, start + length) of the column to `merged`, a full column: a column with a sparse one in
+/// it is materialized for these rows only.
 void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t start, size_t length)
 {
-    if (!column.isSparse())
+    if (!recursiveHasSparse(column.getPtr()))
     {
         if (length == 1)
             merged.insertFrom(column, start);
@@ -102,12 +102,13 @@ MergeSorter::MergeSorter(
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
-        /// They compare materialized sort keys. With a `limit`, the merge reads only up to the rows it keeps: a sparse payload
-        /// is materialized as its rows are copied to the result. Without a `limit`, every row is materialized here.
+        /// They compare materialized sort keys. With a `limit`, the merge reads only up to the rows it keeps: the rest
+        /// of the columns stays as it is, its sparse ones materialized as their rows are copied to the result.
+        /// Without a `limit`, every row is materialized here.
         {
             auto columns = chunk.getColumns();
             for (size_t position = 0; position < columns.size(); ++position)
-                if (materialize_everything || is_sort_key[position] || !columns[position]->isSparse())
+                if (materialize_everything || is_sort_key[position])
                     columns[position] = recursiveRemoveSparse(columns[position]);
             chunk.setColumns(std::move(columns), chunk.getNumRows());
         }
@@ -554,7 +555,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             return;
         for (size_t position : other_columns)
         {
-            /// The runs of a full column go in one call; a sparse column is materialized run by run.
+            /// The runs of a column without a sparse one go in one call; a column with one is materialized run by run.
             size_t first_full = 0;
             auto insert_full_runs = [&](size_t last_full)
             {
@@ -569,7 +570,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
-                if ((*run.columns)[position]->isSparse())
+                if (recursiveHasSparse((*run.columns)[position]->getPtr()))
                 {
                     insert_full_runs(i);
                     first_full = i + 1;
@@ -747,8 +748,8 @@ MutableColumns MergeSorter::createMergedColumns() const
     for (size_t i = 0; i != num_columns; ++i)
     {
         /// Full, as the rows are materialized as they are inserted.
-        if (merged_columns[i]->isSparse())
-            merged_columns[i] = IColumn::mutate(merged_columns[i]->convertToFullColumnIfSparse());
+        if (recursiveHasSparse(merged_columns[i]->getPtr()))
+            merged_columns[i] = IColumn::mutate(recursiveRemoveSparse(merged_columns[i]->getPtr()));
         if (is_replicated[i] && !merged_columns[i]->isReplicated())
             merged_columns[i] = ColumnReplicated::create(std::move(merged_columns[i]));
     }
