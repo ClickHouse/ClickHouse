@@ -2,7 +2,10 @@
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/FunctionNode.h>
+#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/if.h>
 
@@ -19,6 +22,27 @@ namespace Setting
 
 namespace
 {
+
+/// `multiIf` casts a branch to its result type, which trims the trailing zero bytes of a `FixedString` converted to
+/// `String`, but `if` keeps them, also in the elements of a `Tuple`.
+bool ifKeepsFixedStringPadding(const DataTypePtr & branch_type, const DataTypePtr & result_type)
+{
+    const auto branch = removeLowCardinalityAndNullable(branch_type);
+    const auto result = removeLowCardinalityAndNullable(result_type);
+    if (isFixedString(branch))
+        return isString(result);
+
+    const auto * branch_tuple = typeid_cast<const DataTypeTuple *>(branch.get());
+    const auto * result_tuple = typeid_cast<const DataTypeTuple *>(result.get());
+    if (!branch_tuple || !result_tuple || branch_tuple->getElements().size() != result_tuple->getElements().size())
+        return false;
+
+    for (size_t i = 0; i < branch_tuple->getElements().size(); ++i)
+        if (ifKeepsFixedStringPadding(branch_tuple->getElements()[i], result_tuple->getElements()[i]))
+            return true;
+
+    return false;
+}
 
 class MultiIfToIfVisitor : public InDepthQueryTreeVisitorWithContext<MultiIfToIfVisitor>
 {
@@ -41,6 +65,12 @@ public:
             return;
 
         if (function_node->getArguments().getNodes().size() != 3)
+            return;
+
+        const auto & arguments = function_node->getArguments().getNodes();
+        const auto & result_type = function_node->getResultType();
+        if (ifKeepsFixedStringPadding(arguments[1]->getResultType(), result_type)
+            || ifKeepsFixedStringPadding(arguments[2]->getResultType(), result_type))
             return;
 
         auto if_function_value = if_function_ptr->build(function_node->getArgumentColumns());
