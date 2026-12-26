@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
@@ -36,6 +37,10 @@ bool hasUnboundedStream(const QueryPlan & query_plan)
             if (isUnboundedStream(read_nothing->getTableExpressionModifiers()))
                 return true;
         }
+
+        /// The read of an unbounded STREAM from the shards of a `Distributed` table.
+        if (const auto * read_from_remote = dynamic_cast<const ReadFromRemote *>(node->step.get()); read_from_remote && read_from_remote->isUnboundedStream())
+            return true;
 
         nodes.insert(nodes.end(), node->children.begin(), node->children.end());
     }

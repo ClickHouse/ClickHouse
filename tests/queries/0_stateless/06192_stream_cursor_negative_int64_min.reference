@@ -1,0 +1,3 @@
+SELECT *\nFROM t\nSTREAM CURSOR {\'1\': {\'block_number\': 1, \'block_offset\': -9223372036854775808}}
+SELECT *\nFROM t\nSTREAM CURSOR {\'1\': {\'block_number\': 1, \'block_offset\': -9223372036854775808}}
+SELECT *\nFROM t\nSTREAM CURSOR {\'1\': {\'block_offset\': -9223372036854775807}}
