@@ -17878,6 +17878,31 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return result;
     };
 
+    /// The `DROP COLUMN` also drops the implicit index of each dropped column. A pending mutation that stores such
+    /// an index column from its default writes a column that is dropped right after, so it does not count as a read.
+    /// Otherwise, every implicitly indexed column with a `DEFAULT` would be read by every mutation, and could not be
+    /// dropped while any mutation is unfinished.
+    std::optional<StorageInMemoryMetadata> old_metadata_without_dropped_implicit_indices;
+    if (!dropped_columns.empty())
+    {
+        IndicesDescription kept_indices;
+        for (const auto & index : old_metadata.getSecondaryIndices())
+        {
+            const bool is_dropped_implicit_index = index.isImplicitlyCreated() && !new_metadata.getSecondaryIndices().has(index.name)
+                && std::ranges::all_of(index.expression->getRequiredColumns(), [&](const String & column) { return dropped_columns.contains(column); });
+            if (!is_dropped_implicit_index)
+                kept_indices.push_back(index);
+        }
+
+        if (kept_indices.size() != old_metadata.getSecondaryIndices().size())
+        {
+            old_metadata_without_dropped_implicit_indices.emplace(old_metadata);
+            old_metadata_without_dropped_implicit_indices->setSecondaryIndices(std::move(kept_indices));
+        }
+    }
+    const StorageInMemoryMetadata & old_metadata_for_dropped_columns
+        = old_metadata_without_dropped_implicit_indices ? *old_metadata_without_dropped_implicit_indices : old_metadata;
+
     /// The CLEAR runs after every unfinished mutation and recalculates these from the cleared values.
     const NameSet recalculated_columns = recalculated_by(new_metadata, cleared_columns);
 
@@ -17897,7 +17922,7 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
             if (!dropped_columns.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
-                    mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
+                    mutation_command, old_metadata_for_dropped_columns, old_default_sources, recalculated_columns, local_context);
                 auto new_read = getColumnsReadByMutationCommand(
                     mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
