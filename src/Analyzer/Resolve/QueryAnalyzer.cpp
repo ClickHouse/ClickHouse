@@ -7366,6 +7366,8 @@ static bool getColumnsFromTableExpression(
 
 /// `ColumnsDescription::get` returns `ALIAS` columns after all physical ones, so censusing `kind`
 /// directly is not in schema order. `All` is in schema order: census it and keep what `kind` admits.
+/// The order comes from the metadata, because `StorageSnapshot::getColumns` excludes `EPHEMERAL` columns,
+/// and without them `All` is not in schema order either.
 static void appendColumnNamesInSchemaOrder(
     const StorageSnapshotPtr & storage_snapshot, GetColumnsOptions::Kind kind, Names & result_columns)
 {
@@ -7373,7 +7375,7 @@ static void appendColumnNamesInSchemaOrder(
     for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(kind).withSubcolumns()))
         admitted.insert(column.name);
 
-    for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
+    for (const auto & column : storage_snapshot->metadata->getColumns().get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
         if (admitted.contains(column.name))
             result_columns.push_back(column.name);
 }
@@ -7669,8 +7671,6 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 /// Added column should not conflict with existing column names
                 /// Virtual columns are resolvable names for this source too, so the new name must avoid them as well
                 NameSet existing_columns;
-                /// `initializeTableExpressionData` registers `EPHEMERAL` names as column
-                /// identifiers, so a synthesized name can collide with one.
                 if (!getColumnsFromTableExpression(
                         left_table_expression, existing_columns, GetColumnsOptions::All, VirtualsKind::All))
                     return nullptr;

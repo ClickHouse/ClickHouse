@@ -531,6 +531,27 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
+        /// `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        const auto & combined_columns = storage_snapshot->metadata->getColumns();
+
+        /// A subcolumn with the name of an `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`) is not
+        /// that column. In the default expressions the name means the `EPHEMERAL` column, as on insert, so the subcolumn
+        /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
+        auto is_subcolumn_named_as_ephemeral = [&](const NameAndTypePair & column)
+        {
+            if (!column.isSubcolumn())
+                return false;
+            const auto * description = combined_columns.tryGet(column.name);
+            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        };
+
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
+        /// column is never read, so a column with its name there is such a subcolumn.
+        /// The block may become empty, the number of rows is passed to the expressions separately.
+        for (const auto & column : combined_columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
+                additional_columns.erase(column.name);
+
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
@@ -538,6 +559,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (res_columns[pos] && is_subcolumn_named_as_ephemeral(*it))
+            {
+                /// Already read, it is returned as is.
+                continue;
+            }
+
             if (res_columns[pos])
             {
                 /// If column is already read, request it as is.
@@ -563,7 +590,11 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (additional_columns.has(it->name))
+            bool named_as_ephemeral = is_subcolumn_named_as_ephemeral(*it);
+            if (named_as_ephemeral && res_columns[pos])
+                continue;
+
+            if (!named_as_ephemeral && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

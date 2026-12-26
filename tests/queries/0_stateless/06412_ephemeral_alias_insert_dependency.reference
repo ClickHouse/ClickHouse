@@ -1,0 +1,18 @@
+1	3	4	9	10
+2	3	4	9	10
+1	3	4
+2	3	4
+3	3	4
+id		
+a		
+a.y	EPHEMERAL	9
+z	ALIAS	`a.x`
+w	ALIAS	z + 1
+d	DEFAULT	0
+m	MATERIALIZED	0
+1	5
+2	9
+id		
+f	EPHEMERAL	9
+z	ALIAS	f
+d	DEFAULT	z
