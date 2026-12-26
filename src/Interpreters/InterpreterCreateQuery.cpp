@@ -2217,6 +2217,9 @@ namespace
     /// Older versions accepted a repeated setting in a `MergeTree` table definition, and the last occurrence is the
     /// effective one. A copy of such a table (`CREATE TABLE x AS y`, `CLONE AS`) inherits only the effective
     /// occurrences, so that its definition passes the check of duplicate settings for new tables.
+    /// A stored definition can also hold both `name = value` and `name = DEFAULT`: `MergeTreeSettings::loadFromQuery`
+    /// stores the concrete value of an immutable setting (such as `index_granularity`) next to a reset of it.
+    /// The settings of a `MergeTree` table are loaded from `changes` only, so the concrete value is the effective one.
     ASTPtr removeOverriddenSourceStorageSettings(const ASTPtr & storage_ast)
     {
         const auto & storage = storage_ast->as<const ASTStorage &>();
@@ -2230,12 +2233,20 @@ namespace
             if (names.emplace(MergeTreeSettings::resolveName(it->name)).second)
                 effective.push_back(*it);
 
-        if (effective.size() == changes.size())
+        const auto & default_settings = storage.settings->default_settings;
+        Strings effective_default_settings;
+        for (const auto & name : default_settings)
+            if (names.emplace(MergeTreeSettings::resolveName(name)).second)
+                effective_default_settings.push_back(name);
+
+        if (effective.size() == changes.size() && effective_default_settings.size() == default_settings.size())
             return storage_ast;
 
         std::reverse(effective.begin(), effective.end());
         auto result = storage_ast->clone();
-        result->as<ASTStorage &>().settings->changes = std::move(effective);
+        auto & result_settings = *result->as<ASTStorage &>().settings;
+        result_settings.changes = std::move(effective);
+        result_settings.default_settings = std::move(effective_default_settings);
         return result;
     }
 
