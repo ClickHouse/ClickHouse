@@ -21,6 +21,7 @@
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
+#include <Common/WakeupFd.h>
 
 #include <algorithm>
 
@@ -156,13 +157,14 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
         if (query_snapshot_participant)
             query_snapshot_participant->registerProcessor(step_id);
 
-        auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
+        auto wake = std::make_shared<WakeupFd>();
+        auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i, wake);
         data.subscription_manager.registerSubscription(subscription);
 
         if (isBoundedRead(query_info))
-            pipes.emplace_back(makeMergeTreeBoundedStream(getOutputHeader(), data, query_info, context, required_source_columns, num_streams, max_block_size, std::move(subscription), query_snapshot_participant, step_id));
+            pipes.emplace_back(makeMergeTreeBoundedStream(getOutputHeader(), data, query_info, context, required_source_columns, num_streams, max_block_size, subscription, wake, query_snapshot_participant, step_id));
         else
-            pipes.emplace_back(makeMergeTreeUnboundedStream(getOutputHeader(), data, query_info, context, required_source_columns, num_streams, max_block_size, std::move(subscription)));
+            pipes.emplace_back(makeMergeTreeUnboundedStream(getOutputHeader(), data, query_info, context, required_source_columns, num_streams, max_block_size, subscription, wake));
     }
 
     data.triggerStreamingSubscriptionEnrichment();

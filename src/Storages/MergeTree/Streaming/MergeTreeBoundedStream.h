@@ -11,6 +11,8 @@
 
 #include <Processors/IProcessor.h>
 
+#include <Common/WakeupFd.h>
+
 #include <optional>
 
 namespace DB
@@ -33,6 +35,7 @@ public:
         size_t requested_num_streams_,
         UInt64 max_block_size_,
         MergeTreeBoundsSubscriptionPtr subscription_,
+        WakeupFdPtr wake_,
         QuerySnapshotParticipantPtr query_snapshot_participant_,
         String step_id_);
 
@@ -50,6 +53,7 @@ public:
 private:
     const SharedHeader header;
     const MergeTreeBoundsSubscriptionPtr subscription;
+    const WakeupFdPtr wake;
     const StreamSettings stream_settings;
     const ReadRoundContext reading_context;
     const QuerySnapshotParticipantPtr query_snapshot_participant;
@@ -76,6 +80,7 @@ ProcessorPtr makeMergeTreeBoundedStream(
     size_t requested_num_streams,
     UInt64 max_block_size,
     MergeTreeBoundsSubscriptionPtr subscription,
+    WakeupFdPtr wake,
     QuerySnapshotParticipantPtr query_snapshot_participant,
     String step_id);
 

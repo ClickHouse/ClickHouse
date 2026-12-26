@@ -78,13 +78,13 @@ bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
     return !partitions.pending_partitions.empty() || partitions.caught_up_partitions != last_round_active_partitions;
 }
 
-int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_settings) const
+std::optional<int64_t> ReadState::getTimeToNextPartitionIdle(const StreamSettings & stream_settings) const
 {
     const auto & watermark = stream_settings.watermark;
     const auto now = std::chrono::steady_clock::now();
 
     if (!watermark || watermark->idle_timeout.count() == 0 || !last_round_active_partitions)
-        return -1;
+        return std::nullopt;
 
     std::optional<std::chrono::steady_clock::time_point> next_idle_time;
     for (const auto & [partition_id, last_read_time] : partition_last_read_time)
@@ -98,7 +98,7 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
     }
 
     if (!next_idle_time)
-        return -1;
+        return std::nullopt;
 
     const auto time_to_idle = std::chrono::ceil<std::chrono::milliseconds>(*next_idle_time - now);
     return std::max<int64_t>(0, time_to_idle.count());

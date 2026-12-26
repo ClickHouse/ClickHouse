@@ -24,13 +24,13 @@
 #include <Core/Streaming/Settings.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/DelayWithJitter.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Epoll.h>
 
 #include <base/defines.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -46,14 +46,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-Int64 getReadLimitsCheckIntervalMs()
-{
-    static constexpr Int64 read_limits_check_interval_ms = 1000;
-    static constexpr Int64 read_limits_check_jitter_ms = 500;
-    static const DelayWithJitter interval(read_limits_check_interval_ms);
-    return interval.getDelayWithJitter(-read_limits_check_jitter_ms, read_limits_check_jitter_ms);
-}
 
 std::string explainPipeline(const Pipe & pipe)
 {
@@ -72,15 +64,17 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     Names user_requested_columns_,
     size_t requested_num_streams_,
     UInt64 max_block_size_,
-    MergeTreeBoundsSubscriptionPtr subscription_)
+    MergeTreeBoundsSubscriptionPtr subscription_,
+    WakeupFdPtr wake_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
+    , wake(std::move(wake_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
     , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
-    , read_budget(reading_context.context, query_info_.storage_limits)
+    , read_budget(reading_context.context, query_info_.storage_limits, wake)
     , read_manager(reading_context, read_budget)
 {
 }
@@ -181,7 +175,7 @@ void MergeTreeUnboundedStream::finishRound()
 
 IProcessor::Status MergeTreeUnboundedStream::prepare()
 {
-    subscription->drain();
+    wake->drain();
 
     const bool is_upstream_finished = outputs.front().isFinished();
     if (is_upstream_finished)
@@ -234,17 +228,16 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
+    const Int64 no_timeout_ms = -1;
+    const auto time_to_next_idle_ms = read_state.getTimeToNextPartitionIdle(stream_settings);
+    const auto remaining_time_ms = read_budget.getRemainingTimeMs();
 
-    if (read_budget.hasLimits())
-    {
-        const Int64 read_limits_check_ms = getReadLimitsCheckIntervalMs();
-        const bool is_idle_later = timeout_ms < 0 || timeout_ms > read_limits_check_ms;
-        if (is_idle_later)
-            timeout_ms = read_limits_check_ms;
-    }
-
-    return {subscription->fd(), EPOLLIN | EPOLLERR, timeout_ms};
+    if (time_to_next_idle_ms && remaining_time_ms)
+        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_next_idle_ms, *remaining_time_ms)};
+    else if (time_to_next_idle_ms.has_value())
+        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_next_idle_ms};
+    else
+        return {wake->fd(), EPOLLIN | EPOLLERR, remaining_time_ms.value_or(no_timeout_ms)};
 }
 
 void MergeTreeUnboundedStream::updatePipeline(PipelineUpdate & update)
@@ -317,7 +310,8 @@ ProcessorPtr makeMergeTreeUnboundedStream(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription)
+    MergeTreeBoundsSubscriptionPtr subscription,
+    WakeupFdPtr wake)
 {
     return std::make_shared<MergeTreeUnboundedStream>(
         std::move(header),
@@ -327,12 +321,13 @@ ProcessorPtr makeMergeTreeUnboundedStream(
         std::move(user_requested_columns),
         requested_num_streams,
         max_block_size,
-        std::move(subscription));
+        std::move(subscription),
+        std::move(wake));
 }
 
 #else
 
-ProcessorPtr makeMergeTreeUnboundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
+ProcessorPtr makeMergeTreeUnboundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr, WakeupFdPtr)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }

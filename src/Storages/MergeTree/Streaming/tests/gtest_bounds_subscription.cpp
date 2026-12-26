@@ -11,7 +11,7 @@ using namespace DB;
 
 TEST(MergeTreeBoundsSubscription, UpdateMonotonic)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 5}}, {});
     sub.update({{"p1", 10}}, {});
@@ -23,7 +23,7 @@ TEST(MergeTreeBoundsSubscription, UpdateMonotonic)
 
 TEST(MergeTreeBoundsSubscription, NewPartitionInsertedFromAbsent)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 3}, {"p2", 7}}, {});
 
@@ -35,7 +35,7 @@ TEST(MergeTreeBoundsSubscription, NewPartitionInsertedFromAbsent)
 
 TEST(MergeTreeBoundsSubscription, UpdateRemovesPartitions)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 3}, {"p2", 7}}, {});
     sub.update({}, {"p1"});
@@ -47,7 +47,7 @@ TEST(MergeTreeBoundsSubscription, UpdateRemovesPartitions)
 
 TEST(MergeTreeBoundsSubscription, DisablePreventsUpdate)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
     sub.update({{"p1", 5}}, {});
 
     sub.disable();
@@ -60,76 +60,74 @@ TEST(MergeTreeBoundsSubscription, DisablePreventsUpdate)
     ASSERT_EQ(snap.at("p1"), 5);
 }
 
-TEST(MergeTreeBoundsSubscription, FdIsExposed)
-{
-    MergeTreeBoundsSubscription sub(1, 0);
-    ASSERT_GE(sub.fd(), 0);
-}
-
 TEST(MergeTreeBoundsSubscription, UpdateWithChangesWakesFd)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    const auto wake = std::make_shared<WakeupFd>();
+    MergeTreeBoundsSubscription sub(1, 0, wake);
 
     /// Before any update, fd is not readable.
-    pollfd p{.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    pollfd p{.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/0), 0);
 
     sub.update({{"p1", 1}}, {});
 
-    p = {.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    p = {.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/1000), 1);
     ASSERT_TRUE(p.revents & POLLIN);
 
     /// After drain, fd is not readable again.
-    sub.drain();
-    p = {.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    wake->drain();
+    p = {.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/0), 0);
 
     /// A removal wakes readers too.
     sub.update({}, {"p1"});
-    p = {.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    p = {.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/1000), 1);
 }
 
 TEST(MergeTreeBoundsSubscription, FdReadableAfterDisable)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    const auto wake = std::make_shared<WakeupFd>();
+    MergeTreeBoundsSubscription sub(1, 0, wake);
     sub.disable();
 
-    pollfd p{.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    pollfd p{.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/1000), 1);
     ASSERT_TRUE(p.revents & POLLIN);
 }
 
 TEST(MergeTreeBoundsSubscription, EmptyUpdateWakesOnlyFirstTime)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    const auto wake = std::make_shared<WakeupFd>();
+    MergeTreeBoundsSubscription sub(1, 0, wake);
     ASSERT_FALSE(sub.snapshot().was_updated);
 
     /// The first update wakes readers even when empty — a source over a shard with
     /// no partitions learns there is nothing to wait for.
     sub.update({}, {});
     ASSERT_TRUE(sub.snapshot().was_updated);
-    pollfd p{.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    pollfd p{.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/1000), 1);
-    sub.drain();
+    wake->drain();
 
     /// Subsequent empty updates do not wake readers.
     sub.update({}, {});
-    p = {.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    p = {.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/0), 0);
 }
 
 TEST(MergeTreeBoundsSubscription, UpdateIsNoOpAfterDisable)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    const auto wake = std::make_shared<WakeupFd>();
+    MergeTreeBoundsSubscription sub(1, 0, wake);
     sub.disable();
-    sub.drain();
+    wake->drain();
 
     sub.update({{"p1", 1}}, {});
     ASSERT_FALSE(sub.snapshot().was_updated);
     ASSERT_TRUE(sub.snapshot().safe_block_numbers.empty());
 
-    pollfd p{.fd = sub.fd(), .events = POLLIN, .revents = 0};
+    pollfd p{.fd = wake->fd(), .events = POLLIN, .revents = 0};
     ASSERT_EQ(::poll(&p, 1, /*timeout_ms=*/0), 0);
 }

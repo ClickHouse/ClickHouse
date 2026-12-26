@@ -18,6 +18,7 @@
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/WakeupFd.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/OvercommitTracker.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
@@ -335,8 +336,11 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask queries to cancel. They will check this flag.
-                    running_query->second->is_killed.store(true, std::memory_order_relaxed);
+                    /// Ask the running query to cancel, without the lock: a cancellation can destroy process list entries, which take it.
+                    const QueryStatusPtr query_to_replace = running_query->second;
+                    lock.unlock();
+                    sendCancelToQuery(query_to_replace);
+                    lock.lock();
 
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                     if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
@@ -1135,6 +1139,24 @@ static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
 std::pair<UInt64, UInt64> QueryStatus::addSelected(UInt64 rows, UInt64 bytes)
 {
     return {addUpToMax(selected_rows, rows), addUpToMax(selected_bytes, bytes)};
+}
+
+
+void QueryStatus::addReadLimitWakeup(WakeupFdPtr wake)
+{
+    std::lock_guard lock(read_limit_wakeups_mutex);
+    read_limit_wakeups.emplace_back(std::move(wake));
+}
+
+
+void QueryStatus::notifyReadLimitReached()
+{
+    std::lock_guard lock(read_limit_wakeups_mutex);
+    std::erase_if(read_limit_wakeups, [](const std::weak_ptr<const WakeupFd> & wakeup) { return wakeup.expired(); });
+
+    for (const auto & wakeup : read_limit_wakeups)
+        if (const auto wake = wakeup.lock())
+            wake->notify();
 }
 
 
