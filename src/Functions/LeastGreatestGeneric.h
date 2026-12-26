@@ -16,6 +16,7 @@
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
 
 #include <span>
@@ -39,6 +40,10 @@ enum class LeastGreatest : uint8_t
     Least,
     Greatest
 };
+
+DataTypePtr getLeastGreatestComparableSupertype(const DataTypes & types, const String & function_name);
+void checkLeastGreatestComparableType(const IDataType & type, const String & function_name);
+void checkLeastGreatestDynamicColumn(const IColumn & column, const String & function_name);
 
 /// Whether `candidate` replaces `best` as the result: NaN loses against any number, and on ties `best` is kept.
 template <LeastGreatest kind, typename T>
@@ -78,6 +83,7 @@ private:
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
@@ -85,11 +91,24 @@ private:
         if (types.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} cannot be called without arguments", getName());
 
-        return getLeastSupertype(types);
+        return getLeastGreatestComparableSupertype(types, getName());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto & argument = arguments[i];
+            if (!argument.type->hasDynamicStructure())
+                continue;
+
+            bool already_checked = false;
+            for (size_t j = 0; j < i; ++j)
+                already_checked |= arguments[j].type->hasDynamicStructure() && arguments[j].column.get() == argument.column.get();
+            if (!already_checked)
+                checkLeastGreatestDynamicColumn(*argument.column, getName());
+        }
+
         if (arguments.size() == 1)
             return arguments[0].column;
 
@@ -451,6 +470,14 @@ public:
     bool isVariadic() const override { return true; }
     bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
 
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
+    {
+        /// The `Dynamic` and `Variant` adaptors can bypass `getReturnTypeImpl`.
+        for (const auto & argument : arguments)
+            checkLeastGreatestComparableType(*argument.type, getName());
+        return IFunctionOverloadResolver::build(arguments);
+    }
+
     /// Declarative signature — the result is the least common supertype of
     /// the inputs (or a specialized numeric result for two numeric args).
     String getSignatureString() const override
@@ -500,7 +527,7 @@ public:
                 return SpecializedFunction::create(context)->getReturnTypeImpl(types);
         }
 
-        return getLeastSupertype(types);
+        return getLeastGreatestComparableSupertype(types, getName());
     }
 
     /// Bypass the DSL — the `(A1 : Any, ...) -> leastSupertype(A1, ...)` signature
