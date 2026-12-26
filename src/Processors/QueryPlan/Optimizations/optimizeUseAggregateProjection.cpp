@@ -2,7 +2,6 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -43,6 +42,7 @@
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/ProjectionsDescription.h>
+#include <Storages/ProjectionResultTypeSettings.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -133,14 +133,7 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
+        return isConstantOfLiteral(*node, literal->value);
 
     return false;
 }
@@ -322,9 +315,12 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     /// Setting ignoreASTOptimizations is used because some of them are invalid for projections.
     /// Example: 'SELECT min(c0), max(c0), count() GROUP BY -c0' for minmax_count projection can be rewritten to
     /// 'SELECT min(c0), max(c0), count() GROUP BY c0' which is incorrect cause we store a column '-c0' in projection.
+    /// The result types are those of the projection metadata, which is analyzed with the server settings.
+    auto projection_context = Context::createCopy(context);
+    setServerSettingsOfResultTypes(projection_context);
     InterpreterSelectQuery interpreter(
         projection.query_ast,
-        context,
+        projection_context,
         Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(source_block)))),
         SelectQueryOptions{QueryProcessingStage::WithMergeableState}.ignoreASTOptimizations().ignoreSettingConstraints());
 

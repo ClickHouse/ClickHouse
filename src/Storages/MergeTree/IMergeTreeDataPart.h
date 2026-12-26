@@ -271,6 +271,9 @@ public:
     /// Whether `loadStatistics(required_columns, cache)` would not read anything from disk,
     /// because the statistics of these columns are cached or the part has none for them.
     bool areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const;
+    /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
+    /// archive is not loaded yet, the part is assumed to have them.
+    bool mayHaveStatistics(const NameSet & columns) const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -697,6 +700,10 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.

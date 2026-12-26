@@ -750,6 +750,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     raft_instance->keeper_context = keeper_context;
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
+    /// The local logs are not preprocessed until the commit index reaches the last local log index, which a discard lowers.
+    /// A follower also lowers it on the next append request. A node that becomes leader before one arrives commits only its
+    /// own config entry at `last_log_index + 1`, which does not reach the old index, so without this it rejects writes.
+    state_manager->getLogStore()->setDiscardAllCallback([this](uint64_t last_log_index)
+    {
+        if (last_log_index < last_log_idx_on_disk)
+            last_log_idx_on_disk = last_log_index;
+    });
 
     nuraft::raft_server::limits raft_limits;
     raft_limits.reconnect_limit_ = getValueOrMaxInt32AndLogWarning(coordination_settings[CoordinationSetting::raft_limits_reconnect_limit], "raft_limits_reconnect_limit", log);
@@ -781,6 +789,8 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_machine->setLogStore(state_manager->getLogStore().get());
 
     auto log_store = state_manager->load_log_store();
+    /// A snapshot install can stop after saving the snapshot and before discarding a log that does not continue it.
+    state_machine->discardLogNotContinuingSnapshot();
     last_log_idx_on_disk = log_store->next_slot() - 1;
     LOG_TRACE(log, "Last local log idx {}", last_log_idx_on_disk.load());
 
@@ -852,8 +862,6 @@ void KeeperServer::shutdownRaftServer()
         raft_instance->create_snapshot(options);
     }
 
-    raft_instance.reset();
-
     for (const auto & asio_listener : asio_listeners)
     {
         if (asio_listener)
@@ -876,6 +884,9 @@ void KeeperServer::shutdownRaftServer()
 
     if (asio_service->get_active_workers() != 0)
         LOG_WARNING(log, "Failed to shutdown RAFT server in {} seconds", timeout);
+
+    /// Raft callbacks run on the asio workers and use the server, so it is released only after the workers are stopped.
+    raft_instance.reset();
 }
 
 

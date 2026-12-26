@@ -345,6 +345,7 @@ namespace Setting
     extern const SettingsBool filesystem_cache_enable_background_download_during_fetch;
     extern const SettingsBool filesystem_cache_prefer_bigger_buffer_size;
     extern const SettingsBool filesystem_cache_verbose_logging;
+    extern const SettingsBool force_primary_key;
     extern const SettingsBool http_make_head_request;
     extern const SettingsUInt64 http_max_fields;
     extern const SettingsUInt64 http_max_field_name_size;
@@ -498,6 +499,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int DATABASE_ACCESS_DENIED;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_ALREADY_EXISTS;
@@ -1549,6 +1551,7 @@ ContextData::ContextData(const ContextData &o) :
     query_access_info(std::make_shared<QueryAccessInfo>(*o.query_access_info)),
     query_factories_info(o.query_factories_info),
     distributed_plan_local_object(o.distributed_plan_local_object),
+    query_folded_constants_cache(o.query_folded_constants_cache),
     query_privileges_info(o.query_privileges_info),
     async_read_counters(o.async_read_counters),
     query_execution_counters(o.query_execution_counters),
@@ -1574,6 +1577,7 @@ ContextData::ContextData(const ContextData &o) :
     positional_arguments_already_resolved(o.positional_arguments_already_resolved),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
+    is_explain(o.is_explain),
     allow_expressions_in_input_data(o.allow_expressions_in_input_data),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
@@ -4050,10 +4054,11 @@ void Context::checkSettingsConstraintsForSettingsReset(const std::vector<String>
         *settings, after_reset->getSettingsRef(), names, source);
 }
 
-void Context::clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source)
+void Context::clampSettingsConstraintsForSettingsReset(
+    std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source)
 {
     SharedLockGuard lock(mutex);
-    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, source);
+    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, unchanged_names, source);
 }
 
 void Context::checkSettingsConstraintsForSettingsReset(
@@ -4203,6 +4208,12 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
     if (name.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and nothing is resolved inside it
+    /// by a name (see `resolveStorageIDImpl`). With it as the current database, an unqualified name would be
+    /// resolved inside it, so it is never the current database: neither by `USE`, nor by the `database` setting,
+    /// nor by the default database of a user.
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
+
     current_database = name;
     mirrorCurrentDatabaseIntoSetting(name);
     need_recalculate_access = true;
@@ -4210,6 +4221,7 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
 
 void Context::setCurrentDatabase(const String & name)
 {
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
     DatabaseCatalog::instance().assertDatabaseExists(name);
 
     std::lock_guard lock(mutex);
@@ -8206,6 +8218,14 @@ StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StorageP
     return storage_policy;
 }
 
+void Context::addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto storage_policy_selector = getStoragePolicySelector(lock);
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->addOrReplaceTemporary(std::move(storage_policy));
+}
+
 DisksMap Context::getDisksMap() const
 {
     std::lock_guard lock(shared->storage_policies_mutex);
@@ -8735,14 +8755,31 @@ const NameToNameMap & Context::getQueryParameters() const
 }
 
 
+NameToNameMap Context::getQueryParametersCopy() const
+{
+    SharedLockGuard lock(mutex);
+    return query_parameters;
+}
+
+
 void Context::setQueryParameter(const String & name, const String & value)
 {
+    std::lock_guard lock(mutex);
     if (!query_parameters.emplace(name, value).second)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate name {} of query parameter", backQuote(name));
 }
 
+void Context::setQueryParameters(const NameToNameMap & parameters)
+{
+    std::lock_guard lock(mutex);
+    query_parameters = parameters;
+}
+
 void Context::addQueryParameters(const NameToNameMap & parameters)
 {
+    /// The session context is shared by the subqueries of a `PARALLEL WITH` query, which run in different threads,
+    /// and each `SET param_name = value` of them gets here.
+    std::lock_guard lock(mutex);
     for (const auto & [name, value] : parameters)
         query_parameters.insert_or_assign(name, value);
 }
@@ -9062,6 +9099,18 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
 
     if (!storage_id.database_name.empty())
     {
+        /// A temporary table is resolved below, by its name alone, to the table of this session, and it gets its UUID there.
+        /// So this is a name as it was written in a query, and the database of temporary tables holds the tables
+        /// of all sessions: nothing is resolved inside it. `DatabaseCatalog::getTableImpl` refuses such a name as well,
+        /// but not every caller goes there (some ask the database object directly).
+        if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        {
+            if (exception)
+                exception->emplace(Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
+                    "Direct access to `{}` database is not allowed", DatabaseCatalog::TEMPORARY_DATABASE));
+            return StorageID::createEmpty();
+        }
+
         if (in_specified_database)
             return storage_id;     /// NOTE There is no guarantees that table actually exists in database.
         if (exception)
@@ -9135,6 +9184,11 @@ ZooKeeperMetadataTransactionPtr Context::getZooKeeperMetadataTransaction() const
     return metadata_transaction;
 }
 
+void Context::resetZooKeeperMetadataTransaction()
+{
+    metadata_transaction.reset();
+}
+
 void Context::setParentTable(UUID uuid)
 {
     chassert(!parent_table_uuid.has_value());
@@ -9194,6 +9248,12 @@ void Context::setCurrentTransaction(MergeTreeTransactionPtr txn)
     merge_tree_transaction = std::move(txn);
     if (!merge_tree_transaction)
         merge_tree_transaction_holder = {};
+}
+
+void Context::resetCurrentTransactionOfCopy()
+{
+    chassert(this != session_context.lock().get() && this != query_context.lock().get());
+    merge_tree_transaction.reset();
 }
 
 MergeTreeTransactionPtr Context::getCurrentTransaction() const
@@ -9733,13 +9793,25 @@ UInt64 Context::getAutomaticParallelReplicasMode(const Settings & settings_ref)
     return settings_ref[Setting::automatic_parallel_replicas_mode];
 }
 
+UInt64 Context::getAutomaticParallelReplicasMode() const
+{
+    if (is_automatic_parallel_replicas_probe || getClientInfo().collaborate_with_initiator)
+        return 0;
+    return getAutomaticParallelReplicasMode(getSettingsRef());
+}
+
+bool Context::forcesPrimaryKey() const
+{
+    return getSettingsRef()[Setting::force_primary_key] && !is_automatic_parallel_replicas_probe;
+}
+
 bool Context::isParallelReplicasEnabled() const
 {
     const auto & settings_ref = getSettingsRef();
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && !(settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
              && !getClientInfo().collaborate_with_initiator
-             && getAutomaticParallelReplicasMode(settings_ref) != 0);
+             && getAutomaticParallelReplicasMode() != 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const
@@ -9750,7 +9822,7 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode() == 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicas() const

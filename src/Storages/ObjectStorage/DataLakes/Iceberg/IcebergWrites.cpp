@@ -102,6 +102,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
@@ -1153,9 +1154,11 @@ IcebergStorageSink::IcebergStorageSink(
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
     base_catalog_metadata_location = std::move(catalog_metadata_location);
 
+    persistent_table_components.path_resolver.checkAccess(metadata_path);
     metadata = getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -1170,6 +1173,8 @@ IcebergStorageSink::IcebergStorageSink(
         (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, write_format);
 
     filename_generator.setVersion(last_version + 1);
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)persistent_table_components.path_resolver.resolve(filename_generator.generateVersionHint());
 
     if (metadata->has(Iceberg::f_properties))
     {
@@ -1445,6 +1450,11 @@ bool IcebergStorageSink::initializeMetadata()
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
 
+    /// The snapshot referencing the written files is committed, so they must not be removed.
+    bool committed = false;
+    /// A commit attempt may have published the snapshot referencing the written files, so they must not be removed.
+    bool commit_outcome_unknown = false;
+
     auto cleanup = [&] (bool retry_because_of_metadata_conflict)
     {
         auto best_effort_remove = [&](const String & path)
@@ -1483,10 +1493,12 @@ bool IcebergStorageSink::initializeMetadata()
                 getLogger("IcebergWrites").get(),
                 persistent_table_components.table_uuid,
                 persistent_table_components.metadata_compression_method,
-                /* ignore_metadata_pointer_overrides */ true);
+                /* ignore_metadata_pointer_overrides */ true,
+                [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
             base_catalog_metadata_location = std::move(catalog_metadata_location);
 
             LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
+            persistent_table_components.path_resolver.checkAccess(metadata_path);
 
             metadata_compression_method = compression_method;
             filename_generator.setVersion(last_version + 1);
@@ -1660,7 +1672,27 @@ bool IcebergStorageSink::initializeMetadata()
                 auto catalog_filename = resolver.resolveForCatalog(metadata_info.path);
 
                 const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata))
+                bool updated = false;
+                /// From here on the outcome is unknown, and the files are kept.
+                commit_outcome_unknown = true;
+                try
+                {
+                    updated = catalog->updateMetadata(
+                        namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                    {
+                        commit_outcome_unknown = false;
+                        if (!catalog_writes_metadata_file)
+                            removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
+                    }
+                    throw;
+                }
+                commit_outcome_unknown = false;
+
+                if (!updated)
                 {
                     if (!catalog_writes_metadata_file)
                         removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
@@ -1668,6 +1700,7 @@ bool IcebergStorageSink::initializeMetadata()
                     return false;
                 }
             }
+            committed = true;
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
@@ -1675,7 +1708,9 @@ bool IcebergStorageSink::initializeMetadata()
     }
     catch (...)
     {
-        cleanup(false);
+        /// The snapshot that references the files is published, or may be.
+        if (!committed && !commit_outcome_unknown)
+            cleanup(false);
         throw;
     }
     return true;

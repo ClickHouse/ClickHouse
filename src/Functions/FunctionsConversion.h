@@ -142,9 +142,15 @@ struct FunctionConvertSettings
     /// `format_settings` has too many members to hash one by one; this hashes the session settings it
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
+    /// Without a context, the format settings of the input format reader the cast converts a read column for. Only a
+    /// `String` is parsed with them: a value the cast writes as text, into a `String` or for the round trip of a `Tuple`
+    /// or `Map` to `JSON`, keeps the defaults in `format_settings`, because the output settings of the query are for its
+    /// output, not for a read column.
+    std::optional<FormatSettings> reader_format_settings;
 
     /// Note: context may be nullptr (i.e. via castColumn())
-    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_)
+    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
+        const FormatSettings * reader_format_settings_ = nullptr)
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -160,6 +166,14 @@ struct FunctionConvertSettings
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
         , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
     {
+        if (!context && reader_format_settings_)
+            reader_format_settings = *reader_format_settings_;
+    }
+
+    /// The format settings to parse a `String` with.
+    [[nodiscard]] const FormatSettings & getFormatSettingsForParsing() const
+    {
+        return reader_format_settings ? *reader_format_settings : format_settings;
     }
 
     /** The settings a conversion captured decide the values it produces, while its name and the
@@ -185,6 +199,7 @@ struct FunctionConvertSettings
         hash.update(cast_keep_nullable);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
+        hash.update(reader_format_settings.has_value());
     }
 };
 
@@ -3454,7 +3469,7 @@ struct ConvertImplGenericFromString
             ReadBufferFromMemory read_buffer(val);
             try
             {
-                serialization_from.deserializeWholeText(column_to, read_buffer, settings.format_settings);
+                serialization_from.deserializeWholeText(column_to, read_buffer, settings.getFormatSettingsForParsing());
             }
             catch (const Exception &)
             {
@@ -3655,7 +3670,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -3689,6 +3704,8 @@ public:
     {
         return name;
     }
+
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
@@ -3848,6 +3865,15 @@ public:
     bool useDefaultImplementationForNulls() const override { return false; }
     /// A NULL input converts to NULL only when the target is Nullable.
     bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    /// For a Nullable result, the nested columns of the arguments are converted, so `toDate(toNullable(d))` is
+    /// `toNullable(toDate(d))`. Except:
+    /// - from a string, where a value that does not parse becomes NULL: `toInt64(toNullable('abc'))` is NULL, but `toInt64('abc')` throws;
+    /// - in `toString`, which does not convert the nested columns: it handles Nullable arguments in its own code.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return !std::is_same_v<ToDataType, DataTypeString> && isNullableOrLowCardinalityNullable(result_type)
+            && !arguments.empty() && !isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
     bool useDefaultImplementationForConstants() const override { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
@@ -5232,7 +5258,11 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Order on enum values (which is the order on integers) is completely arbitrary in respect to the order on strings.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
+        /// Their string labels need not have the same order.
         if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 
@@ -5987,7 +6017,8 @@ private:
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    const FormatSettings * reader_format_settings);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,

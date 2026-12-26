@@ -26,6 +26,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 
 namespace DB
 {
@@ -66,6 +67,21 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "client_id",
     "tenant_id",
 };
+
+String StorageAzureConfiguration::getRawURI() const
+{
+    /// A disk adds a key prefix that the URL does not name.
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
 
 SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
 {

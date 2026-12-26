@@ -1006,10 +1006,21 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
+{
+    if (database_name == TEMPORARY_DATABASE)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE);
+}
+
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
+
+    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
+    /// it is the name of a temporary table of some session, not necessarily of this one.
+    if (table_id.database_name == TEMPORARY_DATABASE)
+        return false;
 
     DatabasePtr db;
     {
@@ -1881,7 +1892,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
     auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
     {
-        bool is_disk_eligible = !disk->isReadOnly();
+        bool is_disk_eligible = !disk->isBroken() && !disk->isReadOnly();
 
         /// Disk is not actually used by MergeTree table
         if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())

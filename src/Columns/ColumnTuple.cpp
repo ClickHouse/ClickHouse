@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnsCommon.h>
 #include <DataTypes/Serializations/SerializationInfoTuple.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 
 
@@ -25,6 +26,14 @@ namespace ErrorCodes
     extern const int CANNOT_INSERT_VALUE_OF_DIFFERENT_SIZE_INTO_TUPLE;
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
+void ColumnTuple::checkSizeCanGrow(size_t delta) const
+{
+    size_t new_length = 0;
+    if (columns.empty() && common::addOverflow(column_length, delta, new_length))
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many rows in column {}: {} + {}", getName(), column_length, delta);
 }
 
 
@@ -252,6 +261,7 @@ void ColumnTuple::insert(const Field & x)
             tuple.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -268,6 +278,8 @@ bool ColumnTuple::tryInsert(const Field & x)
     const size_t tuple_size = columns.size();
     if (tuple.size() != tuple_size)
         return false;
+
+    checkSizeCanGrow(1);
 
     for (size_t i = 0; i < tuple_size; ++i)
     {
@@ -300,6 +312,7 @@ void ColumnTuple::doInsertFrom(const IColumn & src_, size_t n)
             src.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -322,6 +335,8 @@ void ColumnTuple::doInsertManyFrom(const IColumn & src, size_t position, size_t 
             src_tuple.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(length);
+
     for (size_t i = 0; i < tuple_size; ++i)
         columns[i]->insertManyFrom(*src_tuple.columns[i], position, length);
 
@@ -334,6 +349,7 @@ void ColumnTuple::insertDefault()
     /// the already modified nested columns have to be rolled back, otherwise the tuple
     /// is left with nested columns of different sizes, which later leads to over-popping
     /// in popBack during rollback of a partially read row.
+    checkSizeCanGrow(1);
     size_t i = 0;
     try
     {
@@ -445,6 +461,7 @@ std::optional<size_t> ColumnTuple::getSerializedValueSize(size_t n, const IColum
 
 void ColumnTuple::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings)
 {
+    checkSizeCanGrow(1);
     ++column_length;
 
     if (columns.empty())
@@ -517,6 +534,7 @@ void ColumnTuple::insertRangeFrom(const IColumn & src, size_t start, size_t leng
 void ColumnTuple::doInsertRangeFrom(const IColumn & src, size_t start, size_t length)
 #endif
 {
+    checkSizeCanGrow(length);
     column_length += length;
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)

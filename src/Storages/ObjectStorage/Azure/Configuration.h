@@ -101,7 +101,8 @@ public:
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    const String & getRawURI() const override { return blob_path.path; }
+    String getRawURI() const override;
+    String getURIForAccessCheck(const String & write_path) const override;
 
     const Paths & getPaths() const override { return blobs_paths; }
     void setPaths(const Paths & paths) override { blobs_paths = paths; }

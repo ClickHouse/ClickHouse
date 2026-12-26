@@ -6,6 +6,7 @@
 #include <Access/Role.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/quoteString.h>
 #include <boost/range/algorithm/set_algorithm.hpp>
 #include <boost/range/algorithm/copy.hpp>
 #include <base/sort.h>
@@ -16,6 +17,15 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+    [[noreturn]] void throwAmbiguousName(const String & name)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Name {} is ambiguous because both a user and a role with this name exist", backQuote(name));
+    }
 }
 
 
@@ -76,7 +86,11 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
         {
             auto id = access_control->find<User>(name);
             if (id)
+            {
+                if (access_control->shouldThrowOnAmbiguousUserOrRoleNames() && access_control->find<Role>(name))
+                    throwAmbiguousName(name);
                 return *id;
+            }
             return access_control->getID<Role>(name);
         }
         if (ast.allow_users)
@@ -261,6 +275,28 @@ bool RolesOrUsersSet::match(const UUID & user_id, const boost::container::flat_s
     bool in_except_list = std::any_of(
         enabled_roles.begin(), enabled_roles.end(), [this](const UUID & enabled_role) { return except_ids.contains(enabled_role); });
     return !in_except_list;
+}
+
+
+void RolesOrUsersSet::throwIfAmbiguousNames(const ASTRolesOrUsersSet & ast, const AccessControl & access_control, const Strings & new_user_names)
+{
+    if (ast.id_mode || !ast.allow_users || !ast.allow_roles || !access_control.shouldThrowOnAmbiguousUserOrRoleNames())
+        return;
+
+    auto check = [&](const String & name)
+    {
+        bool is_user = access_control.find<User>(name) || std::ranges::find(new_user_names, name) != new_user_names.end();
+        if (is_user && access_control.find<Role>(name))
+            throwAmbiguousName(name);
+    };
+
+    if (ast.names)
+        for (const String & name : ast.names->toStrings())
+            check(name);
+
+    if (ast.except_names)
+        for (const String & name : ast.except_names->toStrings())
+            check(name);
 }
 
 

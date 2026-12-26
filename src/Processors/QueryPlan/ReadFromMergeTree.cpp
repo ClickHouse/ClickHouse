@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
 
@@ -25,6 +26,7 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/distributedIndexAnalysis.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
@@ -315,7 +317,6 @@ namespace Setting
     extern const SettingsBool force_window_partitions_independently;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
-    extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsBool prefer_optimize_projection;
@@ -369,6 +370,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
+    extern const SettingsBool parallel_replicas_evaluate_skip_indexes_per_task;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
     extern const SettingsUInt64 join_runtime_filter_exact_values_limit;
@@ -797,6 +799,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
+    setEvaluateSkipIndexesPerTask(index_build_context);
+
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
     const bool wants_analyzed_ranges = index_build_context && index_build_context->needs_analyzed_ranges;
@@ -838,6 +842,50 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     return Pipe::unitePipes(std::move(pipes));
 }
 
+
+bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
+{
+    const auto & settings = context->getSettingsRef();
+    /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
+    /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
+    if (!index_build_context || !settings[Setting::parallel_replicas_evaluate_skip_indexes_per_task]
+        || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
+        return false;
+
+    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
+    if (!max_granularity)
+        return false;
+
+    index_build_context->evaluate_skip_indexes_per_task = true;
+    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
+    if (max_granularity == 1)
+    {
+        index_build_context->needs_analyzed_ranges = false;
+        LOG_DEBUG(log, "Skip indexes are evaluated per read task");
+        return true;
+    }
+
+    /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans
+    /// marks of several tasks, each of which reads it, so the tasks evaluate the indexes themselves only if they read
+    /// several such granules: at least 4 of the coarsest index. Only the granules at the edges of a range can be shared
+    /// with other tasks, so a task evaluates at most 2 / 4 = 50% more than its marks need, in its own thread, while a
+    /// build per part evaluates the whole part on every replica that reads some of it. The size of the tasks is not
+    /// known here (under parallel replicas the coordinator chooses it), so the first task of a part decides for the
+    /// part (see `PartEvaluatedPerTask`).
+    size_t min_marks_to_evaluate = 0;
+    /// A granularity near the maximum of `size_t` saturates: no task is that large, so every task takes the result of
+    /// its part.
+    if (common::mulOverflow(max_granularity, size_t{4}, min_marks_to_evaluate))
+        min_marks_to_evaluate = std::numeric_limits<size_t>::max();
+    index_build_context->min_marks_to_evaluate_skip_indexes_per_task = min_marks_to_evaluate;
+    /// The splits of a read in order share the context.
+    if (index_build_context->parts_evaluated_per_task.empty())
+        for (const auto & [part_index, _] : index_build_context->read_ranges)
+            index_build_context->parts_evaluated_per_task.emplace(
+                part_index, std::make_unique<MergeTreeIndexBuildContext::PartEvaluatedPerTask>());
+    LOG_DEBUG(log, "Skip indexes are evaluated per read task (tasks of at least {} marks)", min_marks_to_evaluate);
+    return true;
+}
 
 Pipe ReadFromMergeTree::readFromPool(
     RangesInDataParts parts_with_range,
@@ -1182,10 +1230,27 @@ Pipe ReadFromMergeTree::readInOrder(
             query_condition_cache_read_ranges,
             createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
+        bool all_parts_evaluated_per_task = false;
+        if (setEvaluateSkipIndexesPerTask(index_build_context))
+        {
+            /// The pool starts every part with tasks of 1, 2, 4... marks, so the first task of a part would decide per
+            /// part, while its later tasks may be large enough. Then the tasks of the parts of this split evaluate over
+            /// their own ranges, the first ones reading a few granules more. Each split of the read has its own pool.
+            const size_t min_marks = index_build_context->min_marks_to_evaluate_skip_indexes_per_task;
+            if (min_marks && in_order_pool->getMinMarksPerTask() >= min_marks)
+            {
+                index_build_context->setPartsEvaluatedPerTask(in_order_pool->getPartsRanges());
+                all_parts_evaluated_per_task = true;
+                LOG_DEBUG(log, "Skip indexes are evaluated per read task in the {} parts of a split of a read in order",
+                    in_order_pool->getPartsRanges().size());
+            }
+        }
+
         /// The response tells us exactly which parts this stream owns: phantom parts are skipped
         /// during source construction below, so the pool never sees `getTask` for them.
         /// Ordered modes always get the response; the flag only says what this replica uses it for.
-        const bool wants_analyzed_ranges = index_build_context && index_build_context->needs_analyzed_ranges;
+        const bool wants_analyzed_ranges
+            = index_build_context && index_build_context->needs_analyzed_ranges && !all_parts_evaluated_per_task;
         auto response = extension.sendInitialRequest(
             mode,
             in_order_pool->buildAnnouncementDescriptions(),
@@ -3909,7 +3974,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     if (indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
     {
-        if (settings[Setting::force_primary_key])
+        if (context_->forcesPrimaryKey())
         {
             throw Exception(ErrorCodes::INDEX_NOT_USED,
                 "Primary key ({}) is not used and setting 'force_primary_key' is set",
@@ -4120,7 +4185,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (!distributed_index_analysis_min_indexes_bytes_to_activate || get_indexes_size() >= distributed_index_analysis_min_indexes_bytes_to_activate)
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
-            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
+            /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
+            /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
+            && !getEffectiveRowPolicyFilter(data, context_);
 
         if (!distributed_index_analysis_enabled)
         {
@@ -5181,6 +5249,53 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     return cloned_step;
 }
 
+/// Whether the read fills the column of storage from its default in some of `parts`, as the reader sees a part: where the
+/// part lacks the column, or holds it as `Nullable` while the table does not. A pending `RENAME COLUMN` leaves the old
+/// name in a part, and a pending `DROP COLUMN` leaves stale data, which the reader does not read - that of a column
+/// dropped and added again. Before the analysis of ranges, `parts` has the parts it would leave out as well, so the
+/// defaults of their missing columns are looked at too. Looking at a default does not need the privileges its functions
+/// need: they are checked only when an expression is built (see `IFunctionOverloadResolver::checkAccessOnBuild`).
+static bool isFilledFromDefaultInSomePart(
+    const String & column_name,
+    const RangesInDataParts & parts,
+    const StorageMetadataPtr & metadata,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context)
+{
+    const bool has_metadata_mutations = mutations_snapshot && mutations_snapshot->hasMetadataMutations();
+    const auto column_in_table = metadata->getColumns().tryGetPhysical(column_name);
+    return std::ranges::any_of(parts, [&](const RangesInDataPart & part)
+    {
+        const auto & data_part = *part.data_part;
+        AlterConversionsPtr alter_conversions;
+        /// A projection part carries a fake data version, which makes every mutation look pending.
+        if (has_metadata_mutations && !data_part.isProjectionPart())
+            alter_conversions = MergeTreeData::getAlterConversionsForPart(part.data_part, mutations_snapshot, context
+#if CLICKHOUSE_CLOUD
+                , context->getAccess()->getEnabledMaskingPolicies()
+#endif
+            );
+
+        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
+
+        const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+        const auto column_in_part = data_part.tryGetColumn(name_in_part);
+        if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
+            return true;
+
+        /// A type changed from `Nullable` by a pending mutation: the read fills the `NULL` values from the default.
+        return column_in_table && isNullableOrLowCardinalityNullable(column_in_part->type)
+            && !isNullableOrLowCardinalityNullable(column_in_table->type);
+    });
+}
+
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
+}
+
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const
 {
     NameSet columns_to_keep;
@@ -6209,8 +6324,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(projection_index_read_desc.read_ranges),
             std::move(index_read_result_pool),
             std::move(part_remaining_marks));
-        index_build_context->needs_analyzed_ranges
-            = result.index_analysis_was_already_done_on_initiator && index_build_context->index_reader_pool->hasSkipIndexReader();
+
+        /// Unset by `setEvaluateSkipIndexesPerTask` for a pool whose tasks evaluate the indexes over their own ranges.
+        index_build_context->needs_analyzed_ranges = result.index_analysis_was_already_done_on_initiator
+            && index_build_context->index_reader_pool->hasSkipIndexReader();
     }
 
     query_condition_cache_read_ranges = result.query_condition_cache_read_ranges;
@@ -7033,9 +7150,11 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// Pruning parts decides by itself whether the read is large enough to load statistics.
     /// It prunes the parts whose statistics are in memory regardless, before the primary key is probed below.
     RangesInDataParts parts_with_deferred_statistics;
+    NameSet deferred_statistics_columns;
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
-        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics);
+        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
+        &deferred_statistics_columns);
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7049,8 +7168,10 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well. The other parts were already checked and are not checked again.
-    if (res.use_statistics && !parts_with_deferred_statistics.empty())
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
+    if (res.use_statistics && !parts_with_deferred_statistics.empty()
+        && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
+            { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))
     {
         const auto kept_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
             parts_with_deferred_statistics, getStorageMetadata(), query_info, mutations_snapshot, /*key_condition=*/nullptr,

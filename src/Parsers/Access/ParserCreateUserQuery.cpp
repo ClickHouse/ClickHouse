@@ -995,6 +995,7 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     ```
 
     The length of the password is limited to 72 characters with this method.
+    The password cannot contain a zero byte.
     The bcrypt work factor parameter, which defines the amount of computations and time needed to compute the hash and verify the password, can be modified in the server configuration:
 
     ```xml
