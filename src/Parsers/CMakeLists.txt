@@ -24,6 +24,14 @@ foreach (dialect Kusto LogsQL MySQL Polyglot PRQL Prometheus Trino)
     target_link_libraries(clickhouse_parsers_dialects INTERFACE ${dialect_library})
 endforeach ()
 
+# The Mongo dialect is built on rapidjson, so it is only available when rapidjson is.
+if (TARGET ch_contrib::rapidjson)
+    add_headers_and_sources(clickhouse_parsers_mongo ./Mongo)
+    add_library(clickhouse_parsers_mongo ${clickhouse_parsers_mongo_headers} ${clickhouse_parsers_mongo_sources})
+    target_link_libraries(clickhouse_parsers_mongo PUBLIC clickhouse_parsers PRIVATE ch_contrib::rapidjson)
+    target_link_libraries(clickhouse_parsers_dialects INTERFACE clickhouse_parsers_mongo)
+endif ()
+
 if (TARGET ch_rust::prql)
     target_link_libraries(clickhouse_parsers_prql PRIVATE ch_rust::prql)
 endif ()

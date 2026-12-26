@@ -1,0 +1,20 @@
+-- $indexOfArray and $setIntersection on an Array(Dynamic) field
+1	1	-1	[7]
+2	-1	1	[]
+1
+-- the same operators on ordinary arrays
+1	-1	[1,2]	[2]	[3,1,2]
+-- large UInt64 elements of an Array(Dynamic) field
+[9223372036854775809,9223372036854775810]	[9223372036854775809,9223372036854775810]	0	1
+-- a sort on large Int64 values in a Dynamic field
+1
+3
+4
+2
+2
+-- a sort on dates of different types in a Dynamic field
+2
+4
+3
+1
+1

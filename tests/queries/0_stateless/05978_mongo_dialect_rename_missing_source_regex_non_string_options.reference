@@ -1,0 +1,14 @@
+-- $rename of a missing source keeps the target
+1	\N	5	0	3
+2	\N	7	0	40
+-- $rename of a missing subdocument keeps the target subdocument
+1		0	alpha	30	0
+2		0	v	2	6
+-- $regex on a field that is not a string
+2
+2
+2
+1
+-- the options of $regularExpression
+1
+BAD_ARGUMENTS
