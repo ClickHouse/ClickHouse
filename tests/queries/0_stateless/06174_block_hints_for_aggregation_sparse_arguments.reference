@@ -1,0 +1,12 @@
+v	Sparse
+w	Default
+1	250	250
+2	250	250
+3	250	250
+4	250	16671667	10000
+t_sparse_runs_full_first	Default
+t_sparse_runs_full_first	Sparse
+t_sparse_runs_sparse_first	Sparse
+t_sparse_runs_sparse_first	Default
+5	250	250	25006667
+6	250	250	41670000

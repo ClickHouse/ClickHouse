@@ -18,6 +18,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Processors/Chunk.h>
+#include <Processors/ChunkHints.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
@@ -677,6 +678,10 @@ void FilterTransform::doTransform(Chunk & chunk)
             types = block.getDataTypes();
     }
 
+    /// The hints of the chunk are about the columns that the expression has passed as they are. The filter
+    /// only removes rows, so they hold for the filtered columns as well (see `ChunkHints`).
+    const auto hints = ChunkHints::extractBounds(chunk, columns);
+
     size_t num_columns = columns.size();
     ColumnPtr filter_column = columns[filter_column_position];
     ConstantFilterDescription constant_filter_description(*filter_column);
@@ -686,6 +691,7 @@ void FilterTransform::doTransform(Chunk & chunk)
         incrementProfileEvents(num_rows_before_filtration, columns);
         if (constant_filter_description.always_true && !on_totals && !isVirtualRow(chunk))
             applyConstantColumnsAfterFilter(columns, num_rows_before_filtration);
+        ChunkHints::attachBounds(chunk, hints, columns);
         removeFilterIfNeed(columns);
         chunk.setColumns(std::move(columns), num_rows_before_filtration);
         return;
@@ -776,6 +782,7 @@ void FilterTransform::doTransform(Chunk & chunk)
     {
         /// No need to touch the rest of the columns.
         applyConstantColumnsAfterFilter(columns, num_rows_before_filtration);
+        ChunkHints::attachBounds(chunk, hints, columns);
         removeFilterIfNeed(columns);
         chunk.setColumns(std::move(columns), num_rows_before_filtration);
         return;
@@ -810,6 +817,7 @@ void FilterTransform::doTransform(Chunk & chunk)
     }
 
     applyConstantColumnsAfterFilter(columns, num_filtered_rows);
+    ChunkHints::attachBounds(chunk, hints, columns);
     removeFilterIfNeed(columns);
     chunk.setColumns(std::move(columns), num_filtered_rows);
 }

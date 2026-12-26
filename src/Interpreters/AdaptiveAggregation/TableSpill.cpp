@@ -404,6 +404,10 @@ void Aggregator::spillAdaptiveTable(
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
 
+    /// Only a table of the chosen method goes to disk: a lookup table of packed keys (see `AggregationNarrowKeys`)
+    /// is converted to it first, and the producer continues with the chosen method.
+    finishNarrowKeys(table, adaptive.distinct_key_counter.get(), /*may_freeze=*/!adaptive.isBaseline());
+
     /// The merge uses the ranks recorded here to prune groups without reading them back.
     adaptive.ensureTopKBins();
     accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
