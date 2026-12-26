@@ -177,6 +177,10 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                         if ((custom_name && custom_name->getName() == "Geometry") || isGeometryCollectionMemberType(*variant_type))
                             continue;
 
+                        /// Distinct Geo types have the common supertype `Geometry`, but they are not ambiguous.
+                        if (isGeoDataType(*variants[i]) && isGeoDataType(*variants[j]))
+                            continue;
+
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))
                         {
                             throw Exception(

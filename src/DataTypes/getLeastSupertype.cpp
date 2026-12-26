@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 
 
 namespace DB
@@ -436,6 +437,33 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
 
         if (non_nothing_types.size() < types.size())
             return getLeastSupertype<on_error>(non_nothing_types);
+    }
+
+    /// For Geo types (Point, MultiPoint, LineString, MultiLineString, Ring, Polygon, MultiPolygon, Geometry).
+    /// The common supertype of distinct Geo types is `Geometry`. If any of the types is not a Geo type,
+    /// or all of them are the same Geo type (possibly Nullable), the generic rules below apply.
+    {
+        bool all_geo = true;
+        DataTypePtr first_geo;
+        bool all_same_geo = true;
+
+        for (const auto & type : types)
+        {
+            DataTypePtr unwrapped = removeNullable(type);
+            if (!isGeoDataType(*unwrapped))
+            {
+                all_geo = false;
+                break;
+            }
+
+            if (!first_geo)
+                first_geo = unwrapped;
+            else if (!unwrapped->equals(*first_geo))
+                all_same_geo = false;
+        }
+
+        if (all_geo && !all_same_geo)
+            return DataTypeFactory::instance().get("Geometry");
     }
 
     /// For Arrays
