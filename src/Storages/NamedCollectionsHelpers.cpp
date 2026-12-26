@@ -79,6 +79,10 @@ namespace
 
     /// `XMLConfiguration` accepts indexes, escapes and redundant dots in paths. Compare the
     /// underlying key names so these spellings cannot disguise an override as a new key.
+    ///   `key[0]`   -> `key`
+    ///   `a[1].b`   -> `a.b`
+    ///   `k\ey`     -> `key`
+    ///   `.a..b.`   -> `a.b`
     /// With `keep_indexes`, `name[N]` stays a different element than `name` (the same as `name[0]`).
     String normalizeKey(std::string_view key, bool keep_indexes = false)
     {
@@ -294,6 +298,19 @@ std::optional<std::string> getNamedCollectionName(const ASTs & asts)
     return identifier->name();
 }
 
+void markNamedCollectionQueryOverride(NamedCollection & collection, const std::string & key)
+{
+    const auto normalized_key = normalizeKey(key);
+    if (normalized_key.empty())
+        return;
+
+    collection.markQueryOverridden(normalized_key);
+
+    /// A configuration value includes the text of its descendants, so the root is assigned as well.
+    if (const auto dot = normalized_key.find('.'); dot != String::npos)
+        collection.markQueryOverridden(normalized_key.substr(0, dot));
+}
+
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
 {
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
@@ -465,7 +482,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         /// Marked before the value is written: the mark remembers the stored value the override
         /// replaces, so consumers can tell an override that drops a collection-provided value
         /// from one that never had anything to drop (see `StorageMySQL::getSSLParams`).
-        collection_copy->markQueryOverridden(key);
+        markNamedCollectionQueryOverride(*collection_copy, key);
         collection_copy->setOrUpdate<String>(key, value_string, {});
 
         /// The definition of a table keeps the value an expression had when the table was created.
@@ -507,7 +524,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         /// same way as the AST-based overload above: `StorageMySQL::getSSLParams` distinguishes a
         /// credential supplied at the point of use from one defined in the collection itself.
         /// Marked before the value is written so the mark remembers the replaced stored value.
-        collection_copy->markQueryOverridden(key);
+        markNamedCollectionQueryOverride(*collection_copy, key);
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
 
