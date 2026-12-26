@@ -628,6 +628,21 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/false));
     };
     static const auto from_field = [](const ConstantNode &node){ return make_intrusive<ASTLiteral>(node.getValue()); };
+    /// A literal with a `Null` value stands for a constant that has no such form. A value of this form is never `Null`.
+    static const auto decimals_as_text = [](const ConstantNode & node)
+    {
+        Field field;
+        if (!tryGetFieldWithDecimalsAsText(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/true, field))
+            field = Field();
+        return make_intrusive<ASTLiteral>(std::move(field));
+    };
+    static const auto decimals_as_text_date_time_as_text = [](const ConstantNode & node)
+    {
+        Field field;
+        if (!tryGetFieldWithDecimalsAsText(node.getColumn(), 0, node.getResultType(), /*date_time_as_numbers=*/false, field))
+            field = Field();
+        return make_intrusive<ASTLiteral>(std::move(field));
+    };
 
     if (options.use_source_expression_for_constants && source_expression)
         return source_expression->toAST(options);
@@ -645,6 +660,20 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// filter on rounded constants.
     if (typeNeedsExactLiteralSerialization(*constant_value_type))
     {
+        /// One function call per element is slow to build, copy and destroy for a large `Array`, `Tuple` or `Map`,
+        /// and it is built again for every use of the AST. When `Decimal` is the only type in it that needs the
+        /// exact form, send the whole value as one cached literal with the decimals as text and let the cast to
+        /// the type of the constant read them: `String` -> `Decimal` is exact.
+        if (options.add_cast_for_constants
+            && (isArray(constant_value_type) || isTuple(constant_value_type) || isMap(constant_value_type)))
+        {
+            auto literal = options.date_time_constants_as_numbers
+                ? getCachedAST(decimals_as_text)
+                : getCachedAST(decimals_as_text_date_time_as_text);
+            if (!literal->value.isNull())
+                return makeASTFunction("_CAST", std::move(literal), make_intrusive<ASTLiteral>(constant_value_type->getName()));
+        }
+
         auto exact_ast = columnConstantToExactLiteralAST(
             getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers);
         if (!options.add_cast_for_constants)

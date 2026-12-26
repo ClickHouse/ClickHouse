@@ -1,0 +1,19 @@
+-- empty argument: clamp() with min > max is empty and the minus keeps it empty
+0
+0
+-- single scalar: scalar() in an instant query, the one value is negated
+2.5
+-2.5
+-- scalar grid: scalar() in a range query, every time step is negated
+[(100,1.5),(110,2.5)]
+[(100,-1.5),(110,-2.5)]
+-- vector grid: both series stay, their values are negated and __name__ is dropped
+{'__name__':'m','host':'h1'}	2.5
+{'__name__':'m','host':'h2'}	6
+{'host':'h1'}	-2.5
+{'host':'h2'}	-6
+{'host':'h1'}	[(100,-1.5),(110,-2.5)]
+{'host':'h2'}	[(100,4),(110,-6)]
+-- unary plus returns its argument unchanged, __name__ included
+{'__name__':'m','host':'h1'}	2.5
+{'__name__':'m','host':'h2'}	6

@@ -137,6 +137,7 @@ private:
         const parq::SchemaElement * element = nullptr;
         std::optional<size_t> output_idx; // index in output_columns
         size_t matches = 0; // how many requested columns match the element
+        bool is_requested_column = false; // the element is a requested column itself, not a part of one
 
         /// Set if `name` and `parquet_name` are borrowed from the parent, which takes them back
         /// truncated to these sizes in `takeBackPath`.
@@ -210,6 +211,7 @@ private:
             res.element = nullptr;
             res.output_idx.reset();
             res.matches = 0;
+            res.is_requested_column = false;
             return res;
         }
 
