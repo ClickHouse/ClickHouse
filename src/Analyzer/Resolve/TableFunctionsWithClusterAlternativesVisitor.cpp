@@ -1,5 +1,7 @@
 #include <Analyzer/Resolve/TableFunctionsWithClusterAlternativesVisitor.h>
 
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
@@ -9,7 +11,6 @@
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
-#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
@@ -21,6 +22,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
+#include <Storages/StorageAlias.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -521,14 +524,22 @@ bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier &
         return false;
     /// The analyzer resolves the identifier to a table that the user cannot see only to throw (see
     /// `IdentifierResolver::tryResolveTableIdentifier`), so such a table counts as missing: neither its existence nor its
-    /// engine may change the plan.
-    if (storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+    /// engine may change the plan. Nothing is read from the table before this check, as that may throw. `SHOW_TABLES` is
+    /// enough, as it shows the engine too. The raw rights are probed, so that `used_privileges` of the query log stay clean.
+    auto access_rights = identifier_context->getAccess()->getAccessRightsWithImplicit();
+    auto is_visible = [&](const String & database, const String & table)
     {
-        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(identifier_context, false);
-        auto storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, identifier_context);
-        if (!IdentifierResolver::hasAccessToTableMetadata(storage, storage_id, storage_snapshot, identifier_context))
-            return false;
-    }
+        return database == DatabaseCatalog::TEMPORARY_DATABASE || access_rights->isGranted(AccessType::SHOW_TABLES, database, table);
+    };
+    if (!is_visible(storage_id.database_name, storage_id.table_name))
+        return false;
+
+    /// An `Alias` counts as an ordinary table unless the user can see every table it resolves through.
+    if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+        for (const auto & [database, table] : alias->getTargetChain())
+            if (!is_visible(database, table))
+                return true;
+
     /// `IN` a `Set` table, or an `Alias` of one, uses its set, which is not built from a subquery (see `CollectSets`). Its
     /// access is checked while resolving.
     return !getSetStorageFromTable(storage);

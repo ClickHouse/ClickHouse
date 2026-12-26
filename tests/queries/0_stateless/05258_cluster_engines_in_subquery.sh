@@ -133,6 +133,9 @@ PROBE_USER="probe_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $PROBE_USER; CREATE USER $PROBE_USER IDENTIFIED WITH no_password; GRANT URL, CREATE TEMPORARY TABLE ON *.* TO $PROBE_USER;" --multiquery
 COLUMN_URL="url('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+n,+%5Bnumber%5D+AS+in_set+FROM+numbers(4)', TSV, 'n UInt64, in_set Array(UInt64)')"
 echo "IN a column named as a table that the user cannot see, not allowed: $($CLICKHOUSE_CLIENT --user "$PROBE_USER" -q "EXPLAIN SELECT sum(n) FROM $COLUMN_URL AS ${CLICKHOUSE_DATABASE} WHERE n IN ${CLICKHOUSE_DATABASE}.in_set SETTINGS $SETTINGS, enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0" 2>&1 | grep -oE -m1 'ReadFrom(URL|Cluster)|Code: [0-9]+')"
+# Nothing is read from such a table, such as the target of an `Alias` whose target is dropped.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE dangling_target (x UInt64) ENGINE = TinyLog; CREATE TABLE dangling ENGINE = Alias(dangling_target); DROP TABLE dangling_target;" --multiquery
+echo "IN a tuple element named as an Alias that the user cannot see, not allowed: $($CLICKHOUSE_CLIENT --user "$PROBE_USER" -q "WITH CAST(tuple([toUInt64(1)]), 'Tuple(dangling Array(UInt64))') AS ${CLICKHOUSE_DATABASE} SELECT 1 IN ${CLICKHOUSE_DATABASE}.dangling SETTINGS $SETTINGS, parallel_replicas_allow_in_with_subquery = 0" 2>&1)"
 $CLICKHOUSE_CLIENT -q "DROP USER $PROBE_USER"
 # The body of a SQL user-defined function is visited once, so references to it do not multiply the work.
 for i in $(seq 0 23); do
