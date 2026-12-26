@@ -15,7 +15,9 @@ doc_type: 'guide'
 | ------- | ------ | ----- |
 | ✔       | ✔      |       |
 
-## Descripción {#description}
+<div id="description">
+  ## Descripción
+</div>
 
 El formato `Values` imprime cada fila entre corchetes.
 
@@ -36,9 +38,13 @@ El conjunto mínimo de caracteres que debes escapar al pasar datos en el formato
 
 Este es el formato que se usa en `INSERT INTO t VALUES ...`, pero también puede usarse para dar formato a los resultados de consultas.
 
-## Ejemplo de uso {#example-usage}
+<div id="example-usage">
+  ## Ejemplo de uso
+</div>
 
-### Inserción de datos {#inserting-data}
+<div id="inserting-data">
+  ### Inserción de datos
+</div>
 
 El formato `Values` es el que usa `INSERT`, por lo que cualquier sentencia `INSERT ... VALUES`
 ya lo utiliza. La cláusula `FORMAT Values` puede indicarse explícitamente, y las
@@ -60,7 +66,9 @@ SELECT * FROM t ORDER BY id;
 └────┴──────┴─────────┘
 ```
 
-### Uso de expresiones en la entrada {#using-expressions}
+<div id="using-expressions">
+  ### Uso de expresiones en la entrada
+</div>
 
 A diferencia de la mayoría de los formatos de entrada, `Values` puede evaluar expresiones SQL en cada campo
 en lugar de aceptar únicamente literales. Esto se controla mediante
@@ -83,34 +91,9 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
-Una expresión se evalúa con los derechos de acceso del usuario que ejecuta la consulta,
-igual que si estuviera escrita en la propia consulta. Por ejemplo, una subconsulta incluida en
-los datos solo puede leer las tablas que ese usuario tiene permiso para leer.
-
-Cuando el servidor lee los datos, interpreta las expresiones solo cuando se les aplican los derechos
-de acceso de un usuario. Cuando no se aplica ninguno, solo se aceptan literales, independientemente
-de los ajustes. En ese caso, cualquier valor que no sea un literal provoca un error de análisis sintáctico.
-
-No se aplican los derechos de acceso de ningún usuario, por ejemplo, a los datos leídos por:
-
-* un motor de tabla de flujo continuo ([Kafka](/es/reference/engines/table-engines/integrations/kafka),
-  [RabbitMQ](/es/reference/engines/table-engines/integrations/rabbitmq),
-  [NATS](/es/reference/engines/table-engines/integrations/nats),
-  [S3Queue](/es/reference/engines/table-engines/integrations/s3queue),
-  [FileLog](/es/reference/engines/table-engines/special/filelog) y similares) cuando
-  alimenta vistas materializadas;
-* la fuente de un [diccionario](/es/reference/statements/create/dictionary) (un archivo, la
-  respuesta de un servidor HTTP, la salida de un comando);
-* una mutación;
-* una consulta DDL distribuida que no se ejecuta como su initiator (consulte el ajuste del servidor
-  `distributed_ddl_use_initial_user_and_roles`);
-* un script de inicio sin usuario;
-* una vista u otro objeto con `SQL SECURITY NONE`.
-
-`clickhouse-client` y `clickhouse-local` interpretan las expresiones de los datos que
-analizan ellos mismos, p. ej., en un `INSERT ... VALUES` en línea.
-
-### Selección de datos {#selecting-data}
+<div id="selecting-data">
+  ### Selección de datos
+</div>
 
 El formato `Values` también puede usarse para dar formato a los resultados de consulta. Los números se
 escriben sin comillas, los arrays entre `[]` y las cadenas y fechas entre comillas simples;
@@ -125,7 +108,9 @@ SELECT 1 AS a, 'O''Reilly' AS b, NULL::Nullable(String) AS c FORMAT Values;
 (1,'O\'Reilly',NULL)
 ```
 
-## Configuración del formato {#format-settings}
+<div id="format-settings">
+  ## Configuración del formato
+</div>
 
 | Configuración                                                                                                                                         | Descripción                                                                                                                                                                                                                                      | Predeterminado |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |

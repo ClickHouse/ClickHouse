@@ -1,12 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
-
-#include <base/arithmeticOverflow.h>
-
-#include <limits>
 
 #include <Common/FieldAccurateComparison.h>
 #include <Common/quoteString.h>
@@ -60,8 +55,8 @@ void MergeTreeIndexGranuleMinMax::serializeBinary(WriteBuffer & ostr) const
 
     for (size_t i = 0; i < index_sample_block.columns(); ++i)
     {
-        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, getDefaultFormatSettings());
-        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, getDefaultFormatSettings());
+        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, {});
+        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, {});
     }
 }
 
@@ -207,16 +202,7 @@ namespace
 
 KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
 {
-    /// A `NOT IN` atom can skip only a granule that holds one value.
-    return KeyCondition{
-        filter_dag,
-        context,
-        index.column_names,
-        index.expression,
-        /* single_point_ = */ false,
-        /* skip_analysis_ = */ false,
-        /* require_ready_sets_ = */ false,
-        /* require_ready_sets_for_not_in_ = */ true};
+    return KeyCondition{filter_dag, context, index.column_names, index.expression};
 }
 
 }
@@ -246,7 +232,7 @@ bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
          KeyCondition::RPNElement::ALWAYS_FALSE});
 }
 
-bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const MergeTreeIndexGranuleMinMax & granule = typeid_cast<const MergeTreeIndexGranuleMinMax &>(*idx_granule);
     return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true;
@@ -273,21 +259,6 @@ MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
 {
     ActionsDAGWithInversionPushDown filter_dag(predicate, context, /* boolean_context */ true);
     return std::make_shared<MergeTreeIndexConditionMinMax>(index, filter_dag, context);
-}
-
-bool MergeTreeIndexMinMax::mayBeUsefulForFilter(const NameSet & filter_leaf_names) const
-{
-    if (!index.expression)
-        return true;
-    /// `KeyCondition` matches a filter node to a key subexpression by name: a leaf is named by its result name,
-    /// any other node `f(...)`. Without a match the condition has no key atom and is never useful.
-    for (const auto & action : index.expression->getActions())
-    {
-        const auto & name = action.node->result_name;
-        if (name.ends_with(')') || filter_leaf_names.contains(name))
-            return true;
-    }
-    return false;
 }
 
 MergeTreeIndexFormat MergeTreeIndexMinMax::getPhysicalFormat(
@@ -398,11 +369,7 @@ void MergeTreeIndexBulkGranulesMinMax::getTopKMarks(size_t n, std::vector<MinMax
     }
     else
     {
-        /// The product is a lower bound on how many granules to keep, so it saturates instead of wrapping.
-        size_t min_granules_to_select = 0;
-        if (common::mulOverflow(n, index_granularity, min_granules_to_select))
-            min_granules_to_select = std::numeric_limits<size_t>::max();
-
+        auto min_granules_to_select = n * index_granularity;
         auto threshold = queue.top();
         for (size_t i = 0; i < min_granules_to_select && !queue.empty(); ++i)
         {
@@ -478,11 +445,7 @@ void MergeTreeIndexBulkGranulesMinMax::getTopKMarks(int direction,
     }
     else
     {
-        /// The product is a lower bound on how many granules to keep, so it saturates instead of wrapping.
-        size_t min_granules_to_select = 0;
-        if (common::mulOverflow(n, index_granularity, min_granules_to_select))
-            min_granules_to_select = std::numeric_limits<size_t>::max();
-
+        auto min_granules_to_select = n * index_granularity;
         auto threshold = queue.top();
         for (size_t i = 0; i < min_granules_to_select && !queue.empty(); ++i)
         {
@@ -529,9 +492,9 @@ MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams()
     return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
-void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
+void minmaxIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)
 {
-    if (is_stored_definition)
+    if (attach)
         return;
 
     for (const auto & column : index.sample_block)

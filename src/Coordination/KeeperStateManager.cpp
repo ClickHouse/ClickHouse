@@ -20,7 +20,6 @@ namespace DB
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool async_replication;
-    extern const CoordinationSettingsBool changelog_prefill_next_file;
     extern const CoordinationSettingsBool compress_logs;
     extern const CoordinationSettingsBool force_sync;
     extern const CoordinationSettingsUInt64 latest_logs_cache_size_threshold;
@@ -175,7 +174,6 @@ KeeperStateManager::parseServersConfiguration(const Poco::Util::AbstractConfigur
     std::unordered_map<std::string, int> check_duplicated_hostnames;
 
     size_t total_servers = 0;
-    bool has_leader_candidate = false;
     bool localhost_present = false;
     std::string non_local_hostname;
     size_t local_address_counter = 0;
@@ -230,9 +228,6 @@ KeeperStateManager::parseServersConfiguration(const Poco::Util::AbstractConfigur
         if (start_as_follower)
             result.servers_start_as_followers.insert(new_server_id);
 
-        if (can_become_leader && !start_as_follower)
-            has_leader_candidate = true;
-
         auto endpoint = hostname + ":" + std::to_string(port);
         if (check_duplicated_hostnames.contains(endpoint))
         {
@@ -278,9 +273,6 @@ KeeperStateManager::parseServersConfiguration(const Poco::Util::AbstractConfigur
 
     if (result.servers_start_as_followers.size() == total_servers)
         throw Exception(ErrorCodes::RAFT_ERROR, "At least one of servers should be able to start as leader (without <start_as_follower>)");
-
-    if (!has_leader_candidate)
-        throw Exception(ErrorCodes::RAFT_ERROR, "At least one of servers should be able to become leader (without <can_become_leader>false</can_become_leader> and without <start_as_follower>)");
 
     if (hostname_checks_enabled)
     {
@@ -351,7 +343,6 @@ KeeperStateManager::KeeperStateManager(
               .latest_logs_cache_entry_count_threshold = keeper_context_->getCoordinationSettings()[CoordinationSetting::latest_logs_cache_entry_count_threshold],
               .startup_read_max_streams = keeper_context_->getCoordinationSettings()[CoordinationSetting::log_startup_read_max_streams],
               .startup_read_buffer_size = keeper_context_->getCoordinationSettings()[CoordinationSetting::log_startup_read_buffer_size],
-              .prefill_next_file = keeper_context_->getCoordinationSettings()[CoordinationSetting::changelog_prefill_next_file],
           },
           FlushSettings
           {

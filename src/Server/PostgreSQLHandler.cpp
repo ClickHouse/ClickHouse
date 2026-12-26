@@ -420,8 +420,11 @@ UInt32 generateRandomUInt32()
 /// keywords (`UNLISTEN`, `RESET`, `DISCARD`) is a valid ClickHouse statement
 /// start, so there are no false positives.
 ///
-/// This is applied in both the simple-query path and the extended `Parse` / `Bind` / `Execute` path.
-/// `DISCARD ALL` is not a pure no-op: it also removes the prepared statements, see `processSessionCommand`.
+/// This is applied only in the simple-query (`Q`) protocol path, consistent with the other
+/// driver-compatibility no-ops (`BEGIN` / `COMMIT` / `SET application_name`): drivers emit these
+/// session-management commands as plain, unparameterized statements, so there is no reason to run
+/// them through the extended `Parse` / `Bind` / `Execute` flow, and the extended path deliberately
+/// performs no such driver-specific rewriting.
 /// Whether a simple-query packet consists of a single statement, that is, whether it contains no `;`
 /// that separates statements. The check has to be SQL-aware: a `;` inside a string literal, a quoted
 /// identifier, a dollar-quoted string or a comment is ordinary text, not a separator. In particular
@@ -435,8 +438,8 @@ UInt32 generateRandomUInt32()
 bool isSingleStatementQuery(const String & query)
 {
     const size_t size = query.size();
-    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace, comments and
-    /// more `;` may follow it, otherwise the packet holds more than one statement.
+    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace and comments
+    /// may follow it, otherwise the packet holds more than one statement.
     bool statement_ended = false;
 
     size_t i = 0;
@@ -478,10 +481,10 @@ bool isSingleStatementQuery(const String & query)
         }
 
         /// Comments were skipped above, so any other non-whitespace character after the terminating
-        /// `;` starts a second statement. Empty statements do not count, as in PostgreSQL.
+        /// `;` starts a second statement.
         if (statement_ended)
         {
-            if (!isWhitespaceASCII(c) && c != ';')
+            if (!isWhitespaceASCII(c))
                 return false;
             ++i;
             continue;
@@ -575,42 +578,8 @@ bool isSingleStatementQuery(const String & query)
     return true;
 }
 
-/// Whether the first word of the query is one of `keywords`. It reads only the first token, so it is a cheap check
-/// before a full scan of a statement.
-bool startsWithKeyword(const String & query, std::initializer_list<std::string_view> keywords)
-{
-    Lexer lexer(query.data(), query.data() + query.size());
-    Token token = lexer.nextToken();
-    while (!token.isSignificant())
-        token = lexer.nextToken();
-
-    const std::string_view word(token.begin, token.size());
-    return std::ranges::any_of(keywords, [&](std::string_view keyword) { return boost::iequals(word, keyword); });
-}
-
-String replaceCommentsWithSpaces(const String & query)
-{
-    String result;
-    result.reserve(query.size());
-    size_t pos = 0;
-    while (pos < query.size())
-    {
-        const std::string_view rest = std::string_view(query).substr(pos);
-        const size_t end = std::max(PostgreSQLProtocol::PostgresPreparedStatements::skipOpaqueSQLToken(query, pos), pos + 1);
-        if (rest.starts_with("--") || rest.starts_with("/*"))
-            result.push_back(' ');
-        else
-            result.append(query, pos, end - pos);
-        pos = end;
-    }
-    return result;
-}
-
 std::optional<String> classifyNoOpDriverCommand(const String & query)
 {
-    if (!startsWithKeyword(query, {"UNLISTEN", "RESET", "SET", "DISCARD"}))
-        return std::nullopt;
-
     /// Only treat the packet as a no-op when it consists of a single statement. A simple-query
     /// packet may contain several `;`-separated statements; if we shortcut on the leading keyword
     /// we would acknowledge the whole packet and silently skip the rest (e.g. `RESET ALL; SELECT 1`
@@ -623,8 +592,7 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
     /// byte budget would push a perfectly valid no-op past the cap and execute it as a real
     /// ClickHouse `SET`, breaking connection setup. Normalization never grows the text, and the
     /// single-statement scan above already walked the whole packet, so this stays linear.
-    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(
-        replaceCommentsWithSpaces(query), query.size());
+    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(query, query.size());
 
     /// The single-statement guard above rejected any statement after a terminating `;`, so the only
     /// `;` that can remain at the end is that terminator itself (with trailing whitespace already
@@ -1069,29 +1037,6 @@ bool PostgreSQLHandler::startup()
     }
 
     std::unique_ptr<PostgreSQLProtocol::Messaging::StartupMessage> start_up_msg = receiveStartupMessage(payload_size);
-
-    if (const auto client_encoding_it = start_up_msg->parameters.find("client_encoding");
-        client_encoding_it != start_up_msg->parameters.end())
-    {
-        /// PostgreSQLWire serializes text as UTF8 without transcoding. Accepting another client encoding
-        /// would tell clients to decode those UTF8 bytes using a different encoding.
-        /// Normalize the name like PostgreSQL does: ignore non-alphanumeric characters and case,
-        /// so `UTF8`, `utf-8`, `UTF_8` and the documented alias `UNICODE` are all accepted.
-        String normalized_encoding;
-        for (char c : client_encoding_it->second)
-            if (isAlphaNumericASCII(c))
-                normalized_encoding += toUpperASCII(c);
-        if (normalized_encoding != "UTF8" && normalized_encoding != "UNICODE")
-        {
-            message_transport->send(
-                PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse(
-                    PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse::ERROR,
-                    "0A000",
-                    "Only UTF8 client_encoding is supported."),
-                true);
-            return false;
-        }
-    }
 
     /// An empty user name means the default session user: the `default_session_user`
     /// server setting, possibly overridden for this listener in the `protocols` section.
@@ -1811,7 +1756,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
             if (isArray(src.type))
             {
                 array_positions.push_back(col);
-                auto str_type = make_intrusive<DataTypeString>();
+                auto str_type = std::make_shared<DataTypeString>();
                 parse_header.insert({str_type->createColumn(), str_type, src.name});
             }
             else
@@ -2023,7 +1968,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
             if (isArray(src.type))
             {
                 is_array_column[col] = 1;
-                auto str_type = make_intrusive<DataTypeString>();
+                auto str_type = std::make_shared<DataTypeString>();
                 output_header.insert({str_type->createColumn(), str_type, src.name});
             }
             else
@@ -2037,18 +1982,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         message_transport->send(PostgreSQLProtocol::Messaging::CopyOutResponse(static_cast<Int32>(source_header.columns())));
         VectorWithMemoryTracking<char> result_buf;
         WriteBufferFromVectorImpl<decltype(result_buf)> output_buffer(result_buf);
-        /// PostgreSQL writes a `boolean` as `t`/`f` in both the text and the CSV format of `COPY ... TO`, and
-        /// that is what a client parses the column with - the emulated `pg_attribute` reports `Bool` as
-        /// `boolean`. ClickHouse's own `postgresql` table function reading from this server does not accept
-        /// the default `true`/`false`. The array elements are written the same way (`array_settings`).
-        /// Only the output format is told so. Set on the query context, the two settings would also reach
-        /// the copied query, where `toString` and `CAST(... AS String)` of a `Bool` read them: the query
-        /// would return other strings, and other rows for a filter over such a string, than outside `COPY`.
-        auto format_settings = getFormatSettings(query_context);
-        format_settings.bool_true_representation = "t";
-        format_settings.bool_false_representation = "f";
-        auto format_ptr = FormatFactory::instance().getOutputFormat(
-            getFormatName(*copy_query), output_buffer, output_header, query_context, format_settings);
+        auto format_ptr = FormatFactory::instance().getOutputFormat(getFormatName(*copy_query), output_buffer, output_header, query_context);
         auto executor = std::make_unique<PullingPipelineExecutor>(io.pipeline);
         Block block;
         UInt64 rows_count = 0;
@@ -2309,11 +2243,17 @@ void PostgreSQLHandler::processQuery()
 
             /// Accept driver-specific session-management commands (e.g. `RESET ALL`, `UNLISTEN *`, the
             /// JDBC handshake's `SET application_name` / `SET extra_float_digits`) as no-ops instead of
-            /// failing them with a syntax error, and `DEALLOCATE`.
-            if (processSessionCommand(sql_query))
+            /// failing them with a syntax error.
+            if (auto noop_command_tag = classifyNoOpDriverCommand(sql_query))
+            {
+                message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*noop_command_tag)), true);
                 continue;
+            }
 
             if (processPrepareStatement(sql_query))
+                continue;
+
+            if (processDeallocate(sql_query))
                 continue;
 
             const auto copy_result = processCopyQuery(sql_query);
@@ -2478,10 +2418,6 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
 
     auto result_query = prepared_statements_manager.getStatement(prepare->as<ASTExecute>());
 
-    /// `Parse` also accepts the session commands, which are not ClickHouse SQL.
-    if (processSessionCommand(result_query))
-        return true;
-
     /// Refresh the emulated catalog against the resolved statement, not the outer `EXECUTE s` text:
     /// the prepared SQL is what may actually read `pg_*` catalog objects.
     prepareSystemTables(query_context, result_query);
@@ -2498,53 +2434,24 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
     return true;
 }
 
-namespace
-{
-
-ASTPtr tryParseDeallocate(const String & query)
-{
-    if (!startsWithKeyword(query, {"DEALLOCATE"}))
-        return nullptr;
-
-    ParserDeallocate parser;
-    const char * pos = query.data();
-    String error_message;
-    return tryParseQuery(parser, pos, query.data() + query.size(), error_message, /* hilite = */ false, /* description = */ "",
-        /* allow_multi_statements = */ false, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH,
-        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /* skip_insignificant = */ true);
-}
-
-}
-
-bool PostgreSQLHandler::processSessionCommand(const String & query)
-{
-    if (auto command_tag = classifyNoOpDriverCommand(query))
-    {
-        if (*command_tag == "DISCARD ALL")
-            prepared_statements_manager.deleteAllNamedStatements();
-        message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*command_tag)), true);
-        return true;
-    }
-
-    return processDeallocate(query);
-}
-
 bool PostgreSQLHandler::processDeallocate(const String & query)
 {
-    const ASTPtr deallocate = tryParseDeallocate(query);
-    if (!deallocate)
+    auto parser = ParserDeallocate();
+    ASTPtr deallocate;
+    try
+    {
+        deallocate = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    }
+    catch (const Exception &)
+    {
         return false;
+    }
 
-    const auto & statement = deallocate->as<ASTDeallocate &>();
-    if (statement.all)
-        prepared_statements_manager.deleteAllNamedStatements();
-    else
-        prepared_statements_manager.deleteStatement(statement.function_name);
+    prepared_statements_manager.deleteStatement(deallocate->as<ASTDeallocate>()->function_name);
 
-    /// PostgreSQL returns these tags. Some drivers, such as pgjdbc and psycopg since 3.3.6, forget their prepared statements
-    /// when they see `DEALLOCATE ALL`.
-    message_transport->send(
-        PostgreSQLProtocol::Messaging::CommandComplete(String(statement.all ? "DEALLOCATE ALL" : "DEALLOCATE")), true);
+    PostgreSQLProtocol::Messaging::CommandComplete::Command command =
+        PostgreSQLProtocol::Messaging::CommandComplete::classifyQuery(query);
+    message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(command, 0), true);
     return true;
 }
 
@@ -2573,12 +2480,9 @@ void PostgreSQLHandler::processParseQuery()
 
         /// PostgreSQL rejects an invalid statement at `Parse` time. Validate it
         /// before registering its name so an invalid parse cannot poison a named
-        /// prepared statement slot. The session commands are not ClickHouse SQL; `Execute` handles them.
-        if (!classifyNoOpDriverCommand(query->sql_query) && !tryParseDeallocate(query->sql_query))
-        {
-            ParserQuery parser(query->sql_query.data() + query->sql_query.size());
-            parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        }
+        /// prepared statement slot.
+        ParserQuery parser(query->sql_query.data() + query->sql_query.size());
+        parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
         auto statement = make_intrusive<ASTPreparedStatement>();
         statement->function_name = query->function_name;
@@ -2655,13 +2559,10 @@ void PostgreSQLHandler::processExecuteQuery()
         if (query->max_rows != 0)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Bounded Execute is not supported in the PostgreSQL wire protocol");
 
-        auto sql_query = prepared_statements_manager.getStatmentFromBind();
-        if (processSessionCommand(sql_query))
-            return;
-
         auto query_context = session->makeQueryContext();
         assignStatementQueryId(query_context);
 
+        auto sql_query = prepared_statements_manager.getStatmentFromBind();
         prepareSystemTables(query_context, sql_query);
 
         QueryScope query_scope = QueryScope::create(query_context);
@@ -2963,20 +2864,16 @@ void PostgreSQLHandler::initializeSystemTables(ContextMutablePtr query_context)
     /// `pg_enum` (`enumtypid`), because the standard introspection path of a PostgreSQL client is a join
     /// against `pg_type.oid`, and a missing row silently drops the column or type from the result.
     /// An array type carries the OID of its element type in `typelem` (`typcategory` = 'A'), as in
-    /// PostgreSQL. `name` has a `typelem` too (`char`), as in PostgreSQL, although it is not an array type.
-    /// `typreceive` is zero for every type because the server does not implement binary
+    /// PostgreSQL. `typreceive` is zero for every type because the server does not implement binary
     /// input decoding for bound parameters or `COPY`; advertising a receiver would cause clients to
     /// select an unsupported input path.
-    /// The OIDs, `typtype`, `typelem` and `typcategory` of the built-in types are the ones of PostgreSQL's
-    /// `pg_type.dat`, with one exception: `char` has the `typcategory` 'S' that it had up to PostgreSQL 14
-    /// (PostgreSQL 15 moved it to the category 'Z' of internal-use types).
     execute_query(R"(CREATE TEMPORARY VIEW IF NOT EXISTS pg_type SQL SECURITY INVOKER AS
 SELECT * FROM VALUES(
     'oid UInt32, typnamespace UInt32, typname String, typrelid UInt32, typnotnull Bool, typtype String, typreceive UInt32, typelem UInt32, typbasetype UInt32, typcategory String',
     (16,   11, 'bool',        0, 0, 'b', 0, 0, 0, 'B'),
     (17,   11, 'bytea',       0, 0, 'b', 0, 0, 0, 'U'),
     (18,   11, 'char',        0, 0, 'b', 0, 0, 0, 'S'),
-    (19,   11, 'name',        0, 0, 'b', 0, 18, 0, 'S'),
+    (19,   11, 'name',        0, 0, 'b', 0, 0, 0, 'S'),
     (20,   11, 'int8',        0, 0, 'b', 0, 0, 0, 'N'),
     (21,   11, 'int2',        0, 0, 'b', 0, 0, 0, 'N'),
     (23,   11, 'int4',        0, 0, 'b', 0, 0, 0, 'N'),
@@ -3002,16 +2899,16 @@ SELECT * FROM VALUES(
     (2951, 11, '_uuid',       0, 0, 'b', 0, 2950, 0, 'A'),
     (3904, 11, 'int4range',      0, 0, 'r', 0, 0, 0, 'R'),
     (3906, 11, 'numrange',       0, 0, 'r', 0, 0, 0, 'R'),
-    (3908, 11, 'tsrange',        0, 0, 'r', 0, 0, 0, 'R'),
-    (3910, 11, 'tstzrange',      0, 0, 'r', 0, 0, 0, 'R'),
-    (3912, 11, 'daterange',      0, 0, 'r', 0, 0, 0, 'R'),
+    (3910, 11, 'tsrange',        0, 0, 'r', 0, 0, 0, 'R'),
+    (3912, 11, 'tstzrange',      0, 0, 'r', 0, 0, 0, 'R'),
+    (3914, 11, 'daterange',      0, 0, 'r', 0, 0, 0, 'R'),
     (3926, 11, 'int8range',      0, 0, 'r', 0, 0, 0, 'R'),
-    (4451, 11, 'int4multirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (4532, 11, 'nummultirange',  0, 0, 'm', 0, 0, 0, 'R'),
-    (4533, 11, 'tsmultirange',   0, 0, 'm', 0, 0, 0, 'R'),
-    (4534, 11, 'tstzmultirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (4535, 11, 'datemultirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (4536, 11, 'int8multirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (3905, 11, 'int4multirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (3907, 11, 'nummultirange',  0, 0, 'm', 0, 0, 0, 'R'),
+    (3911, 11, 'tsmultirange',   0, 0, 'm', 0, 0, 0, 'R'),
+    (3913, 11, 'tstzmultirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (3915, 11, 'datemultirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (3927, 11, 'int8multirange', 0, 0, 'm', 0, 0, 0, 'R'),
     (40000, 11, 'mood',          0, 0, 'e', 0, 0, 0, 'E')
 ))");
 
@@ -3089,17 +2986,13 @@ INNER JOIN pg_namespace_oids_data AS oids ON databases.identity = oids.identity)
     /// they cannot shadow user data; when a ClickHouse database carries one of these names (the built-in
     /// `information_schema` always does), the fixed row takes precedence over a generated one, so a
     /// schema name always denotes a single OID.
-    /// The OIDs of `pg_catalog` (11) and `pg_toast` (99) are the ones of PostgreSQL's `pg_namespace.dat`.
-    /// The other three schemas have no fixed OID in PostgreSQL: `information_schema` gets one at `initdb`
-    /// and the temporary schemas get one at run time. Their OIDs here only have to differ from each other,
-    /// from the two fixed ones and from the generated ones.
     execute_query(R"(CREATE TEMPORARY VIEW IF NOT EXISTS pg_namespace SQL SECURITY INVOKER AS
 SELECT oid, nspname FROM VALUES(
     'oid UInt32, nspname String',
     (11,    'pg_catalog'),
-    (99,    'pg_toast'),
     (132,   'information_schema'),
-    (11519, 'pg_temp_1'),
+    (11519, 'pg_toast'),
+    (99,    'pg_temp_1'),
     (100,   'pg_toast_temp_1')
 )
 UNION ALL
@@ -3183,69 +3076,71 @@ SELECT * FROM VALUES(
     (2, 'heap', 't')
 ))");
 
-    /// The input, output and binary receive functions of the emulated types. The names and the OIDs are the
-    /// ones of PostgreSQL's `pg_proc.dat`, so a client that looks a function up by its OID or by its name
-    /// gets the answer PostgreSQL gives. `pg_type.typreceive` is zero for every type (see above), so the
-    /// emulated `pg_type` refers to none of these rows.
+    /// Besides the historic `*in` / `*out` rows, `pg_proc` must resolve every receive-function OID that
+    /// `pg_type.typreceive` advertises above: a client that probes for binary I/O support by joining
+    /// `pg_type.typreceive` to `pg_proc.oid` (rather than only comparing `typreceive` against zero) would
+    /// otherwise drop every emulated type. The names are the ones `pg_catalog` proper uses, and the OIDs are
+    /// the synthetic ones chosen for `typreceive`, so the join is closed in both directions - every
+    /// advertised receive function has a row here, and none of these rows is an orphan.
     execute_query(R"(CREATE TEMPORARY VIEW IF NOT EXISTS pg_proc SQL SECURITY INVOKER AS
 SELECT * FROM VALUES(
     'oid UInt32, proname String',
-    (31, 'byteaout'),
-    (33, 'charout'),
-    (34, 'namein'),
-    (35, 'nameout'),
-    (38, 'int2in'),
-    (39, 'int2out'),
-    (42, 'int4in'),
-    (43, 'int4out'),
-    (46, 'textin'),
-    (47, 'textout'),
-    (200, 'float4in'),
-    (201, 'float4out'),
-    (214, 'float8in'),
-    (215, 'float8out'),
-    (1046, 'varcharin'),
-    (1047, 'varcharout'),
-    (1084, 'date_in'),
-    (1085, 'date_out'),
-    (1242, 'boolin'),
-    (1243, 'boolout'),
-    (1244, 'byteain'),
-    (1245, 'charin'),
-    (1312, 'timestamp_in'),
-    (1313, 'timestamp_out'),
-    (2400, 'array_recv'),
-    (2404, 'int2recv'),
-    (2406, 'int4recv'),
-    (2408, 'int8recv'),
-    (2412, 'bytearecv'),
-    (2414, 'textrecv'),
-    (2418, 'oidrecv'),
-    (2422, 'namerecv'),
-    (2424, 'float4recv'),
-    (2426, 'float8recv'),
-    (2432, 'varcharrecv'),
-    (2434, 'charrecv'),
-    (2436, 'boolrecv'),
-    (2460, 'numeric_recv'),
-    (2468, 'date_recv'),
-    (2474, 'timestamp_recv'),
-    (2476, 'timestamptz_recv'),
-    (2961, 'uuid_recv'),
-    (3532, 'enum_recv'),
-    (3836, 'range_recv'),
-    (4233, 'multirange_recv')
+    (241, 'int8recv'),
+    (242, 'int4recv'),
+    (243, 'int2recv'),
+    (244, 'namerecv'),
+    (245, 'charrecv'),
+    (246, 'boolrecv'),
+    (247, 'textrecv'),
+    (248, 'bytearecv'),
+    (249, 'varcharrecv'),
+    (250, 'float4recv'),
+    (251, 'float8recv'),
+    (252, 'date_recv'),
+    (253, 'timestamp_recv'),
+    (254, 'oidrecv'),
+    (255, 'timestamptz_recv'),
+    (256, 'numeric_recv'),
+    (257, 'uuid_recv'),
+    (260, 'array_recv'),
+    (261, 'range_recv'),
+    (262, 'multirange_recv'),
+    (263, 'enum_recv'),
+    (1247, 'boolin'),
+    (1248, 'boolout'),
+    (1249, 'byteain'),
+    (1250, 'byteaout'),
+    (1251, 'charin'),
+    (1252, 'charout'),
+    (1255, 'namein'),
+    (1256, 'nameout'),
+    (1259, 'int2in'),
+    (1260, 'int2out'),
+    (1261, 'int4in'),
+    (1262, 'int4out'),
+    (1265, 'textin'),
+    (1266, 'textout'),
+    (1286, 'float4in'),
+    (1287, 'float4out'),
+    (1288, 'float8in'),
+    (1289, 'float8out'),
+    (1344, 'date_in'),
+    (1345, 'date_out'),
+    (2022, 'varcharin'),
+    (2023, 'varcharout'),
+    (1115, 'timestamp_in'),
+    (1116, 'timestamp_out')
 ))");
 
     execute_query(R"(CREATE TEMPORARY VIEW IF NOT EXISTS pg_range SQL SECURITY INVOKER AS
 SELECT * FROM VALUES(
     'rngtypid UInt32, rngsubtype UInt32, rngmultitypid UInt32',
-    (3904, 23,   4451),
-    (3906, 1700, 4532),
-    (3908, 1114, 4533),
-    (3910, 1184, 4534),
-    (3912, 1082, 4535),
-    (3926, 20,   4536)
+    (3904, 23,   3905),
+    (3906, 1700, 3907),
+    (3910, 1114, 3911),
+    (3912, 1184, 3913),
+    (3914, 1082, 3915),
+    (3926, 20,   3927)
 ))");
 
     /// The built-in rows describe each emulated catalog view with exactly the columns, order and types the

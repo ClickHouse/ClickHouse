@@ -238,7 +238,9 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
-        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
+        n1_net = NetThroughput(node1)
+        n2_net = NetThroughput(node2)
+
         node2.query("SYSTEM START FETCHES should_execute_table")
 
         for i in range(10):
@@ -248,26 +250,26 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
-        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
-        postponed_by_throttler = False
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            postponed, queue_size = map(
-                int,
+        n2_fetch_speed = []
+        replication_queue_data = []
+        for i in range(10):
+            n1_in, n1_out = n1_net.measure_speed("megabytes")
+            n2_in, n2_out = n2_net.measure_speed("megabytes")
+            fetches_count = node2.query("SELECT count() FROM system.replicated_fetches")
+            if fetches_count == "0\n":
+                break
+
+            print("Fetches count", fetches_count)
+            replication_queue_data.append(
                 node2.query(
-                    "SELECT countIf(postpone_reason LIKE '%fetches have already throttled%'), count() "
-                    "FROM system.replication_queue WHERE database = currentDatabase() AND table = 'should_execute_table'"
-                ).split(),
+                    "SELECT count() FROM system.replication_queue WHERE postpone_reason like '%fetches have already throttled%'"
+                )
             )
-            if postponed > 0:
-                postponed_by_throttler = True
-                break
-            if queue_size == 0:
-                break
-            time.sleep(0.1)
+            n2_fetch_speed.append(n2_in)
+            time.sleep(0.5)
 
         node2.query("SYSTEM SYNC REPLICA should_execute_table")
-        assert postponed_by_throttler, "No fetch was postponed by the fetch throttler"
+        assert any(int(f.strip()) != 0 for f in replication_queue_data)
         assert node2.query("SELECT COUNT() FROM should_execute_table") == "630\n"
     finally:
         for node in [node1, node2]:

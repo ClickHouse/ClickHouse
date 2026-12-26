@@ -1,7 +1,0 @@
-x	Nullable(Int32)					
-x	Array(Nullable(Int32))					
-x	Map(Int32, Nullable(Int32))					
-x	Variant(Int32)					
-0
-0
-0

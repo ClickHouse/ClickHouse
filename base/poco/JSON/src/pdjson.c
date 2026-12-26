@@ -114,23 +114,9 @@ static int buffer_peek(struct json_source *source)
 
 static int buffer_get(struct json_source *source)
 {
-    int c = buffer_peek(source);
+    int c = source->peek(source);
     source->position++;
     return c;
-}
-
-static int source_get(json_stream *json)
-{
-    if (json->source.get == buffer_get)
-        return buffer_get(&json->source);
-    return json->source.get(&json->source);
-}
-
-static int source_peek(json_stream *json)
-{
-    if (json->source.peek == buffer_peek)
-        return buffer_peek(&json->source);
-    return json->source.peek(&json->source);
 }
 
 static int stream_get(struct json_source *source)
@@ -172,7 +158,7 @@ static enum json_type
 is_match(json_stream *json, const char *pattern, enum json_type type)
 {
     for (const char *p = pattern; *p; p++)
-        if (*p != source_get(json))
+        if (*p != json->source.get(&json->source))
             return JSON_ERROR;
     return type;
 }
@@ -272,7 +258,7 @@ read_unicode_cp(json_stream *json)
     int shift = 12;
 
     for (size_t i = 0; i < 4; i++) {
-        int c = source_get(json);
+        int c = json->source.get(&json->source);
         int hc;
 
         if (c == END_OF_SOURCE) {
@@ -305,7 +291,7 @@ static int read_unicode(json_stream *json)
          */
         h = cp;
 
-        int c = source_get(json);
+        int c = json->source.get(&json->source);
         if (c == END_OF_SOURCE) {
             json_error(json, "%s", "unterminated string literal in unicode");
             return -1;
@@ -315,7 +301,7 @@ static int read_unicode(json_stream *json)
             return -1;
         }
 
-        c = source_get(json);
+        c = json->source.get(&json->source);
         if (c == END_OF_SOURCE) {
             json_error(json, "%s", "unterminated string literal in unicode");
             return -1;
@@ -346,7 +332,7 @@ static int read_unicode(json_stream *json)
 
 static int read_escaped(json_stream *json)
 {
-    int c = source_get(json);
+    int c = json->source.get(&json->source);
     if (c == END_OF_SOURCE) {
         json_error(json, "%s", "unterminated string literal in escape");
         return -1;
@@ -384,7 +370,7 @@ read_string(json_stream *json)
     if (init_string(json) != 0)
         return JSON_ERROR;
     while (1) {
-        int c = source_get(json);
+        int c = json->source.get(&json->source);
         if (c == END_OF_SOURCE) {
             json_error(json, "%s", "unterminated string literal");
             return JSON_ERROR;
@@ -410,8 +396,8 @@ static int
 read_digits(json_stream *json)
 {
     unsigned nread = 0;
-    while (is_digit(source_peek(json))) {
-        if (pushchar(json, source_get(json)) != 0)
+    while (is_digit(json->source.peek(&json->source))) {
+        if (pushchar(json, json->source.get(&json->source)) != 0)
             return -1;
 
         nread++;
@@ -430,40 +416,40 @@ read_number(json_stream *json, int c)
     if (pushchar(json, c) != 0)
         return JSON_ERROR;
     if (c == '-') {
-        c = source_get(json);
+        c = json->source.get(&json->source);
         if (is_digit(c)) {
             return read_number(json, c);
         } else {
             json_error(json, "unexpected byte, '%c'", c);
         }
     } else if (strchr("123456789", c) != NULL) {
-        c = source_peek(json);
+        c = json->source.peek(&json->source);
         if (is_digit(c)) {
             if (read_digits(json) != 0)
                 return JSON_ERROR;
         }
     }
     /* Up to decimal or exponent has been read. */
-    c = source_peek(json);
+    c = json->source.peek(&json->source);
     if (strchr(".eE", c) == NULL) {
         return JSON_NUMBER;
     }
     if (c == '.') {
-        source_get(json); // consume .
+        json->source.get(&json->source); // consume .
         if (pushchar(json, c) != 0)
             return JSON_ERROR;
         if (read_digits(json) != 0)
             return JSON_ERROR;
     }
     /* Check for exponent. */
-    c = source_peek(json);
+    c = json->source.peek(&json->source);
     if (c == 'e' || c == 'E') {
-        source_get(json); // consume e/E
+        json->source.get(&json->source); // consume e/E
         if (pushchar(json, c) != 0)
             return JSON_ERROR;
-        c = source_peek(json);
+        c = json->source.peek(&json->source);
         if (c == '+' || c == '-') {
-            source_get(json); // consume
+            json->source.get(&json->source); // consume
             if (pushchar(json, c) != 0)
                 return JSON_ERROR;
             if (read_digits(json) != 0)
@@ -497,7 +483,7 @@ json_isspace(int c)
 static int next(json_stream *json)
 {
    int c;
-   while (json_isspace(c = source_get(json)))
+   while (json_isspace(c = json->source.get(&json->source)))
        if (c == '\n')
            json->lineno++;
    return c;
@@ -563,9 +549,9 @@ enum json_type json_next(json_stream *json)
         int c;
 
         do {
-            c = source_peek(json);
+            c = json->source.peek(&json->source);
             if (json_isspace(c)) {
-                c = source_get(json);
+                c = json->source.get(&json->source);
             }
         } while (json_isspace(c));
 
