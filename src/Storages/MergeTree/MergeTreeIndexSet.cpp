@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -27,6 +27,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_QUERY;
+    extern const int CORRUPTED_DATA;
 }
 
 /// 0b11 -- can be true and false at the same time
@@ -34,13 +35,6 @@ namespace ErrorCodes
 
 /// 0b10 -- can be false only
 [[clang::no_destroy]] static const Field FALSE_FIELD(2u);
-
-/// ColumnVariant::getExtremes, which ColumnDynamic delegates to, sets both bounds to Null without
-/// reading the rows, and a Null bound in Range means "unbounded", never "the value NULL".
-static bool hasMeaningfulFieldExtremes(const IDataType & type)
-{
-    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
-}
 
 
 MergeTreeIndexGranuleSet::MergeTreeIndexGranuleSet(
@@ -82,12 +76,12 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     if (max_rows != 0 && size() > max_rows)
     {
         UInt64 rows = 0;
-        writeBinary(rows, ostr);
+        writeBinaryLittleEndian(rows, ostr);
         return;
     }
 
     UInt64 rows = size();
-    writeBinary(rows, ostr);
+    writeBinaryLittleEndian(rows, ostr);
     size_t num_columns = block.columns();
 
     for (size_t i = 0; i < num_columns; ++i)
@@ -95,7 +89,7 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
         const auto & elem = block.getByPosition(i);
 
         ISerialization::SerializeBinaryBulkSettings settings;
-        settings.getter = [&ostr](ISerialization::SubstreamPath) -> WriteBuffer * { return &ostr; };
+        settings.getter = [&ostr](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &ostr; };
         settings.position_independent_encoding = false;
         settings.low_cardinality_max_dictionary_size = 0;
 
@@ -108,13 +102,27 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     }
 }
 
+/// The columns allocate memory for all rows of a granule before they read them.
+static UInt64 readNumberOfRows(ReadBuffer & istr)
+{
+    /// The same limit as for the total number of elements in the arrays of a stored column.
+    static constexpr UInt64 max_rows_in_granule = 1ULL << 40;
+
+    UInt64 rows = 0;
+    readBinaryLittleEndian(rows, istr);
+    if (rows > max_rows_in_granule)
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Too many rows in a granule of a skip index of type `set`: {} (maximum: {})", rows, max_rows_in_granule);
+    return rows;
+}
+
 void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
 {
     if (version != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
-    UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
     {
         /// Keep the columns: the reader reuses this object for the next granule of the part.
@@ -124,7 +132,7 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     }
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns();
@@ -194,13 +202,12 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
     }
     max_granule = granule_num;
 
-    UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
         return;
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns() - 1;
@@ -394,8 +401,11 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     /// `mayBeTrueOnGranule` uses it as a pre-check before the exact per-value evaluation.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
 
+    /// The same name of such an index expression does not give the same value, so no condition can use it.
+    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(index_description.expression->getActionsDAG());
     for (const auto & column : index_description.sample_block)
-        key_columns.emplace(column.name, column.type);
+        if (!name_dependent_columns.contains(column.name))
+            key_columns.emplace(column.name, column.type);
 
     if (!filter_dag.predicate)
         return;

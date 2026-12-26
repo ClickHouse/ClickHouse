@@ -15,11 +15,12 @@ CONFIG_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "configs"
 # Enough GETs to prove the merge is inside the retry loop rather than merely slow.
 ATTEMPTS_TO_ACCRUE = 20
 
-# The window oracle (b) must observe in full before it may pass.
-SETTLED_WINDOW_SECONDS = 15
+# The window oracle (b) must observe in full before it may pass: 15 retry periods of the
+# `broken_s3` disk.
+SETTLED_WINDOW_SECONDS = 3
 
 # A cancellation reaching the retry loop is observed after at most the remaining backoff
-# (`DEFAULT_RETRY_MAX_DELAY_MS`, `IO/S3Defines.h`), so within seconds, while the retry budget it
+# (`s3_retry_max_delay_ms` of the `broken_s3` disk), so within seconds, while the retry budget it
 # replaces is tens of minutes. Past this budget `stop_clickhouse` escalates to SIGKILL and reports
 # the stop as not graceful, which is what the shutdown arm keys on.
 SHUTDOWN_BUDGET_SECONDS = 60

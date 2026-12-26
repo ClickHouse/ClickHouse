@@ -346,6 +346,7 @@ inline void writeString(std::string_view ref, WriteBuffer & buf)
  *  - all other non-ASCII characters remain as is
  */
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings);
+void writeJSONStringWithSlashEscaping(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes);
 
 
 /** Will escape quote_character and a list of special characters('\b', '\f', '\n', '\r', '\t', '\0', '\\').
@@ -567,6 +568,11 @@ inline void writeJSONString(std::string_view s, WriteBuffer & buf, const FormatS
     writeJSONString(s.data(), s.data() + s.size(), buf, settings);
 }
 
+inline void writeJSONStringWithSlashEscaping(std::string_view s, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    writeJSONStringWithSlashEscaping(s.data(), s.data() + s.size(), buf, escape_forward_slashes);
+}
+
 
 template <char c>
 void writeAnyEscapedString(std::string_view s, WriteBuffer & buf)
@@ -674,6 +680,29 @@ inline void writeQuotedStringSQLite(std::string_view ref, WriteBuffer & buf)
         if (c == '\'')
             writeChar('\'', buf);
         writeChar(c, buf);
+    }
+    writeChar('\'', buf);
+}
+
+/// MySQL string literals. MySQL reads the escape sequences that `writeQuotedString` writes for a quote, a
+/// backslash and the bytes 0x00 (`\0`), 0x08 (`\b`), 0x09 (`\t`), 0x0A (`\n`) and 0x0D (`\r`) back as the
+/// original byte, but it has no `\f`: it reads an escape sequence it does not know as the escaped character
+/// itself, so `\f` is the letter `f`. A form feed (0x0C) is therefore written as is, which a MySQL string
+/// literal accepts like any other byte.
+inline void writeQuotedStringMySQL(std::string_view ref, WriteBuffer & buf)
+{
+    const char * pos = ref.data();
+    const char * end = pos + ref.size();
+
+    writeChar('\'', buf);
+    while (true)
+    {
+        const char * form_feed = find_first_symbols<'\f'>(pos, end);
+        writeAnyEscapedString<'\''>(pos, form_feed, buf);
+        if (form_feed == end)
+            break;
+        writeChar('\f', buf);
+        pos = form_feed + 1;
     }
     writeChar('\'', buf);
 }
@@ -1327,6 +1356,7 @@ inline void writeBinary(const FramePointers & x, WriteBuffer & buf) { writePODBi
 /// Methods for outputting the value in text form for a tab-separated format.
 
 inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) <= 16)
 {
     if constexpr (std::is_same_v<decltype(x), bool>)
         writeBoolText(x, buf);
@@ -1334,6 +1364,12 @@ inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] boo
         writeChar(x, buf);
     else
         writeIntText(x, buf);
+}
+
+inline void writeText(const is_integer auto & x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) > 16)
+{
+    writeIntText(x, buf);
 }
 
 template <typename T>
@@ -1352,48 +1388,38 @@ inline void writeText(const UUID & x, WriteBuffer & buf) { writeUUIDText(x, buf)
 inline void writeText(const IPv4 & x, WriteBuffer & buf) { writeIPv4Text(x, buf); }
 inline void writeText(const IPv6 & x, WriteBuffer & buf) { writeIPv6Text(x, buf); }
 
+namespace detail
+{
+/// The text of a `Decimal` whose native type is wider than 64 bits, with a fractional field (`scale` > 0, or a fixed
+/// fractional length > 0), from the native `value` at `scale`. The division of such a value by a power of ten is a
+/// library call or a long division, and splitting it into the whole and the fractional part took two of them, so the
+/// magnitude is converted to text once, and the point is put among its digits. `negative` is the sign of the value
+/// before rounding, so that a value rounded to zero keeps its minus. Out of line: `writeText` is inlined in many places.
+template <typename T>
+void writeWideDecimalText(const T & value, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
+                          bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point);
+
+extern template void writeWideDecimalText(const Int128 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                          bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                          bool force_decimal_point);
+extern template void writeWideDecimalText(const Int256 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                          bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                          bool force_decimal_point);
+extern template void writeWideDecimalText(const Int512 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
+                                          bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
+                                          bool force_decimal_point);
+}
+
+/// The fractional part of a `Decimal` whose native type has at most 64 bits; the wider ones are written by
+/// `detail::writeWideDecimalText`.
 template <typename T>
 void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool trailing_zeros,
                             bool fixed_fractional_length, UInt32 fractional_length)
 {
-    /// If it's big integer, but the number of digits is small,
-    /// use the implementation for smaller integers for more efficient arithmetic.
-    if constexpr (std::is_same_v<T, Int256>)
-    {
-        if (x <= std::numeric_limits<UInt32>::max())
-        {
-            writeDecimalFractional(static_cast<UInt32>(x), scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            return;
-        }
-        if (x <= std::numeric_limits<UInt64>::max())
-        {
-            writeDecimalFractional(static_cast<UInt64>(x), scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            return;
-        }
-        if (x <= std::numeric_limits<UInt128>::max())
-        {
-            writeDecimalFractional(static_cast<UInt128>(x), scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            return;
-        }
-    }
-    else if constexpr (std::is_same_v<T, Int128>)
-    {
-        if (x <= std::numeric_limits<UInt32>::max())
-        {
-            writeDecimalFractional(static_cast<UInt32>(x), scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            return;
-        }
-        if (x <= std::numeric_limits<UInt64>::max())
-        {
-            writeDecimalFractional(static_cast<UInt64>(x), scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            return;
-        }
-    }
+    static_assert(sizeof(T) <= sizeof(UInt64));
 
-    /// The 512-bit integers have twice as many digits, and only they need the larger buffer.
-    constexpr size_t max_digits = sizeof(T) > sizeof(UInt256)
-        ? std::numeric_limits<UInt512>::digits10
-        : std::numeric_limits<UInt256>::digits10;
+    /// A fixed fractional length can be longer than the scale.
+    constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
     /// The digits go to a buffer on the stack, so this is checked in the release build as well: the scale
     /// of a `DecimalField` is not tied to a data type, and a value that slipped through a boundary without
     /// validation must not write past the buffer.
@@ -1409,14 +1435,7 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
     char point_and_digits[max_digits + 1];
     point_and_digits[0] = '.';
     char * buf = point_and_digits + 1;
-    if constexpr (sizeof(T) <= sizeof(UInt64))
-        writeFixedDigits(static_cast<UInt64>(x), scale, buf);
-    else if constexpr (sizeof(T) <= sizeof(UInt128))
-        writeFixedDigits(static_cast<UInt128>(x), scale, buf);
-    else if constexpr (sizeof(T) <= sizeof(UInt256))
-        writeFixedDigits(static_cast<UInt256>(x), scale, buf);
-    else
-        writeFixedDigits(static_cast<UInt512>(x), scale, buf);
+    writeFixedDigits(static_cast<UInt64>(x), scale, buf);
 
     size_t length = 0;
     if (fixed_fractional_length)
@@ -1481,6 +1500,17 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
         rounded_scale = fractional_length;
     }
 
+    if constexpr (sizeof(T) > sizeof(Int64))
+    {
+        if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
+        {
+            detail::writeWideDecimalText(rounded.value, rounded_scale, x.value < 0, ostr, trailing_zeros,
+                                         fixed_fractional_length, fractional_length, force_decimal_point);
+            return;
+        }
+        /// Without a fractional field, the text is the text of the integer, as below.
+    }
+
     T part = DecimalUtils::getWholePart(rounded, rounded_scale);
 
     if (x.value < 0 && part == 0)
@@ -1491,16 +1521,19 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
     writeIntText(part, ostr);
 
     bool fractional_written = false;
-    if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
+    if constexpr (sizeof(T) <= sizeof(Int64))
     {
-        part = DecimalUtils::getFractionalPart(rounded, rounded_scale);
-        if (part || trailing_zeros)
+        if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
         {
-            if (part < 0)
-                part *= T(-1);
+            part = DecimalUtils::getFractionalPart(rounded, rounded_scale);
+            if (part || trailing_zeros)
+            {
+                if (part < 0)
+                    part *= T(-1);
 
-            writeDecimalFractional(part, rounded_scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
-            fractional_written = true;
+                writeDecimalFractional(part, rounded_scale, ostr, trailing_zeros, fixed_fractional_length, fractional_length);
+                fractional_written = true;
+            }
         }
     }
 
