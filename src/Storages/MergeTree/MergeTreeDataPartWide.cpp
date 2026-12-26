@@ -10,6 +10,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationCompactNullMap.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Core/NamesAndTypes.h>
@@ -53,7 +55,15 @@ size_t getMinBytesPerRowOfStream(const DataTypePtr & type, const ISerialization:
         auto substream_type = substream_path[i].type;
         bool is_last = i + 1 == substream_path.size();
         if (is_last && substream_type == ISerialization::Substream::NullMap)
+        {
+            /// The compact null map takes a few bytes per granule if the granule has no NULLs or only NULLs.
+            const auto * serialization = substream_path[i].data.serialization.get();
+            if (const auto * named = typeid_cast<const SerializationNamed *>(serialization))
+                serialization = named->getNested().get();
+            if (typeid_cast<const SerializationCompactNullMap *>(serialization))
+                return 0;
             return sizeof(UInt8);
+        }
         if (is_last && substream_type == ISerialization::Substream::ArraySizes)
             return sizeof(UInt64);
         if (substream_type != ISerialization::Substream::NullableElements && substream_type != ISerialization::Substream::Regular)
