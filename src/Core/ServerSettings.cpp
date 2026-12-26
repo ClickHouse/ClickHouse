@@ -1690,7 +1690,11 @@ The correction does not hide the drift. `MemoryTrackingUncorrected` keeps the va
 
 Setting this to `0` restores the behavior of previous versions: the tracker is corrected only on the first tick of the worker and whenever it goes negative. These one-shot corrections set the tracker to the amount of live allocations (jemalloc's `stats.allocated`, or the sanitizer allocator bytes in sanitizer builds), not to the external measurement. Builds without jemalloc and without a sanitizer (e.g. built with `ENABLE_JEMALLOC=0`, or for LoongArch) have no counter of live allocations, so there the tracker is not corrected on the first tick, and a negative tracker is reset to zero.
 )", 0) \
-    DECLARE(Bool, memory_worker_use_cgroup, true, "Use current cgroup memory usage information to correct memory tracking.", 0) \
+    DECLARE(Bool, memory_worker_use_cgroup, true, R"(
+Use current cgroup memory usage information to correct memory tracking. This assumes that the cgroup is dedicated to ClickHouse. Defaults to `false` in `clickhouse-local`, which commonly shares a cgroup with other processes. When disabled, the worker uses jemalloc's resident statistics, or process RSS in `clickhouse-local` and when jemalloc is unavailable.
+
+Cgroup limits still constrain the dynamic memory limit independently of this setting.
+)", 0) \
     DECLARE(Double, memory_worker_rss_speculative_reserve_ratio, getDefaultMemoryWorkerRssSpeculativeReserveRatio(), R"(
 On each `MemoryWorker` tick, reserve an additional
 `ratio * min(resident - previous_resident, resident - tracked)` on top of
