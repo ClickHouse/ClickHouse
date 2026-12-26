@@ -51,6 +51,10 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
 /// Array or Tuple). Values are read column-natively - no `Field` is materialized.
 ColumnsWithTypeAndName getSetElementsForConstantValue(const DataTypePtr & expression_type, const ColumnPtr & rhs_column, const DataTypePtr & rhs_type, GetSetElementParams params);
 
+/// Whether a `constant_type` constant sits at the nesting depth of an `expression_type` set's members,
+/// so that a tuple of such constants is the member list `getSetElementsForConstantValue` reads it as.
+bool constantIsReadAsSingleSetMember(const DataTypePtr & expression_type, const DataTypePtr & constant_type);
+
 /// The set elements of `x IN (v1, v2, ...)` for a scalar key from the values of the tuple as one `ColumnUInt64`,
 /// `ColumnInt64` or `ColumnString` (see `ConstantNode::tryGetDeferredValues`), equal to those of
 /// `getSetElementsForConstantValue`. Returns nullopt for any other key or value types.

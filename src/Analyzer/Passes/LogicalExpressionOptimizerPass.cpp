@@ -9,6 +9,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
@@ -1349,6 +1350,7 @@ static void convertNotEqualsChainToNotIn(
         DataTypes tuple_element_types;
         tuple_element_types.reserve(not_equals_entries.size());
         bool all_constants_convert_losslessly = true;
+        bool all_constants_are_set_members = true;
         for (auto & [idx, not_equals] : not_equals_entries)
         {
             min_index = std::min(min_index, idx);
@@ -1370,9 +1372,14 @@ static void convertNotEqualsChainToNotIn(
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
             if (!tryConvertToColumnType(literal, expr_type, context))
                 all_constants_convert_losslessly = false;
+
+            /// `notIn` reads the constant tuple as its list of members only when the two nesting
+            /// depths differ by one, and a `Variant` is not descended: `Variant(Array(...))` is 0.
+            if (!constantIsReadAsSingleSetMember(expression.node->getResultType(), literal->getResultType()))
+                all_constants_are_set_members = false;
         }
 
-        if (!all_constants_convert_losslessly)
+        if (!all_constants_convert_losslessly || !all_constants_are_set_members)
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
@@ -3449,6 +3456,7 @@ private:
 
             bool is_any_nullable = false;
             bool all_constants_convert_losslessly = true;
+            bool all_constants_are_set_members = true;
             /// A `Field` does not keep the type of a `Dynamic` value or a `Variant` alternative, so the set may
             /// put such a constant into a different type than the one `equals` compares.
             const auto loses_type_in_field = [](const IDataType & type)
@@ -3486,9 +3494,14 @@ private:
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
                     all_constants_convert_losslessly = false;
+
+                /// `in` reads the constant tuple as its list of members only when the two nesting
+                /// depths differ by one, and a `Variant` is not descended: `Variant(Array(...))` is 0.
+                if (!constantIsReadAsSingleSetMember(expression.node->getResultType(), literal->getResultType()))
+                    all_constants_are_set_members = false;
             }
 
-            if (!all_constants_convert_losslessly)
+            if (!all_constants_convert_losslessly || !all_constants_are_set_members)
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;

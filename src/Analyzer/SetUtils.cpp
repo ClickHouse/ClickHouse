@@ -930,4 +930,10 @@ std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
     return ColumnsWithTypeAndName{
         {buildSingleNativeKey(rhs_values, source_type, lhs_type, /*element_null=*/std::nullopt, params.transform_null_in), lhs_type, ""}};
 }
+
+bool constantIsReadAsSingleSetMember(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    return getCompoundTypeDepth(*expression_type) == getCompoundTypeDepth(*constant_type);
+}
+
 }
