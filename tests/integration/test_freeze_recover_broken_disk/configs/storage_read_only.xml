@@ -1,0 +1,39 @@
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <!-- A read-only disk whose backing store is unreachable, so resolving any
+                 path on it raises a connection error instead of answering. Nothing
+                 listens on this port, deliberately. It lives on its own instance
+                 because an unreachable disk also breaks the unrelated all-disk
+                 orphaned-parts scan that a non-default storage policy performs at
+                 table load, which the other tests here rely on. -->
+            <web_unreachable>
+                <type>web</type>
+                <endpoint>http://127.0.0.1:60799/unreachable/</endpoint>
+            </web_unreachable>
+            <!-- A backup-only disk, also unreachable: FREEZE is rejected on plain
+                 metadata, so it is a second disk FREEZE cannot write to. Read-only
+                 only because DROP TABLE inspects every writable disk and would fail
+                 on it. -->
+            <s3_plain_unreachable>
+                <type>s3_plain</type>
+                <endpoint>http://127.0.0.1:60798/unreachable/backups/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>minio123</secret_access_key>
+                <skip_access_check>true</skip_access_check>
+                <s3_retry_attempts>1</s3_retry_attempts>
+                <readonly>true</readonly>
+            </s3_plain_unreachable>
+            <!-- A local disk used to exercise the state `DiskLocal` enters when write
+                 access is lost: read-only but still readable and not broken. The test
+                 remounts its root read-only and the periodic disk checker picks the
+                 state up. -->
+            <ro_local>
+                <type>local</type>
+                <path>/var/lib/clickhouse/ro_local/</path>
+            </ro_local>
+        </disks>
+    </storage_configuration>
+    <!-- Short period so the disk checker notices lost write access quickly. -->
+    <local_disk_check_period_ms>1000</local_disk_check_period_ms>
+</clickhouse>
