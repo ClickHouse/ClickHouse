@@ -5737,6 +5737,12 @@ struct ToDateMonotonicity
 
             return {.is_monotonic = true, .is_always_monotonic = true};
         }
+
+        /// `NaN` sorts after all numbers, but `toDate32` by default maps it to the earliest date and `toDate` throws.
+        /// An unbounded upper endpoint (including a trailing `NULL`) can hide a `NaN`.
+        if (which.isFloat() && (left.isNaN() || right.isNaN() || right.isNull()))
+            return {};
+
         constexpr UInt64 max_day_num = std::is_same_v<T, DataTypeDate32> ? DATE_LUT_MAX_EXTEND_DAY_NUM : DATE_LUT_MAX_DAY_NUM;
 
         if (((left.getType() == Field::Types::UInt64 || left.isNull()) && (right.getType() == Field::Types::UInt64 || right.isNull())
