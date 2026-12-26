@@ -1,5 +1,7 @@
 #include <Interpreters/ExpressionActions.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
@@ -11,6 +13,7 @@
 #include <Common/assert_cast.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -568,6 +571,48 @@ struct ColumnFunction::ReplacedColumns
     UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> columns;
 };
 
+/// Match the direct gather in FunctionArrayElement::executeReplicated. Check every
+/// use of this input: a second consumer (including a nested lambda) may expand it.
+static bool onlyUsedForArrayLookup(
+    const FunctionExpression & expression, size_t position, const ColumnPtr & column, const ColumnsWithTypeAndName & arguments)
+{
+    const auto * array = typeid_cast<const ColumnArray *>(column.get());
+    if (!array || array->getData().lowCardinality() || typeid_cast<const ColumnMap *>(&array->getData()))
+        return false;
+
+    const auto & capture = expression.getCapture();
+    if (position >= capture.captured_names.size() || arguments.size() != 1 || capture.lambda_arguments.size() != 1
+        || !isNativeInteger(arguments.front().type) || !arguments.front().column->isNumeric())
+        return false;
+
+    const auto & dag = expression.getAcionsDAG();
+    auto is_capture = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && node->result_name == capture.captured_names[position];
+    };
+    if (std::ranges::any_of(dag.getOutputs(), is_capture))
+        return false;
+
+    bool found = false;
+    for (const auto & node : dag.getNodes())
+    {
+        /// A short-circuit branch can defer execution and filter its arguments.
+        IFunctionBase::ShortCircuitSettings settings;
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->isShortCircuit(settings, node.children.size()))
+            return false;
+        if (!std::ranges::any_of(node.children, is_capture))
+            continue;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !is_capture(node.children[0])
+            || node.children[1]->type != ActionsDAG::ActionType::INPUT || node.children[1]->result_name != capture.lambda_arguments.front().name)
+            return false;
+        const auto name = node.function_base->getName();
+        if (name != "arrayElement" && name != "arrayElementOrNull")
+            return false;
+        found = true;
+    }
+    return found;
+}
+
 ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
     OffsetsView offsets, const ColumnsWithTypeAndName & arguments, bool dry_run) const
 {
@@ -581,8 +626,19 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
 
     /// A mixed call inside the lambda can materialize even lazy captures. Only
     /// here do we know the actual fan-out, including generated and nested arrays.
-    if (dry_run || offsets.size() != size() || offsets.empty() || !offsets.back()
-        || std::ranges::all_of(captured_columns, [](const auto & arg) { return arg.column->isConst(); }))
+    if (dry_run || offsets.size() != size() || offsets.empty() || !offsets.back() || captured_columns.empty())
+        return evaluate(*this, offsets, arguments);
+
+    const auto * expression = allow_lazy_replicated_captures ? typeid_cast<const FunctionExpression *>(function.get()) : nullptr;
+    std::vector<const IColumn *> charged;
+    for (size_t i = 0; i < captured_columns.size(); ++i)
+    {
+        const auto & column = captured_columns[i].column;
+        if (column->isConst() || (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, column, arguments)))
+            continue;
+        charged.push_back(column.get());
+    }
+    if (charged.empty())
         return evaluate(*this, offsets, arguments);
 
     constexpr size_t budget = 8 * 1024 * 1024;
@@ -590,6 +646,7 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
     Offsets local_offsets;
     size_t row = 0;
     size_t begin = 0;
+    size_t width = 0;
     while (begin < offsets.back())
     {
         const size_t first_row = row;
@@ -601,10 +658,10 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
             const size_t count = offsets[row] - end;
             if (count)
             {
-                size_t width = 0;
-                for (const auto & arg : captured_columns)
-                    if (!arg.column->isConst())
-                        width += std::min(arg.column->byteSizeAt(row), budget + 1 - width);
+                /// A split row retains its width until all its elements are consumed.
+                if (!width)
+                    for (const auto * column : charged)
+                        width += std::min(column->byteSizeAt(row), budget + 1 - width);
 
                 if (width && count > remaining / width)
                 {
@@ -620,6 +677,7 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
                 remaining -= count * width;
                 end = offsets[row];
             }
+            width = 0;
             ++row;
             ++rows;
         }

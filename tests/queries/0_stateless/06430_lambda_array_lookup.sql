@@ -1,0 +1,28 @@
+-- Tags: no-parallel-replicas
+-- Count function calls instead of measuring wall time. Charging the entire
+-- capture per index produces thousands of lambda evaluations for each query.
+SET max_threads = 1;
+SET enable_lazy_columns_replication = 1;
+SET log_queries = 1;
+SET log_queries_probability = 1;
+SET log_queries_min_query_duration_ms = 0;
+SET log_profile_events = 1;
+
+CREATE TEMPORARY TABLE captured_array (a Array(UInt64), s Array(String));
+INSERT INTO captured_array SELECT range(100000), arrayMap(x -> toString(x), range(20000));
+
+SELECT arraySum(arrayMap(i -> a[i], range(1, 100001))) FROM captured_array
+SETTINGS log_comment = '06430_numeric';
+SELECT arraySum(arrayMap(i -> length(s[i]), range(1, 20001))) FROM captured_array
+SETTINGS log_comment = '06430_string';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment IN ('06430_numeric', '06430_string')
+GROUP BY log_comment ORDER BY log_comment;
+
+-- A second use of the same capture can materialize it for each generated index.
+SELECT arraySum(arrayMap(i -> a[i] + length(arrayConcat(a, [i])), range(1, 501)))
+FROM captured_array SETTINGS max_memory_usage = '100Mi';
