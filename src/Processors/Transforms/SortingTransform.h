@@ -55,7 +55,7 @@ public:
     static bool canCountRowBytes(const Block & header);
 
     /// The bytes the first `rows` rows of the merge would occupy, found without copying them and stopping once past
-    /// `max_bytes`; `size_t(-1)` for a chunk column that cannot be counted.
+    /// `max_bytes`; `size_t(-1)` for a column that cannot be counted, or a sort key a merge materializes.
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,

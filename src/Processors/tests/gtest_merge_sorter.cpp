@@ -578,6 +578,58 @@ Chunk makePayloadChunk(const std::vector<std::pair<UInt64, std::string>> & rows,
     return Chunk(Columns{std::move(key), std::move(payload)}, rows.size());
 }
 
+/// A chunk of `rows` rows sorted by `key`, with a `FixedString(1024)` payload held the given way: a value in every
+/// thousandth row, the rest default.
+Chunk makeWideChunk(size_t first_key, size_t rows, Held held)
+{
+    auto key = ColumnUInt64::create();
+    auto tag = ColumnUInt8::create();
+    auto payload = ColumnSparse::create(ColumnFixedString::create(1024));
+    for (size_t row = 0; row < rows; ++row)
+    {
+        key->insertValue(first_key + row);
+        tag->insertValue(0);
+        if (row % 1000 == 0)
+            payload->insert(std::string(1024, 'x'));
+        else
+            payload->insertDefault();
+    }
+    ColumnPtr column = held == Held::Tuple
+        ? ColumnPtr(ColumnTuple::create(Columns{std::move(payload), std::move(tag)}))
+        : ColumnPtr(std::move(payload));
+    return Chunk(Columns{std::move(key), std::move(column)}, rows);
+}
+
+/// The peak bytes of what `body` allocates in a thread of its own, charged to a tracker of that thread only.
+size_t peakBytesOf(const std::function<void()> & body)
+{
+    size_t peak = 0;
+    std::thread measured([&]
+    {
+        ThreadStatus thread_status;
+        auto & thread_tracker = CurrentThread::get().memory_tracker;
+        /// An own tracker between the thread and the total one.
+        MemoryTracker scope_tracker(
+            &total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor=*/false);
+        MemoryTracker * prev_parent = thread_tracker.getParent();
+        Int64 prev_untracked_limit = CurrentThread::get().untracked_memory_limit;
+        CurrentThread::flushUntrackedMemory();
+        SCOPE_EXIT_SAFE({
+            CurrentThread::flushUntrackedMemory();
+            CurrentThread::get().untracked_memory_limit = prev_untracked_limit;
+            thread_tracker.setParent(prev_parent);
+        });
+        /// Without this the allocations are batched below the 4 MiB default and never reach the tracker.
+        CurrentThread::get().untracked_memory_limit = 1;
+        thread_tracker.setParent(&scope_tracker);
+        body();
+        CurrentThread::flushUntrackedMemory();
+        peak = scope_tracker.getPeak();
+    });
+    measured.join();
+    return peak;
+}
+
 }
 
 TEST(MergeSorter, SparsePayloadIsMaterializedForTheRowsCopied)
@@ -688,8 +740,7 @@ TEST(MergeSorter, SparsePayloadIsMaterializedForTheRowsCopied)
 
 TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
 {
-    /// Materialized, the payload would take 256 MiB. In a thread of its own, so that only the chunks and the lookup
-    /// are charged to the tracker.
+    /// Materialized, the payload of the chunks would take 256 MiB; the lookup counts its rows by `IColumn::byteSizeAt`.
     constexpr size_t chunks_number = 32;
     constexpr size_t rows_in_chunk = 8192;
     const auto fixed_string = [] { return DataTypePtr(DB::make_intrusive<DataTypeFixedString>(1024)); };
@@ -704,54 +755,51 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
             ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
             ColumnWithTypeAndName(type, "payload")});
 
-        std::thread measured([&]
+        const size_t peak = peakBytesOf([&]
         {
-            ThreadStatus thread_status;
-            auto & thread_tracker = CurrentThread::get().memory_tracker;
-            /// An own tracker between the thread and the total one.
-            MemoryTracker scope_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor=*/false);
-            MemoryTracker * prev_parent = thread_tracker.getParent();
-            Int64 prev_untracked_limit = CurrentThread::get().untracked_memory_limit;
-            CurrentThread::flushUntrackedMemory();
-            SCOPE_EXIT_SAFE({
-                CurrentThread::flushUntrackedMemory();
-                CurrentThread::get().untracked_memory_limit = prev_untracked_limit;
-                thread_tracker.setParent(prev_parent);
-            });
-            /// Without this the allocations are batched below the 4 MiB default and never reach the tracker.
-            CurrentThread::get().untracked_memory_limit = 1;
-            thread_tracker.setParent(&scope_tracker);
-
-            {
-                Chunks chunks;
-                for (size_t number = 0; number < chunks_number; ++number)
-                {
-                    auto key = ColumnUInt64::create();
-                    auto tag = ColumnUInt8::create();
-                    auto payload = ColumnSparse::create(ColumnFixedString::create(1024));
-                    for (size_t row = 0; row < rows_in_chunk; ++row)
-                    {
-                        key->insertValue(number * rows_in_chunk + row);
-                        tag->insertValue(0);
-                        if (row % 1000 == 0)
-                            payload->insert(std::string(1024, 'x'));
-                        else
-                            payload->insertDefault();
-                    }
-                    ColumnPtr column = held == Held::Tuple
-                        ? ColumnPtr(ColumnTuple::create(Columns{std::move(payload), std::move(tag)}))
-                        : ColumnPtr(std::move(payload));
-                    chunks.emplace_back(Columns{std::move(key), std::move(column)}, rows_in_chunk);
-                }
-                /// The first 1000 rows: key, payload, the byte of a `Tuple`, and 8 for the offset of the one value.
-                const size_t tag_bytes = held == Held::Tuple ? 1000 : 0;
-                EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), 1000, 1 << 30), 1000 * (8 + 1024) + tag_bytes + 8);
-            }
-            CurrentThread::flushUntrackedMemory();
-            EXPECT_LT(scope_tracker.getPeak(), 16 << 20);
+            Chunks chunks;
+            for (size_t number = 0; number < chunks_number; ++number)
+                chunks.push_back(makeWideChunk(number * rows_in_chunk, rows_in_chunk, held));
+            /// The first 1000 rows: key, payload, the byte of a `Tuple`, and 8 for the offset of the one value.
+            const size_t tag_bytes = held == Held::Tuple ? 1000 : 0;
+            const size_t bytes = MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), 1000, 1 << 30);
+            EXPECT_EQ(bytes, 1000 * (8 + 1024) + tag_bytes + 8);
         });
-        measured.join();
+        EXPECT_LT(peak, 16 << 20);
     }
+}
+
+TEST(MergeSorter, ByteSizeOfMergedRowsLeavesMaterializedKeysToTheFullThreshold)
+{
+    /// A merge materializes its sort keys for every buffered row. With a sparse or a `Replicated` key the lookup is
+    /// not made: nothing is materialized, and the answer is "not countable".
+    constexpr size_t chunks_number = 32;
+    constexpr size_t rows_in_chunk = 8192;
+    const size_t not_counted = std::numeric_limits<size_t>::max();
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(1024), "second")});
+    SortDescription both_keys = ascending();
+    both_keys.emplace_back("second", 1, 1);
+
+    const size_t peak = peakBytesOf([&]
+    {
+        Chunks chunks;
+        for (size_t number = 0; number < chunks_number; ++number)
+            chunks.push_back(makeWideChunk(number * rows_in_chunk, rows_in_chunk, Held::Plain));
+        EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*header, chunks, both_keys, 1000, 1 << 30), not_counted);
+    });
+    EXPECT_LT(peak, 16 << 20);
+
+    /// A `Replicated` key with no sparse column in it is materialized by the merge as well.
+    const auto replicated_header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(4), "payload")});
+    SortDescription description = ascending();
+    description.emplace_back("payload", 1, 1);
+    Chunks replicated;
+    replicated.push_back(makePayloadChunk({{1, "a"}, {2, ""}}, Held::Replicated, false));
+    EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*replicated_header, replicated, description, 2, 1 << 30), not_counted);
 }
 
 TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)

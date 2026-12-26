@@ -444,10 +444,20 @@ size_t MergeSorter::byteSizeOfMergedRows(
     size_t max_bytes)
 {
     /// Counted as the chunks hold the columns: a column read from a part may be `Sparse` where the header has it plain.
+    /// The merge below materializes its sort keys for every buffered row: a sparse or a `Replicated` key keeps the
+    /// full threshold.
+    VectorWithMemoryTracking<bool> is_sort_key(header.columns(), false);
+    for (const auto & column_desc : description)
+        is_sort_key[header.getPositionByName(column_desc.column_name)] = true;
     for (const auto & chunk : chunks)
-        for (const auto & column : chunk.getColumns())
-            if (countingOf(*column) == Counting::NotAtAll)
+        for (size_t position = 0; position < chunk.getNumColumns(); ++position)
+        {
+            const auto & column = *chunk.getColumns()[position];
+            const bool materialized_key
+                = is_sort_key[position] && (recursiveHasSparse(column.getPtr()) || column.isReplicated());
+            if (materialized_key || countingOf(column) == Counting::NotAtAll)
                 return std::numeric_limits<size_t>::max();
+        }
 
     size_t total_rows = 0;
     for (const auto & chunk : chunks)
