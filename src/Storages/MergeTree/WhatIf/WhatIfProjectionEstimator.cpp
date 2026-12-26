@@ -1154,18 +1154,29 @@ void setVerdict(
     const UInt64 marks_high = result.estimated_marks_high;
     auto marks_text = [](UInt64 marks) { return fmt::format("{} mark{}", marks, marks == 1 ? "" : "s"); };
     const bool aggregated = built.scenarios[0]->projection.type == ProjectionDescription::Type::Aggregate;
+    /// the marks that the optimizer reads from the base table for the parts with no projection part
+    UInt64 marks_of_projection_parts = 0;
+    for (const auto & [_, ranges] : outcome.ranges)
+        marks_of_projection_parts += ranges.getNumberOfMarks();
+    const UInt64 base_table_marks = projection_marks > marks_of_projection_parts ? projection_marks - marks_of_projection_parts : 0;
+    /// the cost that the optimizer gives a read of `marks`, where a mark of a projection with a smaller `index_granularity` weighs less
+    auto read_cost = [&](UInt64 marks)
+    {
+        const UInt64 from_projection = marks > base_table_marks ? marks - base_table_marks : 0;
+        return static_cast<double>(marks - from_projection) + static_cast<double>(from_projection) * outcome.projection_mark_weight;
+    };
     /// the marks of the base table that the optimizer compares a projection of `marks` with
     auto base_marks = [&](UInt64 marks)
     {
         const auto & deferred = outcome.deferred_skip_indexes;
         if (!deferred)
             return parent_marks;
-        return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
+        return read_cost(marks) > static_cast<double>(deferred->above) ? deferred->marks_after : deferred->marks_before;
     };
     /// the rule of the optimizer against the base table, where a served ORDER BY or aggregated rows win a tie
     auto beats_base = [&](UInt64 marks)
     {
-        return QueryPlanOptimizations::projectionBeatsParent(marks, base_marks(marks), outcome.serves_order || aggregated);
+        return QueryPlanOptimizations::projectionBeatsParent(read_cost(marks), base_marks(marks), outcome.serves_order || aggregated);
     };
     if (chosen_in == weighed && outcome.forced)
     {

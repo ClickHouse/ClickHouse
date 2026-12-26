@@ -32,7 +32,8 @@ SELECT replaceRegexpAll(trim(explain), '\\s+', ' ') AS line
 FROM (EXPLAIN WHATIF SELECT p, a, b FROM history_est WHERE b = 250)
 WHERE match(line, '^(marks_span|verdict):');
 
-SELECT '-- the optimizer reads the base table';
+-- the marks of the projection hold 100 rows and the ones of the table 150, so the projection reads fewer rows
+SELECT '-- the optimizer reads the projection';
 SELECT countIf(explain LIKE '%ReadFromMergeTree (p_b)%') AS reads_projection
 FROM (EXPLAIN indexes = 1 SELECT p, a, b FROM history_real WHERE b = 250);
 

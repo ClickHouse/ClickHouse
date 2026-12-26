@@ -112,6 +112,19 @@ bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wi
     return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
+bool projectionBeatsParent(double projection_marks, size_t parent_marks, bool wins_tie)
+{
+    const auto parent = static_cast<double>(parent_marks);
+    return projection_marks < parent || (projection_marks == parent && (parent_marks == 0 || wins_tie));
+}
+
+String describeMarksToRead(const ProjectionCandidate & candidate)
+{
+    if (candidate.sum_cost == static_cast<double>(candidate.sum_marks))
+        return fmt::format("{} marks", candidate.sum_marks);
+    return fmt::format("{} marks (as {:.2f} marks of the granularity of the table)", candidate.sum_marks, candidate.sum_cost);
+}
+
 void rejectProjections(
     UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
     const VectorWithMemoryTracking<const ProjectionDescription *> & projections,
@@ -605,8 +618,23 @@ bool analyzeProjectionCandidate(
     candidate.selected_rows = projection_result_ptr->selected_rows;
     candidate.filtered_parts = filtered_parts;
 
+    /// The marks of a projection part with a smaller `index_granularity` than its parent part hold fewer rows,
+    /// so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`.
+    candidate.selected_cost = 0;
+    for (const auto & part : projection_result_ptr->parts_with_ranges)
+    {
+        const auto marks = static_cast<double>(part.getMarksCount());
+        const size_t projection_granularity = part.data_part->index_granularity_info.fixed_index_granularity;
+        const size_t parent_granularity = part.parent_part ? part.parent_part->index_granularity_info.fixed_index_granularity : 0;
+        if (projection_granularity != 0 && projection_granularity < parent_granularity)
+            candidate.selected_cost += marks * static_cast<double>(projection_granularity) / static_cast<double>(parent_granularity);
+        else
+            candidate.selected_cost += marks;
+    }
+
     candidate.merge_tree_projection_select_result_ptr = std::move(projection_result_ptr);
     candidate.sum_marks += candidate.merge_tree_projection_select_result_ptr->selected_marks + parent_parts_sum_marks;
+    candidate.sum_cost += candidate.selected_cost + static_cast<double>(parent_parts_sum_marks);
 
     return true;
 }
@@ -620,6 +648,8 @@ void recordHypotheticalOutcome(
     if (candidate && candidate->stat)
     {
         outcome.marks = candidate->sum_marks;
+        outcome.projection_mark_weight
+            = candidate->selected_marks != 0 ? candidate->selected_cost / static_cast<double>(candidate->selected_marks) : 1;
         outcome.rows = candidate->selected_rows + candidate->parent_rows;
         outcome.chosen = chosen;
         if (!candidate->stat->description.empty())

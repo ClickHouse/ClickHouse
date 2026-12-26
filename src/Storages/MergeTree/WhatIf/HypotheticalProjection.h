@@ -28,6 +28,9 @@ struct HypotheticalProjection
         UInt64 rows = 0;
         /// the marks of the base table that the optimizer compared `marks` with
         UInt64 parent_marks = 0;
+        /// the optimizer weighs a mark of the projection as this many marks of the base table,
+        /// less than one for a projection with a smaller `index_granularity`, see `ProjectionCandidate::sum_cost`
+        double projection_mark_weight = 1;
         bool chosen = false;
         /// the optimizer weighed the projection for this query
         bool weighed = false;

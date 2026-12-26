@@ -30,6 +30,14 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
 /// A projection read beats the read of the base table with fewer marks, or with as many marks when the base table
 /// reads none or `wins_tie` holds.
 bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie);
+/// The same with the marks of the projection that can be fractional, see `ProjectionCandidate::sum_cost`.
+bool projectionBeatsParent(double projection_marks, size_t parent_marks, bool wins_tie);
+
+struct ProjectionCandidate;
+
+/// The marks that `candidate` reads, for the descriptions of the decisions of the optimizer: `N marks`, and the cost
+/// in marks of the granularity of the table when the projection has another `index_granularity`.
+String describeMarksToRead(const ProjectionCandidate & candidate);
 
 /// Keeps only the projection named `preferred_name` when it is in the list, otherwise leaves the list as is.
 void filterProjectionCandidates(VectorWithMemoryTracking<const ProjectionDescription *> & projections, const String & preferred_name);
@@ -76,6 +84,17 @@ struct ProjectionCandidate
 
     /// Estimated total marks to read (including parent and projection)
     size_t sum_marks = 0;
+
+    /// The cost of the read to compare the candidates and the read of the base table by, in marks of the base table.
+    /// A projection can have a smaller `index_granularity` than the table (`WITH SETTINGS`), and then each of its marks
+    /// holds fewer rows than a mark of the table. So the marks of such a projection part are scaled by the ratio of its
+    /// `index_granularity` to the one of its parent part. The marks of a projection part with a larger `index_granularity`
+    /// are not scaled: its granules can be limited by `index_granularity_bytes` rather than by the rows, and fewer marks
+    /// to read are cheaper anyway. Equals `sum_marks` when the granularities are the same.
+    double sum_cost = 0;
+
+    /// `selected_marks` scaled as in `sum_cost`.
+    double selected_cost = 0;
 
     /// Number of parts, marks, and ranges selected during projection read
     size_t selected_parts = 0;

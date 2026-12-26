@@ -687,8 +687,8 @@ UseProjectionsResult optimizeUseNormalProjections(
         stat.filtered_parts = candidate.filtered_parts;
         candidate.stat = &stat;
 
-        LOG_DEBUG(logger, "Projection {} analyzed: {} marks, projection condition {}",
-            candidate.projection->name, candidate.sum_marks, stat.condition);
+        LOG_DEBUG(logger, "Projection {} analyzed: {}, projection condition {}",
+            candidate.projection->name, describeMarksToRead(candidate), stat.condition);
 
         /// `forced` matters only with `relax_projection_checks`, which disables the skip-index pass below,
         /// so the primary-key-only parent estimate is the final one here.
@@ -696,14 +696,14 @@ UseProjectionsResult optimizeUseNormalProjections(
         {
             const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
             const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
+            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, sort_order_helps);
             hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
             hypothetical->outcome.serves_order = sort_order_helps;
         }
     }
 
     /// `analyzeProjectionCandidate` removes from the parent read the parts whose projection ranges are
-    /// empty, so a candidate analyzed earlier can still count such parts in `sum_marks` when it is not
+    /// empty, so a candidate analyzed earlier can still count such parts in `sum_marks` and `sum_cost` when it is not
     /// materialized on them (`parent_parts`). The chosen projection reads only the surviving parent
     /// parts (see `filterPartsByProjection` below), so recompute every candidate's parent contribution
     /// from the surviving ranges before the candidates are compared with each other. Otherwise the
@@ -720,15 +720,19 @@ UseProjectionsResult optimizeUseNormalProjections(
                 continue;
 
             candidate.sum_marks = candidate.merge_tree_projection_select_result_ptr->selected_marks;
+            candidate.sum_cost = candidate.selected_cost;
             for (const auto * part : candidate.parent_parts)
             {
                 if (auto it = parent_marks_by_part.find(part); it != parent_marks_by_part.end())
+                {
                     candidate.sum_marks += it->second;
+                    candidate.sum_cost += static_cast<double>(it->second);
+                }
             }
         }
     };
 
-    /// Phase 2: pick the candidate with the smallest sum_marks. Break ties by preferring a
+    /// Phase 2: pick the candidate with the smallest `sum_cost`. Break ties by preferring a
     /// candidate whose sort order matches the query's ORDER BY.
     auto choose_best_candidate = [&]
     {
@@ -740,8 +744,8 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             bool sort_order_helps = projection_sort_order_useful(candidate.projection);
             if (best_candidate == nullptr
-                || candidate.sum_marks < best_candidate->sum_marks
-                || (candidate.sum_marks == best_candidate->sum_marks && sort_order_helps && !projection_sort_order_useful(best_candidate->projection)))
+                || candidate.sum_cost < best_candidate->sum_cost
+                || (candidate.sum_cost == best_candidate->sum_cost && sort_order_helps && !projection_sort_order_useful(best_candidate->projection)))
                 best_candidate = &candidate;
         }
     };
@@ -758,17 +762,17 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// Phase 3: compare the best candidate against the parent's primary-key-only read estimate.
     /// When use_skip_indexes_on_data_read is enabled, the parent's mark count was estimated by
     /// primary-key analysis only — skip indexes are deferred to data-read time. If the best
-    /// candidate's sum_marks is greater than optimize_projection_skip_index_ratio times the
+    /// candidate's `sum_cost` is greater than optimize_projection_skip_index_ratio times the
     /// parent's mark count, refine the parent estimate by applying skip-index filtering now so
     /// the comparison reflects the marks that will actually be read from the parent.
     size_t parent_reading_marks = parent_reading_select_result->selected_marks;
-    LOG_DEBUG(logger, "Best projection {} has marks {}, parent marks {}, ratio {}, projection condition {}",
-        best_candidate->projection->name, best_candidate->sum_marks, parent_reading_marks, ratio, best_candidate->stat->condition);
+    LOG_DEBUG(logger, "Best projection {} has {}, parent marks {}, ratio {}, projection condition {}",
+        best_candidate->projection->name, describeMarksToRead(*best_candidate), parent_reading_marks, ratio, best_candidate->stat->condition);
 
     /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
     auto beats_parent = [&](const NormalProjectionCandidate & candidate)
     {
-        return projectionBeatsParent(candidate.sum_marks, parent_reading_marks, projection_sort_order_useful(candidate.projection));
+        return projectionBeatsParent(candidate.sum_cost, parent_reading_marks, projection_sort_order_useful(candidate.projection));
     };
 
     /// The pass is driven only by the base table's deferred skip indexes and the ratio: a projection
@@ -787,7 +791,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// the parent analysis has already applied the skip indexes. Check the flag the analysis recorded,
     /// so that such reads do not run the skip indexes a second time.
     const double refine_above = static_cast<double>(parent_reading_marks) * ratio;
-    const bool refine = beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
+    const bool refine = beats_parent(*best_candidate) && best_candidate->sum_cost > refine_above;
     /// `EXPLAIN WHATIF` also weighs the other mark counts that its projection can have, so it needs the refined estimate always
     if (!relax_projection_checks
         && (refine || hypothetical)
@@ -877,7 +881,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                 parent_reading_marks = total_marks_after_skip;
 
                 /// A partially materialized projection also reads the parts that lack it from the
-                /// parent, and its sum_marks counted them with the primary-key-only estimate.
+                /// parent, and its `sum_marks` and `sum_cost` counted them with the primary-key-only estimate.
                 /// Recompute these costs from the refined ranges and choose the best candidate again.
                 refresh_candidate_costs();
                 choose_best_candidate();
@@ -905,18 +909,18 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// - the parent reading's `selected_marks` becomes zero, or
     /// - the projection's sort order matches the query's ORDER BY,
     bool best_rejected = false;
-    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
+    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_cost, parent_reading_marks, best_sort_order_helps))
     {
-        auto message = best_candidate->sum_marks > parent_reading_marks
+        auto message = best_candidate->sum_cost > static_cast<double>(parent_reading_marks)
             ? PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                "Projection {} is usable but requires reading {}, which is not better than the original table with {} marks",
                 best_candidate->projection->name,
-                best_candidate->sum_marks,
+                describeMarksToRead(*best_candidate),
                 parent_reading_marks)
             : PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
+                "Projection {} is usable but requires reading {} and does not help with sorting, which is not better than the original table",
                 best_candidate->projection->name,
-                best_candidate->sum_marks);
+                describeMarksToRead(*best_candidate));
         best_candidate->stat->description = message.text;
         result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
         LOG_DEBUG(logger, message);
@@ -924,7 +928,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// Update stat descriptions for the remaining candidates so EXPLAIN PROJECTIONS = 1 has full info.
-    /// When the best candidate is rejected, every other analyzed candidate has sum_marks >= best
+    /// When the best candidate is rejected, every other analyzed candidate has `sum_cost` >= best
     /// and is rejected for the same "not better than original" reason.
     for (const auto & candidate : candidates)
     {
@@ -935,16 +939,16 @@ UseProjectionsResult optimizeUseNormalProjections(
 
         auto message = best_rejected
             ? PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                "Projection {} is usable but requires reading {}, which is not better than the original table with {} marks",
                 candidate.projection->name,
-                candidate.sum_marks,
+                describeMarksToRead(candidate),
                 parent_reading_marks)
             : PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
+                "Projection {} is usable but requires reading {}, which is less efficient than projection {} with {}",
                 candidate.projection->name,
-                candidate.sum_marks,
+                describeMarksToRead(candidate),
                 best_candidate->projection->name,
-                best_candidate->sum_marks);
+                describeMarksToRead(*best_candidate));
         candidate.stat->description = message.text;
         result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
         LOG_DEBUG(logger, message);
@@ -960,9 +964,9 @@ UseProjectionsResult optimizeUseNormalProjections(
     chassert(best_candidate->stat);
     chassert(best_candidate->stat->description.empty());
     auto selected_message = PreformattedMessage::create(
-        "Projection {} is selected as the best with {} marks to read, while the original table requires scanning {} marks",
+        "Projection {} is selected as the best with {} to read, while the original table requires scanning {} marks",
         best_candidate->projection->name,
-        best_candidate->sum_marks,
+        describeMarksToRead(*best_candidate),
         parent_reading_select_result->selected_marks);
     best_candidate->stat->description = selected_message.text;
     LOG_DEBUG(logger, selected_message);
