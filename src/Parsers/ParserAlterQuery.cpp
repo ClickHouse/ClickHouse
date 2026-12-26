@@ -3,6 +3,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
@@ -1183,7 +1184,13 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     if (command_ttl)
         command->ttl = command->children.emplace_back(std::move(command_ttl)).get();
     if (command_settings_changes)
+    {
+        /// MODIFY SETTING applies only setting changes. A param_ assignment
+        /// would otherwise be silently discarded, even in a mixed list.
+        if (!command_settings_changes->as<ASTSetQuery &>().query_parameters.empty())
+            throw Exception(ErrorCodes::SYNTAX_ERROR, "Query parameter assignments are not allowed in MODIFY SETTING");
         command->settings_changes = command->children.emplace_back(std::move(command_settings_changes)).get();
+    }
     if (command_settings_resets)
         command->settings_resets = command->children.emplace_back(std::move(command_settings_resets)).get();
     if (command_add_enum_values)
