@@ -205,6 +205,24 @@ WHERE explain ILIKE '%Prewhere filter column: and(%(%v, %(%c2, %(%c1, %';
 SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE 'name%' AND v = 'value 3';
 
 DROP TABLE t_behind_range_gap;
+-- The conditions on the columns that are not in the key do not count as conditions on key columns behind the range: the written order stays.
+CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), v UInt64, w String)
+ENGINE = MergeTree ORDER BY c1
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '';
+
+INSERT INTO t_behind_range_gap SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), intDiv(number, 100), repeat('z', 200) FROM numbers(50000);
+
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND v = 77 AND w LIKE '%z%')
+WHERE explain ILIKE '%Prewhere filter column: and(%(%v, %like(%w, %(%c1, %';
+
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND w LIKE '%z%' AND v = 77)
+WHERE explain ILIKE '%Prewhere filter column: and(%like(%w, %(%v, %(%c1, %';
+
+SELECT count() FROM t_behind_range_gap WHERE c1 >= '2020-01-01 00:00:00' AND v = 77 AND w LIKE '%z%';
+
+DROP TABLE t_behind_range_gap;
 DROP TABLE t_behind_range_narrow;
 DROP TABLE t_behind_range_wide;
 DROP TABLE t_behind_range_compact;

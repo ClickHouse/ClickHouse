@@ -852,9 +852,11 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 {
                     const bool keeps_finite_set = keepsFiniteSetOfValues(infos[idx].node);
                     cond.keeps_finite_set_of_values = cond.keeps_finite_set_of_values || keeps_finite_set;
-                    if (infos[idx].may_use_primary_index)
+                    const Int64 pk_pos = findMinPosition(infos[idx].columns, primary_key_names_positions);
+                    /// A condition that reads no key column has no position in the key.
+                    if (infos[idx].may_use_primary_index && pk_pos != std::numeric_limits<Int64>::max() - 1)
                     {
-                        bool & position_keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
+                        bool & position_keeps_finite_set = pk_positions[pk_pos];
                         position_keeps_finite_set = position_keeps_finite_set || keeps_finite_set;
                     }
                 }
