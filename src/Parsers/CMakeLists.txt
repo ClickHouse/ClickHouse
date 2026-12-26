@@ -14,7 +14,12 @@ target_link_libraries(clickhouse_parsers PUBLIC clickhouse_common_io clickhouse_
 # Foreign dialects. Each one is a library of its own, so that `clickhouse_parsers` holds only the ClickHouse dialect
 # and nothing in it can call a dialect. `clickhouse_parsers_dialects` links all of them.
 add_library(clickhouse_parsers_dialects INTERFACE)
-foreach (dialect Kusto LogsQL MySQL Polyglot PRQL Prometheus Trino)
+set(foreign_dialects Kusto LogsQL MySQL Polyglot PRQL Prometheus Trino)
+# The Mongo dialect is built on rapidjson, so it is only available when rapidjson is.
+if (TARGET ch_contrib::rapidjson)
+    list(APPEND foreign_dialects Mongo)
+endif ()
+foreach (dialect ${foreign_dialects})
     string(TOLOWER ${dialect} dialect_lower)
     set(dialect_library clickhouse_parsers_${dialect_lower})
     add_headers_and_sources(${dialect_library} ./${dialect})
@@ -23,6 +28,10 @@ foreach (dialect Kusto LogsQL MySQL Polyglot PRQL Prometheus Trino)
     target_link_libraries(${dialect_library} PUBLIC clickhouse_parsers)
     target_link_libraries(clickhouse_parsers_dialects INTERFACE ${dialect_library})
 endforeach ()
+
+if (TARGET ch_contrib::rapidjson)
+    target_link_libraries(clickhouse_parsers_mongo PUBLIC ch_contrib::rapidjson)
+endif ()
 
 if (TARGET ch_rust::prql)
     target_link_libraries(clickhouse_parsers_prql PRIVATE ch_rust::prql)

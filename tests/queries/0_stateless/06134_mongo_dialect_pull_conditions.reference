@@ -1,0 +1,13 @@
+1	[1,NULL]	['red','green','blue']
+2	[1,NULL,9]	['red','blue']
+3	[NULL,5,7]	['red']
+4	[5]	['red','green','blue']
+-- a condition on the fields of an array of documents
+'$pull' is only supported on an array of values, not with a condition on the fields of an array of documents
+'$pull' is only supported on an array of values, not with a condition on the fields of an array of documents
+-- an empty document
+The argument of '$pull' must be a constant or a non empty document of query operators
+1	[1,NULL]	['red','green','blue']
+2	[1,NULL,9]	['red','blue']
+3	[NULL,5,7]	['red']
+4	[5]	['red','green','blue']

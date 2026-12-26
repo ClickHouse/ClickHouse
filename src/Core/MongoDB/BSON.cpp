@@ -379,14 +379,13 @@ String Decimal128::toString() const
     return res;
 }
 
-Decimal128 Decimal128::parse(std::string_view text)
+namespace
 {
-    auto fail = [&] [[noreturn]] (std::string_view reason)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse '{}' as Decimal128: {}", text, reason);
-    };
 
-    Decimal128 res;
+/// Returns the reason why the text is not a `Decimal128`, or `nullptr` if it is one.
+const char * parseDecimal128(std::string_view text, Decimal128 & res)
+{
+    res = {};
     std::string_view rest = text;
 
     bool is_negative = false;
@@ -397,7 +396,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     }
 
     if (rest.empty())
-        fail("no digits");
+        return "no digits";
 
     if (!isNumericASCII(rest.front()) && rest.front() != '.')
     {
@@ -406,8 +405,8 @@ Decimal128 Decimal128::parse(std::string_view text)
         else if (equalsCaseInsensitive(rest, "nan"))
             res.high = 0x7c00000000000000ULL;
         else
-            fail("not a number");
-        return res;
+            return "not a number";
+        return nullptr;
     }
 
     /// The significant digits, without leading zeros.
@@ -423,7 +422,7 @@ Decimal128 Decimal128::parse(std::string_view text)
         if (c == '.')
         {
             if (saw_radix)
-                fail("more than one decimal point");
+                return "more than one decimal point";
             saw_radix = true;
             continue;
         }
@@ -438,7 +437,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     }
 
     if (!saw_digit)
-        fail("no digits");
+        return "no digits";
 
     Int64 exponent = 0;
     if (pos < rest.size() && (rest[pos] == 'e' || rest[pos] == 'E'))
@@ -451,18 +450,18 @@ Decimal128 Decimal128::parse(std::string_view text)
         {
             ++begin;
             if (begin != end && *begin == '-')
-                fail("invalid exponent");
+                return "invalid exponent";
         }
         Int32 parsed_exponent = 0;
         const auto [ptr, ec] = std::from_chars(begin, end, parsed_exponent);
         if (ec != std::errc() || ptr == begin)
-            fail("invalid exponent");
+            return "invalid exponent";
         exponent = parsed_exponent;
         pos = ptr - rest.data();
     }
 
     if (pos != rest.size())
-        fail("unexpected characters after the number");
+        return "unexpected characters after the number";
 
     exponent -= fraction_digits;
 
@@ -470,7 +469,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     while (digits.size() > decimal128_max_digits)
     {
         if (digits.back() != '0')
-            fail("more than 34 significant digits");
+            return "more than 34 significant digits";
         digits.pop_back();
         ++exponent;
     }
@@ -486,14 +485,14 @@ Decimal128 Decimal128::parse(std::string_view text)
         while (exponent > decimal128_exponent_max)
         {
             if (digits.size() >= decimal128_max_digits)
-                fail("the exponent is too large");
+                return "the exponent is too large";
             digits += '0';
             --exponent;
         }
         while (exponent < decimal128_exponent_min)
         {
             if (digits.back() != '0' || digits.size() == 1)
-                fail("the exponent is too small");
+                return "the exponent is too small";
             digits.pop_back();
             ++exponent;
         }
@@ -509,7 +508,22 @@ Decimal128 Decimal128::parse(std::string_view text)
     res.high = (biased_exponent << 49) | static_cast<UInt64>(significand >> 64);
     if (is_negative)
         res.high |= 0x8000000000000000ULL;
+    return nullptr;
+}
+
+}
+
+Decimal128 Decimal128::parse(std::string_view text)
+{
+    Decimal128 res;
+    if (const char * reason = parseDecimal128(text, res))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse '{}' as Decimal128: {}", text, reason);
     return res;
+}
+
+bool Decimal128::tryParse(std::string_view text, Decimal128 & result)
+{
+    return parseDecimal128(text, result) == nullptr;
 }
 
 
