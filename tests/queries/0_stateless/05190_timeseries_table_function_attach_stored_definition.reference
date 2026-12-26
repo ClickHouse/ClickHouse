@@ -1,0 +1,69 @@
+--- (a) control: with its source intact a replayed definition still reads its row ---
+attached sel
+attached pq
+attached pqr
+1
+1
+5
+--- (b) after the source is dropped all three definitions still attach ---
+attached sel
+attached pq
+attached pqr
+--- (c) and reading them reports the missing source ---
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+--- (d) a full-definition ATTACH still validates the source, like CREATE ---
+UNKNOWN_TABLE
+--- (e) after the source is renamed the definition still attaches, and the read reports it ---
+attached sel_renamed
+UNKNOWN_TABLE
+--- (g) a fresh CREATE whose structure is inferred from the function still requires the source ---
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+--- (g2) a fresh CREATE with an explicit column list still requires the source ---
+UNKNOWN_TABLE
+--- (h) the tags target is dropped while the TimeSeries table survives ---
+attached sel_no_tags
+UNKNOWN_TABLE
+--- (i) the whole database of the source is dropped ---
+attached sel_no_database
+--- (l) the time bounds and the selector are still converted, so the checks that read them still fire ---
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+--- (l2) a table name that names nothing is reported ---
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+UNKNOWN_TABLE
+--- (n) a definition naming the table being replayed attaches, and the read reports the engine ---
+attached ts_self
+UNEXPECTED_TABLE_ENGINE
+--- (o) a real load replays every definition of a database at once ---
+attached database
+sel_load	1
+pq_load	1
+UNKNOWN_TABLE
+UNEXPECTED_TABLE_ENGINE
+--- (p) without SHOW COLUMNS on the source a fresh call is refused, even with explicit columns ---
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- (p2) a replayed definition still checks SHOW COLUMNS, with the rights of the user replaying it ---
+ACCESS_DENIED
+--- (p3) with SHOW COLUMNS on the source both work, and the read needs SELECT on it as well ---
+attached sel_p2
+created p_sel
+created p_pq
+created p_pqr
+p_sel	1
+p_pq	1
+sel_p2	1
+p_pqr	5
+--- (q) a fresh call still resolves a temporary table of the session first ---
+UNEXPECTED_TABLE_ENGINE

@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Storages/StorageTimeSeries.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/Settings.h>
@@ -1112,6 +1113,27 @@ std::shared_ptr<const StorageTimeSeries> storagePtrToTimeSeries(ConstStoragePtr 
         ErrorCodes::UNEXPECTED_TABLE_ENGINE,
         "This operation can be executed on a TimeSeries table only, the engine of table {} is not TimeSeries",
         storage->getStorageID().getNameForLogs());
+}
+
+StorageID resolveTimeSeriesTableArgument(StorageID table_id, const ContextPtr & context, bool stored_definition)
+{
+    if (!stored_definition)
+    {
+        table_id = context->resolveStorageID(std::move(table_id));
+    }
+    else
+    {
+        /// Not `resolveStorageID`: it waits for the table's startup, which a definition naming itself would wait for forever.
+        /// No temporary tables: a stored definition outlives the session that created it.
+        if (!table_id)
+            throw Exception(ErrorCodes::UNKNOWN_TABLE, "Both table name and UUID are empty");
+        table_id.database_name = context->resolveDatabase(table_id.database_name);
+    }
+
+    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
+    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
+    context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
+    return table_id;
 }
 
 

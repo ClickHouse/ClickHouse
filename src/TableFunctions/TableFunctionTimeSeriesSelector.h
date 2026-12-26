@@ -38,7 +38,9 @@ private:
         return "";
     }
 
-    StorageTimeSeriesSelector::Configuration config;
+    StorageTimeSeriesSelector::Arguments parsed_args;
+    /// Not set for a stored definition: its TimeSeries table is looked up when the table function is executed.
+    std::optional<StorageTimeSeriesSelector::Configuration> config;
 };
 
 }

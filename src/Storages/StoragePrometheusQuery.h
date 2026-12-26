@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/ConstantValue.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
@@ -18,7 +19,19 @@ public:
         PrometheusQueryEvaluationSettings evaluation_settings;
     };
 
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context, bool over_range);
+    /// The arguments, read without looking the TimeSeries table up: parsing the query and the times needs its timestamp scale.
+    struct Arguments
+    {
+        StorageID time_series_storage_id = StorageID::createEmpty();
+        String promql_query;
+        PrometheusQueryEvaluationMode mode = {};
+        std::optional<ConstantValue> start_time;
+        std::optional<ConstantValue> end_time;
+        std::optional<ConstantValue> step;
+    };
+
+    static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context, bool over_range, bool stored_definition);
+    static Configuration resolveConfiguration(const Arguments & parsed_args, const ContextPtr & context);
 
     StoragePrometheusQuery(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 

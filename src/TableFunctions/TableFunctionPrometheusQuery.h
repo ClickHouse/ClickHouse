@@ -42,7 +42,9 @@ private:
         return "";
     }
 
-    StoragePrometheusQuery::Configuration config;
+    StoragePrometheusQuery::Arguments parsed_args;
+    /// Not set for a stored definition: its TimeSeries table is looked up when the table function is executed.
+    std::optional<StoragePrometheusQuery::Configuration> config;
 };
 
 }

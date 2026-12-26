@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Logger.h>
+#include <Core/ConstantValue.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
@@ -69,7 +70,19 @@ public:
         bool store_tags_in_context = false;
     };
 
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context);
+    /// The arguments, read without looking the TimeSeries table up: the selector and the bounds are parsed once the table is checked.
+    struct Arguments
+    {
+        StorageID time_series_storage_id = StorageID::createEmpty();
+        String selector;
+        std::optional<ConstantValue> min_time;
+        std::optional<ConstantValue> max_time;
+        Configuration::ReturnColumns return_columns = Configuration::ReturnColumns::Tags;
+        bool store_tags_in_context = false;
+    };
+
+    static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context, bool stored_definition);
+    static Configuration resolveConfiguration(const Arguments & parsed_args, const ContextPtr & context);
 
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 
