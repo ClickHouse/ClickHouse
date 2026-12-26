@@ -98,6 +98,9 @@ public:
 
     DataTypePtr getResultType() const override;
 
+    /// True when `requiresCastCall` is true for this result type whatever the value is.
+    static bool requiresCastCallForResultType(const DataTypePtr & data_type);
+
     /// Check if conversion to AST requires wrapping with _CAST function.
     static bool requiresCastCall(const DataTypePtr & field_type, const DataTypePtr & data_type);
 

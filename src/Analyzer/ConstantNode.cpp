@@ -432,6 +432,14 @@ String ConstantNode::getValueStringRepresentation() const
     return applyVisitor(FieldVisitorToString(), getValue());
 }
 
+bool ConstantNode::requiresCastCallForResultType(const DataTypePtr & data_type)
+{
+    /// For these types `requiresCastCall` is true whatever the value: its type-id equality would force
+    /// the value's type to the same kind, for which it already returns true.
+    WhichDataType which_data_type(data_type);
+    return which_data_type.isNullable() || which_data_type.isArray() || which_data_type.isTuple();
+}
+
 bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTypePtr & data_type)
 {
     WhichDataType which_field_type(field_type);
@@ -698,6 +706,10 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     {
         /// The literal of a deferred value is a tuple, which always needs a cast; do not build its `Field` for that.
         if (std::holds_alternative<std::shared_ptr<DeferredValue>>(constant_value))
+            return true;
+
+        /// Answered from the type alone: inferring the type of a large `Array` or `Tuple` value is O(elements).
+        if (requiresCastCallForResultType(getResultType()))
             return true;
 
         try
