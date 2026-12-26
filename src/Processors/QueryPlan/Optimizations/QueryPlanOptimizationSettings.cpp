@@ -284,7 +284,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     fuse_filter_into_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_fuse_filter_into_array_join];
     lower_array_join_function = true;
     enable_lazy_columns_replication = from[Setting::enable_lazy_columns_replication];
-    short_circuit_function_evaluation_disabled = from[Setting::short_circuit_function_evaluation] == ShortCircuitFunctionEvaluation::DISABLE;
+    short_circuit_function_evaluation = from[Setting::short_circuit_function_evaluation];
     push_down_volume_reducing_functions
         = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_volume_reducing_functions];
     push_down_expressions_below_window
