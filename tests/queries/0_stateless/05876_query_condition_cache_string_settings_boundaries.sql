@@ -17,8 +17,9 @@ SELECT count() FROM t_qcc_string_boundaries WHERE NOT match(formatRowNoNewline('
 SELECT count() FROM t_qcc_string_boundaries WHERE NOT match(formatRowNoNewline('TSV', b), 'y') SETTINGS use_query_condition_cache = 0, bool_true_representation = 'x', bool_false_representation = 'yz';
 
 -- Collides only in the format settings hash of `toJSONString` / `equals`: neither setting is in the salt.
+-- An integer setting is hashed as its binary value, so the string ends with the byte `\x01` of `true`.
 SELECT count() FROM t_qcc_string_boundaries WHERE toJSONString(v) = '42' SETTINGS column_names_for_schema_inference = 'a', output_format_json_quote_64bit_integers = 1;
-SELECT count() FROM t_qcc_string_boundaries WHERE toJSONString(v) = '42' SETTINGS column_names_for_schema_inference = 'aoutput_format_json_quote_64bit_integers1', output_format_json_quote_64bit_integers = 0;
-SELECT count() FROM t_qcc_string_boundaries WHERE toJSONString(v) = '42' SETTINGS use_query_condition_cache = 0, column_names_for_schema_inference = 'aoutput_format_json_quote_64bit_integers1', output_format_json_quote_64bit_integers = 0;
+SELECT count() FROM t_qcc_string_boundaries WHERE toJSONString(v) = '42' SETTINGS column_names_for_schema_inference = 'aoutput_format_json_quote_64bit_integers\x01', output_format_json_quote_64bit_integers = 0;
+SELECT count() FROM t_qcc_string_boundaries WHERE toJSONString(v) = '42' SETTINGS use_query_condition_cache = 0, column_names_for_schema_inference = 'aoutput_format_json_quote_64bit_integers\x01', output_format_json_quote_64bit_integers = 0;
 
 DROP TABLE t_qcc_string_boundaries;
