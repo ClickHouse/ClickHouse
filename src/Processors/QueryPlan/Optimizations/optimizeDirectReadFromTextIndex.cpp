@@ -1,5 +1,5 @@
 #include <Access/ContextAccess.h>
-#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -42,6 +42,8 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/bm25Rewrite.h>
+#include <Processors/QueryPlan/Optimizations/optimizeDirectReadFromTextIndex.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -63,24 +65,6 @@ namespace DB::ErrorCodes
 namespace DB::QueryPlanOptimizations
 {
 
-namespace
-{
-
-using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
-
-struct TextIndexReadInfo
-{
-    MergeTreeIndexConditionPtr condition;
-    const MergeTreeIndexWithCondition * index = nullptr;
-    /// Keeps the index helper alive, `condition` holds a non-owning pointer into its tokenizer.
-    MergeTreeIndexPtr index_helper = nullptr;
-    bool is_materialized = false;
-    bool is_fully_materialized = false;
-};
-
-using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
-
-/// A rebuilt node keeps its name, because the steps above look it up by name.
 const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
@@ -106,6 +90,9 @@ const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node *
     replacements.emplace(node, result);
     return result;
 }
+
+namespace
+{
 
 /// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.
 UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getUsedInputs(const ActionsDAG & dag)
@@ -498,10 +485,15 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
 class TextIndexDAGReplacer
 {
 public:
-    TextIndexDAGReplacer(ActionsDAG & actions_dag_, const TextIndexReadInfos & text_index_read_infos_, bool direct_read_from_text_index_)
+    TextIndexDAGReplacer(
+        ActionsDAG & actions_dag_,
+        const TextIndexReadInfos & text_index_read_infos_,
+        bool direct_read_from_text_index_,
+        ScoringPredicates * scoring_predicates_ = nullptr)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
         , direct_read_from_text_index(direct_read_from_text_index_)
+        , scoring_predicates(scoring_predicates_)
     {
         /// Register the text-index virtual column inputs that are already present in this DAG from a previous
         /// optimization pass. This prevents them from being re-added to `index_read_tasks` when the same DAG is processed again.
@@ -532,12 +524,44 @@ public:
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> original_inputs(actions_dag.getInputs().begin(), actions_dag.getInputs().end());
         const auto * filter_node = filter_column_name.empty() ? nullptr : &actions_dag.findInOutputs(filter_column_name);
 
+        /// The nodes of the filter condition where a predicate adds its score, for collecting scoring predicates: those
+        /// reached from the filter node through `and`, `or` and aliases, possibly under a cast (see `BM25ScoreAssembler`).
+        /// A predicate elsewhere (under `NOT`, wrapped into another function, or only for the SELECT list) adds nothing.
+        AbslFlatHashSet<const ActionsDAG::Node *> scoring_positions;
+        if (scoring_predicates && filter_node)
+        {
+            VectorWithMemoryTracking<const ActionsDAG::Node *> to_visit{filter_node};
+            while (!to_visit.empty())
+            {
+                const auto * visited = to_visit.back();
+                to_visit.pop_back();
+
+                if (!scoring_positions.insert(visited).second)
+                    continue;
+
+                if (visited->type == ActionsDAG::ActionType::ALIAS || isFunction(*visited, "and") || isFunction(*visited, "or"))
+                {
+                    for (const auto * child : visited->children)
+                        to_visit.push_back(child);
+
+                    continue;
+                }
+
+                for (const auto * node = visited; node->type == ActionsDAG::ActionType::ALIAS || isFunction(*node, "_CAST");)
+                {
+                    node = node->children.front();
+                    scoring_positions.insert(node);
+                }
+            }
+        }
+
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
         auto nodes_ptrs = actions_dag.getNodesPointers();
 
         for (const auto * node : nodes_ptrs)
         {
-            const auto * replaced_node = processFunctionNode(*node, context);
+            const bool collect_scoring_predicates = scoring_predicates && (!filter_node || scoring_positions.contains(node));
+            const auto * replaced_node = processFunctionNode(*node, context, collect_scoring_predicates);
             if (replaced_node != node)
                 replacements[node] = replaced_node;
         }
@@ -594,17 +618,22 @@ private:
         /// The virtual column replacing the function. An empty name means the inject-only rewrite (no direct read).
         IndexReadTask::Column virtual_column;
         bool haystack_is_index_expression = false;
+        /// A scoring predicate at a scoring position of the filter condition, collected into `scoring_predicates`.
+        bool is_scoring_predicate = false;
     };
 
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
     bool direct_read_from_text_index = false;
+    /// When set, collects the scoring predicates that add to the score of the filter condition of this DAG, whether they
+    /// are read directly or not.
+    ScoringPredicates * scoring_predicates = nullptr;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
 
-    VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
+    VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context, bool collect_scoring_predicates)
     {
         /// Canonicalize the function-node subtree so that the serialized column names
         /// fed to MergeTreeIndexConditionText::traverseFunctionNode match the ones
@@ -662,6 +691,8 @@ private:
                     condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
             }
 
+            condition.is_scoring_predicate = collect_scoring_predicates && isScoringPredicate(info, *search_query);
+
             selected_conditions.push_back(std::move(condition));
             used_index_columns.insert(index_header.begin()->name);
         }
@@ -669,8 +700,33 @@ private:
         return selected_conditions;
     }
 
+    static bool isScoringPredicate(const TextIndexReadInfo & info, const TextSearchQuery & search_query)
+    {
+        const IMergeTreeIndex * index = info.index ? info.index->index.get() : info.index_helper.get();
+        return isScoringSearchQuery(search_query) && isScoringTextIndex(index);
+    }
+
+    /// Records the scoring predicate `function_node`, replaced by `replaced_node`. It is read directly only when replaced
+    /// by its match column alone, the shape `BM25ScoreAssembler::tryGetScoreColumn` takes the score of.
+    void recordScoringPredicate(
+        const ActionsDAG::Node & function_node, const ActionsDAG::Node & replaced_node, const String & index_name, const String & match_column_name)
+    {
+        scoring_predicates->indexes.insert(index_name);
+
+        const auto * node = &replaced_node;
+        while (node->type == ActionsDAG::ActionType::ALIAS || isFunction(*node, "_CAST"))
+            node = node->children.front();
+
+        const bool is_read_directly = !match_column_name.empty() && node->type == ActionsDAG::ActionType::INPUT && node->result_name == match_column_name;
+        if (!is_read_directly && scoring_predicates->row_wise_predicate.empty())
+        {
+            scoring_predicates->row_wise_predicate = function_node.result_name;
+            scoring_predicates->row_wise_index = index_name;
+        }
+    }
+
     /// Returns the node replacing `function_node`, or `function_node` itself if it is not rewritten.
-    const ActionsDAG::Node * processFunctionNode(const ActionsDAG::Node & function_node, const ContextPtr & context)
+    const ActionsDAG::Node * processFunctionNode(const ActionsDAG::Node & function_node, const ContextPtr & context, bool collect_scoring_predicates)
     {
         if (function_node.type != ActionsDAG::ActionType::FUNCTION || !function_node.function || !function_node.function_base)
             return &function_node;
@@ -684,12 +740,20 @@ private:
             = MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
 
         /// Early exit if there is nothing to process.
-        if (!need_transform_function && !direct_read_from_text_index)
+        if (!need_transform_function && !direct_read_from_text_index && !collect_scoring_predicates)
             return &function_node;
 
-        auto selected_conditions = selectConditions(function_node, context);
+        auto selected_conditions = selectConditions(function_node, context, collect_scoring_predicates);
         if (selected_conditions.empty())
             return &function_node;
+
+        /// The indexes and match columns of the scoring predicates, kept before the conditions are consumed below.
+        VectorWithMemoryTracking<std::pair<String, String>> scoring_conditions;
+        for (const auto & condition : selected_conditions)
+        {
+            if (condition.is_scoring_predicate)
+                scoring_conditions.emplace_back(condition.index_name, condition.virtual_column.name);
+        }
 
         const ActionsDAG::Node * node = &function_node;
 
@@ -698,6 +762,9 @@ private:
 
         if (direct_read_from_text_index)
             node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), context);
+
+        for (const auto & [index_name, match_column_name] : scoring_conditions)
+            recordScoringPredicate(function_node, *node, index_name, match_column_name);
 
         return node;
     }
@@ -1069,25 +1136,32 @@ private:
     }
 };
 
-static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
+/// Rewrites the text-search functions of a filter DAG of the read step (its PREWHERE or the filter above it) and
+/// registers the direct read of their virtual columns. Returns the name of the filter column after the rewrite,
+/// or `std::nullopt` if no function was rewritten.
+static std::optional<String> processAndOptimizeTextIndexDAG(
     ReadFromMergeTree & read_from_merge_tree_step,
     ActionsDAG & filter_dag,
     const TextIndexReadInfos & text_index_read_infos,
     const String & filter_column_name,
-    bool direct_read_from_text_index)
+    bool direct_read_from_text_index,
+    ScoringPredicates * scoring_predicates,
+    BM25Rewrite * bm25_rewrite,
+    size_t bm25_position)
 {
-    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
+    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index, scoring_predicates);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
-        return nullptr;
+        return {};
 
     /// Even when no virtual columns are added (index_read_tasks is empty),
     /// the DAG may have been modified by text index preprocessing
     /// (e.g. applying tokenizer/preprocessor to hasAnyTokens).
-    /// In that case, we must return the filter node
-    /// so the caller can update the filter column name to match the modified DAG.
+    /// In that case, we must return the filter column name
+    /// so the caller can update it to match the modified DAG.
+    String new_filter_column_name = result->filter_node->result_name;
     if (result->index_read_tasks.empty())
-        return result->filter_node;
+        return new_filter_column_name;
 
     /// Keep columns the PREWHERE or row-level filter still read, so this filter DAG's removal does not drop them from the shared read set.
     {
@@ -1114,6 +1188,11 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
         filter_dag.removeUnusedActions(kept_inputs);
     }
 
+    /// The filter rewritten for the direct read also computes `bm25()`, from the score columns of its scoring
+    /// predicates. It may rebuild the filter node, but under the same name.
+    if (bm25_rewrite)
+        bm25_rewrite->assembleScore(filter_dag, result->filter_node, bm25_position, result->index_read_tasks, text_index_read_infos, read_from_merge_tree_step.getContext());
+
     auto logger = getLogger("processAndOptimizeTextIndexFunctions");
     LOG_DEBUG(logger, "Text index optimization: {}", optimizationInfoToString(result->index_read_tasks, result->removed_columns));
 
@@ -1125,17 +1204,24 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     }
 
     read_from_merge_tree_step.createReadTasksForTextIndex(std::move(result->index_read_tasks), result->removed_columns);
-    return result->filter_node;
+    return new_filter_column_name;
 }
 
 /// Applies the tokenizer/preprocessor/postprocessor rewrite to text-search functions in an arbitrary DAG,
 /// without any direct read from the text index. Returns true if the DAG was modified.
+/// `filter_column_name` (with `scoring_predicates`) is passed for the DAG of a filter step,
+/// so scoring predicates that stay row-wise in filters above the scan are still accounted for.
 static bool applyTextIndexInject(
     const ContextPtr & context,
     ActionsDAG & dag,
     const TextIndexReadInfos & text_index_infos,
-    const NameToNameMap & source_columns)
+    const NameToNameMap & source_columns,
+    ScoringPredicates * scoring_predicates,
+    const String & filter_column_name)
 {
+    /// The filter output is looked up before the inputs are renamed: it can be one of them.
+    const auto * filter_node = filter_column_name.empty() ? nullptr : &dag.findInOutputs(filter_column_name);
+
     /// Match inputs renamed by a step below (e.g. `__table1.s`) by their scan column name, then restore the header names.
     /// A node with the scan column name blocks the rename, unless it is an alias of an input renamed to the same
     /// column (e.g. `__table1.s AS s` of the projection): it holds the same values, so matching it by name is fine.
@@ -1165,8 +1251,8 @@ static bool applyTextIndexInject(
         const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
     }
 
-    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
-    bool is_rewritten = replacer.replace(context, /*filter_column_name=*/ String{}).has_value();
+    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false, scoring_predicates);
+    bool is_rewritten = replacer.replace(context, filter_node ? filter_node->result_name : String{}).has_value();
 
     for (const auto * input : dag.getInputs())
         if (auto it = renamed_inputs.find(input); it != renamed_inputs.end())
@@ -1179,19 +1265,23 @@ static bool processAndOptimizeTextIndexFunctionsInPrewhere(
     ReadFromMergeTree & read_from_merge_tree_step,
     const PrewhereInfoPtr & prewhere_info,
     const TextIndexReadInfos & text_index_read_infos,
-    bool direct_read_from_text_index)
+    bool direct_read_from_text_index,
+    ScoringPredicates * scoring_predicates,
+    BM25Rewrite * bm25_rewrite)
 {
     read_from_merge_tree_step.updatePrewhereInfo({});
     auto cloned_prewhere_info = prewhere_info->clone();
-    const auto * result_filter_node = processAndOptimizeTextIndexDAG(read_from_merge_tree_step, cloned_prewhere_info.prewhere_actions, text_index_read_infos, cloned_prewhere_info.prewhere_column_name, direct_read_from_text_index);
+    auto new_prewhere_column_name = processAndOptimizeTextIndexDAG(
+        read_from_merge_tree_step, cloned_prewhere_info.prewhere_actions, text_index_read_infos, cloned_prewhere_info.prewhere_column_name,
+        direct_read_from_text_index, scoring_predicates, bm25_rewrite, BM25Rewrite::PREWHERE);
 
-    if (!result_filter_node)
+    if (!new_prewhere_column_name)
     {
         read_from_merge_tree_step.updatePrewhereInfo(prewhere_info);
         return false;
     }
 
-    cloned_prewhere_info.prewhere_column_name = result_filter_node->result_name;
+    cloned_prewhere_info.prewhere_column_name = *new_prewhere_column_name;
     auto modified_prewhere_info = std::make_shared<PrewhereInfo>(std::move(cloned_prewhere_info));
     read_from_merge_tree_step.updatePrewhereInfo(modified_prewhere_info);
     return true;
@@ -1223,6 +1313,9 @@ static bool isRowScanPassThroughStep(const IQueryPlanStep * step)
 ///
 /// When `direct_read_from_text_index` is true, also replaces text-search functions
 /// with virtual columns for direct index reads (both WHERE and PREWHERE clauses).
+///
+/// When the fragment calls `bm25()`, the filter rewritten for the direct read also computes the score, and the
+/// other steps take it as an input (see `BM25Rewrite`).
 ///
 /// See TextIndexDAGReplacer class for more details.
 void processAndOptimizeTextIndexFunctions(
@@ -1271,6 +1364,53 @@ void processAndOptimizeTextIndexFunctions(
     /// register any read column.
     bool already_has_direct_read = read_from_merge_tree_step && !read_from_merge_tree_step->getIndexReadTasks().empty();
 
+    /// The scoring predicates of all filters of the read, read directly or not.
+    ScoringPredicates scoring_predicates;
+
+    /// A first-pass optimization can leave an `ExpressionStep` on top of the read step and hide the
+    /// filter. Merge it into the filter above so direct read stays possible.
+    auto walk_begin = stack.rbegin() + 1;
+    if (read_from_merge_tree_step && stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
+    {
+        QueryPlan::Node * node_above = (stack.rbegin() + 2)->node;
+        if (typeid_cast<FilterStep *>(node_above->step.get()) && tryMergeExpressions(node_above, nodes, settings))
+            ++walk_begin; /// the merged-away step is detached now, the filter sits directly above the scan
+    }
+
+    /// The walk covers the steps above the scan up to the first one that changes the column set (aggregation, join):
+    /// filters, expressions and row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort).
+    auto walk_end = walk_begin;
+    while (walk_end != stack.rend())
+    {
+        const auto * step = walk_end->node->step.get();
+        if (!typeid_cast<const FilterStep *>(step) && !typeid_cast<const ExpressionStep *>(step) && !isRowScanPassThroughStep(step))
+            break;
+        ++walk_end;
+    }
+
+    /// The `bm25()` calls must be known before the rewrite: the filter rewritten for the direct read assembles the score,
+    /// so the calls are rewritten together with the filters of the read.
+    std::optional<BM25Rewrite> bm25_rewrite;
+    if (read_from_merge_tree_step && rewrite_read_filters)
+        bm25_rewrite = BM25Rewrite::tryCreate(*read_from_merge_tree_step, stack, walk_begin, walk_end);
+
+    if (bm25_rewrite)
+        bm25_rewrite->claimTopKDynamicFilter(*read_from_merge_tree_step);
+
+    if (bm25_rewrite && already_has_direct_read)
+        bm25_rewrite.reset(); /// the score was assembled by the earlier visit
+
+    /// A plan without index analysis (e.g. the probe plan of the automatic parallel replicas) cannot read the index
+    /// directly, so the calls stay as they are; executing them reports the reason.
+    if (bm25_rewrite && !read_from_merge_tree_step->getIndexes())
+        bm25_rewrite.reset();
+
+    if (bm25_rewrite && !direct_read_from_text_index)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Function bm25 requires the direct read from the text index (the setting `query_plan_direct_read_from_text_index`)");
+    }
+
     /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. They are
     /// left as written unless `rewrite_read_filters`.
 
@@ -1281,17 +1421,9 @@ void processAndOptimizeTextIndexFunctions(
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
         bool direct_read_allowed = direct_read_from_text_index && !already_has_direct_read && !read_from_merge_tree_step->isPrewhereDeferredAfterFinal();
-        prewhere_optimized = processAndOptimizeTextIndexFunctionsInPrewhere(*read_from_merge_tree_step, prewhere_info, text_index_infos, direct_read_allowed);
-    }
-
-    /// A first-pass optimization can leave an `ExpressionStep` on top of the read step and hide the
-    /// filter. Merge it into the filter above so direct read stays possible.
-    auto walk_begin = stack.rbegin() + 1;
-    if (read_from_merge_tree_step && stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
-    {
-        QueryPlan::Node * node_above = (stack.rbegin() + 2)->node;
-        if (typeid_cast<FilterStep *>(node_above->step.get()) && tryMergeExpressions(node_above, nodes, settings))
-            ++walk_begin; /// the merged-away step is detached now, the filter sits directly above the scan
+        prewhere_optimized = processAndOptimizeTextIndexFunctionsInPrewhere(
+            *read_from_merge_tree_step, prewhere_info, text_index_infos, direct_read_allowed,
+            &scoring_predicates, bm25_rewrite ? &*bm25_rewrite : nullptr);
     }
 
     /// The scan column that each output of the steps walked so far is an alias of, e.g. `__table1.s` -> `s`.
@@ -1331,8 +1463,7 @@ void processAndOptimizeTextIndexFunctions(
     /// PREWHERE, they are left as written unless `rewrite_read_filters`. The steps from the first other step on are rewritten.
     bool skipping_read_filters = !rewrite_read_filters;
 
-    /// Walk the steps above the scan; traverse row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort) and stop where the column set changes (aggregation, join).
-    for (auto it = walk_begin; it != stack.rend(); ++it)
+    for (auto it = walk_begin; it != walk_end; ++it)
     {
         QueryPlan::Node * node = it->node;
         IQueryPlanStep * step = node->step.get();
@@ -1349,10 +1480,9 @@ void processAndOptimizeTextIndexFunctions(
 
         if (!filter_step && !expression_step)
         {
+            /// A row-preserving pass-through: `walk_end` stops at the first step that changes the column set.
             skipping_read_filters = false;
-            if (isRowScanPassThroughStep(step))
-                continue;
-            break;
+            continue;
         }
 
         if (skipping_read_filters)
@@ -1365,16 +1495,16 @@ void processAndOptimizeTextIndexFunctions(
         {
             ActionsDAG & filter_dag = filter_step->getExpression();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
-            const auto * result_filter_node = processAndOptimizeTextIndexDAG(
-                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
+            auto new_filter_column_name = processAndOptimizeTextIndexDAG(
+                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed,
+                &scoring_predicates, bm25_rewrite ? &*bm25_rewrite : nullptr, BM25Rewrite::WHERE);
 
             update_source_columns(filter_dag);
-            if (!result_filter_node)
+            if (!new_filter_column_name)
                 continue;
 
             bool removes_filter_column = filter_step->removesFilterColumn();
-            auto new_filter_column_name = result_filter_node->result_name;
-            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
+            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), *new_filter_column_name, removes_filter_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_filter_step->setStepDescription(*step);
             node->step = std::move(new_filter_step);
@@ -1383,8 +1513,12 @@ void processAndOptimizeTextIndexFunctions(
 
         /// Inject-only rewrite: a merged postprocessor DAG reads only the indexed column, so inputs and output names are unchanged -- reuse the step's input header.
         ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
-        bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, source_columns);
+
+        bool is_rewritten = filter_step
+            ? applyTextIndexInject(scan_context, dag, text_index_infos, source_columns, &scoring_predicates, filter_step->getFilterColumnName())
+            : applyTextIndexInject(scan_context, dag, text_index_infos, source_columns, nullptr, {});
         update_source_columns(dag);
+
         if (!is_rewritten)
             continue;
 
@@ -1401,6 +1535,9 @@ void processAndOptimizeTextIndexFunctions(
         new_step->setStepDescription(*step);
         node->step = std::move(new_step);
     }
+
+    if (bm25_rewrite)
+        bm25_rewrite->apply(*read_from_merge_tree_step, scoring_predicates, stack, walk_begin, walk_end);
 }
 
 }

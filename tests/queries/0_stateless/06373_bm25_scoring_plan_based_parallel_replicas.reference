@@ -1,0 +1,18 @@
+-- above the sorting
+1	0.52
+2	0.481
+4	0.586
+6	0.314
+-- above the window
+1	0.52	4
+2	0.481	4
+4	0.586	4
+6	0.314	4
+-- in a subquery with a limit
+3	1.587
+-- sorting by the score and aggregation of the score are still distributed
+4	0.586
+1	0.52
+1
+1.9
+1

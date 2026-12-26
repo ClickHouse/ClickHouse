@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Common/Exception.h>
 #include <IO/ReadHelpers.h>
+#include <IO/VarInt.h>
 #include <limits>
 #include <string_view>
 
@@ -191,6 +192,20 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
     /// block boundary inside the segment range.
     readPostingsBlockIndex(in, segment);
     segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The weights start after the header, the payload and the Index Section, which are written with the canonical VarUInts.
+    if (has_weights)
+    {
+        UInt64 segment_bytes = getLengthOfVarUInt(codec_type) + getLengthOfVarUInt(payload_bytes) + getLengthOfVarUInt(seg_cardinality)
+            + getLengthOfVarUInt(first_row_id) + sizeof(segment.min_dl_byte) + sizeof(segment.max_weight_minus_one)
+            + getLengthOfVarUInt(segment.weights_bytes) + payload_bytes + getLengthOfVarUInt(segment.block_count);
+
+        for (size_t i = 0; i < segment.block_count; ++i)
+            segment_bytes += getLengthOfVarUInt(segment.block_last_row_ids[i]) + getLengthOfVarUInt(segment.block_offsets[i]);
+
+        segment.weights_offset_in_file = info.offsets[segment_idx] + segment_bytes;
+    }
+
     return segment;
 }
 
