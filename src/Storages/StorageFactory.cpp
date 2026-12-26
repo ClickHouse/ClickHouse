@@ -89,6 +89,11 @@ bool isReplayedTableDefinition(
         || local_context->isRecoveryFromStoredMetadata();
 }
 
+bool isReplayedNewTableDefinition(const ASTCreateQuery & query, const ContextPtr & local_context)
+{
+    return isSecondaryDDLReplay(local_context) && !query.attach_short_syntax && !local_context->isRecoveryFromStoredMetadata();
+}
+
 
 namespace
 {
