@@ -4313,10 +4313,12 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return getIdentifierName(ast_query_with_output->format_ast);
     /// HTTP only: a native client writes its `INTO OUTFILE` itself, in a format it may still change (`\G`).
     /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
-    if (ast_query_with_output && ast_query_with_output->out_file
-        && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
+    /// The file name is still a query parameter when the error of its substitution is formatted.
+    const auto * out_file_literal = ast_query_with_output && ast_query_with_output->out_file
+        ? ast_query_with_output->out_file->as<ASTLiteral>() : nullptr;
+    if (out_file_literal && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
     {
-        const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+        const String & out_file = out_file_literal->value.safeGet<String>();
         if (out_file != "stdin")
             if (auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file))
                 return *format_from_file_name;

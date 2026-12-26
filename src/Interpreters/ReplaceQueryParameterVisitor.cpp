@@ -24,7 +24,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
 #include <Common/checkStackSize.h>
@@ -112,9 +111,7 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
     }
     else
     {
-        if (auto * describe_query = dynamic_cast<ASTDescribeQuery *>(ast.get()); describe_query && describe_query->table_expression)
-            visitChildren(describe_query->table_expression);
-        else if (dynamic_cast<ASTCreateHandlerQuery *>(ast.get()))
+        if (dynamic_cast<ASTCreateHandlerQuery *>(ast.get()))
         {
             /// The handler's query (the AS clause) is the parameterizable interface of the handler;
             /// its placeholders are substituted at handler-invocation time and must be preserved at
@@ -169,6 +166,30 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
 }
 
 
+namespace
+{
+
+void replaceFileName(IAST & ast, const IAST * old_ptr, const ASTPtr & new_ptr)
+{
+    /// `ASTQueryWithOutput` does not list `out_file` in `forEachPointerToChild`, so it is updated here.
+    auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(&ast);
+    if (!query_with_output || query_with_output->out_file.get() != old_ptr)
+        return;
+
+    /// The file name is read as a string literal. A parameter of any type but `String` becomes a cast, not a literal.
+    const auto * literal = new_ptr->as<ASTLiteral>();
+    if (!literal || literal->value.getType() != Field::Types::String)
+    {
+        const auto & parameter = typeid_cast<const ASTQueryParameter &>(*old_ptr);
+        throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
+            "Query parameter {{{}:{}}} is a file name, so its type must be String", parameter.name, parameter.type);
+    }
+
+    query_with_output->out_file = new_ptr;
+}
+
+}
+
 void ReplaceQueryParameterVisitor::visitChildren(ASTPtr & ast)
 {
     for (auto & child : ast->children)
@@ -179,7 +200,10 @@ void ReplaceQueryParameterVisitor::visitChildren(ASTPtr & ast)
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
         if (child.get() != old_ptr)
+        {
+            replaceFileName(*ast, old_ptr, child);
             ast->updatePointerToChild(old_ptr, child);
+        }
     }
 }
 

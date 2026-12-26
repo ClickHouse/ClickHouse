@@ -1,0 +1,49 @@
+--- client: --param_f
+1	a
+--- client: SET param_f, an alias of String
+2,"b"
+--- client: SETTINGS param_f in the statement
+3
+--- client: the file exists
+FILE_ALREADY_EXISTS
+--- client: TRUNCATE
+5
+--- client: APPEND
+5
+6
+--- client: AND STDOUT
+7
+7
+--- client: the format and the compression from the name
+8,"e"
+--- client: DESCRIBE
+dummy	UInt8
+--- client: errors
+UNKNOWN_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+UNKNOWN_TYPE
+--- local: --param_f and SET param_f
+9
+9
+10
+--- local: errors
+UNKNOWN_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+--- HTTP
+0
+1
+2
+Content-Disposition: attachment; filename="n.csv"
+X-ClickHouse-Format: CSV
+dummy	UInt8
+Content-Disposition: attachment; filename="d.tsv"
+UNKNOWN_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+--- the placeholder is kept by formatting and by the AST in JSON
+SELECT 1 INTO OUTFILE {f:String} TRUNCATE COMPRESSION 'gzip'
+DESCRIBE TABLE t INTO OUTFILE {f:String}
+SELECT 1 INTO OUTFILE {f:String} APPEND

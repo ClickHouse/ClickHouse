@@ -73,6 +73,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
@@ -413,6 +414,16 @@ void performAtomicRename(const DB::ASTPtr & parsed_query, const String & out_fil
             }
         }
     }
+}
+
+/// A current server substitutes the query parameters itself, but the client reads the file name of `INTO OUTFILE`.
+/// So when it is a parameter, they are substituted in the client's AST too, while the query text sent to the server
+/// keeps its placeholders and its comments.
+void replaceQueryParametersInFileName(DB::ASTPtr & parsed_query, const DB::NameToNameMap & query_parameters)
+{
+    const auto * query_with_output = dynamic_cast<const DB::ASTQueryWithOutput *>(parsed_query.get());
+    if (query_with_output && query_with_output->out_file && query_with_output->out_file->as<DB::ASTQueryParameter>())
+        DB::ReplaceQueryParameterVisitor(query_parameters).visit(parsed_query);
 }
 
 }
@@ -2096,6 +2107,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             query = parsed_query->formatWithSecretsOneLine();
         chassert(!query.empty());
     }
+
+    replaceQueryParametersInFileName(parsed_query, query_parameters);
 
     if (allow_merge_tree_settings && parsed_query->as<ASTCreateQuery>())
     {

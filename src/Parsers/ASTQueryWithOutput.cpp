@@ -3,6 +3,7 @@
 #include <Common/SipHash.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -39,13 +40,15 @@ void ASTQueryWithOutput::readOutputOptionsJSON(JSONObjectReader & r)
     /// Validate the concrete node type here so malformed `clickhouse_json` is rejected
     /// with a `BAD_ARGUMENTS` parse error instead of reaching a logical exception later,
     /// and so it cannot build an AST that the SQL parser could never produce.
-    out_file = r.readChildOfType<ASTLiteral>("out_file");
+    out_file = r.readChild("out_file");
     if (out_file)
     {
-        /// `out_file` is parsed by `ParserStringLiteral`.
-        if (out_file->as<ASTLiteral &>().value.getType() != Field::Types::String)
+        /// `out_file` is parsed by `ParserStringAndSubstitution`. `ReplaceQueryParameterVisitor` checks that a
+        /// query parameter there becomes a string literal.
+        const auto * literal = out_file->as<ASTLiteral>();
+        if (!out_file->as<ASTQueryParameter>() && (!literal || literal->value.getType() != Field::Types::String))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Output 'out_file' must be a string literal during AST JSON deserialization");
+                "Output 'out_file' must be a string literal or a query parameter during AST JSON deserialization");
         children.push_back(out_file);
     }
 
