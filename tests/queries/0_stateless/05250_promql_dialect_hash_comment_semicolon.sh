@@ -100,6 +100,17 @@ promql_client -m -q $'up{instance="host1"};\n#last' | cut -f1,3
 echo "-- only PromQL #comments at EOF"
 promql_client -q $'#first\n \t#second' && echo "comment-only input skipped"
 
+echo "-- trailing SQL comments and mixed comment-only input"
+promql_client -m -q 'vector(1); -- note' | cut -f1,3
+promql_client -m -q $'vector(2);\n/* outer /* inner */ end */\n-- note' | cut -f1,3
+promql_client -q $'#first\r-- second\n/* third */' && echo "mixed comments skipped"
+
+echo "-- a multiline SQL comment followed by a CR-terminated PromQL comment"
+promql_client -m -q $'vector(3); /* a\nb */ #next\rvector(4)' | cut -f1,3
+
+echo "-- a same-line SQL test hint applies to the preceding PromQL statement"
+promql_client -m -q $'SET promql_table = \'missing_promql_table\';\nup; -- { serverError UNKNOWN_TABLE }\nSET dialect = \'clickhouse\';\nSELECT \'hint applied\';'
+
 echo "-- malformed PromQL after a #comment is rejected"
 if promql_client -q $'#comment\nup{' >/dev/null 2>&1; then
     echo "unexpected success"
