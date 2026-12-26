@@ -1397,12 +1397,12 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 }
 
 
-bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state)
+bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor)
 {
     std::lock_guard lock(*callback_mutex);
     try
     {
-        return receivePacketsExpectData(state);
+        return receivePacketsExpectData(state, executor);
     }
     catch (...)
     {
@@ -1411,7 +1411,7 @@ bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & sta
     }
 }
 
-bool TCPHandler::receivePacketsExpectData(QueryState & state)
+bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor)
 {
     /// Poll interval should not be greater than receive_timeout
     constexpr UInt64 min_timeout_us = 5000; // 5 ms
@@ -1425,14 +1425,23 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
     while (tcp_server.isOpen() || !server.isCancelled())
     {
-        while (!in->poll(timeout_us))
         {
-            size_t elapsed = size_t(watch.elapsedSeconds());
-            if (elapsed > size_t(receive_timeout.totalSeconds()))
+            if (executor && !in->poll(0))
+                executor->parkCPUSlot();
+            SCOPE_EXIT({
+                if (executor)
+                    executor->unparkCPUSlot();
+            });
+
+            while (!in->poll(timeout_us))
             {
-                throw NetException(ErrorCodes::SOCKET_TIMEOUT,
-                                "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
-                                elapsed, receive_timeout.totalSeconds());
+                size_t elapsed = size_t(watch.elapsedSeconds());
+                if (elapsed > size_t(receive_timeout.totalSeconds()))
+                {
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT,
+                                    "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
+                                    elapsed, receive_timeout.totalSeconds());
+                }
             }
         }
 
@@ -1622,6 +1631,10 @@ void TCPHandler::processInsertQuery(QueryState & state)
 
     auto run_executor = [&](auto & executor, Block processed_data)
     {
+        PushingPipelineExecutor * single_thread_executor = nullptr;
+        if constexpr (std::is_same_v<decltype(executor), PushingPipelineExecutor &>)
+            single_thread_executor = &executor;
+
         try
         {
             /// Made above the rest of the lines,
@@ -1634,7 +1647,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
             else
                 startInsertQuery(state);
 
-            while (receivePacketsExpectDataConcurrentWithExecutor(state))
+            while (receivePacketsExpectDataConcurrentWithExecutor(state, single_thread_executor))
             {
                 executor.push(std::move(state.block_for_insert));
 

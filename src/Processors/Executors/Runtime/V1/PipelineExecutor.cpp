@@ -385,6 +385,11 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
+ISlotLease * PipelineExecutor::getCPULease() const
+{
+    return dynamic_cast<ISlotLease *>(single_thread_cpu_slot.get());
+}
+
 void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
