@@ -3,8 +3,10 @@
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/IProcessor.h>
+#include <Processors/SpillableAdapter.h>
 
 #include <atomic>
 #include <memory>
@@ -35,8 +37,8 @@ class IDataType;
 /// 1. Routing fills the rows. The route transform of stream `s` reads the blocks of the stream, hashes each key, and
 ///    appends it to buffer `(s, bucket of the hash)`. A stream writes only its own row, so the streams need no locks.
 /// 2. Building reads the columns. Once every stream is finished, each build thread takes a bucket `b` that nobody
-///    has taken yet, inserts the buffers `(0, b)`, `(1, b)`, ..., `(S-1, b)` into one hash set, and adds its size to its
-///    count. The buckets are disjoint, so the result is the sum of the counts.
+///    has taken yet, inserts the buffers `(0, b)`, `(1, b)`, ..., `(S-1, b)` and the keys of `b` on disk into one hash set,
+///    and adds its size to its count. The buckets are disjoint, so the result is the sum of the counts.
 ///
 /// A bucket holds `1/P` of the distinct keys, so its set stays in the CPU caches while it is built. The per-thread
 /// sets of the ordinary aggregation outgrow the caches, and are then merged into one big set on top of that.
@@ -60,23 +62,40 @@ class IDataType;
 ///   `MAX_UNBOUNDED_SET_BYTES`, the buffered keys are moved back into `local_set` and the stream switches to
 ///   `UnboundedSet`.
 /// - `UnboundedSet`: the key is inserted into `local_set`, which now grows without a limit.
-/// When a stream finishes, the keys of `local_set` are moved into its buffers, so the build reads only the grid.
+/// When a stream finishes, the keys of `local_set` are moved into its buffers, so the build does not read the sets.
+///
+/// The copies of a few frequent keys would pile up in their buffers until the stream exceeds its budget, so such a buffer
+/// is deduplicated on its own.
+///
+/// With `max_bytes_before_external_group_by`, once the query is over the threshold, as in `Aggregator`, a growing stream
+/// drops the repeated keys of its buffers and writes them to a file of its own, so that spills take no lock. The build of a bucket reads its frames from the files of all
+/// the streams (see `TemporaryFileFrameReader`). A key may be written by several spills.
+///
+/// Under a workload memory reservation, the scheduler can ask a stream to spill as well: the route transform of the stream
+/// exposes it as `ISpillable`, and the executor runs the same spill between the `work` calls of the transform. A finished
+/// stream is not spilled, because the builds read its buffers.
 ///
 /// After a query, `RadixUniqExactEntry` keeps in the statistics of hash tables: the result, the medians over the streams
-/// of the number of keys and of distinct keys of a stream, and whether most streams ended in a set. The distinct keys of
+/// of the number of keys and of distinct keys of a stream, and the number of streams. The distinct keys of
 /// a stream that ended in `Routing` are estimated: its buffers hold repeated keys, so a sample of buffers is deduplicated and
-/// its count is scaled to all of them. When the same query runs again with as many streams:
-/// - The number of buckets and the sizes of the bucket sets follow from the result.
-/// - A stream starts in `UnboundedSet`, allocated for its distinct keys, if most streams of the previous run ended in a
-///   set or if the set fits into `MAX_UNBOUNDED_SET_BYTES`, and in `Routing` otherwise. Only the majority is kept,
-///   because which stream reads which rows depends on the source.
-/// - A stream in `Routing` is not deduplicated if its keys are at most twice its budget, because a deduplication late in
-///   the stream costs a pass over its keys that the build repeats anyway. For example, with 700000 distinct keys the
-///   budget is 5.6 million keys: a stream of 6 million keys is not deduplicated, and one of 20 million is first
-///   deduplicated at 5.6 million.
+/// its count is scaled to all of them. A run that spilled keeps nothing, since its streams do not know their distinct keys.
+/// When the same query runs again, with up to twice or half as many streams (the numbers of a stream are scaled to them,
+/// because the number of streams of a source varies between the runs):
+/// - The sizes of the bucket sets follow from the result, and so does the number of buckets, so that each bucket set
+///   fits into half of the L2 cache, unless the buffer of a stream would hold less than two pages of keys: with many
+///   streams, the build would walk many tiny scattered buffers and miss the TLB.
+/// - A stream starts in `UnboundedSet`, allocated for its distinct keys, if each of its keys was routed at least 8 times
+///   and the set fits into `MAX_UNBOUNDED_SET_BYTES`. Otherwise it starts in `BoundedSet` if its distinct keys fit there,
+///   and in `Routing` if not. A set from the start costs inserts that miss the cache, which pay only for keys repeated
+///   many times, and the bound is far from the one of the switch during the routing, so that the estimate of the
+///   distinct keys does not move the streams between the modes from run to run.
+/// - A stream in `Routing` with at most 16 times as many keys as distinct keys is not deduplicated, because that costs a pass
+///   over keys that the build repeats anyway. A stream with more keys starts as without the statistics.
+/// The sets allocated from the start and the keys that are not deduplicated may take at most half of the available memory, and
+/// at most the spill threshold. Otherwise, the streams start as without the statistics.
 ///
-/// On `hits` with 16 streams, the later runs of `count(DISTINCT WatchID)` are 1.6x faster than without the statistics,
-/// `URLHash` 1.4x, and `EventTime` 1.1x.
+/// On `hits` with 16 streams, the later runs of `count(DISTINCT WatchID)` are 1.3x faster than without the statistics,
+/// `URLHash` 1.7x, and `EventTime` 1.4x.
 class IRadixUniqExactState
 {
 public:
@@ -92,6 +111,14 @@ public:
     virtual size_t buildBucket(size_t bucket) = 0;
     /// Called once with the result, after all the buckets are built.
     virtual void recordStatistics(size_t num_distinct) = 0;
+
+    /// Spilling of a stream on the request of the workload scheduler (see `ISpillable`). Called only by the executor of the
+    /// route transform of the stream, between its `work` calls.
+    virtual bool canSpillOnRequest() const = 0;
+    virtual ProcessorMemoryStats getStreamMemoryStats(size_t stream) const = 0;
+    /// Returns the number of bytes freed.
+    virtual size_t spillStream(size_t stream) = 0;
+    virtual const TemporaryDataOnDiskScope * getSpillScope() const = 0;
 
     virtual size_t numBuckets() const = 0;
 
@@ -117,13 +144,25 @@ private:
 
 using RadixUniqExactStatePtr = std::shared_ptr<IRadixUniqExactState>;
 
-/// Whether the argument of `uniqExact` has a type the radix partitioned `uniqExact` can compute. It may be `Nullable`,
-/// NULLs are skipped as `uniqExact` does.
-bool isRadixUniqExactSupported(const IDataType & argument_type);
+/// The keys are spilled only if there is a temporary data scope, and either `max_bytes` is set or the workload scheduler can
+/// ask the query to spill.
+struct RadixUniqExactSpillParams
+{
+    size_t max_bytes = 0;
+    /// The minimum memory of a stream before it spills, as `min_bytes_before_external_group_by` for a thread.
+    size_t min_bytes = 0;
+    size_t min_free_disk_space = 0;
+    TemporaryDataOnDiskScopePtr tmp_data_scope;
+    /// The query runs under a workload memory reservation that can ask it to spill.
+    bool spill_on_request = false;
+};
 
-/// The argument type must be supported (see `isRadixUniqExactSupported`).
+/// The argument of `uniqExact` may be `Nullable` and `LowCardinality`: NULLs are skipped as `uniqExact` does.
 RadixUniqExactStatePtr createRadixUniqExactState(
-    const IDataType & argument_type, size_t num_streams, const StatsCollectingParams & stats_collecting_params);
+    const IDataType & argument_type,
+    size_t num_streams,
+    const StatsCollectingParams & stats_collecting_params,
+    const RadixUniqExactSpillParams & spill_params);
 
 
 class RadixUniqExactRouteTransform final : public IProcessor
@@ -139,9 +178,16 @@ public:
 
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
+    std::span<ISpillable * const> getSpillables() override;
+    ProcessorMemoryStats getMemoryStats() const { return state->getStreamMemoryStats(stream); }
+    size_t spill(size_t at_least_bytes);
+    const TemporaryDataOnDiskScope * getSpillScope() const { return state->getSpillScope(); }
+
 private:
     RadixUniqExactStatePtr state;
     const size_t stream;
+    SpillableAdapter<RadixUniqExactRouteTransform> spillable{*this};
+    ISpillable * const spillable_ptr = &spillable;
     const size_t key_position;
     RowsBeforeStepCounterPtr rows_before_aggregation;
     Chunk current_chunk;

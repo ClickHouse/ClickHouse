@@ -18,41 +18,41 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-class YTsarususDictionarySource final : public IDictionarySource
+class YTsaurusDictionarySource final : public IDictionarySource
 {
 public:
-    YTsarususDictionarySource(
+    YTsaurusDictionarySource(
         ContextPtr context_,
         const DictionaryStructure & dict_struct_,
         std::shared_ptr<YTsaurusStorageConfiguration> configuration_,
         const Block & sample_block_,
         const String & name);
 
-    YTsarususDictionarySource(const YTsarususDictionarySource & other);
+    YTsaurusDictionarySource(const YTsaurusDictionarySource & other);
 
-    ~YTsarususDictionarySource() override;
+    ~YTsaurusDictionarySource() override;
 
     BlockIO loadAll() override;
 
     BlockIO loadUpdatedAll() override
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method loadUpdatedAll is unsupported for YTsarususDictionarySource");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method loadUpdatedAll is unsupported for YTsaurusDictionarySource");
     }
 
-    bool supportsSelectiveLoad() const override;
+    [[nodiscard]] bool supportsSelectiveLoad() const override;
 
     BlockIO loadIds(const VectorWithMemoryTracking<UInt64> & ids) override;
 
     BlockIO loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows) override;
 
-    bool isModified() const override { return true; }
+    [[nodiscard]] bool isModified() const override { return true; }
 
     /// Not yet supported
-    bool hasUpdateField() const override { return false; }
+    [[nodiscard]] bool hasUpdateField() const override { return false; }
 
-    DictionarySourcePtr clone() const override { return std::make_shared<YTsarususDictionarySource>(*this); }
+    [[nodiscard]] DictionarySourcePtr clone() const override { return std::make_shared<YTsaurusDictionarySource>(*this); }
 
-    std::string toString() const override;
+    [[nodiscard]] std::string toString() const override;
 
 private:
     ContextPtr context;

@@ -129,6 +129,7 @@ public:
 
     void recordDirectoryPath(const std::string & path, DirectoryRemoteInfo info);
     void moveDirectory(const std::string & from, const std::string & to);
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void removeDirectory(const std::string & path);
     /// Switches the directory to the explicit file list form. This is a one-way transition.
     void markDirectoryExplicit(const std::string & path);
@@ -155,6 +156,8 @@ public:
     /// File Read Methods
 
     std::optional<FileRemoteInfo> getFileRemoteInfo(const std::string & path) const;
+    /// The blob key of the file (see `getBlobKey`) and its info, without copying the files of the directory.
+    std::optional<std::pair<std::string, FileRemoteInfo>> getFileBlobKeyAndRemoteInfo(const std::string & path) const;
     bool existsFile(const std::string & path) const;
 
     /// Snapshot Methods
