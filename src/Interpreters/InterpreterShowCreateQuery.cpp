@@ -160,7 +160,7 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
         }
 
         if (!create_query)
-            create_query = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, getContext());
+            create_query = DatabaseCatalog::instance().getDatabaseOfTable(table_id)->getCreateTableQuery(table_id.table_name, getContext());
 
         auto & ast_create_query = create_query->as<ASTCreateQuery &>();
 

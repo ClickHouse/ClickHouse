@@ -135,9 +135,6 @@ static void fillDataWithDatabasesTablesColumns(MutableColumns & res_columns, con
         if (check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
 
-        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-            continue; // skipping internal database temporary tables
-
         res_columns[0]->insert(database_name);
         res_columns[1]->insert(DATABASE_CONTEXT);
         res_columns[2]->insertDefault();

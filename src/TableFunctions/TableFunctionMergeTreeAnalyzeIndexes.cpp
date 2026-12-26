@@ -412,10 +412,6 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
         source_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid).second;
         if (!source_table)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table with UUID {} does not exist", source_table_id.uuid);
-        /// The UUID is from the query, and the UUID of a temporary table is not a secret (it is in the internal name
-        /// of the table), while every privilege on a temporary table is granted to everyone.
-        /// So a temporary table, which belongs to some session, is not given out this way.
-        DatabaseCatalog::assertNotTemporaryDatabase(source_table->getStorageID().database_name);
     }
     else
         source_table = DatabaseCatalog::instance().getTable(source_table_id, context);

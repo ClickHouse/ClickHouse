@@ -317,12 +317,11 @@ SHOW DATABASES NOT LIKE '%de%'
 ```
 
 ```text title="Response"
-┌─name───────────────────────────┐
-│ _temporary_and_external_tables │
-│ system                         │
-│ test                           │
-│ tutorial                       │
-└────────────────────────────────┘
+┌─name───────────────┐
+│ INFORMATION_SCHEMA │
+│ information_schema │
+│ system             │
+└────────────────────┘
 ```
 
 Finally, we can get the names of only the first two databases:
@@ -332,10 +331,10 @@ SHOW DATABASES LIMIT 2
 ```
 
 ```text title="Response"
-┌─name───────────────────────────┐
-│ _temporary_and_external_tables │
-│ default                        │
-└────────────────────────────────┘
+┌─name───────────────┐
+│ INFORMATION_SCHEMA │
+│ default            │
+└────────────────────┘
 ```
 
 ### See also {#see-also}
