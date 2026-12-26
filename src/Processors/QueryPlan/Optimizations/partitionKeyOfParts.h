@@ -35,7 +35,8 @@ namespace QueryPlanOptimizations
 /// different, it is an allowed operation: a function of a column whose type could have been changed is
 /// not proved by this check unless the function is monotonic, so the caller must not accept it.
 ///
-/// With `key_element` only that element of the partition key is checked.
+/// With `key_element` only that element of the partition key is computed and checked. The other elements can
+/// then be computed from several columns.
 bool partsFollowPartitionKey(
     const ReadFromMergeTree & reading, const RangesInDataParts & parts, std::optional<size_t> key_element = std::nullopt);
 

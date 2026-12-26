@@ -46,7 +46,10 @@ bool partsFollowPartitionKey(
     for (const auto & column : minmax_columns)
         block.insert({std::move(columns[column_index++]), column.type, column.name});
 
-    const auto partition_columns = MergeTreePartition::executePartitionByExpression(metadata, block, reading.getContext());
+    /// The values of a row in `block` can be from different rows of the part. An element of several columns could
+    /// throw for them (`intDiv(1, a + b)`), so the elements that are not checked must not be computed.
+    const auto partition_columns
+        = MergeTreePartition::executePartitionByExpression(metadata, block, reading.getContext(), key_element);
 
     Block partition_key_sample;
     for (const auto & column : partition_columns)
@@ -65,7 +68,7 @@ bool partsFollowPartitionKey(
             if (key_element)
             {
                 const auto & partition_value = part.data_part->partition.value;
-                if (*key_element >= partition_value.size() || value[*key_element] != partition_value[*key_element])
+                if (*key_element >= partition_value.size() || value.front() != partition_value[*key_element])
                     return false;
                 continue;
             }
