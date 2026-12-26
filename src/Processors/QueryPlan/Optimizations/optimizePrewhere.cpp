@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <Columns/ColumnConst.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -708,6 +709,14 @@ bool optimizePrewhere(
     }
 
     source_step_with_filter->updatePrewhereInfo(prewhere_info);
+
+    /// The read returns a condition that it keeps as a full column, but the steps above were built on the header of the filter,
+    /// where a condition like `if(x, 1, 1)` is a constant.
+    const auto new_header = remaining_expr.updateHeader(*source_step_with_filter->getOutputHeader());
+    for (const auto & column : *filter_step->getOutputHeader())
+        if (const auto * constant = typeid_cast<const ColumnConst *>(column.column.get());
+            constant && !isColumnConst(*new_header.getByName(column.name).column))
+            remaining_expr.addOrReplaceInOutputs(remaining_expr.addColumn(constant->getPtr(), column.type, column.name));
 
     QueryPlanStepPtr new_step;
     if (!fully_moved_to_prewhere)
