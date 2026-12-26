@@ -101,6 +101,7 @@
 #include <IO/SharedThreadPools.h>
 #include <IO/S3/Credentials.h>
 #include <Interpreters/CancellationChecker.h>
+#include <Interpreters/Cluster.h>
 #include <Interpreters/ServerAsynchronousMetrics.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DNSCacheUpdater.h>
@@ -211,6 +212,7 @@
 #if USE_NURAFT
 #    include <Coordination/FourLetterCommand.h>
 #    include <Coordination/KeeperAsynchronousMetrics.h>
+#    include <Coordination/KeeperStateManager.h>
 #    include <Server/KeeperTCPHandlerFactory.h>
 #endif
 
@@ -2883,6 +2885,23 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_sndbuf],
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
+
+            /// An invalid ZooKeeper host (or another error in its arguments) must reject the reload before `config().replace`:
+            /// after it, `system.server_settings`, which builds the arguments from the live config, would fail until the file is fixed,
+            /// and `reloadAuxiliaryZooKeepersConfigIfChanged` below would throw for an auxiliary ZooKeeper already in use.
+            zkutil::validateZooKeeperConfig(*reload_config);
+            /// Not done with the bootstrap config at startup, where `from_zk` is not resolved yet: the initial load of
+            /// `main_config_reloader` comes here too.
+            zkutil::validateAuxiliaryZooKeepersConfig(*reload_config);
+            /// The same for a `remote_servers` replica host, read from the file-only config like `setClustersConfig` below:
+            /// found there, it would leave neither the old clusters nor the new ones, and a retry of the same file would be skipped.
+            Clusters::validateHosts(*loaded_config);
+#if USE_NURAFT
+            /// The same for a Keeper raft `hostname`, read from the config `updateKeeperConfiguration` below gets: it is not
+            /// a client host unless `keeper_server` is the selected ZooKeeper config, so `validateZooKeeperConfig` may skip it.
+            if (reload_config->has("keeper_server"))
+                KeeperStateManager::validateHosts(*reload_config);
+#endif
 
             /// Parsed BEFORE config().replace below, for the same reason as above.
             auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);

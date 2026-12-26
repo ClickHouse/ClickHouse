@@ -32,6 +32,11 @@ public:
         int port,
         KeeperContextPtr keeper_context_);
 
+    /// Throws on a raft `hostname` that `parseServersConfiguration` would reject, without parsing anything else.
+    /// A config reload calls it before it replaces the live config: `parseServersConfiguration` runs only after that,
+    /// so a bad hostname found there would reject the reload while keeping the rest of the new config installed.
+    static void validateHosts(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix = "keeper_server");
+
     void loadLogStore(uint64_t last_commited_index, uint64_t logs_to_keep);
 
     /// Flush logstore and call shutdown of background thread
