@@ -1,6 +1,7 @@
 #include <Access/LDAPClient.h>
 #include <Common/Exception.h>
 #include <base/scope_guard.h>
+#include <Common/SignalHandlers.h>
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 
@@ -65,6 +66,17 @@ void LDAPClient::Params::updateHash(SipHash & hash) const
     ::updateHash(hash, user);
     ::updateHash(hash, password);
     ::updateHash(hash, static_cast<int>(follow_referrals)); // Include follow referral behavior
+    ::updateHash(hash, static_cast<int>(protocol_version));
+    ::updateHash(hash, static_cast<int>(enable_tls));
+    ::updateHash(hash, static_cast<int>(tls_minimum_protocol_version));
+    ::updateHash(hash, static_cast<int>(tls_require_cert));
+    ::updateHash(hash, tls_cert_file);
+    ::updateHash(hash, tls_key_file);
+    ::updateHash(hash, tls_ca_cert_file);
+    ::updateHash(hash, tls_ca_cert_dir);
+    ::updateHash(hash, tls_cipher_suite);
+    ::updateHash(hash, static_cast<int>(sasl_mechanism));
+    ::updateHash(hash, search_limit);
 
     if (user_dn_detection)
         user_dn_detection->updateHash(hash);
@@ -177,6 +189,9 @@ void LDAPClient::handleError(int result_code, String text)
 
     if (result_code != LDAP_SUCCESS)
     {
+        if (!primary_server_bound)
+            last_error_code = result_code;
+
         const char * raw_err_str = ldap_err2string(result_code);
         if (raw_err_str && *raw_err_str != '\0')
         {
@@ -254,6 +269,12 @@ bool LDAPClient::openConnection()
         params.follow_referrals ? LDAP_OPT_ON : LDAP_OPT_OFF));
 #endif
 
+    /// The library retries a `poll` that was interrupted by a signal. A periodic signal (for example
+    /// the global query profiler) would interrupt the connection poll before `network_timeout` can
+    /// expire and make the library restart the poll with its full timeout, so the profiler signals are
+    /// blocked for the duration of authentication in `authenticate`. With the signals blocked,
+    /// restarting a poll is still needed so that an interrupted response wait is retried for the
+    /// remaining timeout instead of failing with `LDAP_SERVER_DOWN`.
     handleError(ldap_set_option(handle, LDAP_OPT_RESTART, LDAP_OPT_ON));
 
 #ifdef LDAP_OPT_KEEPCONN
@@ -374,6 +395,10 @@ bool LDAPClient::openConnection()
                 handleError(rc);
             }
 
+            /// A failure after this point, for example while searching a referral server, does not
+            /// mean that the configured server is unreachable.
+            primary_server_bound = true;
+
             // Once bound, run the user DN search query and update the default value, if asked.
             if (params.user_dn_detection)
             {
@@ -405,6 +430,7 @@ void LDAPClient::closeConnection() noexcept
 
     ldap_unbind_ext_s(handle, nullptr, nullptr);
     handle = nullptr;
+    primary_server_bound = false;
     final_user_name.clear();
     final_bind_dn.clear();
     final_user_dn.clear();
@@ -590,7 +616,9 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
             }
 
             case -1:
+            {
                 throw Exception(ErrorCodes::LDAP_ERROR, "Failed to process LDAP search message");
+            }
         }
     }
 
@@ -608,6 +636,12 @@ bool LDAPSimpleAuthClient::authenticate(const RoleSearchParamsList * role_search
     // Silently reject authentication attempt if the password is empty as if it didn't match.
     if (params.password.empty())
         return false;
+
+    /// A periodic signal from the query profiler would interrupt the blocking connection and response
+    /// waits inside the LDAP client library: the connection timeout could be prevented from expiring,
+    /// and an interrupted bind or search could fail with `LDAP_SERVER_DOWN`. The signals stay pending
+    /// and are delivered when authentication finishes.
+    BlockSignalsScope block_profiler_signals({SIGUSR1, SIGUSR2});
 
     SCOPE_EXIT({ closeConnection(); });
 

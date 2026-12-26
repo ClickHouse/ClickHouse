@@ -1,0 +1,9 @@
+<clickhouse>
+    <!-- Lowers `unreachable_cooldown` while a login against the server is in flight. The file name
+         must sort after `ldap_servers.xml`, which defines the original value. -->
+    <ldap_servers>
+        <reload_cooldown>
+            <unreachable_cooldown>5</unreachable_cooldown>
+        </reload_cooldown>
+    </ldap_servers>
+</clickhouse>
