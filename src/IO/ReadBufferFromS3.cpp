@@ -306,7 +306,8 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 {
     size_t initial_n = n;
     size_t sleep_time_with_backoff_milliseconds = 100;
-    for (size_t attempt = 1; n > 0; ++attempt)
+    size_t attempt = 1;
+    while (n > 0)
     {
         bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
         size_t bytes_copied = 0;
@@ -351,6 +352,15 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 
             /// Read remaining bytes after the end of the payload
             body.tryIgnore(std::numeric_limits<size_t>::max());
+
+            /// A successful empty response denotes EOF. Avoid spinning forever when the caller
+            /// reads past the object end. Non-empty short responses continue below from the new
+            /// offset and are still expected to fill the requested range.
+            if (!bytes_copied)
+            {
+                observe_request_metrics();
+                return initial_n - n;
+            }
         }
         catch (...)
         {
@@ -366,6 +376,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
             sleep_time_with_backoff_milliseconds *= 2;
+            ++attempt;
         }
 
         observe_request_metrics();

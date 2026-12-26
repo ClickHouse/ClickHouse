@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <base/clickhouseGetEnv.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <iterator>
@@ -44,6 +45,11 @@ namespace DB::Setting
     extern const SettingsBool filesystem_cache_prefer_bigger_buffer_size;
     extern const SettingsBool read_from_filesystem_cache_if_exists_otherwise_bypass_cache;
     extern const SettingsUInt64 remote_read_min_bytes_for_seek;
+}
+
+namespace DB::S3RequestSetting
+{
+    extern const S3RequestSettingsUInt64 max_single_read_retries;
 }
 
 namespace DB::FileCacheSetting
@@ -452,6 +458,73 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
     ASSERT_EQ(requests, 2u);
     ASSERT_TRUE(released_before_retry.load());
     ASSERT_EQ(CountedSession::OustandingObjects(), baseline);
+}
+
+TEST_F(ReadBufferFromS3Test, ReadBigAtDoesNotConsumeRetriesOnShortResponses)
+{
+    const auto client = std::make_shared<ClientFake>();
+    DB::ReadSettings read_settings;
+    DB::S3::S3RequestSettings request_settings;
+    request_settings[DB::S3RequestSetting::max_single_read_retries] = 4;
+
+    const std::string object(512, 'x');
+    std::atomic<bool> failed_read = false;
+    bool injected_failure = false;
+    std::vector<size_t> request_offsets;
+    client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest & request) -> Aws::S3::Model::GetObjectOutcome
+    {
+        const std::string range(request.GetRange());
+        const size_t dash = range.find('-');
+        const size_t begin = std::stoull(range.substr(std::string_view("bytes=").size(), dash - std::string_view("bytes=").size()));
+        const size_t requested_end = std::stoull(range.substr(dash + 1));
+        const size_t end = std::min(object.size(), std::min(requested_end + 1, begin + 128));
+        request_offsets.push_back(begin);
+
+        std::unique_ptr<DB::ReadBuffer> response_body;
+        if (begin == 384 && !injected_failure)
+        {
+            injected_failure = true;
+            response_body = std::make_unique<ThrowingResponseBody>(failed_read, std::make_shared<CountedSession>());
+        }
+        else
+            response_body = std::make_unique<FakeResponseBody>(object.substr(begin, end - begin), std::make_shared<CountedSession>());
+
+        auto response_stream = Aws::Utils::Stream::ResponseStream(
+            Aws::New<DB::StdStreamFromReadBuffer>("test response stream", std::move(response_body), end - begin));
+        Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
+            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(end - begin)}});
+        return Aws::S3::Model::GetObjectOutcome(Aws::S3::Model::GetObjectResult(std::move(aws_result)));
+    };
+
+    auto subject = DB::ReadBufferFromS3(client, "test_bucket", "test_key", "test_version_id", request_settings, read_settings);
+    std::vector<char> result(object.size());
+    ASSERT_EQ(subject.readBigAt(result.data(), result.size(), 0, {}), object.size());
+    ASSERT_TRUE(failed_read.load());
+    ASSERT_EQ(request_offsets, std::vector<size_t>({0, 128, 256, 384, 384}));
+    ASSERT_EQ(std::string(result.data(), result.size()), object);
+}
+
+TEST_F(ReadBufferFromS3Test, ReadBigAtStopsAtSuccessfulEmptyResponse)
+{
+    const auto client = std::make_shared<ClientFake>();
+    size_t requests = 0;
+    client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest &) -> Aws::S3::Model::GetObjectOutcome
+    {
+        ++requests;
+        auto response_body = std::make_unique<FakeResponseBody>("", std::make_shared<CountedSession>());
+        auto response_stream = Aws::Utils::Stream::ResponseStream(
+            Aws::New<DB::StdStreamFromReadBuffer>("test response stream", std::move(response_body), 0));
+        Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
+            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", "0"}});
+        return Aws::S3::Model::GetObjectOutcome(Aws::S3::Model::GetObjectResult(std::move(aws_result)));
+    };
+
+    DB::ReadSettings read_settings;
+    auto subject = DB::ReadBufferFromS3(
+        client, "test_bucket", "test_key", "test_version_id", DB::S3::S3RequestSettings(), read_settings);
+    std::array<char, 1> result{};
+    ASSERT_EQ(subject.readBigAt(result.data(), result.size(), 0, {}), 0u);
+    ASSERT_EQ(requests, 1u);
 }
 
 TEST_F(ReadBufferFromS3Test, MissingResponseETagIsNotRejected)
