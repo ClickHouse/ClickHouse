@@ -1557,6 +1557,15 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
 
+    /// `group_by_each_block_no_merge` is written only when the mode is on, and the setting is `IMPORTANT`.
+    /// A peer that knows the name runs the per-block flush, and its default keeps the mode off when the name
+    /// is absent. A peer that does not know the name skips an ordinary name, so it would silently run a fully
+    /// merged aggregation instead of the requested per-block flush; for an `IMPORTANT` name it rejects the
+    /// plan. A plan with the mode off carries nothing, so such a peer reads it as before. It is written for every
+    /// version, so it must stay above the early return below.
+    if (params.group_by_each_block_no_merge)
+        settings[QueryPlanSerializationSetting::group_by_each_block_no_merge] = true;
+
     /// From this version the step carries the hash version and the choice of the methods in its bytes (see
     /// `serializeAggregationMethods`), and the settings below are not needed.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION)
@@ -1572,14 +1581,6 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     /// setting always takes effect on remote aggregation under `serialize_query_plan = 1`.
     if (!params.enable_packed_string_keys)
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
-
-    /// `group_by_each_block_no_merge` is written only when the mode is on, and the setting is `IMPORTANT`.
-    /// A peer that knows the name runs the per-block flush, and its default keeps the mode off when the name
-    /// is absent. A peer that does not know the name skips an ordinary name, so it would silently run a fully
-    /// merged aggregation instead of the requested per-block flush; for an `IMPORTANT` name it rejects the
-    /// plan. A plan with the mode off carries nothing, so such a peer reads it as before.
-    if (params.group_by_each_block_no_merge)
-        settings[QueryPlanSerializationSetting::group_by_each_block_no_merge] = true;
 
     /// The plan default of `enable_fixed_and_packed_string_keys_in_aggregation` is `false`: the serialized method,
     /// which an initiator predating the setting uses for these keys. Every supported peer knows the name, so it
