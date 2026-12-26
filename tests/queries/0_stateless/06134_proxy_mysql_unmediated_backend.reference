@@ -1,0 +1,7 @@
+switch:
+  login: ERR: ClickHouse proxy: the backend requested an authentication method other than mysql_native_password, which the proxy cannot mediate
+eof:
+  login: ERR: ClickHouse proxy: the backend does not support CLIENT_DEPRECATE_EOF
+good:
+  login: OK
+  answer: True

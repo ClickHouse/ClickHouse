@@ -57,6 +57,9 @@ int mainEntryClickHouseGitImport(int argc, char ** argv);
 int mainEntryClickHouseLocal(int argc, char ** argv);
 int mainEntryClickHouseObfuscator(int argc, char ** argv);
 int mainEntryClickHouseOomCanary(int argc, char ** argv);
+#if !defined(OS_WINDOWS)
+int mainEntryClickHouseProxy(int argc, char ** argv);
+#endif
 #if ENABLE_CLICKHOUSE_SU
 int mainEntryClickHouseSU(int argc, char ** argv);
 #endif
@@ -167,6 +170,9 @@ std::pair<std::string_view, MainFunc> clickhouse_applications[] =
 #endif
     {"benchmark", mainEntryClickHouseBenchmark},
     {"server", mainEntryClickHouseServer},
+#if !defined(OS_WINDOWS)
+    {"proxy", mainEntryClickHouseProxy},
+#endif
     {"extract-from-config", mainEntryClickHouseExtractFromConfig},
     {"compressor", mainEntryClickHouseCompressor},
     {"format", mainEntryClickHouseFormat},

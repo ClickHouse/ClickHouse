@@ -88,6 +88,7 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #include <fcntl.h>
 #if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #endif
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -123,9 +124,14 @@ namespace
     /// What the child writes to the parent if it cannot run the program.
     struct ChildFailure
     {
-        int fd; /// The descriptor that `dup2` could not set up, or -1 if `execv` failed.
+        int fd; /// The descriptor that `dup2` could not set up, or one of the negative `CHILD_FAILURE_*` values below.
         int error;
     };
+
+    /// The values of `ChildFailure::fd` for the failures that are not about a descriptor.
+    constexpr int CHILD_FAILURE_EXEC = -1;
+    constexpr int CHILD_FAILURE_CLOSE_DESCRIPTORS = -2;
+    constexpr int CHILD_FAILURE_SET_PROCESS_GROUP = -3;
 
     /// Called in the child after `vfork`, so only async-signal-safe functions.
     [[noreturn]] void reportChildFailure(int pipe_fd, int fd)
@@ -134,6 +140,33 @@ namespace
         while (-1 == ::write(pipe_fd, &failure, sizeof(failure)) && errno == EINTR) {}
         _exit(127);
     }
+
+    /// Closes every descriptor from @p first on, except @p keep (which must not be less than @p first).
+    /// Called in the child after `vfork`, so it uses only system calls.
+    int closeDescriptorsExcept(int first, int keep)
+    {
+#if defined(OS_LINUX)
+#if !defined(SYS_close_range)
+#define SYS_close_range 436
+#endif
+        if ((keep == first || 0 == syscall(SYS_close_range, first, keep - 1, 0))
+            && 0 == syscall(SYS_close_range, keep + 1, ~0U, 0))
+            return 0;
+        if (errno != ENOSYS)
+            return -1;
+#endif
+        /// Kernels without `close_range` (Linux before 5.9).
+        rlimit limit{};
+        if (0 != getrlimit(RLIMIT_NOFILE, &limit))
+            return -1;
+        const rlim_t end = std::min<rlim_t>(limit.rlim_cur, 1 << 20);
+        /// Most of the descriptors are not open, so the errors are expected.
+        for (rlim_t fd = first; fd < end; ++fd)
+            if (static_cast<int>(fd) != keep)
+                [[maybe_unused]] int err = close(static_cast<int>(fd));
+        return 0;
+    }
+
 }
 #endif
 
@@ -273,6 +306,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
 {
     logCommand(filename, argv);
     ProfileEvents::increment(ProfileEvents::ExecuteShellCommand);
+    chassert(!config.close_inherited_descriptors || (config.read_fds.empty() && config.write_fds.empty()));
 
     PipeFDs pipe_stdin;
     PipeFDs pipe_stdout;
@@ -379,7 +413,16 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     sigset_t empty_mask;
     sigemptyset(&empty_mask);
     check_spawn_setup(posix_spawnattr_setsigmask(&attributes, &empty_mask));
-    check_spawn_setup(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK));
+
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT` already gives `close_inherited_descriptors`.
+    int spawn_flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK;
+    if (config.new_process_group)
+    {
+        /// Process group 0 means a new group with the ID equal to the pid of the child.
+        check_spawn_setup(posix_spawnattr_setpgroup(&attributes, 0));
+        spawn_flags |= POSIX_SPAWN_SETPGROUP;
+    }
+    check_spawn_setup(posix_spawnattr_setflags(&attributes, static_cast<short>(spawn_flags)));
 
     pid_t pid = -1;
     if (int error = posix_spawn(&pid, filename, &file_actions, &attributes, argv, environ))
@@ -448,6 +491,14 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
                 reportChildFailure(pipe_child_failure.fds_rw[1], fd);
         }
 
+        /// Keep the descriptor of the failure pipe: it is closed on exec anyway.
+        if (config.close_inherited_descriptors
+            && 0 != closeDescriptorsExcept(STDERR_FILENO + 1, pipe_child_failure.fds_rw[1]))
+            reportChildFailure(pipe_child_failure.fds_rw[1], CHILD_FAILURE_CLOSE_DESCRIPTORS);
+
+        if (config.new_process_group && 0 != setpgid(0, 0))
+            reportChildFailure(pipe_child_failure.fds_rw[1], CHILD_FAILURE_SET_PROCESS_GROUP);
+
         // Reset the signal mask: it may be non-empty and will be inherited
         // by the child process, which might not expect this.
         sigset_t mask;
@@ -458,7 +509,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         execv(filename, argv);
         /// If the process is running, then `execv` does not return here.
 
-        reportChildFailure(pipe_child_failure.fds_rw[1], -1);
+        reportChildFailure(pipe_child_failure.fds_rw[1], CHILD_FAILURE_EXEC);
     }
     // NOLINTEND(clang-analyzer-unix.Vfork)
 
@@ -481,8 +532,14 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         while (-1 == waitpid(pid, &status, 0) && errno == EINTR) {}
         res->pid = -1;
 
-        if (failure.fd == -1)
+        if (failure.fd == CHILD_FAILURE_EXEC)
             ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot execute {}", filename);
+        if (failure.fd == CHILD_FAILURE_CLOSE_DESCRIPTORS)
+            ErrnoException::throwWithErrno(
+                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot close inherited descriptors in child process");
+        if (failure.fd == CHILD_FAILURE_SET_PROCESS_GROUP)
+            ErrnoException::throwWithErrno(
+                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot put child process into a new process group");
         ErrnoException::throwWithErrno(
             ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot set up file descriptor {} of child process", failure.fd);
     }

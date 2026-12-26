@@ -263,6 +263,12 @@ namespace Net
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
 
+        void setIndependentReadWrite(bool flag);
+        /// See `SecureSocketImpl::setIndependentReadWrite`.
+
+        void setPeerIsLocalHost(bool flag);
+        /// See `SecureSocketImpl::setPeerIsLocalHost`.
+
 
     protected:
         void acceptSSL();
