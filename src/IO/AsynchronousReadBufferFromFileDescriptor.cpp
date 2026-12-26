@@ -47,8 +47,12 @@ std::string AsynchronousReadBufferFromFileDescriptor::getFileName() const
 
 std::future<IAsynchronousReader::Result> AsynchronousReadBufferFromFileDescriptor::asyncReadInto(char * data, size_t size, Priority priority)
 {
+    /// `AsynchronousReadBufferFromFileWithDescriptorsCache` sets `fd` after the base constructor.
+    if (!descriptor)
+        descriptor = std::make_shared<IAsynchronousReader::LocalFileDescriptor>(fd);
+
     IAsynchronousReader::Request request;
-    request.descriptor = std::make_shared<IAsynchronousReader::LocalFileDescriptor>(fd);
+    request.descriptor = descriptor;
     request.buf = data;
     request.size = size;
     request.offset = file_offset_of_buffer_end;
@@ -56,7 +60,7 @@ std::future<IAsynchronousReader::Result> AsynchronousReadBufferFromFileDescripto
     request.ignore = bytes_to_ignore;
     request.direct_io = direct_io;
 
-    return reader.submit(request);
+    return reader.submit(std::move(request));
 }
 
 
