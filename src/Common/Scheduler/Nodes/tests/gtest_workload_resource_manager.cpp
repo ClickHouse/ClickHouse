@@ -5920,6 +5920,88 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdExempt
     MemoryReservation exempt_reserved(link, "exempt_reserved", 100, 1, deadlineIn(std::chrono::seconds(10)), /*exempt_from_admission_threshold_=*/ true);
 }
 
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdExemptQueryPassesWaitingQuery)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 500, max_waiting_queries = 1");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceLink link = c->get("memory");
+
+    TestAllocation a(link, "a", 600);
+    a.waitSync();
+    WaitingQuery waiting(link, "waiting");
+    waitPendingAllocations(link, 1);
+
+    // The query ahead may wait for memory of the initial query, so neither it nor the full queue stops the exempt one
+    {
+        MemoryReservation exempt(link, "exempt", 100, 1, deadlineIn(std::chrono::seconds(10)), /*exempt_from_admission_threshold_=*/ true);
+        EXPECT_FALSE(waiting.admitted);
+    }
+
+    // The hard limit still applies: without room the exempt query waits and evicts nobody
+    try
+    {
+        MemoryReservation large(link, "large", 500, 1, deadlineIn(std::chrono::milliseconds(50)), /*exempt_from_admission_threshold_=*/ true);
+        FAIL() << "Expected the admission to time out";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), ErrorCodes::MEMORY_RESERVATION_ACQUISITION_TIMEOUT);
+    }
+    EXPECT_NO_THROW(a.throwReason());
+
+    a.setSize(0);
+    a.waitSync();
+    waiting.waitAdmitted();
+}
+
+namespace
+{
+
+/// A query waiting in `x` counts the memory of `y` against the threshold, so it must not hide an exempt query in `y`
+void checkExemptQueryPassesSibling(const String & all, const String & x, const String & y)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS " + all);
+    t.query("CREATE WORKLOAD x IN all SETTINGS " + x);
+    t.query("CREATE WORKLOAD y IN all SETTINGS " + y);
+
+    ClassifierPtr cx = t.manager->acquire("x");
+    ClassifierPtr cy = t.manager->acquire("y");
+    ResourceLink x_link = cx->get("memory");
+    ResourceLink y_link = cy->get("memory");
+
+    TestAllocation a(y_link, "a", 600);
+    a.waitSync();
+    WaitingQuery waiting(x_link, "waiting");
+    waitPendingAllocations(x_link, 1);
+
+    MemoryReservation exempt(y_link, "exempt", 100, 1, deadlineIn(std::chrono::seconds(10)), /*exempt_from_admission_threshold_=*/ true);
+    EXPECT_FALSE(waiting.admitted);
+
+    a.setSize(0);
+    a.waitSync();
+    waiting.waitAdmitted();
+}
+
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdExemptQueryPassesFairSibling)
+{
+    checkExemptQueryPassesSibling("max_memory = 1000, max_memory_before_queue = 500", "weight = 1", "weight = 1");
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdExemptQueryPassesHigherPrecedence)
+{
+    // Without a hard limit the higher precedence can not evict, so it waits for the lower one
+    checkExemptQueryPassesSibling("max_memory_before_queue = 500", "precedence = 1", "precedence = 2");
+}
+
 TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdNoHardLimitEvictsNothing)
 {
     ResourceTest t;

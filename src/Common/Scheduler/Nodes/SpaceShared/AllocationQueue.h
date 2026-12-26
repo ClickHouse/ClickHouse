@@ -55,6 +55,9 @@ public:
 
 private:
     bool setIncrease();
+    /// Moves pending allocations exempt from the admission threshold ahead of the others, keeping the order
+    /// among them. Returns true iff the order changed. Requires `mutex`.
+    bool moveExemptToFront();
     bool setDecrease();
     /// Publishes the increase and decrease changed by a settings update, then unlocks `lock` and propagates.
     void propagateAfterSettingsUpdate(std::unique_lock<std::mutex> & lock);

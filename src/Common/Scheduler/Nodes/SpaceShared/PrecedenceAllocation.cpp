@@ -196,14 +196,15 @@ bool PrecedenceAllocation::selectIncrease()
     {
         // The admission threshold may hold back a new allocation without evicting anyone, so it must not
         // hide the growth of a running allocation in another branch. FairAllocation already serves those first.
-        for (auto & child : increasing_children)
-        {
-            if (child.increase->kind != IncreaseRequest::Kind::Pending)
-            {
-                increase_child = &child;
-                break;
-            }
-        }
+        auto it = std::find_if(increasing_children.begin(), increasing_children.end(),
+            [](const ISpaceSharedNode & child) { return child.increase->kind != IncreaseRequest::Kind::Pending; });
+        // Neither may it hide an allocation exempt from the threshold. Under a hard limit the exempt one may not
+        // fit, and then it would hold back higher precedence, so the order of precedence is kept.
+        if (it == increasing_children.end() && min_max_allocated == std::numeric_limits<ResourceCost>::max())
+            it = std::find_if(increasing_children.begin(), increasing_children.end(),
+                [](const ISpaceSharedNode & child) { return child.increase->allocation.exempt_from_admission_threshold; });
+        if (it != increasing_children.end())
+            increase_child = &*it;
     }
     increase = increase_child ? increase_child->increase : nullptr;
     return old_increase != increase;

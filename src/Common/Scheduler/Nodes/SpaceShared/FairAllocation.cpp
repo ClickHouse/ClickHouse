@@ -175,6 +175,18 @@ void FairAllocation::selectIncrease()
     increase_child = !increasing_children.empty() ?
         &*increasing_children.begin() :
         (!pending_children.empty() ? &*pending_children.begin() : nullptr);
+    if (admission_queueing && increasing_children.empty())
+    {
+        // A pending request held back by the admission threshold must not hide an exempt one of another child
+        for (auto & child : pending_children)
+        {
+            if (child.increase->allocation.exempt_from_admission_threshold)
+            {
+                increase_child = &child;
+                break;
+            }
+        }
+    }
     increase = increase_child ? increase_child->increase : nullptr;
 }
 
@@ -311,6 +323,10 @@ void FairAllocation::updateAdmissionQueueing(bool new_value)
     admission_queueing = new_value;
     for (auto & [name, child] : children)
         child->updateAdmissionQueueing(admission_queueing);
+    IncreaseRequest * old_increase = increase;
+    selectIncrease();
+    if (old_increase != increase && parent)
+        propagate(Update().setIncrease(increase));
 }
 
 }

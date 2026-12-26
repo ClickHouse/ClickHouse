@@ -54,8 +54,9 @@ bool AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
             getWorkloadName(), formatReadableCost(initial_size), formatReadableCost(min_max_allocated));
     }
     // Under an admission threshold every new allocation waits for admission, zero-size included
-    const bool pending = initial_size > 0 || (admission_queueing && !allocation.exempt_from_admission_threshold);
-    if (pending && max_queued >= 0 && pending_allocations.size() >= static_cast<size_t>(max_queued))
+    const bool exempt = admission_queueing && allocation.exempt_from_admission_threshold;
+    const bool pending = initial_size > 0 || (admission_queueing && !exempt);
+    if (pending && !exempt && max_queued >= 0 && pending_allocations.size() >= static_cast<size_t>(max_queued))
     {
         ++rejects;
         throw Exception(ErrorCodes::SERVER_OVERLOADED,
@@ -69,7 +70,12 @@ bool AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     if (pending) // Enqueue as a pending new allocation
     {
         allocation.increase.prepare(initial_size, IncreaseRequest::Kind::Pending);
-        pending_allocations.push_back(allocation);
+        // Exempt allocations are kept ahead of the others, see `moveExemptToFront`
+        auto position = pending_allocations.end();
+        if (exempt)
+            position = std::find_if(pending_allocations.begin(), pending_allocations.end(),
+                [](const ResourceAllocation & other) { return !other.exempt_from_admission_threshold; });
+        pending_allocations.insert(position, allocation);
         pending_allocations_size += initial_size;
         SCHED_DBG("{} -- insert(id={}, size={}, pending={})", basename, allocation.unique_id, initial_size, pending_allocations.size());
         if (&allocation == &*pending_allocations.begin() && increasing_allocations.empty()) // Only if it should be processed next
@@ -363,7 +369,29 @@ void AllocationQueue::propagateAfterSettingsUpdate(std::unique_lock<std::mutex> 
 void AllocationQueue::updateAdmissionQueueing(bool new_value)
 {
     std::lock_guard lock(mutex);
-    admission_queueing = new_value;
+    if (!std::exchange(admission_queueing, new_value) && new_value && moveExemptToFront())
+        scheduleActivation();
+}
+
+bool AllocationQueue::moveExemptToFront() // TSA_REQUIRES(mutex)
+{
+    // An allocation held back by the admission threshold may wait for the query that an exempt one belongs to
+    bool moved = false;
+    auto first_held = pending_allocations.begin();
+    for (auto it = pending_allocations.begin(); it != pending_allocations.end();)
+    {
+        auto current = it++;
+        if (!current->exempt_from_admission_threshold)
+            continue;
+        if (current == first_held)
+            ++first_held;
+        else
+        {
+            pending_allocations.splice(first_held, pending_allocations, current);
+            moved = true;
+        }
+    }
+    return moved;
 }
 
 void AllocationQueue::approveIncrease()
@@ -621,6 +649,8 @@ void AllocationQueue::updateQueueLimit(Int64 value)
     // calling `allocationFailed`.
     while (max_queued >= 0 && static_cast<size_t>(max_queued) < pending_allocations.size())
     {
+        if (admission_queueing && pending_allocations.back().exempt_from_admission_threshold)
+            break; // Only exempt allocations are left, and the limit does not apply to them
         ResourceAllocation & allocation = pending_allocations.back();
         pending_allocations.erase(pending_allocations.iterator_to(allocation));
         pending_allocations_size -= allocation.increase.size;
