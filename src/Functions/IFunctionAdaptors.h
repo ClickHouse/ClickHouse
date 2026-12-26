@@ -194,7 +194,6 @@ public:
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
 private:
-    /// The conditions that are common to `isIdempotent` and `isInvolution`.
     bool canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const;
 
     std::shared_ptr<IFunction> function;

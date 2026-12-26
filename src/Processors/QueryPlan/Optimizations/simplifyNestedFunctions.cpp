@@ -26,7 +26,6 @@ bool isSameConstant(const ActionsDAG::Node & lhs, const ActionsDAG::Node & rhs)
         && isSameValue(*lhs.column, *lhs.result_type, 0, *rhs.column, *rhs.result_type, 0);
 }
 
-/// Whether the nodes call the same function, and only the first arguments of the calls can be different.
 bool isSameCallExceptFirstArgument(const ActionsDAG::Node & lhs, const ActionsDAG::Node & rhs)
 {
     if (lhs.children.size() != rhs.children.size() || lhs.function_base->getName() != rhs.function_base->getName())

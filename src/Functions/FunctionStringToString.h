@@ -18,7 +18,6 @@ namespace ErrorCodes
 }
 
 
-/// The argument types for which the function is idempotent (see `IFunctionBase::isIdempotent`).
 enum class IdempotentStringFunction : uint8_t
 {
     No,

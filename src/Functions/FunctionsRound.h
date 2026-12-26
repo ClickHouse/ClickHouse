@@ -939,8 +939,7 @@ public:
     }
 
     /// `floor`, `ceil` and `trunc` can change their own result: `floor(0.29, 2)` is 0.28, because `0.29 * 100` is less than 29.
-    /// But `round` does not: a result is the number nearest to `k / 10^N` with an integer `k`, and multiplied by 10^N again, it is
-    /// closer than 0.5 to `k`, if `k` is not too large.
+    /// `round` does not: its result is nearest to `k / 10^N` for an integer `k`, and times 10^N it is closer than 0.5 to `k`, if `k` is not too large.
     [[nodiscard]] ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const override
     {
         const WhichDataType which(removeLowCardinalityAndNullable(arguments[0].type));

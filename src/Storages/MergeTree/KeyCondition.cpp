@@ -1446,8 +1446,7 @@ static bool columnHoldsNull(const IColumn & column, const IDataType & type);
 /// Uses the properties of `f` for a comparison of `f(x, ...)` with constants, if the result has the type of `x`:
 ///   - an involution: `f(x) = c` is `x = f(c)`. Both are returned, joined with `and`, because an index can be on `f(x)` or on `x`;
 ///   - an idempotent function: `f(x) = c` is false for every `x` if `f(c)` is not `c`.
-/// The same for `notEquals` (only an involution), and for `in` and `notIn` with a literal set.
-/// `node` is a non-inverted condition of `inverted_dag` in a boolean context. Returns nullptr if there is nothing to change.
+/// `node` is a non-inverted condition of `inverted_dag` in a boolean context.
 static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
     const ActionsDAG::Node & node,
     const String & name,
