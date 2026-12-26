@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
@@ -31,7 +32,9 @@ bool isRoot(const std::string & path)
 
 RemovalQueuePtr createRemovalQueue(const DiskPtr & disk, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)
 {
-    if (!config.getBool(config_prefix + ".persistent_removal_log", true))
+    /// A query-local disk does not take the queue that is persisted next to the metadata: the disk only reads,
+    /// and its removal thread would remove the blobs of that queue from the object storage.
+    if (DiskFromAST::isCreatingTransientDisk() || !config.getBool(config_prefix + ".persistent_removal_log", true))
         return std::make_unique<InMemoryRemovalQueue>();
 
     return std::make_unique<PersistentRemovalQueue>(
