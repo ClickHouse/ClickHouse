@@ -78,7 +78,7 @@ Negative: IN with subquery
 1	a
 3	c
 Negative: IN with table column - plan
-SELECT\n    __table1.color_id AS color_id,\n    __table1.payload AS payload\nFROM default.t AS __table1\nWHERE if(isNull(dictGetString(\'default.colors\', \'name\', __table1.color_id)), _CAST(NULL, \'Nullable(UInt8)\'), has(array(CAST(__table1.payload, \'Nullable(String)\')), dictGetString(\'default.colors\', \'name\', __table1.color_id)))\nORDER BY\n    __table1.color_id ASC,\n    __table1.payload ASC
+SELECT\n    __table1.color_id AS color_id,\n    __table1.payload AS payload\nFROM default.t AS __table1\nWHERE _CAST(has(array(CAST(__table1.payload, \'Nullable(String)\')), dictGetString(\'default.colors\', \'name\', __table1.color_id)), \'Nullable(UInt8)\')\nORDER BY\n    __table1.color_id ASC,\n    __table1.payload ASC
 Negative: IN with table column
 IN with composite key, default value - plan (should have negated IN)
 SELECT\n    __table1.k1 AS k1,\n    __table1.k2 AS k2,\n    __table1.payload AS payload\nFROM default.fact AS __table1\nWHERE notIn(tuple(__table1.k1, __table1.k2), (\n    SELECT\n        k1 AS k1,\n        k2 AS k2\n    FROM dictionary(\'default.dict_prices\')\n    WHERE notIn(tag, \'\')\n))\nORDER BY\n    __table1.k1 ASC,\n    __table1.k2 ASC,\n    __table1.payload ASC
