@@ -1,8 +1,10 @@
 #include <DataTypes/Serializations/SerializationMap.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/Serializations/SerializationMapKeysOrValues.h>
 #include <DataTypes/Serializations/SerializationMapSize.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
@@ -48,6 +50,20 @@ UInt128 SerializationMap::getHash(const SerializationPtr & nested_, MergeTreeMap
     return hash.get128();
 }
 
+namespace
+{
+
+/// The JSON value of these types is not a string, so `deserializeTextJSON` cannot read a key of such a type from a JSON string.
+bool isJSONKeyReadAsText(const DataTypePtr & key_type)
+{
+    auto type = removeLowCardinality(key_type);
+    WhichDataType which(type);
+    return which.isArray() || which.isTuple() || which.isMap() || which.isObject() || which.isQBit()
+        || (which.isUInt8() && typeid_cast<const SerializationBool *>(type->getCustomSerialization()));
+}
+
+}
+
 SerializationMap::SerializationMap(
     const SerializationPtr & key_serialization_,
     const SerializationPtr & value_serialization_,
@@ -61,6 +77,7 @@ SerializationMap::SerializationMap(
     , value_type(value_type_)
     , nested_serialization(nested_serialization_)
     , serialization_version(serialization_version_)
+    , json_key_is_text(isJSONKeyReadAsText(key_type_))
 {
 }
 
@@ -232,8 +249,8 @@ void SerializationMap::serializeTextImpl(
     writeChar('}', ostr);
 }
 
-template <typename ReturnType, typename Reader>
-ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reader && reader) const
+template <typename ReturnType, typename KeyReader, typename ValueReader>
+ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & istr, KeyReader && key_reader, ValueReader && value_reader) const
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -290,8 +307,8 @@ ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & 
                 break;
 
             if constexpr (throw_exception)
-                reader(istr, key_serialization, key_type, key_column);
-            else if (!reader(istr, key_serialization, key_type, key_column))
+                key_reader(istr, key_serialization, key_type, key_column);
+            else if (!key_reader(istr, key_serialization, key_type, key_column))
                 return on_error_no_throw();
 
             ++size;
@@ -304,8 +321,8 @@ ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & 
             skipWhitespaceIfAny(istr);
 
             if constexpr (throw_exception)
-                reader(istr, value_serialization, value_type, value_column);
-            else if (!reader(istr, value_serialization, value_type, value_column))
+                value_reader(istr, value_serialization, value_type, value_column);
+            else if (!value_reader(istr, value_serialization, value_type, value_column))
                 return on_error_no_throw();
 
             skipWhitespaceIfAny(istr);
@@ -376,14 +393,15 @@ void SerializationMap::serializeText(const IColumn & column, size_t row_num, Wri
 
 void SerializationMap::deserializeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, bool whole) const
 {
-    deserializeTextImpl(column, istr,
-        [&settings](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn)
-        {
-            if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(subcolumn))
-                SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(subcolumn, buf, settings, subcolumn_serialization, subcolumn_type.get());
-            else
-                subcolumn_serialization->deserializeTextQuoted(subcolumn, buf, settings);
-        });
+    auto reader = [&settings](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn)
+    {
+        if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(subcolumn))
+            SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(subcolumn, buf, settings, subcolumn_serialization, subcolumn_type.get());
+        else
+            subcolumn_serialization->deserializeTextQuoted(subcolumn, buf, settings);
+    };
+
+    deserializeTextImpl(column, istr, reader, reader);
 
     if (whole && !istr.eof())
         throwUnexpectedDataAfterParsedValue(column, istr, settings, "Map");
@@ -398,7 +416,7 @@ bool SerializationMap::tryDeserializeText(IColumn & column, ReadBuffer & istr, c
         return subcolumn_serialization->tryDeserializeTextQuoted(subcolumn, buf, settings);
     };
 
-    auto ok = deserializeTextImpl<bool>(column, istr, reader);
+    auto ok = deserializeTextImpl<bool>(column, istr, reader, reader);
     if (!ok)
         return false;
 
@@ -496,22 +514,51 @@ ReturnType SerializationMap::deserializeTextJSONImpl(IColumn & column, ReadBuffe
         }
     };
 
+    /// The writers put the plain text of a key into a JSON string.
+    auto deserialize_key = [this, &settings, &deserialize_nested](IColumn & subcolumn, ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type) -> ReturnType
+    {
+        if (!json_key_is_text || buf.eof() || *buf.position() != '"')
+            return deserialize_nested(subcolumn, buf, subcolumn_serialization, subcolumn_type);
+
+        String key;
+        if constexpr (std::is_same_v<ReturnType, void>)
+        {
+            readJSONString(key, buf, settings.json);
+            ReadBufferFromString key_buf(key);
+            subcolumn_serialization->deserializeWholeText(subcolumn, key_buf, settings);
+        }
+        else
+        {
+            if (!tryReadJSONStringInto(key, buf, settings.json))
+                return false;
+            ReadBufferFromString key_buf(key);
+            return subcolumn_serialization->tryDeserializeWholeText(subcolumn, key_buf, settings);
+        }
+    };
+
     if (settings.json.empty_as_default)
-        return deserializeTextImpl<ReturnType>(column, istr,
-            [&deserialize_nested](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
+    {
+        auto make_reader = [](const auto & deserialize)
+        {
+            return [&deserialize](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
             {
                 return JSONUtils::deserializeEmpyStringAsDefaultOrNested<ReturnType>(subcolumn, buf,
-                    [&deserialize_nested, &subcolumn_serialization, &subcolumn_type](IColumn & subcolumn_, ReadBuffer & buf_) -> ReturnType
+                    [&deserialize, &subcolumn_serialization, &subcolumn_type](IColumn & subcolumn_, ReadBuffer & buf_) -> ReturnType
                     {
-                        return deserialize_nested(subcolumn_, buf_, subcolumn_serialization, subcolumn_type);
+                        return deserialize(subcolumn_, buf_, subcolumn_serialization, subcolumn_type);
                     },
                     subcolumn_type.get());
-            });
-    return deserializeTextImpl<ReturnType>(
-        column,
-        istr,
-        [&deserialize_nested](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
-        { return deserialize_nested(subcolumn, buf, subcolumn_serialization, subcolumn_type); });
+            };
+        };
+        return deserializeTextImpl<ReturnType>(column, istr, make_reader(deserialize_key), make_reader(deserialize_nested));
+    }
+
+    auto make_reader = [](const auto & deserialize)
+    {
+        return [&deserialize](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
+        { return deserialize(subcolumn, buf, subcolumn_serialization, subcolumn_type); };
+    };
+    return deserializeTextImpl<ReturnType>(column, istr, make_reader(deserialize_key), make_reader(deserialize_nested));
 }
 
 void SerializationMap::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const

@@ -1,0 +1,38 @@
+written keys are read back
+{false:1,true:2}
+{true:1}
+{true:1}
+{['a','b"\'']:1}
+{(1,'a"'):1}
+{(1,'x'):1}
+{():1}
+{(1,2):1}
+{{true:2}:1}
+{'{"a":{"b":42}}':1}
+{[1,2,3,4,5,6,7,8]:1}
+other JSON formats
+{true:1}
+{true:1}
+{false:2}
+{true:1}
+nested maps
+[{true:1},{},{false:2,true:3}]
+{true:1}	Map(Bool, UInt8)
+{[1,2]:1}	Map(Array(UInt8), UInt8)
+{"1":1}	String
+bool representations
+{true:1}
+unchanged
+{true:1}
+{[1,2]:1}
+{1:1,0:2}
+{'12':1}	String
+{false:1}
+{true:1}
+bad keys
+{"[1]x":1}	String
+{[2]:3}	Map(Array(UInt8), UInt8)
+{[2]:3}
+{(3,4):5}
+{'{"a":2}':3}
+{false:3}
