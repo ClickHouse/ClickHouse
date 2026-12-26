@@ -15,4 +15,5 @@ overlapping typed path	Source: a.b
 escaped dot, setting off	Source: a%2Eb
 escaped dot, setting on	Source: true
 plain dot, setting on	Source: a.b
+escaped percent, setting on	Source: true
 json	a.b, x
