@@ -356,7 +356,7 @@ void registerRegexpSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("Regexp", [](const FormatSettings & settings)
     {
         auto result = getAdditionalFormatInfoByEscapingRule(settings, settings.regexp.escaping_rule);
-        return result + fmt::format(", regexp={}", settings.regexp.regexp);
+        return result + fmt::format(", regexp={}, column_names_for_schema_inference={}", settings.regexp.regexp, settings.column_names_for_schema_inference);
     });
 }
 

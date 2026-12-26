@@ -830,7 +830,7 @@ void registerMySQLSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("MySQLDump", [](const FormatSettings & settings)
     {
         auto result = getAdditionalFormatInfoByEscapingRule(settings, FormatSettings::EscapingRule::Quoted);
-        return result + fmt::format(", table_name={}", settings.mysql_dump.table_name);
+        return result + fmt::format(", table_name={}, column_names_for_schema_inference={}", settings.mysql_dump.table_name, settings.column_names_for_schema_inference);
     });
 }
 
