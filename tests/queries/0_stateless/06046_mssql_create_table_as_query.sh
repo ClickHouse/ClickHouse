@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 
 # A table that is created from the `mssql` table function with a query is read, and an insert into it is refused.
 # An insert into the table function with a query is refused before anything is sent to SQL Server.

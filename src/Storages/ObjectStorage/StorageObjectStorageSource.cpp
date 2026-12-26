@@ -2063,8 +2063,18 @@ Chunk StorageObjectStorageSource::generate()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
             && !reader.getObjectInfo()->file_bucket_info
-            && !reader.getObjectInfo()->read_bounded_by_listed_size)
+            && !reader.getObjectInfo()->read_bounded_by_listed_size
+            && !reader.getInputFormat()->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
+
+        /// This marks the end of a reader, not of a distributed task: a task skipped before a reader is
+        /// created (e.g. an empty file with `skip_empty_files`) logs nothing here, and an archive task
+        /// expanded into several entries logs once per entry. The row count is after filtering.
+        LOG_TRACE(
+            log,
+            "Finished reading object {} ({} rows after filtering)",
+            reader.getObjectInfo()->getIdentifier(),
+            total_rows_in_file);
 
         total_rows_in_file = 0;
         addFinishedObjectBytes(*reader.getObjectInfo());
@@ -4605,6 +4615,10 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     {
         object_info =  buffer[current_index];
     }
+
+    /// Log the same identifier the initiator uses in `StorageObjectStorageStableTaskDistributor`,
+    /// so that tasks sharing one path (different file buckets or read sources) can be told apart.
+    LOG_TRACE(log, "Received task {}", object_info->getIdentifier());
 
     if (!is_archive)
         return object_info;

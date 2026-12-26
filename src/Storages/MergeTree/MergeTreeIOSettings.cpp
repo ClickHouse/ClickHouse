@@ -43,6 +43,7 @@ namespace Setting
     extern const SettingsBool enable_writes_to_columns_cache;
     extern const SettingsBool columns_cache_wait_for_concurrent_fills;
     extern const SettingsUInt64 merge_tree_coarse_index_granularity;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 merge_tree_generic_exclusion_search_max_steps;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
     extern const SettingsBool use_page_cache_lookahead_for_text_index;
@@ -191,6 +192,7 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     result.prefetch_json_shared_data_substreams = settings[Setting::merge_tree_prefetch_json_shared_data_substreams];
     result.object_shared_data_max_sub_object_paths_to_read_separately = settings[Setting::object_shared_data_max_sub_object_paths_to_read_separately];
     result.secondary_indices_enable_bulk_filtering = settings[Setting::secondary_indexes_enable_bulk_filtering];
+    result.bulk_filtering_chunk_size = settings[Setting::max_block_size];
     result.merge_tree_min_bytes_for_seek = settings[Setting::merge_tree_min_bytes_for_seek];
     result.merge_tree_min_rows_for_seek = settings[Setting::merge_tree_min_rows_for_seek];
     result.merge_tree_coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity];
