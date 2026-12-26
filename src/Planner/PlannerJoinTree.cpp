@@ -2046,6 +2046,12 @@ void disableParallelReplicasForSubqueries(const QueryTreeNodePtr & node)
 
 }
 
+void disableCustomKeyParallelReplicas(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    if (context->canUseParallelReplicasCustomKey())
+        disableParallelReplicasForSubqueries(node);
+}
+
 bool canAnswerWholeTableAggregateFromMetadata(
     const QueryTreeNodePtr & table_expression, const ContextPtr & context, bool needs_stored_values)
 {

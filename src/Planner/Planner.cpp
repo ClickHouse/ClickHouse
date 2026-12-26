@@ -1176,6 +1176,9 @@ void Planner::buildPlanForQueryNode()
     /// Custom-key parallel replicas send the whole query to every replica, which cannot read `input()`.
     if (query_context->canUseParallelReplicasCustomKey() && readsInputTableFunction(query_tree))
     {
+        /// Everything that turns a subquery's custom key off looks at this context, so do it before the context changes.
+        disableCustomKeyParallelReplicas(query_tree, query_context);
+
         auto & mutable_context = planner_context->getMutableQueryContext();
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
         LOG_DEBUG(log, "Disabling parallel replicas to execute a query reading input()");
@@ -1242,6 +1245,8 @@ void Planner::buildPlanForQueryNode()
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "JOINs are not supported with parallel replicas");
 
             LOG_DEBUG(log, "JOINs are not supported with parallel replicas. Query will be executed without using them.");
+
+            disableCustomKeyParallelReplicas(query_tree, query_context);
 
             auto & mutable_context = planner_context->getMutableQueryContext();
             mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));

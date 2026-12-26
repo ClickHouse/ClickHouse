@@ -251,10 +251,20 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         const auto * table_node = parent->as<TableNode>();
         return !table_node || child != table_node->getMaterializedCTESubquery();
     };
-    traverseQueryTree(updated_query_tree, not_materialized_cte, [](const QueryTreeNodePtr & node)
+    traverseQueryTree(updated_query_tree, not_materialized_cte, [&](const QueryTreeNodePtr & node)
     {
         if (auto * query_node = node->as<QueryNode>())
         {
+            /// The tables of `FROM` are dummies here, so a CTE that is still in the tree is used outside of `FROM`.
+            if (const ContextPtr context = query_node->getContext(); context->canUseParallelReplicasCustomKey())
+            {
+                traverseQueryTree(node, not_materialized_cte, [&](const QueryTreeNodePtr & child)
+                {
+                    if (auto * table_node = child->as<TableNode>(); table_node && table_node->isMaterializedCTE())
+                        disableCustomKeyParallelReplicas(table_node->getMaterializedCTESubquery(), context);
+                });
+            }
+
             auto new_context = Context::createCopy(query_node->getMutableContext());
             new_context->setSetting("enable_parallel_replicas", false);
             query_node->getMutableContext() = new_context;

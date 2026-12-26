@@ -39,6 +39,7 @@
 #include <Planner/Planner.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Planner/PlannerJoinsLogical.h>
 #include <Planner/Utils.h>
 
@@ -1986,6 +1987,8 @@ Planner buildPlannerForCorrelatedSubquery(
     /// Table expression data would be reused because it can't be initialized
     /// during plan construction for correlated subquery.
     global_planner_context->collectTableExpressionDataForCorrelatedColumns(correlated_subquery.query_tree, planner_context);
+
+    disableCustomKeyParallelReplicas(correlated_subquery.query_tree, planner_context->getQueryContext());
 
     Planner subquery_planner(
         correlated_subquery.query_tree,
