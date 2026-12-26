@@ -113,19 +113,6 @@ private:
         [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
     };
 
-    struct NullMapSubcolumnCreator : public ISubcolumnCreator
-    {
-        const ColumnPtr offsets;
-        const size_t size;
-
-        NullMapSubcolumnCreator(const ColumnPtr & offsets_, size_t size_)
-            : offsets(offsets_), size(size_) {}
-
-        [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
-        [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override { return prev; }
-        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
-    };
-
     template <typename Reader>
     void deserialize(IColumn & column, Reader && reader) const;
 
