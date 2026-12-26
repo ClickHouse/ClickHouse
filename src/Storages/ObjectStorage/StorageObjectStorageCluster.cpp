@@ -269,6 +269,11 @@ SinkToStoragePtr StorageObjectStorageCluster::write(
         getPartitionedWriteAccessCheck());
 }
 
+void StorageObjectStorageCluster::checkInsertIsAllowed(ContextPtr local_context) const
+{
+    StorageObjectStorage::checkInsertIsPossible(configuration, catalog, local_context);
+}
+
 StorageWriteSessionPtr StorageObjectStorageCluster::beginWrite(
     const ASTPtr & query,
     const StorageMetadataPtr & metadata_snapshot,

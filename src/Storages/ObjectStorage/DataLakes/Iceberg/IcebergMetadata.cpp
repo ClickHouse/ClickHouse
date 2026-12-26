@@ -2796,6 +2796,19 @@ StorageWriteSessionPtr IcebergMetadata::beginWrite(
     ContextPtr context,
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
+    checkInsertIsPossible(context, catalog);
+    checkTableRootIsQueriedPath("INSERT");
+
+    /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
+    std::optional<Int32> planned_schema_id;
+    if (metadata_snapshot && metadata_snapshot->datalake_table_state)
+        planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
+    return std::make_shared<IcebergWriteSession>(
+        object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
+}
+
+void IcebergMetadata::checkInsertIsPossible(ContextPtr context, const std::shared_ptr<DataLake::ICatalog> & catalog)
+{
     if (!context->getSettingsRef()[Setting::allow_insert_into_iceberg])
     {
         throw Exception(
@@ -2804,16 +2817,8 @@ StorageWriteSessionPtr IcebergMetadata::beginWrite(
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
 
-    checkTableRootIsQueriedPath("INSERT");
     if (catalog && !catalog->supportsMetadataUpdates())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support Iceberg inserts");
-
-    /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
-    std::optional<Int32> planned_schema_id;
-    if (metadata_snapshot && metadata_snapshot->datalake_table_state)
-        planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
-    return std::make_shared<IcebergWriteSession>(
-        object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
 }
 
 

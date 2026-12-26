@@ -127,6 +127,9 @@ public:
     Chain createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const;
     bool isViewsInvolved() const;
 
+    /// Throws if the target of a dependent view refuses the write. The views that this insert skips are not asked.
+    void checkDependentTargetsInsertIsAllowed() const;
+
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
     /// The metadata of the destination table the chains are built with.

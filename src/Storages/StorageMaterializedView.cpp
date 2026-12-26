@@ -1,3 +1,4 @@
+#include <functional>
 #include <thread>
 #include <Storages/StorageMaterializedView.h>
 
@@ -12,6 +13,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/queryNormalization.h>
 
@@ -21,6 +23,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -34,6 +37,7 @@
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
@@ -54,6 +58,9 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <base/scope_guard.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -72,6 +79,8 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
+    extern const SettingsBool ignore_materialized_views_with_dropped_target_table;
+    extern const SettingsBool materialized_views_ignore_errors;
 }
 
 namespace ServerSetting
@@ -99,6 +108,8 @@ namespace ErrorCodes
     extern const int QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW;
     extern const int TOO_MANY_MATERIALIZED_VIEWS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int TOO_DEEP_RECURSION;
+    extern const int UNKNOWN_TABLE;
     extern const int HAVE_DEPENDENT_OBJECTS;
 }
 
@@ -807,6 +818,161 @@ void StorageMaterializedView::checkTableSizeBelowDropLimit(ContextPtr query_cont
         if (auto inner = DatabaseCatalog::instance().tryGetTable(inner_id, getContext()))
             inner->checkTableSizeBelowDropLimit(query_context);
     }
+}
+
+void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
+{
+    auto target = getTargetTable();
+    target->checkInsertIsAllowed(getTargetInsertContext(target, local_context));
+}
+
+ContextPtr StorageMaterializedView::getTargetInsertContext(const StoragePtr & target, ContextPtr local_context) const
+{
+    /// The context is derived exactly as `write` derives it, so the check answers as the sink would.
+    /// The view's own metadata is enough for that, and without SQL security the derived context is a plain copy.
+    const auto view_metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    ContextPtr context = view_metadata->sql_security_type ? view_metadata->getSQLSecurityOverriddenContext(local_context) : local_context;
+    /// Every insert into the view needs this access to its target, so the target's refusal must not come first.
+    if (!has_inner_table && view_metadata->sql_security_type)
+    {
+        const auto target_metadata = target->getInMemoryMetadataPtr(context, false);
+        context->checkAccess(AccessType::INSERT, target->getStorageID(), target_metadata->getSampleBlockInsertable().getNames());
+    }
+    return context;
+}
+
+void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePtr & table, ContextPtr query_context)
+{
+    using TableSet = UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+    /// The tables of the inserts that are being checked: the one of the query, and those that an `Alias` starts inside it.
+    TableSet insert_tables;
+
+    std::function<void(const StoragePtr &, const ContextPtr &)> check_insert = [&](const StoragePtr & into, const ContextPtr & insert_context)
+    {
+        checkStackSize();
+        const auto & settings = insert_context->getSettingsRef();
+        if (into->noPushingToViewsOnInserts())
+            return;
+        /// An insert that ignores the errors of its views still fails when the target of a view refuses the write.
+        const bool ignore_errors = settings[Setting::materialized_views_ignore_errors];
+        const auto into_id = into->getStorageID();
+        const bool is_new = insert_tables.insert(into_id).second;
+        if (!is_new && !ignore_errors)
+            throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "An insert into table {} writes into the same table again through its materialized views", into_id);
+        SCOPE_EXIT({ if (is_new) insert_tables.erase(into_id); });
+
+        struct Destination
+        {
+            StoragePtr table;
+            ContextPtr context;
+            bool ignore_write_errors = false;
+            bool is_path_end = false;
+        };
+        VectorWithMemoryTracking<Destination> alias_inserts;
+        const auto check_views = [&]
+        {
+            VectorWithMemoryTracking<Destination> destinations{{into, insert_context}};
+            /// An insert writes each view with the context of the last path that leads to it. The last path is walked first here.
+            TableSet visited;
+            /// The tables between `into` and the current destination, both included.
+            TableSet path;
+            while (!destinations.empty())
+            {
+                auto [destination, destination_context, ignore_write_errors, is_path_end] = std::move(destinations.back());
+                destinations.pop_back();
+                const auto destination_id = destination->getStorageID();
+                if (is_path_end)
+                {
+                    path.erase(destination_id);
+                    continue;
+                }
+
+                /// Each view that writes into an `Alias` starts an insert of its own into the target of the `Alias`.
+                if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()))
+                {
+                    if (auto alias_target = alias->tryGetTargetTable(); alias_target && !ignore_write_errors)
+                        alias_inserts.push_back({alias_target, destination_context});
+                }
+
+                if (!visited.insert(destination_id).second)
+                    continue;
+                path.insert(destination_id);
+                destinations.push_back({.table = destination, .context = nullptr, .is_path_end = true});
+
+                /// A view written into directly writes into its target.
+                if (const auto * destination_view = dynamic_cast<const StorageMaterializedView *>(destination.get()))
+                {
+                    auto target = destination_view->getTargetTable();
+                    auto view_context = destination_view->getTargetInsertContext(target, destination_context);
+                    target->checkInsertIsAllowed(view_context);
+                    destinations.push_back({target, view_context});
+                    continue;
+                }
+
+                for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(destination_id))
+                {
+                    auto storage = DatabaseCatalog::instance().tryGetTable(view_id, destination_context);
+                    const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
+                    if (!view)
+                        continue;
+                    /// The flush skips a view that no longer reads this table, and one whose target is a view.
+                    const auto view_metadata = view->IStorage::getInMemoryMetadataPtr(destination_context, false);
+                    if (view_metadata->getSelectQuery().select_table_id != destination_id)
+                        continue;
+                    const auto target_id = view->getTargetTableId();
+                    /// A cycle fails the whole insert, also one that ignores the errors of its views.
+                    if (path.contains(target_id))
+                        throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "An insert into table {} writes into table {} again through materialized view {}", into_id, target_id, view_id);
+
+                    StoragePtr target;
+                    ContextPtr view_context;
+                    try
+                    {
+                        target = view->tryGetTargetTable();
+                        if (!target && !settings[Setting::ignore_materialized_views_with_dropped_target_table])
+                            throw Exception(ErrorCodes::UNKNOWN_TABLE, "Target table '{}' of view '{}' doesn't exist", target_id, view_id);
+                        if (target && !dynamic_cast<const StorageMaterializedView *>(target.get()))
+                            view_context = view->getTargetInsertContext(target, destination_context);
+                    }
+                    catch (...) /// Ok: an insert that ignores the errors of its views skips this view and logs the error.
+                    {
+                        if (!ignore_errors)
+                            throw;
+                    }
+                    if (!view_context)
+                        continue;
+
+                    target->checkInsertIsAllowed(view_context);
+                    destinations.push_back({.table = target, .context = view_context, .ignore_write_errors = ignore_errors});
+                }
+            }
+        };
+
+        try
+        {
+            check_views();
+        }
+        catch (...)
+        {
+            if (!ignore_errors)
+                throw;
+            /// The insert may skip the refusing view, or one on the way to it. It finds that out by loading the metadata of the targets,
+            /// which takes requests, so it is planned here only after a refusal.
+            auto insert_query = make_intrusive<ASTInsertQuery>();
+            insert_query->table_id = into_id;
+            const auto into_metadata = into->getInMemoryMetadataPtr(insert_context, false);
+            auto plan_context = Context::createCopy(insert_context);
+            plan_context->makeQueryContext();
+            plan_context->setSetting("log_query_views", false);
+            InsertDependenciesBuilder::create(
+                into, insert_query, std::make_shared<const Block>(into_metadata->getSampleBlock()), /*async_insert_=*/ true,
+                /*skip_destination_table_=*/ false, /*max_insert_threads=*/ size_t{1}, plan_context)->checkDependentTargetsInsertIsAllowed();
+        }
+
+        for (const auto & alias_insert : alias_inserts)
+            check_insert(alias_insert.table, alias_insert.context);
+    };
+    check_insert(table, query_context);
 }
 
 void StorageMaterializedView::checkStatementCanBeForwarded() const

@@ -46,6 +46,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUT.h>
@@ -650,6 +651,11 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
         /// columns are recorded here. The flush is logged as a query of its own.
         query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), column_names);
     }
+
+    /// The refusal of the storage itself is not an access check, so it is asked for a table function too.
+    if (!insert_query.table_id)
+        table->checkInsertIsAllowed(query_context);
+    StorageMaterializedView::checkDependentViewsInsertIsAllowed(table, query_context);
 
     insert_query.columns = make_intrusive<ASTExpressionList>();
     for (const auto & column : sample_block)

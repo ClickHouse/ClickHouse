@@ -142,6 +142,8 @@ public:
     std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
         const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) const override;
 
+    static void checkInsertIsPossible(ContextPtr, const std::shared_ptr<DataLake::ICatalog> &);
+
     bool isDataSortedBySortingKey(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;
 
     bool supportsLazyMaterialization(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;

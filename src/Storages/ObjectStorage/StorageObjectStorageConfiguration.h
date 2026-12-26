@@ -319,6 +319,13 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table engine {} doesn't support mutations", getTypeName());
     }
 
+    /// Must not need loaded metadata: it is asked before the insert is queued.
+    virtual void checkInsertIsPossible(ContextPtr /*context*/, const std::shared_ptr<DataLake::ICatalog> & /*catalog*/) const
+    {
+        if (!supportsWrites())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+    }
+
     virtual void checkAlterIsPossible(ObjectStoragePtr /*object_storage*/, ContextPtr /*context*/, const AlterCommands & commands)
     {
         for (const auto & command : commands)

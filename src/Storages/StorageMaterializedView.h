@@ -70,6 +70,10 @@ public:
     /// over-limit inner table that plain `DROP TABLE mv` would refuse.
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
+    void checkInsertIsAllowed(ContextPtr context) const override;
+    /// The same for the views an insert into `table` also writes, except those `materialized_views_ignore_errors` lets it skip.
+    static void checkDependentViewsInsertIsAllowed(const StoragePtr & table, ContextPtr query_context);
+
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
     bool optimize(
@@ -188,6 +192,9 @@ private:
     friend class RefreshTask;
 
     void checkStatementCanBeForwarded() const;
+
+    /// Returns the context the view writes into `target` with, or throws if the view may not write into it.
+    ContextPtr getTargetInsertContext(const StoragePtr & target, ContextPtr local_context) const;
 
     ContextMutablePtr createRefreshContext(const String & log_comment) const;
     /// Prepare to refresh a refreshable materialized view: create temporary table (if needed) and

@@ -1146,20 +1146,27 @@ StorageWriteSessionPtr StorageObjectStorage::beginWrite(
     return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
 }
 
-static void checkWriteIsPossible(const StorageObjectStorageConfiguration & configuration)
+void StorageObjectStorage::checkInsertIsAllowed(ContextPtr local_context) const
 {
-    if (configuration.isArchive())
+    checkInsertIsPossible(configuration, catalog, local_context);
+}
+
+void StorageObjectStorage::checkInsertIsPossible(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const ContextPtr & local_context)
+{
+    if (configuration->isArchive())
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
     }
 
-    if (configuration.getRawPath().hasGlobsIgnorePlaceholders())
+    if (configuration->getRawPath().hasGlobsIgnorePlaceholders())
     {
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
     }
 
-    if (!configuration.supportsWrites())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
+    configuration->checkInsertIsPossible(local_context, catalog);
 }
 
 StorageWriteSessionPtr StorageObjectStorage::createWriteSession(
@@ -1174,7 +1181,7 @@ StorageWriteSessionPtr StorageObjectStorage::createWriteSession(
     if (!configuration->isDataLakeConfiguration())
         return nullptr;
 
-    checkWriteIsPossible(*configuration);
+    checkInsertIsPossible(configuration, catalog, local_context);
     const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
     return configuration->beginWrite(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
 }
@@ -1194,7 +1201,10 @@ SinkToStoragePtr StorageObjectStorage::createSink(
 
     const auto raw_path = configuration->getRawPath();
 
-    checkWriteIsPossible(*configuration);
+    checkInsertIsPossible(configuration, catalog, local_context);
+
+    if (!configuration->supportsWrites())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writes are not supported for engine");
 
     if (configuration->isDataLakeConfiguration() && configuration->supportsWrites())
         return configuration->write(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);

@@ -336,6 +336,11 @@ public:
         return DataLakeMetadata::supportsTotalBytes(context, storage_type);
     }
 
+    void checkInsertIsPossible(ContextPtr context, const std::shared_ptr<DataLake::ICatalog> & catalog) const override
+    {
+        DataLakeMetadata::checkInsertIsPossible(context, catalog);
+    }
+
     std::optional<size_t> totalBytes(ContextPtr local_context) override
     {
         return getMetadata()->totalBytes(local_context);

@@ -1,0 +1,28 @@
+-- refused before they are queued
+0
+-- synchronous inserts are refused too
+-- accepted when the writes are enabled
+delta	1
+delta, through a view	2
+delta, two views below the source	3
+iceberg	1
+-- accepted, the flush does not write the view
+-- accepted, the errors of these views are ignored
+dropped, behind an alias	1
+a view behind an alias	1
+no metadata	1
+behind a skipped view	4
+-- accepted, the definer may write
+iceberg, through a view	2
+iceberg, through a view on the source	3
+-- accepted, the error of a definer that cannot resolve the target is ignored
+2
+-- refused when one of two definers behind an alias may not write, whichever it is
+-- accepted when both may write
+iceberg, two views behind an alias	5
+-- both insert modes agree when one of two definers without an alias may not write
+agree
+agree
+iceberg, two views without an alias	9
+-- the access check comes before the refusal
+-- accepted, plain object storage that can be written to
