@@ -216,18 +216,33 @@ public:
 
     ALWAYS_INLINE void addMiss(size_t i [[maybe_unused]])
     {
+        const size_t pos = matched_count;
+        bool advance = false;
         if (Handling::keeps_rows_without_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count++] = i;
+            matched[pos] = i;
+            advance = true;
         }
         if constexpr (Handling::add_missing)
         {
             if (record_row_refs)
-                kept_words[i] = 0;
+            {
+                if constexpr (Handling::keeps_rows_without_match)
+                {
+                    kept_words[pos] = 0;
+                    advance = true;
+                }
+                else
+                {
+                    kept_words[i] = 0;
+                }
+            }
             if constexpr (Handling::need_replication)
                 ++offset;
         }
+        if (advance)
+            matched_count = pos + 1;
         if constexpr (Handling::need_replication)
             offsets[i] = offset;
     }
@@ -269,7 +284,9 @@ public:
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
         {
-            const size_t kept_count = Handling::add_missing ? data.batch_rows : (Handling::adds_row_ref ? matched_count : 0);
+            const size_t kept_count = (Handling::add_missing && !Handling::keeps_rows_without_match)
+                ? data.batch_rows
+                : ((Handling::adds_row_ref || Handling::add_missing) ? matched_count : 0);
 #ifndef NDEBUG
             /// The pass writes the row refs itself, not through `AddedColumns::appendFromBlock`, which checks each one.
             for (size_t j = 0; j < kept_count; ++j)
