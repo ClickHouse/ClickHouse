@@ -3280,8 +3280,8 @@ private:
         }
 
         /// Step 2: populate from constants, to generate new comparing pair with constant in one side
-        std::function<void(const ComparePairs &, QueryTreeNodePtr, const ConstantNode *, CompareType, ComparisonOrderDomain)> find_pairs
-            = [&](const ComparePairs & pairs,
+        auto find_pairs
+            = [&](this const auto & self, const ComparePairs & pairs,
                   QueryTreeNodePtr current,
                   const ConstantNode * constant,
                   CompareType type,
@@ -3379,7 +3379,7 @@ private:
                     /// 10 > y > 3 > x, and chaining through constant 3 would add `x < 10`
                     /// which is strictly weaker than the existing `x < 3`.
                     if (!left.node->as<ConstantNode>())
-                        find_pairs(pairs, left.node, constant ? constant : current->as<ConstantNode>(), compare_type, path_domain);
+                        self(pairs, left.node, constant ? constant : current->as<ConstantNode>(), compare_type, path_domain);
                 }
             }
         };
