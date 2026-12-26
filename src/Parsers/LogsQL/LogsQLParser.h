@@ -149,6 +149,17 @@ private:
 
     /// The identifier for the column backing the given LogsQL field.
     [[nodiscard]] ASTPtr columnExpr(const String & field_name) const;
+    /// Whether the name of the type of a column matches the regular expression. The translation does not know the type,
+    /// and it is a constant when the query is analyzed.
+    [[nodiscard]] static ASTPtr columnTypeMatches(ASTPtr column, const String & type_name_regexp);
+    /// A choice by the type of a column: the result is `typed` if the name of the type matches the regular expression,
+    /// and `generic` otherwise. It is the function `if` with a constant condition, which `IfConstantConditionPass`
+    /// replaces by the chosen argument, if the argument has the type of `if`. So both expressions must be of the type
+    /// `result_type_name`, and `typed` is converted to it: for a type that does not match, `typed` can be of any type,
+    /// and it would become a part of the type of `if`. The analyzer allows an argument that is not chosen
+    /// to be invalid, so `typed` only has to be valid for the matched types.
+    [[nodiscard]] static ASTPtr chooseByColumnType(
+        ASTPtr column, const String & type_name_regexp, const String & result_type_name, ASTPtr typed, ASTPtr generic);
     /// The numeric value of the field, for the numeric stats functions.
     [[nodiscard]] ASTPtr numericValueExpr(const String & field_name) const;
     /// The LogsQL string value of the field, with a missing Nullable value treated as empty.
