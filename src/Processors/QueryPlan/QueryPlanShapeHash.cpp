@@ -702,6 +702,7 @@ void hashStep(const SortingStep & sorting, SipHash & hash)
 
     /// Whether `LIMIT BY` is applied to each sorted stream.
     hash.update(sorting.hasLimitByHint());
+    hash.update(sorting.hasWindowTopKPrefilter());
 }
 
 void hashStep(const FillingStep & filling, SipHash & hash)

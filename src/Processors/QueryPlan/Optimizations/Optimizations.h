@@ -446,6 +446,7 @@ bool canOptimizeWindowPerPartition(QueryPlan::Node & node);
 /// `PARTITION BY` determines a prefix of the primary key reads the table by ranges of that prefix: every range
 /// holds whole window partitions, so the sorting and the window functions run for each range independently.
 void optimizeWindowByLayers(QueryPlan::Node & root);
+void windowTopKPrefilter(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 /// Finds the reading below `node` through steps that keep every row in its stream; `dag` maps its columns to the output of `node`.
 ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG> & dag);
 void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);

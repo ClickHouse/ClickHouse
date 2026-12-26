@@ -212,6 +212,12 @@ public:
         UInt64 limit_by_outer_limit_,
         bool limit_by_always_read_till_end_);
 
+    void setWindowTopKPrefilter(
+        SortDescription window_partition_description_,
+        SortDescription window_order_description_,
+        UInt64 window_top_k_);
+    [[nodiscard]] bool hasWindowTopKPrefilter() const { return window_top_k != 0; }
+
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
 
@@ -231,6 +237,8 @@ private:
     /// This reduces rows processed by the final merge and later pipeline steps.
     /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
     void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
+
+    void addWindowTopKPrefilterIfNeeded(QueryPipelineBuilder & pipeline);
 
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
@@ -297,6 +305,11 @@ private:
     UInt64 limit_by_group_offset = 0;
     UInt64 limit_by_outer_limit = 0;
     bool limit_by_always_read_till_end = false;
+
+    /// See `windowTopKPrefilter`. Zero `window_top_k` means no hint.
+    SortDescription window_partition_description;
+    SortDescription window_order_description;
+    UInt64 window_top_k = 0;
 
     Processors scatter_stage;
     Processors sorting_stage;
