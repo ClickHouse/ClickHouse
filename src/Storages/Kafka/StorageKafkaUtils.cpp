@@ -120,7 +120,9 @@ void registerStorageKafka(StorageFactory & factory)
         {
             /// Only for a statement of the user: a replayed definition must stay loadable, and consumers and producers check the collection again.
             const auto local_context = args.getLocalContext();
-            if (!isLoadingFromExistingMetadata(args.mode) && !isSecondaryDDLReplay(local_context)
+            const auto txn = local_context->getZooKeeperMetadataTransaction();
+            const bool is_secondary_ddl_replay = txn && !txn->isInitialQuery();
+            if (!isLoadingFromExistingMetadata(args.mode) && !is_secondary_ddl_replay
                 && !local_context->isRecoveryFromStoredMetadata())
                 KafkaConfigLoader::checkNamedCollection(*named_collection);
 
