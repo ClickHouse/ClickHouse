@@ -859,13 +859,14 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
         }
     }
 
-    if (limit || offset)
+    /// ClickHouse applies `OFFSET` locally. Without `LIMIT`, it needs all remaining documents.
+    if (limit)
     {
         /// Otherwise it was already checked above.
         /// With `SHUFFLE`, the limit must be applied after shuffling all rows.
         if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle())
         {
-            auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
+            auto limit_value = limit->getValue().safeGet<UInt64>();
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
 
             /// A sum that does not fit means no limit.
