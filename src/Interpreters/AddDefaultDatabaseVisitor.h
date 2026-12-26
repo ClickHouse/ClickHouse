@@ -147,6 +147,27 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
+    struct TemporaryTablesOfQuery
+    {
+        std::set<String> names;
+        bool join_get_with_computed_table = false;
+        bool eval = false;
+    };
+
+    /// The temporary tables of the session that the select query, the column list and the table function of a `CREATE` may read.
+    /// Qualifies the other names in them, so pass copies.
+    TemporaryTablesOfQuery collectTemporaryTables(ASTPtr & select, ASTPtr & columns, ASTPtr & table_function)
+    {
+        collect_temporary_tables = true;
+        if (select)
+            visit(select);
+        if (table_function)
+            visit(table_function);
+        if (columns)
+            visit(columns);
+        return {std::move(temporary_tables), join_get_with_computed_table, eval};
+    }
+
 private:
 
     ContextPtr context;
@@ -179,6 +200,12 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+
+    /// The temporary tables left unqualified go to `temporary_tables`.
+    bool collect_temporary_tables = false;
+    mutable std::set<String> temporary_tables;
+    mutable bool join_get_with_computed_table = false;
+    mutable bool eval = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -424,6 +451,10 @@ private:
 
         auto & arguments = function->arguments->children;
 
+        /// The query of `eval` is known only when it runs, so it may read any temporary table.
+        if (collect_temporary_tables && function->name == "eval")
+            eval = true;
+
         if (function->name == "merge")
         {
             /// merge('tables_regexp') -> merge('database_name', 'tables_regexp')
@@ -488,7 +519,12 @@ private:
             return;
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
+        {
+            /// Also when a common table expression has this name: where the analyzer resolves the name as the table depends on the reference.
+            if (collect_temporary_tables)
+                temporary_tables.insert(identifier.shortName());
             return;
+        }
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
             return;
@@ -506,6 +542,7 @@ private:
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
+        bool is_join_get = functionIsJoinGet(function.name);
 
         for (auto & child : function.children)
         {
@@ -562,6 +599,31 @@ private:
                         /// Rewrite the table name or descend into subselect.
                         if (!tryVisit<ASTTableIdentifier>(child->children[i]))
                             visit(child->children[i]);
+                    }
+                    else if (collect_temporary_tables && is_join_get && i == 0)
+                    {
+                        /// The table of `joinGet` is resolved like a table name, a temporary table first.
+                        String join_name;
+                        /// Anything but a literal is first resolved as an expression (an alias, a tuple element), so it may name any temporary `Join` table.
+                        bool computed_name = true;
+                        if (const auto * literal = child->children[i]->as<ASTLiteral>())
+                        {
+                            computed_name = false;
+                            if (literal->value.getType() == Field::Types::String)
+                            {
+                                auto qualified_name = QualifiedTableName::parseFromString(literal->value.safeGet<String>());
+                                if (qualified_name.database.empty())
+                                    join_name = qualified_name.table;
+                            }
+                        }
+                        else if (const auto * identifier = child->children[i]->as<ASTIdentifier>();
+                                 identifier && !identifier->compound() && !expression_aliases.contains(identifier->name()))
+                            join_name = identifier->name();
+                        if (external_tables.contains(join_name))
+                            temporary_tables.insert(join_name);
+                        else if (computed_name)
+                            join_get_with_computed_table = true;
+                        visit(child->children[i]);
                     }
                     else
                     {
