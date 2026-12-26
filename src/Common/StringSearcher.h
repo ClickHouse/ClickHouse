@@ -393,7 +393,6 @@ inline int utf8CaseFold(int cp)
 
 /// The upper case counterpart of `cp` for the first-byte and SIMD filters, together with `utf8CaseFold(cp)`
 /// it covers every code point `c` with `utf8CaseFold(c) == utf8CaseFold(cp)`.
-/// Differs from `Poco::Unicode::toUpper` for the Greek letters whose upper case is a different code point there.
 inline int utf8CaseUpper(int cp)
 {
     switch (cp)
@@ -402,8 +401,6 @@ inline int utf8CaseUpper(int cp)
         case 0x212B:
         case 0x2126:
         case 0x03F4: return cp;
-        case 0x03B9: return 0x0399;
-        case 0x03BC: return 0x039C;
         default: return Poco::Unicode::toUpper(cp);
     }
 }
