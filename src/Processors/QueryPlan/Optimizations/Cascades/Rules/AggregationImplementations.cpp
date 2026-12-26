@@ -419,6 +419,14 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
     /// them it stays off, the same as in the rule-based planner.
     const bool memory_efficient_merge
         = memo.getContext().distributed_aggregation_memory_efficient && !agg_step->isGroupingSets();
+
+    /// The per-block streaming flush of `group_by_each_block_no_merge` cannot produce a bucket-ordered
+    /// first stage (see `AggregatingStep::transformPipeline`), so the two-stage shape is not applicable
+    /// for it; the pre-optimization check in `makeDistributed` normally rejects the plan before this rule
+    /// runs, this keeps the rule itself sound.
+    if (memory_efficient_merge && agg_step->getParams().group_by_each_block_no_merge)
+        return {};
+
     ExpressionProperties merge_input_required;
     merge_input_required.aggregation_buckets_in_order = memory_efficient_merge;
 

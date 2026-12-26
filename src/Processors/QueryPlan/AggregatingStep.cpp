@@ -84,6 +84,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
+    extern const QueryPlanSerializationSettingsBool group_by_each_block_no_merge;
 }
 
 namespace Setting
@@ -95,6 +96,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
 }
 
 static bool memoryBoundMergingWillBeUsed(
@@ -750,6 +752,18 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     QueryPipelineProcessorsCollector collector(pipeline, this);
 
+    /// The per-block streaming flush of `group_by_each_block_no_merge` pushes the chunks produced by
+    /// `Aggregator::convertToChunks` directly, bypassing the bucket-ordering protocol that
+    /// `GroupingAggregatedTransform` relies on. The planners reject the combination up front
+    /// (`Planner::addAggregationStep`, `InterpreterSelectQuery::executeAggregation`), and the distributed
+    /// rewrites that clone a step and force bucket order skip it (`makeDistributed`, `applyParallelReplicas`,
+    /// the Cascades two-stage aggregation). This is the last line of defence for any other path, including a
+    /// deserialized plan, so an unsupported plan shape fails at pipeline-build time instead of merging wrongly.
+    if (params.group_by_each_block_no_merge && should_produce_results_in_order_of_bucket_number)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Setting `group_by_each_block_no_merge` is not supported with bucket-ordered aggregation results");
+
     /// Forget about current totals and extremes. They will be calculated again after aggregation if needed.
     pipeline.dropTotalsAndExtremes();
 
@@ -769,6 +783,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         /// quadratic. Fall back to the plain `serialized` method (see `Params::aggregation_in_order`).
         params.aggregation_in_order = true;
     }
+
+    /// `group_by_each_block_no_merge` creates a new hash table for every block. A size hint recorded by an ordinary
+    /// run of the same query is the size of the whole result, so every block would preallocate the whole result's
+    /// table, and the sizes of the per-block tables would replace that hint for the ordinary runs.
+    if (params.group_by_each_block_no_merge)
+        params.stats_collecting_params.disable();
 
     /// Reads the thresholds of the settings, before the zeroing below.
     params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
@@ -1404,6 +1424,11 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
     updateThreadsValues(new_merge_threads, new_temporary_data_merge_threads, params, settings);
 
+    /// See the comment in `AggregatingStep::transformPipeline`: a whole-query size hint must not be used for the
+    /// per-block hash tables of `group_by_each_block_no_merge`, and their sizes must not replace that hint.
+    if (params.group_by_each_block_no_merge)
+        params.stats_collecting_params.disable();
+
     auto & normal_parts_pipeline = pipelines.front();
     auto & projection_parts_pipeline = pipelines.back();
 
@@ -1531,6 +1556,15 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
 
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
+
+    /// `group_by_each_block_no_merge` is written only when the mode is on, and the setting is `IMPORTANT`.
+    /// A peer that knows the name runs the per-block flush, and its default keeps the mode off when the name
+    /// is absent. A peer that does not know the name skips an ordinary name, so it would silently run a fully
+    /// merged aggregation instead of the requested per-block flush; for an `IMPORTANT` name it rejects the
+    /// plan. A plan with the mode off carries nothing, so such a peer reads it as before. It is written for every
+    /// version, so it must stay above the early return below.
+    if (params.group_by_each_block_no_merge)
+        settings[QueryPlanSerializationSetting::group_by_each_block_no_merge] = true;
 
     /// From this version the step carries the hash version and the choice of the methods in its bytes (see
     /// `serializeAggregationMethods`), and the settings below are not needed.
@@ -1860,7 +1894,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
-        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
+        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        ctx.settings[QueryPlanSerializationSetting::group_by_each_block_no_merge]};
 
     params.top_k = std::move(top_k);
     params.hash_version = methods.hash_version;

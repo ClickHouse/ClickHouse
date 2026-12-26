@@ -260,6 +260,9 @@ bool AggregationPushdown::checkPattern(GroupExpressionPtr expression, const Expr
         params.overflow_row ||
         params.max_rows_to_group_by != 0 ||     /// global row limit must be enforced by one aggregator
         params.only_merge ||                    /// don't split a merge step that's already from a prior split
+        /// With `group_by_each_block_no_merge` the merge step above the join would flush after every join-output
+        /// chunk, so the partial states duplicated by the join would not be recombined.
+        params.group_by_each_block_no_merge ||
         agg_step->inOrder() ||
         agg_step->explicitSortingRequired())
         return false;
