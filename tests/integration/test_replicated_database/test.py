@@ -1203,6 +1203,66 @@ def test_recover_staled_replica_many_mvs(started_cluster):
     dummy_node.query("DROP DATABASE IF EXISTS recover_mvs SYNC")
 
 
+def test_recover_staled_replica_preserves_mv_inner_table(started_cluster):
+    main_node.query("DROP DATABASE IF EXISTS recover_mv SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS recover_mv SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS recover_mv_broken_tables SYNC")
+
+    main_node.query_with_retry(
+        "CREATE DATABASE recover_mv ENGINE = Replicated('/clickhouse/databases/recover_mv', 'shard1', 'replica1')"
+    )
+    started_cluster.get_kazoo_client("zoo1").set(
+        "/clickhouse/databases/recover_mv/logs_to_keep", b"10"
+    )
+    dummy_node.query_with_retry(
+        "CREATE DATABASE recover_mv ENGINE = Replicated('/clickhouse/databases/recover_mv', 'shard1', 'replica2')"
+    )
+
+    settings = {"distributed_ddl_task_timeout": 0}
+    main_node.query(
+        "CREATE TABLE recover_mv.src (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k",
+        settings=settings,
+    )
+    main_node.query(
+        "CREATE MATERIALIZED VIEW recover_mv.mv ENGINE = MergeTree ORDER BY k AS SELECT k, v FROM recover_mv.src",
+        settings=settings,
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA recover_mv")
+    dummy_node.query("INSERT INTO recover_mv.src SELECT number, number * 7 FROM numbers(100)")
+    assert dummy_node.query("SELECT count() FROM recover_mv.mv") == "100\n"
+
+    with PartitionManager() as pm:
+        pm.drop_instance_zk_connections(dummy_node)
+        main_node.query_with_retry(
+            "ALTER TABLE recover_mv.mv MODIFY QUERY SELECT k, v FROM recover_mv.src WHERE k < 99999999",
+            settings=settings,
+        )
+        for i in range(15):
+            main_node.query(
+                f"CREATE TABLE recover_mv.dummy_{i} (n int) ENGINE = MergeTree ORDER BY n",
+                settings=settings,
+            )
+            main_node.query(f"DROP TABLE recover_mv.dummy_{i} SYNC", settings=settings)
+
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA recover_mv")
+
+    # The view is recreated; its old inner table must survive in the broken-tables
+    # database instead of being dropped together with the diverged wrapper.
+    assert_eq_with_retry(
+        dummy_node,
+        "SELECT count() FROM system.tables WHERE database = 'recover_mv_broken_tables'",
+        "1\n",
+    )
+    table = dummy_node.query(
+        "SELECT name FROM system.tables WHERE database = 'recover_mv_broken_tables'"
+    ).strip()
+    assert dummy_node.query(f"SELECT count() FROM recover_mv_broken_tables.`{table}`") == "100\n"
+
+    main_node.query("DROP DATABASE recover_mv SYNC")
+    dummy_node.query("DROP DATABASE recover_mv SYNC")
+    dummy_node.query("DROP DATABASE recover_mv_broken_tables SYNC")
+
+
 def test_startup_without_zk(started_cluster):
     with PartitionManager() as pm:
         pm.drop_instance_zk_connections(main_node)
