@@ -169,7 +169,8 @@ public:
     /// The same as allColumnFlags().
     static AccessFlags allFlagsGrantableOnColumnLevel();
 
-    static constexpr size_t SIZE = 256;
+    /// The number of non-group access types must not exceed it: `makeNodes` checks this at compile time.
+    static constexpr size_t SIZE = 320;
 private:
     using Flags = std::bitset<SIZE>;
     Flags flags;
