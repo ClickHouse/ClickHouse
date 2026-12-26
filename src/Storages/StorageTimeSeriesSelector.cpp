@@ -37,6 +37,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -47,6 +48,7 @@
 #include <Storages/TimeSeries/tryGetLiteralAlternatives.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -138,6 +140,7 @@ DateTime64 convertToScale(DateTime64 timestamp, UInt32 timestamp_scale, UInt32 t
 
 /// Parses the value of the argument `return_columns` of the table function, the names of the returned columns:
 /// 'samples', 'histograms', 'samples_and_histograms', 'timestamp_and_value' or 'tags'.
+/// Distributed reads request `timestamp_and_value_checked` so shards without the source policy check refuse the query.
 StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::string_view str, std::string_view function_name)
 {
     if (str == "samples")
@@ -146,7 +149,7 @@ StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::Histograms;
     if (str == "samples_and_histograms")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::SamplesAndHistograms;
-    if (str == "timestamp_and_value")
+    if (str == "timestamp_and_value" || str == "timestamp_and_value_checked")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::TimestampAndValue;
     if (str == "tags")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::Tags;
@@ -235,6 +238,16 @@ TableTimeRange getTimeRangeToFilterIDs(
         return table_time_range;
 
     return TableTimeRange::ALL_TIMESTAMPS;
+}
+
+/// An external tags target needs the grant too, and an `Alias` one also on the table it points to.
+void checkTagsTargetAccess(
+    const StorageTimeSeries & time_series_storage, const StoragePtr & tags_target, AccessType access_type, const ContextPtr & context)
+{
+    if (time_series_storage.isInnerTable(ViewTarget::Tags))
+        return;
+    context->checkAccess(access_type, tags_target->getStorageID());
+    StorageAlias::checkTargetGrantedIfAlias(tags_target, context, access_type, tags_target->getStorageID());
 }
 
 /// Returns the step in seconds of the buckets of the "tags" table,
@@ -365,6 +378,8 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto [table_timestamp_type, table_value_type] = splitTimeSeriesType(
         time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion())).type);
     auto tags_target = time_series_storage->getTargetTable(ViewTarget::Tags, context);
+    /// The type of `id` comes from the metadata of the tags target, which is that of the table an `Alias` target points to.
+    checkTagsTargetAccess(*time_series_storage, tags_target, AccessType::SHOW_COLUMNS, context);
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
@@ -1479,8 +1494,12 @@ void StorageTimeSeriesSelector::readImpl(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
+    /// Checked on every read: the configuration needs only SHOW COLUMNS, and a table created AS this function is read later by other users.
+    context->checkAccess(AccessType::SELECT, config.time_series_storage_id);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    checkTimeSeriesSelectorSource(config.time_series_storage_id, context);
+    checkTagsTargetAccess(*time_series_storage, time_series_storage->getTargetTable(ViewTarget::Tags, context), AccessType::SELECT, context);
     auto time_series_settings = time_series_storage->getStorageSettings();
 
     const auto & matchers = typeid_cast<const PrometheusQueryTree::InstantSelector &>(*config.selector.getRoot()).matchers;

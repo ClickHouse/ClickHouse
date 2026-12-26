@@ -6721,6 +6721,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
+    /// A table name may be an identifier on the shard or a constant alias in the caller's scope.
+    auto resolve_identifier_argument = [&](const QueryTreeNodePtr & argument)
+    {
+        const auto & identifier = argument->as<IdentifierNode &>().getIdentifier();
+        auto result = tryResolveIdentifier({identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
+        if (result && result.resolved_identifier->getNodeType() == QueryTreeNodeType::CONSTANT)
+            return std::move(result.resolved_identifier);
+        return argument;
+    };
+
     for (size_t table_function_argument_index = 0; table_function_argument_index < table_function_arguments_size; ++table_function_argument_index)
     {
         auto & table_function_argument = table_function_arguments[table_function_argument_index];
@@ -6744,19 +6754,12 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             continue;
         }
 
-        if (auto * identifier_node = table_function_argument->as<IdentifierNode>())
+        if (table_function_argument->as<IdentifierNode>())
         {
-            const auto & unresolved_identifier = identifier_node->getIdentifier();
-            auto identifier_resolve_result = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
-            auto resolved_identifier = std::move(identifier_resolve_result.resolved_identifier);
-
-            if (resolved_identifier && resolved_identifier->getNodeType() == QueryTreeNodeType::CONSTANT)
-                result_table_function_arguments.push_back(std::move(resolved_identifier));
-            else
-                result_table_function_arguments.push_back(table_function_argument);
-
+            result_table_function_arguments.push_back(resolve_identifier_argument(table_function_argument));
             continue;
         }
+
         /// Argument is already a resolved TableFunctionNode (e.g. when the parent table function node
         /// is re-analyzed in a synthetic subquery created by `analyzer_compatibility_join_using_top_level_identifier`).
         if (table_function_argument->as<TableFunctionNode>())
@@ -6782,7 +6785,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
                 QueryTreeNodePtr table_function_node_to_resolve = std::move(table_function_node_to_resolve_typed);
                 if (table_function_argument_function_name == "view"
-                    || (table_function_argument_function_name == "merge"
+                    || ((table_function_argument_function_name == "merge" || table_function_argument_function_name == "timeSeriesSelector")
                         && (table_function_name == "remote" || table_function_name == "remoteSecure"
                             || table_function_name == "cluster" || table_function_name == "clusterAllReplicas")))
                 {
@@ -6790,8 +6793,31 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     /// not available on the initiator.
                     /// The `merge` table function inside remote/cluster should not be resolved
                     /// on the initiator, because it pattern-matches tables that may only exist
-                    /// on the remote server.
+                    /// on the remote server. The same holds for `timeSeriesSelector`, whose table may be remote only.
                     /// For example: SELECT count() FROM remote('host', merge(currentDatabase(), '^test'))
+                    if (table_function_argument_function_name == "timeSeriesSelector")
+                    {
+                        /// The shard does not see the outer `WITH` clause. Bind its constants without resolving
+                        /// shard table names or evaluating expressions such as `currentDatabase()` on the initiator.
+                        auto resolve_selector_argument = [&](QueryTreeNodePtr & argument)
+                        {
+                            if (argument->as<IdentifierNode>())
+                                argument = resolve_identifier_argument(argument);
+                            else if (!collectIdentifiersFullNames(argument).empty())
+                                resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/,
+                                    false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                        };
+
+                        for (auto & argument : table_function_argument_function->getArguments().getNodes())
+                        {
+                            /// In `name = value`, only the value can refer to an alias.
+                            if (auto * function = argument->as<FunctionNode>(); function && function->getFunctionName() == "equals"
+                                && function->getArguments().getNodes().size() == 2 && function->getArguments().getNodes()[0]->as<IdentifierNode>())
+                                resolve_selector_argument(function->getArguments().getNodes()[1]);
+                            else
+                                resolve_selector_argument(argument);
+                        }
+                    }
                     skip_analysis_arguments_indexes.push_back(table_function_argument_index);
                 }
                 else

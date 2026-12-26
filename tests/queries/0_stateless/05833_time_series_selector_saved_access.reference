@@ -1,0 +1,13 @@
+--- read by the creator
+7
+--- no grant on the source
+ACCESS_DENIED
+--- SELECT on the source
+7
+--- SELECT on the source revoked
+ACCESS_DENIED
+--- an external Alias tags target
+describe without the grant on the table the alias points to: ACCESS_DENIED
+describe: OK
+select without SELECT on the table the alias points to: ACCESS_DENIED
+select: OK

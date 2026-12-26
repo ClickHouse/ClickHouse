@@ -1,12 +1,15 @@
 #include <TableFunctions/TableFunctionTimeSeries.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
@@ -86,6 +89,25 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTable(const Cont
     return time_series_storage->getTargetTable(target_kind, context);
 }
 
+template <ViewTarget::Kind target_kind>
+StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTableWithAccess(const ContextPtr & context, AccessType access_type) const
+{
+    context->checkAccess(access_type, time_series_storage_id);
+    /// The planner applies the filters of the returned target, not those of the TimeSeries table, so a read refuses them.
+    if (access_type == AccessType::SELECT)
+        checkTimeSeriesSelectorSource(time_series_storage_id, context);
+    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+    auto target_table = time_series_storage->getTargetTable(target_kind, context);
+    /// An inner target belongs to the TimeSeries table, like the inner table of a materialized view. An external target
+    /// is a table of its own and needs the grant too, and an `Alias` one also on the table it points to.
+    if (!time_series_storage->isInnerTable(target_kind))
+    {
+        context->checkAccess(access_type, target_table->getStorageID());
+        StorageAlias::checkTargetGrantedIfAlias(target_table, context, access_type, target_table->getStorageID());
+    }
+    return target_table;
+}
+
 
 template <ViewTarget::Kind target_kind>
 std::optional<String> TableFunctionTimeSeriesTarget<target_kind>::getParallelReplicasReadID() const
@@ -99,15 +121,16 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
         ContextPtr context,
         const String & /* table_name */,
         ColumnsDescription /* cached_columns */,
-        bool /* is_insert_query */) const
+        bool is_insert_query) const
 {
-    return getTargetTable(context);
+    return getTargetTableWithAccess(context, is_insert_query ? AccessType::INSERT : AccessType::SELECT);
 }
 
 template <ViewTarget::Kind target_kind>
 ColumnsDescription TableFunctionTimeSeriesTarget<target_kind>::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
 {
-    auto metadata_snapshot = getTargetTable(context)->getInMemoryMetadataPtr(context, false);
+    /// DESCRIBE passes `is_insert_query` as true, so the structure needs what DESCRIBE of a table needs.
+    auto metadata_snapshot = getTargetTableWithAccess(context, AccessType::SHOW_COLUMNS)->getInMemoryMetadataPtr(context, false);
     return metadata_snapshot->columns;
 }
 
@@ -264,6 +287,8 @@ or the tags in the columns chosen by the argument `return_columns`:
   an empty `histograms` array when the series has no histogram samples in its bucket in the time range, and an empty `samples` array
   when it has no float samples there.
 - `'timestamp_and_value'` - the columns `timestamp` and `value` with one float sample per row.
+  PromQL over a `Distributed` table requests `'timestamp_and_value_checked'` for the same columns.
+  Servers that predate the source table row policy check reject this value.
 - `'tags'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
   instead of the samples. The function returns one row per time series and reads no samples, so it filters the time series
   by the time ranges stored for them and can return a time series without samples in the specified interval:
@@ -327,7 +352,7 @@ FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{ins
 
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ false>>(
         {.description = R"DOCS_MD(
-Evaluates a prometheus query using data from a TimeSeries table.
+Evaluates a prometheus query using data from a TimeSeries table, or from a Distributed table over per-shard TimeSeries tables (samples are then selected on every shard and the query is evaluated on the initiator).
 
 ## Syntax {#syntax}
 
@@ -339,8 +364,8 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 ## Arguments {#arguments}
 
-- `db_name` - The name of the database where a TimeSeries table is located.
-- `time_series_table` - The name of a TimeSeries table.
+- `db_name` - The name of the database where the table is located.
+- `time_series_table` - The name of a TimeSeries table, or of a Distributed table over per-shard TimeSeries tables.
 - `promql_query` - A query written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/).
 - `evaluation_time` - The evaluation timestamp, with millisecond or finer precision. To evaluate a query at the current time, use `now()` as `evaluation_time`.
 
@@ -417,7 +442,7 @@ SELECT * FROM prometheusQuery(mytable, 'rate(http_requests{job="prometheus"}[10m
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ true>>(
         {.description = R"DOCS_MD(
-Evaluates a prometheus query using data from a TimeSeries table over a range of evaluation times.
+Evaluates a prometheus query over a range of evaluation times, using data from a TimeSeries table or from a Distributed table over per-shard TimeSeries tables.
 
 ## Syntax {#syntax}
 
@@ -429,8 +454,8 @@ prometheusQueryRange('time_series_table', 'promql_query', start_time, end_time, 
 
 ## Arguments {#arguments}
 
-- `db_name` - The name of the database where a TimeSeries table is located.
-- `time_series_table` - The name of a TimeSeries table.
+- `db_name` - The name of the database where the table is located.
+- `time_series_table` - The name of a TimeSeries table, or of a Distributed table over per-shard TimeSeries tables.
 - `promql_query` - A query written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/).
 - `start_time` - The start time of the evaluation range, with millisecond or finer precision.
 - `end_time` - The end time of the evaluation range, with millisecond or finer precision.

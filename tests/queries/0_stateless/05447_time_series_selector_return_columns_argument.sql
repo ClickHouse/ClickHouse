@@ -38,6 +38,10 @@ SELECT '-- the time range is applied before the conversion';
 SELECT count(), min(timestamp), max(timestamp) FROM timeSeriesSelector(ts_buckets, 'm', min_time = 120, max_time = 4000, return_columns = 'timestamp_and_value');
 SELECT sum(length(samples)) FROM timeSeriesSelector(ts_rows, 'm', min_time = 120, max_time = 4000, return_columns = 'samples');
 
+SELECT '-- the value sent by the distributed PromQL read returns the same columns';
+SELECT timestamp, value FROM timeSeriesSelector(ts_buckets, 'm{env="prod"}', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value_checked', store_tags_in_context = true) ORDER BY timestamp;
+DESCRIBE timeSeriesSelector(ts_rows, 'm', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value_checked', store_tags_in_context = true);
+
 SELECT '-- the argument is optional and must be one of the values';
 SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000);
 SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = 'rows'); -- { serverError BAD_ARGUMENTS }
