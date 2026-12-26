@@ -12,8 +12,15 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Common/Macros.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 
 
 namespace fs = std::filesystem;
@@ -23,6 +30,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -32,6 +40,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE_ENGINE;
     extern const int CANNOT_CREATE_DATABASE;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_SETTING;
 }
 
 static void cckMetadataPathForOrdinary(const ASTCreateQuery & create, const String & metadata_path)
@@ -75,6 +84,52 @@ static void cckMetadataPathForOrdinary(const ASTCreateQuery & create, const Stri
 bool DatabaseFactory::Arguments::isLoadingFromExistingMetadata() const
 {
     return DB::isLoadingFromExistingMetadata(mode) || is_metadata_replay;
+}
+
+void checkDatabaseSettingNames(const ASTCreateQuery & create, ContextPtr context, LoadingStrictnessLevel mode)
+{
+    const auto * storage = create.storage;
+    if (!storage || !storage->engine || !storage->settings)
+        return;
+
+    /// A Shared Catalog secondary re-executes the initiator's `CREATE DATABASE`, so it states nothing new.
+#if CLICKHOUSE_CLOUD
+    const bool is_shared_catalog_replay
+        = context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(context);
+#else
+    const bool is_shared_catalog_replay = false;
+#endif
+    if (!isFreshDefinition(mode) || is_shared_catalog_replay)
+        return;
+
+    /// An unregistered engine, and one that accepts no settings at all, are both reported by `validate`.
+    const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(storage->engine->name);
+    if (!features || !features->supports_settings)
+        return;
+
+    const Settings & query_settings = context->getSettingsRef();
+    const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
+    auto reject = [&](std::string_view name)
+    {
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::UNKNOWN_SETTING,
+                "Unknown setting '{}': for database engine {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                name, storage->engine->name);
+
+        LOG_WARNING(
+            getLogger("DatabaseFactory"),
+            "Ignoring unknown setting '{}' for database engine {} of database {}, because `throw_on_unknown_storage_setting` is disabled",
+            name, storage->engine->name, backQuoteIfNeed(create.getDatabase()));
+    };
+
+    /// `name = DEFAULT` is parsed into `default_settings`, not `changes`, and round-trips into the stored definition.
+    for (const auto & name : storage->settings->default_settings)
+        if (!features->has_builtin_setting_fn(name) && !query_settings.has(name))
+            reject(name);
+    /// `param_x = ...` lands in `query_parameters` with the prefix stripped, and nothing hoists a name out of it.
+    for (const auto & parameter : storage->settings->query_parameters)
+        reject(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
 }
 
 void DatabaseFactory::validate(const ASTCreateQuery & create_query) const
