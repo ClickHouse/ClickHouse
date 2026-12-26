@@ -2,6 +2,8 @@
 
 -- Disable force_primary_key_reverse_order: reversed key changes AggregatingMergeTree merge order affecting aggregate state results
 SET force_primary_key_reverse_order = 0;
+-- `INSERT` computes the partition key in the time zone of merges (the server one), while the `DateTime` literals below are parsed in `session_timezone`: use the server zone for both.
+SET session_timezone = '';
 DROP TABLE IF EXISTS testNullableStates;
 DROP TABLE IF EXISTS testNullableStatesAgg;
 
