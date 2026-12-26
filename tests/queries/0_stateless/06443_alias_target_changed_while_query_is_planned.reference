@@ -1,17 +1,30 @@
 String to FixedString
-INCOMPATIBLE_COLUMNS
-The same query after the exchange
+a string
+The next query reads the new table
 FixedString(16)	1
 The same column types
-another string
+a string
 ALTER of a column that the query reads
-INCOMPATIBLE_COLUMNS
+before the ALTER
+DROP and CREATE
+before the DROP
 Distributed to MergeTree
-INCOMPATIBLE_COLUMNS
+45
 MergeTree to Distributed
-INCOMPATIBLE_COLUMNS
-Distributed with a sharding key, the query needs one shard
+190
+MergeTree to Log: a row policy on the alias, PREWHERE, FINAL
+3
+3
 1
-Distributed with a sharding key to Distributed without it, the query needs both shards
-1
-1
+An alias of an alias
+a string
+The alias is read by merge(), a Buffer table and a materialized view
+a string
+a string
+a string
+Before PREWHERE is planned
+3
+100
+Before the row policy of the target is looked up
+3
+100

@@ -2,8 +2,8 @@
 # Tags: no-parallel, no-fasttest
 # no-parallel, no-fasttest: the failpoint pauses the first read through any `Alias` on the server.
 
-# A read through an `Alias` looks its target up by name after the query was analyzed with an earlier lookup. If the target
-# no longer fits that analysis, the query must stop with an error.
+# A query finds the target of an `Alias` once, when it is analyzed, and reads that table to the end, no matter what
+# happens to the name of the target in the meantime. All results below are the ones of the table before the change.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -13,81 +13,132 @@ FAILPOINT=alias_read_pause_before_target_lookup
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
-    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS a, a_altered, strings, fixed_strings, altered, other_strings, merge_tree, sharded, not_sharded, no_rows, local"
+    $CLICKHOUSE_CLIENT -q "
+    SYSTEM DISABLE FAILPOINT $FAILPOINT;
+    DROP ROW POLICY IF EXISTS policy_06443 ON a_filtered, numbers_filtered;
+    DROP TABLE IF EXISTS mv, mv_source, buffer, a_strings, a_altered, a_recreated, a_sharded, a_numbers, a_filtered, a_target_filtered, a_replacing, a_outer, a_gate;
+    DROP TABLE IF EXISTS strings, fixed_strings, other_strings, altered, recreated, local, sharded, merge_tree, numbers, numbers_filtered, log, other_numbers, replacing, gate;
+    "
 }
 trap cleanup EXIT
 
-function print_result_or_error_name()
-{
-    local out
-    out=$($CLICKHOUSE_CLIENT -q "$1" 2>&1)
-    if grep -q -F '(INCOMPATIBLE_COLUMNS)' <<< "$out"; then echo "INCOMPATIBLE_COLUMNS"; else echo "$out"; fi
-}
-
-# Runs the query $1, and the statement $2 after the query was analyzed and before it looks the target up again.
+# Runs the query $1, and the statements $2 after the query was planned and before the first `Alias` in it is read.
 function change_during()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT"
-    print_result_or_error_name "$1" &
+    $CLICKHOUSE_CLIENT -q "$1" 2>&1 &
     timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE" || echo "The query did not reach the failpoint"
     $CLICKHOUSE_CLIENT -q "$2"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
     wait
 }
 
+# The same for an exchange of the tables $2 and $3, which is undone after the query.
+function exchange_during()
+{
+    change_during "$1" "EXCHANGE TABLES $2 AND $3"
+    $CLICKHOUSE_CLIENT -q "EXCHANGE TABLES $2 AND $3"
+}
+
+# `a_outer` is created before its target, because an `Alias` of an existing `Alias` is not allowed.
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE strings (x String) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE other_strings (x String) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE fixed_strings (x FixedString(16)) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE altered (x String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE other_strings (x String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO strings SELECT 'a string';
-INSERT INTO other_strings SELECT 'another string';
 INSERT INTO fixed_strings SELECT 'a fixed string';
-INSERT INTO altered SELECT 'to be altered';
+INSERT INTO other_strings SELECT 'another string';
+CREATE TABLE a_outer ENGINE = Alias('a_strings');
+CREATE TABLE a_strings ENGINE = Alias('strings');
+
+CREATE TABLE altered (x String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO altered SELECT 'before the ALTER';
+CREATE TABLE a_altered ENGINE = Alias('altered');
+
+CREATE TABLE recreated (x String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO recreated SELECT 'before the DROP';
+CREATE TABLE a_recreated ENGINE = Alias('recreated');
 
 CREATE TABLE local (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE sharded (x UInt64) ENGINE = Distributed(test_shard_localhost, currentDatabase(), local);
 CREATE TABLE merge_tree (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO local SELECT number FROM numbers(10);
-INSERT INTO merge_tree SELECT number FROM numbers(10);
+INSERT INTO merge_tree SELECT number FROM numbers(20);
+CREATE TABLE a_sharded ENGINE = Alias('sharded');
 
-CREATE TABLE a ENGINE = Alias('strings');
-CREATE TABLE a_altered ENGINE = Alias('altered');
+CREATE TABLE numbers (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE numbers_filtered (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE log (x UInt64) ENGINE = Log;
+CREATE TABLE other_numbers (x UInt64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO numbers SELECT number FROM numbers(10);
+INSERT INTO numbers_filtered SELECT number FROM numbers(10);
+INSERT INTO log SELECT number + 1 FROM numbers(20);
+INSERT INTO other_numbers SELECT number + 1 FROM numbers(20);
+CREATE TABLE a_numbers ENGINE = Alias('numbers');
+CREATE TABLE a_filtered ENGINE = Alias('numbers');
+CREATE TABLE a_target_filtered ENGINE = Alias('numbers_filtered');
+CREATE ROW POLICY policy_06443 ON a_filtered USING x < 3 TO ALL;
+CREATE ROW POLICY policy_06443 ON numbers_filtered USING x < 3 TO ALL;
+
+CREATE TABLE replacing (x UInt64) ENGINE = ReplacingMergeTree ORDER BY x;
+INSERT INTO replacing VALUES (1);
+INSERT INTO replacing VALUES (1);
+CREATE TABLE a_replacing ENGINE = Alias('replacing');
+
+CREATE TABLE gate (x UInt64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO gate VALUES (100);
+CREATE TABLE a_gate ENGINE = Alias('gate');
+
+CREATE TABLE buffer (x String) ENGINE = Buffer(currentDatabase(), a_strings, 1, 100, 100, 1000, 1000, 100000, 100000);
+CREATE TABLE mv_source (x String) ENGINE = Null;
+CREATE MATERIALIZED VIEW mv TO a_strings (x String) AS SELECT x FROM mv_source;
 "
 
 echo "String to FixedString"
-change_during "SELECT anyLast(x) FROM a" "EXCHANGE TABLES strings AND fixed_strings"
-echo "The same query after the exchange"
-print_result_or_error_name "SELECT toTypeName(anyLast(x)), anyLast(x) = 'a fixed string' FROM a"
+change_during "SELECT anyLast(x) FROM a_strings" "EXCHANGE TABLES strings AND fixed_strings"
+echo "The next query reads the new table"
+$CLICKHOUSE_CLIENT -q "SELECT toTypeName(anyLast(x)), anyLast(x) = 'a fixed string' FROM a_strings"
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES strings AND fixed_strings"
 
 echo "The same column types"
-$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES strings AND fixed_strings"
-change_during "SELECT anyLast(x) FROM a" "EXCHANGE TABLES strings AND other_strings"
+exchange_during "SELECT anyLast(x) FROM a_strings" strings other_strings
 
 echo "ALTER of a column that the query reads"
 change_during "SELECT anyLast(x) FROM a_altered SETTINGS enable_shared_storage_snapshot_in_query = 0" "ALTER TABLE altered MODIFY COLUMN x FixedString(16)"
 
-$CLICKHOUSE_CLIENT -q "
-DROP TABLE a;
-CREATE TABLE a ENGINE = Alias('sharded');
-CREATE TABLE sharded (x UInt64) ENGINE = Distributed(test_shard_localhost, currentDatabase(), local);
+echo "DROP and CREATE"
+# `DROP` must not wait for the paused query.
+change_during "SELECT anyLast(x) FROM a_recreated" "
+SET database_atomic_wait_for_drop_and_detach_synchronously = 0;
+DROP TABLE recreated;
+CREATE TABLE recreated (x FixedString(16)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO recreated SELECT 'after the DROP';
 "
 
 echo "Distributed to MergeTree"
-change_during "SELECT sum(x) FROM a" "EXCHANGE TABLES sharded AND merge_tree"
+change_during "SELECT sum(x) FROM a_sharded" "EXCHANGE TABLES sharded AND merge_tree"
 echo "MergeTree to Distributed"
-change_during "SELECT sum(x) FROM a" "EXCHANGE TABLES sharded AND merge_tree"
+change_during "SELECT sum(x) FROM a_sharded" "EXCHANGE TABLES sharded AND merge_tree"
 
-$CLICKHOUSE_CLIENT -q "
-DROP TABLE sharded;
-CREATE TABLE sharded (x UInt64) ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), local, x);
-CREATE TABLE not_sharded (x UInt64) ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), local);
-CREATE VIEW no_rows AS SELECT x FROM local WHERE 0;
-"
+echo "MergeTree to Log: a row policy on the alias, PREWHERE, FINAL"
+exchange_during "SELECT count() FROM a_filtered" numbers log
+exchange_during "SELECT count() FROM a_numbers PREWHERE x < 3" numbers log
+exchange_during "SELECT count() FROM a_replacing FINAL" replacing log
 
-echo "Distributed with a sharding key, the query needs one shard"
-# Shards are skipped for an `Alias` only if the query also reads a view or a `Distributed` table.
-SHARDS_QUERY="SELECT count() FROM a WHERE x = 1 UNION ALL SELECT x FROM no_rows SETTINGS optimize_skip_unused_shards = 1, distributed_group_by_no_merge = 1"
-$CLICKHOUSE_CLIENT -q "$SHARDS_QUERY"
-echo "Distributed with a sharding key to Distributed without it, the query needs both shards"
-change_during "$SHARDS_QUERY" "EXCHANGE TABLES sharded AND not_sharded"
+echo "An alias of an alias"
+exchange_during "SELECT anyLast(x) FROM a_outer" strings fixed_strings
+
+echo "The alias is read by merge(), a Buffer table and a materialized view"
+exchange_during "SELECT anyLast(x) FROM merge(currentDatabase(), '^a_strings$')" strings fixed_strings
+exchange_during "SELECT anyLast(x) FROM buffer" strings fixed_strings
+exchange_during "SELECT anyLast(x) FROM mv" strings fixed_strings
+
+# Here the query stops at the read of `a_gate`: the other alias is analyzed, but the planner has not asked it anything yet.
+echo "Before PREWHERE is planned"
+exchange_during "
+SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM a_numbers PREWHERE x < 3) ORDER BY c
+" numbers log
+echo "Before the row policy of the target is looked up"
+exchange_during "
+SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM a_target_filtered) ORDER BY c
+" numbers_filtered other_numbers
