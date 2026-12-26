@@ -57,6 +57,24 @@ DateTime64(9)	2020-01-01 00:00:00.123
 2020-01-02 10:00:00	2020-01-01 00:00:00.123000000
 2020-02-01 10:00:00	2020-01-01 00:00:00.123000000
 {"a":1}
+--- Decimal128 and the types without a counterpart in JSON
+(80,-12000000000,'function() { return "x"; }',0,'1E+400')
+80.00	NaN	{"$maxKey":1}
+(1.5,NULL,3,2.5,4.56,'0E+10')
+('code','String')
+('code_with_scope.$code','String')
+('code_with_scope.$scope.price','Float64')
+('code_with_scope.$scope.x','Int64')
+('decimal','Float64')
+('huge_decimal','String')
+('inf','String')
+('large_decimal','Float64')
+('max_key.$maxKey','Int64')
+('min_key.$minKey','Int64')
+('minus_inf','String')
+('nan','String')
+('tiny_decimal','Float64')
+80	NaN	1E+400
 --- Values that do not fit the type
 --- Filters: the rows from MongoDB and from a copy of the table
 address = ('2780', [-73.98241999999999, 40.579505], 'Stillwell Avenue', '11224')	[1]	[1]

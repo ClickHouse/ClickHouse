@@ -115,6 +115,18 @@ $CLIENT -q "
     $(nested '*' 'repeated JSON'); -- { serverError INCORRECT_DATA }
     $(nested '*' 'repeated JSON') SETTINGS type_json_skip_duplicated_paths = 1;"
 
+echo '--- Decimal128 and the types without a counterpart in JSON'
+rare_types()
+{
+    echo "SELECT $1 FROM mongodb('127.0.0.1:${PORT}', 'db', 'rare_types', '', '', '$2')"
+}
+$CLIENT -q "
+    $(rare_types '*' 'document Tuple(decimal Decimal(9, 2), large_decimal Float64, code String, missing Decimal(9, 2), huge_decimal String)');
+    $(rare_types "document['decimal'], document['nan'], document['max_key']" 'document Map(String, String)');
+    $(rare_types '*' 'decimals Tuple(Decimal(9, 2), Nullable(Decimal(9, 2)), Decimal(9, 2), Float64, Decimal(9, 2), String)');
+    $(rare_types 'arrayJoin(JSONAllPathsWithTypes(document))' 'document JSON');
+    $(rare_types 'document.decimal, document.nan, document.huge_decimal' 'document JSON(decimal Decimal(9, 2))');"
+
 echo '--- Values that do not fit the type'
 $CLIENT -q "
     $(nested '*' 'string Tuple(a String)'); -- { serverError TYPE_MISMATCH }
@@ -138,7 +150,7 @@ $CLIENT -q "
     $(nested '*' 'string Variant(String, Int32)'); -- { serverError NOT_IMPLEMENTED }"
 
 echo '--- Filters: the rows from MongoDB and from a copy of the table'
-# The server returns an error for a filter with an operator like `$eq`, so a filter that is sent does not pass.
+# A filter that is sent does not pass: the second query reads the rows instead of returning `NOT_IMPLEMENTED`.
 check_filters()
 {
     while IFS= read -r predicate; do

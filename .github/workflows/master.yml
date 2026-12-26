@@ -651,7 +651,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_msan)' --workflow "MasterCI" --ci --timestamp
 
   build_amd_release:
-    runs-on: [self-hosted, amd-large]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -689,7 +689,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_release)' --workflow "MasterCI" --ci --timestamp
 
   build_arm_release:
-    runs-on: [self-hosted, arm-large]
+    runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -727,7 +727,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_release)' --workflow "MasterCI" --ci --timestamp
 
   build_amd_release_performance_reference:
-    runs-on: [self-hosted, amd-large]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -765,7 +765,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_release_performance_reference)' --workflow "MasterCI" --ci --timestamp
 
   build_arm_release_performance_reference:
-    runs-on: [self-hosted, arm-large]
+    runs-on: [self-hosted, arm-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -1441,7 +1441,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (wasm_parser)' --workflow "MasterCI" --ci --timestamp
 
   build_amd_windows:
-    runs-on: [self-hosted, amd-large]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
