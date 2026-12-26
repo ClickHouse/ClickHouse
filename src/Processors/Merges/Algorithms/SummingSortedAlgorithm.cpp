@@ -1057,6 +1057,8 @@ IMergingAlgorithm::Status SummingSortedAlgorithm::merge()
     /// Take the rows in needed order and put them in `merged_columns` until rows no more than `max_block_size`
     while (queue.isValid())
     {
+        checkCancellationPeriodically();
+
         bool key_differs = false;
 
         SortCursor current = *queue.current().first;

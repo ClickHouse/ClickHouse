@@ -51,9 +51,24 @@ protected:
         return false;
     }
 
+    /// One row may merge an arbitrarily large aggregate state, so a single `merge` call can run for a long time.
+    void checkCancellationPeriodically()
+    {
+        if (++rows_since_cancellation_check == ROWS_BETWEEN_CANCELLATION_CHECKS)
+        {
+            rows_since_cancellation_check = 0;
+            checkCancellation();
+        }
+    }
+
     SharedHeader header;
 
 private:
+    static constexpr size_t ROWS_BETWEEN_CANCELLATION_CHECKS = 64;
+    size_t rows_since_cancellation_check = 0;
+
+    static void checkCancellation();
+
     /// Inputs currently being merged.
     Inputs current_inputs;
     SortCursorImpls cursors;
