@@ -7707,14 +7707,13 @@ class ClickHouseInstance:
                     "0_common_min_cpu_busy_time.xml", self.config_d_dir
                 )
 
+        # The job always sets the env var ("0" outside distributed plan jobs) and pins
+        # current images by tag; older release images may lack `serialize_query_plan`.
         use_distributed_plan = (
-            os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") is not None
+            os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") == "1"
+            and not self.with_installed_binary
+            and ci_logs_export.runs_binary_under_test(self.image, self.tag)
         )
-
-        # If specific version was used there can be no such setting,
-        # so do this only if it was explicitly requested.
-        if self.tag != "latest":
-            use_distributed_plan = False
         # Prefer specified in the test option:
         if self.use_distributed_plan is not None:
             use_distributed_plan = self.use_distributed_plan
