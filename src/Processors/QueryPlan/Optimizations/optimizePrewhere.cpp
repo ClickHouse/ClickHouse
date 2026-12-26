@@ -281,6 +281,17 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
     });
 }
 
+bool hasRowOrderDependentFunctions(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return !allNodeFunctions(node, [](const IFunctionBase & function)
+        {
+            return !isRowDependentFunction(function) || function.isDeterministicInScopeOfQuery();
+        });
+    });
+}
+
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
 /// Without `parts` any column may be missing.
 static bool hasStatefulDefaultOfMissingColumn(

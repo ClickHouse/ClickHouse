@@ -74,9 +74,8 @@ FROM
 )
 ORDER BY g;
 
-SELECT number, finalizeAggregation(runningAccumulate(sumStateOrDefaultState(number)))
-FROM numbers(5)
-GROUP BY 1
+SELECT number, finalizeAggregation(runningAccumulate(s))
+FROM (SELECT number, sumStateOrDefaultState(number) AS s FROM numbers(5) GROUP BY 1 ORDER BY number)
 ORDER BY number;
 
 -- `-ForEach` over a state-returning nested function: the result column is a
