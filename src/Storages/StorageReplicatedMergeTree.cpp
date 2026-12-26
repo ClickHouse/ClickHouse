@@ -10289,6 +10289,19 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     if (partitions.empty())
         return;
 
+    /// `replacePartitionFromImpl` commits its partition and enqueues its log entry before the next
+    /// partition is looked at, so every source partition is checked before the first one is published.
+    DataPartsVector src_parts_to_republish;
+    {
+        auto parts_lock = src_data.readLockParts();
+        for (const auto & partition_id : partitions)
+        {
+            auto partition_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id, parts_lock);
+            src_parts_to_republish.insert(src_parts_to_republish.end(), partition_parts.begin(), partition_parts.end());
+        }
+    }
+    src_data.checkPartsCanBeRepublishedNonTransactionally(src_parts_to_republish);
+
     /// With a different partition key, the partition of this table may be not found for a partition of the source table.
     /// The partitions are attached one by one, so the parts of all partitions are taken and checked here, before anything
     /// is attached, and exactly these parts are attached: an `INSERT` into the source table after that changes nothing.
@@ -10411,6 +10424,9 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
         src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
     }
+
+    /// A replicated destination does not support transactions, so the source parts are read outside MVCC.
+    src_data.checkPartsCanBeRepublishedNonTransactionally(src_all_parts);
 
     LOG_DEBUG(log, "Cloning {} parts", src_all_parts.size());
 
