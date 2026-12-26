@@ -1206,12 +1206,23 @@ bool isNullableField(const ArrowField & field)
 namespace
 {
 
-/// The parameterless type named `name` that the ClickHouse writer stores as the Arrow type inferred as
+/// The type named `name` that the ClickHouse writer stores as the Arrow type inferred as
 /// `inferred`, or null. The writer names a union child after its type's family. A `date32` child is not
 /// re-declared as `Date`: narrowing it after decoding would bypass `date_time_overflow_behavior`.
 DataTypePtr writerTypeOfUnionChild(const DataTypePtr & inferred, const String & name)
 {
     const WhichDataType which(inferred);
+    /// With `output_format_arrow_datetime_as_timestamp` a `DateTime` is written as a timestamp in seconds,
+    /// which is inferred as `DateTime64(0)` with the time zone of the column.
+    if (which.isDateTime64() && name == "DateTime")
+    {
+        const auto & dt64 = assert_cast<const DataTypeDateTime64 &>(*inferred);
+        if (dt64.getScale() != 0)
+            return nullptr;
+        return dt64.hasExplicitTimeZone()
+            ? make_intrusive<DataTypeDateTime>(dt64.getTimeZone().getTimeZone())
+            : make_intrusive<DataTypeDateTime>();
+    }
     const size_t width = which.isFixedString() ? assert_cast<const DataTypeFixedString &>(*inferred).getN() : 0;
     const bool stored_as = (width == 16 && (name == "UUID" || name == "IPv6" || name == "Int128" || name == "UInt128"))
         || (width == 32 && (name == "Int256" || name == "UInt256"))
