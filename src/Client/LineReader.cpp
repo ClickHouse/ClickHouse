@@ -4,7 +4,10 @@
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
 #include <Client/HistoryPicker.h>
+#include <Core/Defines.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/ParserInsertQuery.h>
 #include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
@@ -58,6 +61,61 @@ namespace
 void trimTrailingWhitespace(String & s)
 {
     s.erase(std::find_if(s.rbegin(), s.rend(), [](char ch) { return !isWhitespaceASCII(ch); }).base(), s.end());
+}
+
+bool endsWithQueryDelimiter(const String & query, const DB::LineReader::Patterns & delimiters)
+{
+    if (!std::ranges::any_of(delimiters, [&](const char * delimiter) { return query.ends_with(delimiter); }))
+        return false;
+
+    const char * begin = query.data();
+    const char * end = begin + query.size();
+    DB::Lexer lexer(begin, end);
+
+    /// Beginnings of the statements that start with `INSERT`: the data after `INSERT ... FORMAT` is not SQL
+    /// and can contain unmatched quotes or comment markers that hide the final delimiter from the lexer.
+    std::vector<const char *> insert_candidates;
+    bool statement_start = true;
+    for (auto token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
+    {
+        if (!token.isSignificant())
+            continue;
+
+        if (token.end == end && (token.type == DB::TokenType::Semicolon || token.type == DB::TokenType::VerticalDelimiter))
+            return true;
+
+        if (statement_start && token.type == DB::TokenType::BareWord
+            && equalsCaseInsensitive(std::string_view(token.begin, token.size()), "INSERT"))
+            insert_candidates.push_back(token.begin);
+
+        statement_start = token.type == DB::TokenType::Semicolon;
+    }
+
+    for (const char * candidate : insert_candidates)
+    {
+        DB::Tokens tokens(candidate, end);
+        DB::IParser::Pos pos(tokens, DB::DBMS_DEFAULT_MAX_PARSER_DEPTH, DB::DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        DB::ParserInsertQuery parser(end, false);
+        DB::ASTPtr ast;
+        DB::Expected expected;
+        try
+        {
+            if (parser.parse(pos, ast, expected))
+            {
+                const auto & insert = ast->as<DB::ASTInsertQuery &>();
+                if (insert.data && !insert.format.empty())
+                    return true;
+            }
+        }
+        catch (const DB::Exception &)
+        {
+            /// The parser can throw on invalid input (e.g. `BAD_ARGUMENTS` for an empty parameter name).
+            /// This callback runs outside of the query error handler, so an exception here would terminate
+            /// the client. Submit the delimited input instead: the client parses it again and reports the error.
+            return true;
+        }
+    }
+    return false;
 }
 
 struct NoCaseCompare
@@ -1188,7 +1246,8 @@ LineReader::LineReader(Options && options)
         /// AI chat is natural-language input, not SQL. In particular, it has no meaningful SQL
         /// delimiter, so multiline mode must not turn Enter into a literal newline. A paste in
         /// progress (see below) is still folded, so a pasted multi-line question is sent whole.
-        if (ai_mode || isAIChatLine(line_editor.getText()))
+        String query = line_editor.getText();
+        if (ai_mode || isAIChatLine(query))
             return line_editor.invoke(hasInputData() ? LineEditor::Action::NewLine : LineEditor::Action::CommitLine, code);
         /// If we allow multiline and there is already something in the input, start a newline.
         /// Also, when bytes are still queued in the TTY (paste in progress without bracketed
@@ -1199,7 +1258,15 @@ LineReader::LineReader(Options && options)
         /// a newline into the edit buffer and does not use the lexer, so the paste stays under a
         /// single prompt even with `--highlight 0`. The explicit `--multiline` continuation still
         /// requires the highlighter, preserving the previous behavior.
-        if (!last_is_delimiter && ((highlighter && multiline) || hasInputData()))
+        const bool multiline_editing = highlighter && multiline;
+        bool ends_with_delimiter = last_is_delimiter;
+        if (multiline_editing)
+        {
+            /// Highlighting can lag behind the input buffer when Enter arrives with other keystrokes.
+            trimTrailingWhitespace(query);
+            ends_with_delimiter = endsWithQueryDelimiter(query, delimiters);
+        }
+        if (!ends_with_delimiter && (multiline_editing || hasInputData()))
             return line_editor.invoke(LineEditor::Action::NewLine, code);
         last_is_delimiter = false;
         return line_editor.invoke(LineEditor::Action::CommitLine, code);
