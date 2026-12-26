@@ -202,7 +202,8 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
 
 /// With the metadata of the table: the identifiers that are no aliases of the expression, and besides them the names that
 /// the statement may read anyway.
-Names filterColumnNamesWithMetadata(const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata)
+Names filterColumnNamesWithMetadata(
+    const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata, bool columns_may_be_added)
 {
     const auto is_column = [&](const String & name)
     {
@@ -231,21 +232,22 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     };
 
     /// A name that an alias of the expression defines, like `secret` in `(f(x) AS secret) != '' AND secret = 'y'`, is left out.
-    /// But with `prefer_column_name_to_alias` the analyzer reads the column of that name, so it is required when there is one.
+    /// But with `prefer_column_name_to_alias` the analyzer reads the column of that name, so it is required when there is one,
+    /// or when one may be added before the analysis.
     for (const auto & [name, _] : collected.identifiers.required_names)
     {
-        if (!collected.aliases.contains(name) || is_column(name))
+        if (!collected.aliases.contains(name) || columns_may_be_added || is_column(name))
             names.push_back(name);
         add_columns_around(name);
     }
 
     /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripped copy says.
-    /// A subcolumn is checked as its column at the end.
+    /// A subcolumn is checked as its column at the end. With the alias `one` of a tuple, `one.x` can become the column `x`.
     for (const auto * names_as_written : {&collected.dotted_names_as_written, &collected.in_operands_as_written})
     {
         for (const auto & name : *names_as_written)
         {
-            if (is_column(name))
+            if (columns_may_be_added || is_column(name))
                 names.push_back(name);
             add_columns_around(name);
         }
@@ -410,11 +412,12 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
     const NameSet & columns_to_skip,
-    const Strings & other_table_names)
+    const Strings & other_table_names,
+    bool columns_may_be_added)
 {
     const CollectedNames collected = collectNames(expressions, table_id, other_table_names);
     Names names = metadata
-        ? filterColumnNamesWithMetadata(collected, table_id, *metadata)
+        ? filterColumnNamesWithMetadata(collected, table_id, *metadata, columns_may_be_added)
         : filterColumnNamesWithoutMetadata(collected, table_id, context);
 
     std::erase_if(names, [&](const String & name) { return isColumnOrSubcolumnOf(name, columns_to_skip); });

@@ -108,6 +108,45 @@ ${CLICKHOUSE_CLIENT} --user "$user_revoked" --distributed_ddl_output_mode none <
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD PROJECTION o3 (SELECT upper(one.secret) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 EOF
 
+# A projection is analyzed again after a column was added. With `prefer_column_name_to_alias` in the default profile of the
+# server, an alias in it then reads the new column. The setting of the session does not count.
+echo "-- an alias of a projection: denied only if the server prefers a column that is added later"
+dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+# Runs the queries of the standard input as a user with the given rights, on a server with the given value of the setting.
+run_local()
+{
+    local value=$1 rights=$2
+    mkdir -p "$dir/$value"
+    cat > "$dir/users.xml" <<EOF
+<clickhouse>
+    <profiles><default><prefer_column_name_to_alias>$value</prefer_column_name_to_alias></default></profiles>
+    <users><default><password></password><networks><ip>::/0</ip></networks>$rights</default></users>
+    <quotas><default/></quotas>
+</clickhouse>
+EOF
+    echo "<clickhouse><users_config>users.xml</users_config></clickhouse>" > "$dir/config.xml"
+    ${CLICKHOUSE_LOCAL} --config-file "$dir/config.xml" --path "$dir/$value"
+}
+for value in 1 0; do
+    hint=""
+    [ $value = 1 ] && hint="-- { serverError ACCESS_DENIED }"
+    run_local $value "" <<EOF
+CREATE TABLE t (id UInt64, public String, tup Tuple(later String), nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
+EOF
+    run_local $value "<grants><query>GRANT SELECT(id, public, \`nt.public\`), ALTER ON default.t</query></grants>" <<EOF
+ALTER TABLE t ADD PROJECTION l1 (WITH public AS later SELECT id, upper(later) ORDER BY id); $hint
+ALTER TABLE t ADD PROJECTION l2 INDEX (public AS later) = upper(later) TYPE basic; $hint
+ALTER TABLE t ADD PROJECTION l3 (SELECT id, length(nt.public) ORDER BY id);
+EOF
+    run_local $value "<grants><query>GRANT SELECT, ALTER ON default.t</query><query>REVOKE SELECT(later) ON default.t</query></grants>" <<EOF
+ALTER TABLE t ADD PROJECTION l4 (WITH tup AS one SELECT id, upper(one.later) ORDER BY id); $hint
+EOF
+    run_local $value "" <<EOF
+SELECT 'prefer_column_name_to_alias = $value', arraySort(groupArray(name)) FROM system.projections WHERE table = 't';
+EOF
+done
+rm -r "$dir"
+
 echo "-- allowed: granted columns, count(*), ASSUME, a column of the same statement, IN with a list"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.t ADD INDEX a1 upper(public) TYPE minmax;

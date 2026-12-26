@@ -4,6 +4,9 @@
 -- denied: a column with the internal name of the table
 -- denied: a name that can become a SQL function
 -- denied: ON CLUSTER
+-- an alias of a projection: denied only if the server prefers a column that is added later
+prefer_column_name_to_alias = 1	['l3']
+prefer_column_name_to_alias = 0	['l1','l2','l3','l4']
 -- allowed: granted columns, count(*), ASSUME, a column of the same statement, IN with a list
 -- allowed: UPDATE that reads a field through a matcher, or a column named one
 (\'s_1\',\'p_1\')
