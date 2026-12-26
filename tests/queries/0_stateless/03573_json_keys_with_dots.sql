@@ -13,6 +13,7 @@ SELECT '{"" : {"" : 42}}'::JSON(max_dynamic_paths = 0) AS json, JSONSharedDataPa
 -- A `%` that starts `%2E` or `%25` is escaped as `%25`, so keys that contain them keep their spelling. Other `%` are kept.
 SELECT '{"a.b":1,"a%2Eb":2,"a%25b":3,"a%b":4}'::JSON AS j, arraySort(JSONAllPaths(j));
 SELECT '{"a.b":1,"a%2Eb":2,"a%25b":3,"a%b":4}'::JSON AS j FORMAT JSONEachRow;
+SELECT '{"a.b":1,"a%2Eb":2,"a%25b":3,"a%b":4}'::JSON AS j FORMAT PrettyCompactMonoBlock;
 SELECT '{"a%2Eb":1}'::JSON AS j, JSONAllPaths(j);
 SELECT '{"100%":1,"%":2,"a%2e":3,"a%20b":4}'::JSON AS j, arraySort(JSONAllPaths(j));
 SELECT j.`a%252Eb`, j['a%2Eb'], j['a.b'], j['a%b'], j.`a%b`, j['a%25b'], j.`a%2525b` FROM (SELECT '{"a.b":1,"a%2Eb":2,"a%25b":3,"a%b":4}'::JSON AS j);
