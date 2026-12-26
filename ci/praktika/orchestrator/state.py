@@ -2109,7 +2109,16 @@ class WorkflowState:
             from ..info import Info
 
             info = Info()
-            commit_authors = info.get_kv_data("commit_authors") or []
+            # Authors come from the controller event (fresh runs) or the carried
+            # run environment (reruns) — the same source the dispatcher uses at
+            # task-build time — not from the orchestrator's report Info(), whose
+            # JOB_KV_DATA is empty, which would notify no one.
+            restored_env = (
+                self._environment if isinstance(self._environment, dict) else {}
+            )
+            commit_authors = self._event.get("commit_authors") or restored_env.get(
+                "COMMIT_AUTHORS", []
+            )
             updated_emails = []
             for commit_author in commit_authors:
                 try:
