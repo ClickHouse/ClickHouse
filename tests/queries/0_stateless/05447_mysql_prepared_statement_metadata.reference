@@ -131,6 +131,18 @@ name=x org_name=x schema= table= org_table= type=254 length=1
 --- query: SELECT id, toFixedString('x', assumeNotNull((SELECT id FROM c LIMIT 1))) AS x FROM c SETTINGS use_query_cache = 1, query_cache_ttl = 600
 name=id org_name=id schema=<database> table=c org_table=c type=8 length=20
 name=x org_name=x schema= table= org_table= type=254 length=1
+--- query: SELECT id, s, id + 1 AS expr FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600, query_cache_compress_entries = 0
+name=id org_name=id schema=<database> table=perm org_table=perm type=8 length=20
+name=s org_name=s schema=<database> table=perm org_table=perm type=254 length=0
+name=expr org_name=expr schema= table= org_table= type=8 length=20
+--- query: SELECT s, id + 1 AS expr, id FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600
+name=s org_name=s schema=<database> table=perm org_table=perm type=254 length=0
+name=expr org_name=expr schema= table= org_table= type=8 length=20
+name=id org_name=id schema=<database> table=perm org_table=perm type=8 length=20
+--- query: SELECT id + 1 AS expr, id, s FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600
+name=expr org_name=expr schema= table= org_table= type=8 length=20
+name=id org_name=id schema=<database> table=perm org_table=perm type=8 length=20
+name=s org_name=s schema=<database> table=perm org_table=perm type=254 length=0
 --- prepare: SELECT id FROM (SELECT id FROM t) ORDER BY id
 num_columns=1 num_params=0
 name=id org_name=id schema=<database> table=t org_table=t type=8 length=20
