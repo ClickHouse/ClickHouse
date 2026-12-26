@@ -61,6 +61,16 @@ std::vector<String> buildDefaultKindEncodings(const NamesAndTypesList & columns)
     return encodings;
 }
 
+NamesAndTypesList getShareableCollectedNestedColumns(
+    const ColumnsDescription & columns_with_collected_nested, const SharedPartColumns::NameToNumber & column_name_to_position)
+{
+    NamesAndTypesList res;
+    for (const auto & column : columns_with_collected_nested.getAllPhysical())
+        if (!column_name_to_position.contains(column.name) && column.type->getDefaultSerialization()->supportsPooling())
+            res.push_back(column);
+    return res;
+}
+
 /// `ratio_of_defaults_for_sparse`, `choose_kind` and `compute_exact_num_defaults` only steer how
 /// serialization kinds are chosen and how statistics are collected at write time; with the kind
 /// stacks fixed by the key they do not affect the serializations that are built (only the version
@@ -115,6 +125,7 @@ SharedPartColumns::SharedPartColumns(
     , substreams_cache_metric_handle(CurrentMetrics::SharedPartColumnsSubstreamsCacheSize)
     , substream_entries_metric_handle(CurrentMetrics::SharedPartColumnSubstreamsEntriesCacheSize)
     , default_kind_encodings(buildDefaultKindEncodings(columns))
+    , collected_nested_columns(getShareableCollectedNestedColumns(*columns_description_with_collected_nested, column_name_to_position))
 {
 }
 
@@ -151,7 +162,20 @@ SerializationByName PartSerializations::toSerializationByName() const
 SerializationPtr PartSerializations::tryGetSubcolumnSerialization(const String & column_name, const String & subcolumn_name) const
 {
     auto column_it = name_to_slot->find(column_name);
-    if (column_it == name_to_slot->end() || column_it->second.second != 0)
+    if (column_it == name_to_slot->end())
+    {
+        if (!collected_nested)
+            return nullptr;
+
+        auto nested_it = collected_nested->find(column_name);
+        if (nested_it == collected_nested->end())
+            return nullptr;
+
+        auto subcolumn_it = nested_it->second.find(subcolumn_name);
+        return subcolumn_it == nested_it->second.end() ? nullptr : subcolumn_it->second;
+    }
+
+    if (column_it->second.second != 0)
         return nullptr;
 
     auto it = name_to_slot->find(Nested::concatenateName(column_name, subcolumn_name));
@@ -312,11 +336,50 @@ size_t SharedPartColumns::SerializationsCacheKeyHash::operator()(const Serializa
     return XXH_INLINE_XXH3_64bits_digest(&state);
 }
 
+PartSerializations::CollectedNestedSerializationsPtr SharedPartColumns::getCollectedNestedSerializations(const SerializationInfoByName & infos) const
+{
+    if (collected_nested_columns.empty())
+        return nullptr;
+
+    const auto settings = normalizeSettingsForKey(infos.getSettings());
+
+    {
+        SharedLockGuard lock(serializations_cache_mutex);
+        for (const auto & [cached_settings, cached] : collected_nested_cache)
+            if (cached_settings == settings)
+                if (auto shared = cached.lock())
+                    return shared;
+    }
+
+    auto built = std::make_shared<PartSerializations::CollectedNestedSerializations>();
+    for (const auto & column : collected_nested_columns)
+    {
+        auto & subcolumns = (*built)[column.name];
+        IDataType::forEachSubcolumn([&](const auto &, const auto & subcolumn_name, const auto & subcolumn_data)
+        {
+            subcolumns.emplace(subcolumn_name, subcolumn_data.serialization);
+        }, ISerialization::SubstreamData(IDataType::getSerialization(column, infos.getSettings())).withType(column.type));
+    }
+
+    std::lock_guard lock(serializations_cache_mutex);
+
+    /// A concurrent load may have interned the same settings.
+    for (const auto & [cached_settings, cached] : collected_nested_cache)
+        if (cached_settings == settings)
+            if (auto shared = cached.lock())
+                return shared;
+
+    std::erase_if(collected_nested_cache, [](const auto & entry) { return entry.second.expired(); });
+    collected_nested_cache.emplace_back(settings, built);
+    return built;
+}
+
 PartSerializationsPtr SharedPartColumns::getSerializations(const SerializationInfoByName & infos) const
 {
     SerializationsCacheKey key;
     std::vector<SerializationGroupKey> group_keys;
     std::vector<PartSerializations::ColumnGroupPtr> groups;
+    PartSerializations::CollectedNestedSerializationsPtr collected_nested;
 
     {
         /// Everything built in this block can outlive the call: on a cache miss the key and the
@@ -359,6 +422,8 @@ PartSerializationsPtr SharedPartColumns::getSerializations(const SerializationIn
                 groups[i] = buildSerializationGroup(column, infos);
             ++i;
         }
+
+        collected_nested = getCollectedNestedSerializations(infos);
     }
 
     /// `supportsPooling() == false` marks a serialization that must not be shared: it keeps mutable
@@ -462,7 +527,7 @@ PartSerializationsPtr SharedPartColumns::getSerializations(const SerializationIn
         std::erase_if(serialization_name_slots_cache, [](const auto & entry) { return entry.second.expired(); });
     }
 
-    auto built = std::make_shared<const PartSerializations>(std::move(name_to_slot), std::move(groups));
+    auto built = std::make_shared<const PartSerializations>(std::move(name_to_slot), std::move(groups), std::move(collected_nested));
 
     if (!shareable_as_a_whole)
         return built;
