@@ -210,9 +210,13 @@ static bool allWhitespace(std::string_view s)
 static bool isBlankFile(const std::string & path)
 {
     ReadBufferFromFile in(path);
-    std::string contents;
-    readStringUntilEOF(contents, in);
-    return allWhitespace(contents);
+    while (!in.eof())
+    {
+        if (!allWhitespace(std::string_view(in.position(), in.available())))
+            return false;
+        in.position() = in.buffer().end();
+    }
+    return true;
 }
 
 static void deleteAttributesRecursive(Node * root)
@@ -871,18 +875,13 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
         if (!file.is_open())
             throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Unknown format of '{}' config", config_path);
 
-        std::string line;
-        while (std::getline(file, line))
+        char c = 0;
+        while (file.get(c))
         {
-            const size_t pos = firstNonWhitespacePos(line);
-
-            if (pos < line.size() && '<' == line[pos])
-            {
-                maybe_xml = true;
-                break;
-            }
-            if (pos != std::string::npos)
-                break;
+            if (allWhitespace(std::string_view(&c, 1)))
+                continue;
+            maybe_xml = ('<' == c);
+            break;
         }
     }
     if (maybe_xml)
