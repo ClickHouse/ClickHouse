@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Storages/System/StorageSystemRemoteDataPaths.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnArray.h>
@@ -155,7 +154,7 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return "ReadFromSystemRemoteDataPaths"; }
+    String getName() const override { return "ReadFromSystemRemoteDataPaths"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
@@ -339,16 +338,16 @@ bool SystemRemoteDataPathsSource::nextFile()
             const auto & disk = disks[current_disk].second;
 
             /// Stop if current path is a file
-            if (disk->existsFile(pathToGenericString(current_path)))
+            if (disk->existsFile(current_path))
                 return true;
 
             /// Files or directories can disappear due to concurrent operations
-            if (!disk->existsFileOrDirectory(pathToGenericString(current_path)))
+            if (!disk->existsFileOrDirectory(current_path))
                 continue;
 
             /// If current path is a directory list its contents and step into it
             std::vector<std::string> children;
-            disk->listFiles(pathToGenericString(current_path), children);
+            disk->listFiles(current_path, children);
 
             /// Use current predicate for all children
             const auto & skip_predicate = getCurrentSkipPredicate();
@@ -436,7 +435,7 @@ Chunk SystemRemoteDataPathsSource::generate()
             cache = FileCacheFactory::instance().getByName(disk->getCacheName())->cache;
 
         const auto metadata_storage = disk->getMetadataStorage();
-        const std::string local_path = pathToGenericString(getCurrentPath());
+        const std::string local_path = getCurrentPath();
 
         const auto & skip_predicate = getCurrentSkipPredicate();
         if (skip_predicate && skip_predicate(local_path))

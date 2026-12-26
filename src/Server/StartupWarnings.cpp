@@ -10,7 +10,6 @@
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <base/getAvailableMemoryAmount.h>
-#include <base/pathToString.h>
 
 #include <Poco/Logger.h>
 #include <Poco/Message.h>
@@ -171,13 +170,11 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
                 "per-CPU performance counters (used for internal profiling and statistics) fast to update. "
                 "Without it, a slower fallback is used (a real system call on some platforms, such as AArch64), "
                 "making these counters more expensive and slightly degrading performance. "
-                "This means the C library or the kernel did not register a usable rseq area for this process. "
+                "This means the runtime C library or the kernel did not register a usable rseq area for this process. "
                 "Possible causes: the kernel does not support rseq (it was introduced in Linux 4.18); "
-                "the sandbox this process runs in blocks the rseq system call (e.g. a seccomp profile); "
-                "another component of the process registered its own rseq area first; "
-                "or, on the platforms still built against glibc, the C library is too old to register it "
-                "(glibc does so since version 2.35) or registration was disabled with the 'glibc.pthread.rseq' tunable. "
-                "The bundled C library of the statically linked builds registers the area itself at every thread start."));
+                "the C library does not register it (glibc does so automatically since version 2.35, so upgrading glibc may help; "
+                "other libraries, such as musl, do not register it); "
+                "or registration was disabled or failed at startup (with glibc, see the 'glibc.pthread.rseq' tunable)."));
 
     try
     {
@@ -313,11 +310,8 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
     {
         /// Whether disabled at runtime by jemalloc itself or overridden by the operator, per-CPU
         /// arenas are worth recommending on platforms with a working current-CPU query.
-        /// Not when the binary chose the arenas itself through `je_malloc_conf` (clickhouse-local).
         const char * effective_mode = nullptr;
-        const char * binary_conf = nullptr;
-        if (Jemalloc::tryGetValue("opt.percpu_arena", effective_mode) && effective_mode == std::string_view("disabled")
-            && !Jemalloc::tryGetValue("opt.malloc_conf.global_var", binary_conf))
+        if (Jemalloc::tryGetValue("opt.percpu_arena", effective_mode) && effective_mode == std::string_view("disabled"))
         {
             context->addOrUpdateWarningMessage(
                 Context::WarningType::JEMALLOC_PERCPU_ARENA_DISABLED,
@@ -331,7 +325,7 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
 
     try
     {
-        if (getAvailableMemoryAmount() < (2ull << 30))
+        if (getAvailableMemoryAmount() < (2l << 30))
             context->addOrUpdateWarningMessage(
                 Context::WarningType::AVAILABLE_MEMORY_TOO_LOW,
                 PreformattedMessage::create("Available memory at startup is too low (2GiB)."));
@@ -355,11 +349,11 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
     {
         if (!logs_path.empty() && fs::is_regular_file(logs_path))
         {
-            auto logs_parent = pathToGenericString(fs::path(logs_path).parent_path());
+            auto logs_parent = fs::path(logs_path).parent_path();
             if (!enoughSpaceInDirectory(logs_parent, 1ull << 30))
                 context->addOrUpdateWarningMessage(
                     Context::WarningType::AVAILABLE_DISK_SPACE_TOO_LOW_FOR_LOGS,
-                    PreformattedMessage::create("Available disk space for logs at startup is too low (1GiB): {}", logs_parent));
+                    PreformattedMessage::create("Available disk space for logs at startup is too low (1GiB): {}", String(logs_parent)));
         }
     }
     catch (const std::exception &) // NOLINT(bugprone-empty-catch)

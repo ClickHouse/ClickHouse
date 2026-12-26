@@ -72,7 +72,7 @@ public:
 
 protected:
     virtual DataTypePtr getDataType() const = 0;
-    virtual ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const = 0;
+    virtual ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const = 0;
     virtual void
     setResult(ResultT & result, const Dwarf::LocationInfo & location, const VectorWithMemoryTracking<Dwarf::SymbolizedFrame> & frames) const = 0;
 
@@ -101,8 +101,8 @@ protected:
             if (!object->dsym)
                 return {object->name};
             auto dwarf_it = cache.dwarfs.try_emplace(object->name, object->dsym).first;
-            /// Convert the offset from the image start to the linked (pre-ASLR) address for DWARF lookup.
-            uintptr_t dwarf_addr = addr + uintptr_t(object->address_begin) - object->slide;
+            /// Convert runtime address to linked (pre-ASLR) address for DWARF lookup.
+            uintptr_t dwarf_addr = addr - object->slide;
 #else
             auto dwarf_it = cache.dwarfs.try_emplace(object->name, object->elf).first;
             if (!std::filesystem::exists(object->name))

@@ -23,13 +23,13 @@ client=(${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1)
           TABLE ENGINE ON ReplacingMergeTree, TABLE ENGINE ON URL TO ${user};
 
     CREATE TABLE ${db}.ts_src ENGINE = TimeSeries
-        METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
+        SAMPLES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.ts_columns_src ENGINE = TimeSeries
         TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(encrypt('aes-128-ecb', metric_name, '0123456789abcdef')));
     CREATE TABLE ${db}.ts_settings_src ENGINE = TimeSeries
-        SETTINGS samples_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
+        SETTINGS recent_samples_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(timestamp), \'0123456789abcdef\'))';
     CREATE TABLE ${db}.ts_partition_src ENGINE = TimeSeries
-        SAMPLES ENGINE = AggregatingMergeTree PARTITION BY sipHash64(encrypt('aes-128-ecb', toString(bucket), '0123456789abcdef'));
+        RECENT SAMPLES ENGINE = MergeTree PARTITION BY sipHash64(encrypt('aes-128-ecb', toString(timestamp), '0123456789abcdef'));
 
     GRANT SHOW COLUMNS ON ${db}.ts_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.ts_columns_src TO ${user};
@@ -54,7 +54,7 @@ try_copy explicit_copy_of_ts_columns_src ts_columns_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_settings_src ts_settings_src
 try_copy copy_of_ts_partition_src ts_partition_src
 # the masked partition key of the source stays in the source, because the setting of this query replaces it
-try_copy own_partition_copy_of_ts_partition_src ts_partition_src "ENGINE = TimeSeries SETTINGS samples_partition_by = 'toYYYYMM(bucket)'"
+try_copy own_partition_copy_of_ts_partition_src ts_partition_src "ENGINE = TimeSeries SETTINGS recent_samples_partition_by = 'toStartOfHour(timestamp)'"
 
 echo "after GRANT SELECT:"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts_src, SELECT ON ${db}.ts_columns_src, SELECT ON ${db}.ts_settings_src TO ${user}"

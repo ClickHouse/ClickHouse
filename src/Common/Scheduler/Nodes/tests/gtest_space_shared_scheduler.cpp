@@ -7,7 +7,6 @@
 #include <Common/Scheduler/Nodes/SpaceShared/FairAllocation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/PrecedenceAllocation.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
 
 #include <barrier>
@@ -16,7 +15,6 @@
 #include <future>
 #include <initializer_list>
 #include <iostream>
-#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -2256,30 +2254,6 @@ TEST(SchedulerSpaceShared, BlockedIncreaseIsGrantedWhenVictimWorkloadIsDetached)
     EXPECT_EQ(requester.size(), 50) << "The blocked increase must be re-evaluated after the victim's workload is detached";
     EXPECT_EQ(requester.killCount(), 0u);
 }
-
-TEST(SchedulerSpaceShared, ExceptionInSchedulerThreadTerminates)
-{
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_DEATH(
-    {
-        SpaceSharedScheduler scheduler;
-        scheduler.start(ThreadName::TEST_SCHEDULER);
-        scheduler.event_queue.enqueue([] { throw std::runtime_error("Test exception in the scheduler thread"); });
-        std::this_thread::sleep_for(std::chrono::seconds(60));
-    }, "Test exception in the scheduler thread");
-}
-
-TEST(SchedulerSpaceShared, MemoryTrackerDoesNotThrowInSchedulerThread)
-{
-    SpaceSharedTest t;
-    std::promise<bool> blocked;
-    t.scheduler.event_queue.enqueue([&]
-    {
-        blocked.set_value(LockMemoryExceptionInThread::isBlocked(VariableContext::Global, /* fault_injection = */ true));
-    });
-    EXPECT_TRUE(blocked.get_future().get());
-}
-
 
 /// A self-deadlocked scheduler thread holds `AllocationQueue::mutex` forever, so nothing can be torn down after a timeout.
 /// Hence the scenario runs in a child process that exits instead.

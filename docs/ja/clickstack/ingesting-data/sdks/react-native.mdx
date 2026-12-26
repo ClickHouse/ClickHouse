@@ -34,14 +34,14 @@ import { HyperDXRum } from '@hyperdx/otel-react-native';
 HyperDXRum.init({
   url: '<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>',
   service: 'my-rn-app',
-  apiKey: '<YOUR_INGESTION_API_KEY>',
+  apiKey: '<YOUR_INGESTION_API_KEY>', // Omit for Managed ClickStack
   tracePropagationTargets: [/api.myapp.domain/i], // Set to link traces from frontend to backend requests
 });
 ```
 
-### ユーザー情報またはメタデータを関連付ける (任意) {#attach-user-information-metadata}
+### ユーザー情報またはメタデータを関連付ける (任意)
 
-ユーザー情報を関連付けると、ClickStack UI で
+ユーザー情報を関連付けると、HyperDX で
 セッションやイベントを検索・絞り込みできるようになります。これはクライアント
 セッション中のどの時点でも呼び出せます。現在のクライアント
 セッションと、この呼び出し以降に送信されるすべてのイベントが
@@ -58,7 +58,7 @@ HyperDXRum.setGlobalAttributes({
   userEmail: user.email,
   userName: user.name,
   teamName: user.team.name,
-  // Other custom properties...
+  // その他のカスタムプロパティ...
 });
 ```
 

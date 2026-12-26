@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -32,12 +33,28 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
     {
         case StoreMethod::EMPTY:
         {
-            /// An empty piece has no time grid of its own, and the range of its node can differ from the grid its consumer
-            /// works on: for the root of a step-invariant subtree it's the first step only. So the callers handle an empty
-            /// piece before converting.
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "toVectorGrid: Cannot convert expression {} to {} because it's empty and has no time grid",
-                            getPromQLText(query_piece, context), StoreMethod::VECTOR_GRID);
+            /// SELECT * FROM null('group UInt64, values Array(Nullable(Float64))')
+            SelectQueryBuilder builder;
+            builder.select_list.push_back(make_intrusive<ASTAsterisk>());
+
+            String structure = fmt::format("{} UInt64, {} Array(Nullable(Float64))", ColumnNames::Group, ColumnNames::Values);
+
+            builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
+
+            query_piece.select_query = builder.getSelectQuery();
+            query_piece.store_method = StoreMethod::VECTOR_GRID;
+            query_piece.metric_name_dropped = true;
+
+            /// An empty piece has no time grid of its own, so it takes the evaluation range of its node.
+            const auto & node_range = context.node_range_getter.get(query_piece.node);
+            if (!node_range.empty())
+            {
+                query_piece.start_time = node_range.start_time;
+                query_piece.end_time = node_range.end_time;
+                query_piece.step = node_range.step;
+            }
+
+            return std::move(query_piece);
         }
 
         case StoreMethod::CONST_SCALAR:
@@ -106,8 +123,7 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
         }
 
         case StoreMethod::CONST_STRING:
-        case StoreMethod::SAMPLES:
-        case StoreMethod::TIMESTAMP_AND_VALUE:
+        case StoreMethod::RAW_DATA:
         {
             /// toVectorGrid() can only be called with store method CONST_SCALAR or SCALAR_GRID or VECTOR_GRID.
             throw Exception(ErrorCodes::LOGICAL_ERROR,

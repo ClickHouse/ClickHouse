@@ -170,7 +170,7 @@ void HTTPSClientSession::connect(const SocketAddress& address)
 
 	if (useProxy && isProxyTunnel())
 	{
-		StreamSocket proxySocket(proxyConnect(&address));
+		StreamSocket proxySocket(proxyConnect());
 		SecureStreamSocket secureSocket = SecureStreamSocket::attach(proxySocket, getHost(), _pContext, _pSession);
 		attachSocket(secureSocket);
 		if (_pContext->sessionCacheEnabled())

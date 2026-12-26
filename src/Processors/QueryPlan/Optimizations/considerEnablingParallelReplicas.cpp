@@ -1,7 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/MapWithMemoryTracking.h>
 
 #include <Common/ProfileEvents.h>
 #include <base/scope_guard.h>
@@ -44,8 +41,6 @@
 #include <set>
 #include <tuple>
 #include <unordered_set>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 using namespace DB::QueryPlanOptimizations;
 
@@ -247,9 +242,9 @@ QueryPlan::Node * findTopNodeOfReplicasPlan(QueryPlan::Node * plan_with_parallel
 
 /// `calculateHashTableCacheKeys` keys by plan node; `ExplainPlanOptions` keys by step, so that it
 /// does not have to know about `QueryPlan::Node`. One node owns one step, so this is a rekeying.
-UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> hashesByStep(const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & by_node)
+std::unordered_map<const IQueryPlanStep *, UInt64> hashesByStep(const std::unordered_map<const QueryPlan::Node *, UInt64> & by_node)
 {
-    UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> by_step;
+    std::unordered_map<const IQueryPlanStep *, UInt64> by_step;
     by_step.reserve(by_node.size());
     for (const auto & [node, hash] : by_node)
         by_step.emplace(node->step.get(), hash);
@@ -260,7 +255,7 @@ UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> hashesByStep(cons
 /// when two plans that should match do not, the deepest level at which the two dumps stop agreeing
 /// is where they actually diverge - the one thing a failed match needs that a single line cannot
 /// carry, which is why this sits at the test level and the summary stays at trace.
-String explainWithHashes(const QueryPlan & plan, const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & hashes)
+String explainWithHashes(const QueryPlan & plan, const std::unordered_map<const QueryPlan::Node *, UInt64> & hashes)
 {
     const auto by_step = hashesByStep(hashes);
     ExplainPlanOptions options;
@@ -270,7 +265,7 @@ String explainWithHashes(const QueryPlan & plan, const UnorderedMapWithMemoryTra
     return buffer.str();
 }
 
-using NodeHashes = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>;
+using NodeHashes = std::unordered_map<const QueryPlan::Node *, UInt64>;
 
 template <typename... Args>
 UInt64 sipHash64Of(const Args &... args)
@@ -387,7 +382,7 @@ struct CoordinatedReads
 /// rather than silently missed.
 void collectLazyReads(const QueryPlan::Node & branch_root, CoordinatedReads & reads)
 {
-    VectorWithMemoryTracking<const QueryPlan::Node *> to_visit{&branch_root};
+    std::vector<const QueryPlan::Node *> to_visit{&branch_root};
     while (!to_visit.empty())
     {
         const auto * node = to_visit.back();
@@ -588,10 +583,10 @@ ReadFromMergeTree * findCoordinatedReadByHash(QueryPlan::Node & boundary, UInt64
 
 /// Unlike `collectReadingSteps` it also returns `LazilyReadFromMergeTree`: a lazy half reads as much as the
 /// step it belongs to, often more, and under parallel replicas every replica performs it.
-VectorWithMemoryTracking<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & root)
+std::vector<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & root)
 {
     Stack stack;
-    VectorWithMemoryTracking<IQueryPlanStep *> read_steps;
+    std::vector<IQueryPlanStep *> read_steps;
     traverseQueryPlan(
         stack,
         root,
@@ -604,10 +599,10 @@ VectorWithMemoryTracking<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & ro
     return read_steps;
 }
 
-VectorWithMemoryTracking<ReadFromMergeTree *> collectReadingSteps(QueryPlan::Node & root)
+std::vector<ReadFromMergeTree *> collectReadingSteps(QueryPlan::Node & root)
 {
     Stack stack;
-    VectorWithMemoryTracking<ReadFromMergeTree *> reading_steps;
+    std::vector<ReadFromMergeTree *> reading_steps;
     traverseQueryPlan(
         stack,
         root,
@@ -864,7 +859,7 @@ bool transplantAnalysisToAllReads(
 /// counterpart; the caller then keeps the single-replica plan.
 bool moveSetsFromLocalPlanToReplicasPlan(const QueryPlan & single_replica_plan, const QueryPlan & parallel_replicas_plan)
 {
-    SetWithMemoryTracking<FutureSet::Hash> single_replica_hashes;
+    std::set<FutureSet::Hash> single_replica_hashes;
     forEachSubquerySet(
         &single_replica_plan,
         [&](FutureSetFromSubquery & future_set)
@@ -888,7 +883,7 @@ bool moveSetsFromLocalPlanToReplicasPlan(const QueryPlan & single_replica_plan, 
     if (!all_sets_paired)
         return false;
 
-    MapWithMemoryTracking<FutureSet::Hash, SetAndKeyPtr> sets_map;
+    std::map<FutureSet::Hash, SetAndKeyPtr> sets_map;
 
     // Create a map: set_key -> set
     /// Shared, not detached: the single-replica plan is dropped, but its sets outlive it. The replicas
@@ -1116,7 +1111,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1193,8 +1188,7 @@ void considerEnablingParallelReplicas(
             const UInt64 period = retry_after == std::numeric_limits<UInt64>::max() ? retry_after : retry_after + 1;
             const UInt64 execution = undecided->executions.fetch_add(1, std::memory_order_relaxed);
             const bool first_retry = undecided->first && execution == 0;
-            /// The first retry does not use the turn, and it is the only one where `execution - 1` would wrap.
-            if (const auto turn = (undecided->first && !first_retry ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
+            if (const auto turn = (undecided->first ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
             {
                 ProfileEvents::increment(undecided->outcome_event);
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRetryDeferred);
@@ -1457,18 +1451,16 @@ static bool decideAtBoundary(
         if (apply_plan_with_parallel_replicas)
         {
             const auto max_threads = optimization_settings.max_threads;
-            // This value is an upper bound on the number of threads that can be used for reading (we simply don't have enough data to utilize more threads).
-            // Since the Auto PR optimization is currently estimates only reading, it is better to use this value to avoid overestimating the benefits of PRs.
-            /// Ignoring the cap makes both sides of the comparison divide by the real thread counts.
-            /// Otherwise a read too small to occupy `max_threads` clamps both sides to the same value,
-            /// the comparison collapses to `0 > output_bytes / replicas`, and the query is decided here
-            /// rather than by the cost model - which is the point of the cap outside of testing.
-            const auto effective_max_reading_threads
-                = (optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                   || !optimization_settings.min_bytes_per_task_for_reading)
-                ? SIZE_MAX
-                : stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
+            /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
+            /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
+            /// coordinator for a task per stream at once. There can be more streams than threads
+            /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
+            /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
+            const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
+            const size_t tasks = source_reading_step->getTasksForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas);
+            const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1483,9 +1475,9 @@ static bool decideAtBoundary(
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
             const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            const auto local_plan_cost_estimation = stats->input_bytes / std::min<size_t>(max_threads, effective_max_reading_threads);
+            const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation
-                = (stats->input_bytes / std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads)) + stats->output_bytes / output_replicas_divisor;
+                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1497,7 +1489,7 @@ static bool decideAtBoundary(
             const auto total_read_bytes = stats->input_bytes + stats->duplicated_bytes;
             const double duplicated_read_ratio
                 = total_read_bytes ? static_cast<double>(stats->duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
-            const bool replicas_plan_is_cheaper = local_plan_cost_estimation > replicas_plan_cost_estimation;
+            const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
             const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
                 && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
             const bool rejected_by_threshold = replicas_plan_is_cheaper
@@ -1521,11 +1513,18 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
+                "The read has {} tasks for {} streams on each of {} replicas{}",
+                tasks,
+                streams,
+                num_replicas,
+                enough_tasks ? "" : ", fewer than one per stream: not distributing it");
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
                 stats->input_bytes,
-                std::min<size_t>(max_threads, effective_max_reading_threads),
+                max_threads,
                 stats->input_bytes,
-                std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads),
+                max_threads * num_replicas,
                 stats->output_bytes,
                 output_replicas_divisor,
                 local_plan_cost_estimation,
@@ -1555,7 +1554,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);

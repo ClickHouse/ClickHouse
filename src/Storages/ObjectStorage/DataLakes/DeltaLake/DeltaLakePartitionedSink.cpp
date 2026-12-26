@@ -10,7 +10,6 @@
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
 #include <Common/Hex.h>
-#include <Common/isValidUTF8.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
 
@@ -36,7 +35,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
-    extern const int FAULT_INJECTED;
 }
 
 namespace Setting
@@ -49,7 +47,6 @@ namespace Setting
 namespace FailPoints
 {
     extern const char delta_lake_write_cancel_in_commit_window[];
-    extern const char delta_lake_write_throw_before_commit[];
 }
 
 namespace
@@ -302,13 +299,6 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
                     "Cannot write {} partition value into non-nullable DeltaLake partition column '{}'",
                     is_null ? "NULL" : "empty-string", partition_columns[col]);
 
-            /// Partition values are stored in the Delta log, which is UTF-8 JSON.
-            if (!is_null_equivalent && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Cannot write a partition value that is not valid UTF-8 into DeltaLake partition column '{}'",
-                    partition_columns[col]);
-
             PartitionValue pv;
             pv.name = partition_columns[col];
             pv.is_null = is_null_equivalent;
@@ -454,12 +444,6 @@ void DeltaLakePartitionedSink::onFinish()
     fiu_do_on(FailPoints::delta_lake_write_cancel_in_commit_window, {
         if (auto query_context = CurrentThread::tryGetQueryContext())
             query_context->killCurrentQuery();
-    });
-
-    /// Test-only hook: fail between the finalized data files and the commit, exercising the
-    /// cleanup of already-uploaded files for a failed commit.
-    fiu_do_on(FailPoints::delta_lake_write_throw_before_commit, {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the Delta commit");
     });
 
     try

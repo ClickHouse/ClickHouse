@@ -1,28 +1,18 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
 
 #include <Core/Block.h>
-#include <Core/Settings.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Storages/IndicesDescription.h>
 
 #include <fmt/ranges.h>
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool optimize_if_chain_to_multiif;
-    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
-    extern const SettingsBool optimize_if_transform_strings_to_enum;
-}
 
 namespace ErrorCodes
 {
@@ -42,40 +32,6 @@ void replaceExpressionToIdentifier(ASTPtr & ast, const String & expression_name,
 
     for (auto & child : ast->children)
         replaceExpressionToIdentifier(child, expression_name, identifier_name);
-}
-
-void replaceExpressionToIdentifier(ASTPtr & ast, const Names & expression_names, const String & identifier_name)
-{
-    for (const auto & expression_name : expression_names)
-        replaceExpressionToIdentifier(ast, expression_name, identifier_name);
-}
-
-Names getIndexExpressionNames(const IndexDescription & index_description)
-{
-    chassert(index_description.column_names.size() == 1);
-    Names names{index_description.column_names.front()};
-
-    if (!index_description.expression_list_ast)
-        return names;
-
-    /// Reproduce the only name-changing rewrite `TreeRewriter::analyze` applied to an index expression
-    /// list, with the same condition for the `if` chain rewrite.
-    ASTPtr legacy_expression_list = index_description.expression_list_ast->clone();
-    const auto & settings = Context::getGlobalContextInstance()->getSettingsRef();
-    const bool if_chain_to_multiif = settings[Setting::optimize_if_chain_to_multiif]
-        && !(settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]
-             && !settings[Setting::optimize_if_transform_strings_to_enum]);
-    Aliases aliases;
-    TreeOptimizer::optimizeIf(legacy_expression_list, aliases, if_chain_to_multiif, false);
-
-    if (legacy_expression_list->children.size() == 1)
-    {
-        String legacy_name = legacy_expression_list->children.front()->getColumnName();
-        if (legacy_name != names.front())
-            names.push_back(std::move(legacy_name));
-    }
-
-    return names;
 }
 
 ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList & source_columns)

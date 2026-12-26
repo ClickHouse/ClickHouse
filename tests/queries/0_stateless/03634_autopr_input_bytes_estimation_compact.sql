@@ -17,6 +17,7 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_rep
 set max_threads=4, max_block_size=8192;
 
 -- For runs with the old analyzer
+SET enable_analyzer=1;
 
 -- Reading of aggregation states from disk will affect `ReadCompressedBytes`
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
@@ -28,10 +29,7 @@ DROP TABLE IF EXISTS t;
 -- serializes a sample with `getDefaultCodec`, so the actually-read compressed bytes must use the
 -- same codec for the estimate to stay within the test's 2x tolerance. Pinning it explicitly also
 -- prevents the test harness from injecting `default_compression_codec='LZ4'` for `no-random-*` tests.
--- No implicit min-max index on `a`: it makes `query_8` take the skip-index top-K path even when reading
--- in order, which keeps the read local with plan-based parallel replicas, so no statistics are collected
--- for it: https://github.com/ClickHouse/ClickHouse/issues/131858
-CREATE TABLE t(a UInt64, s String, d Date) ENGINE=MergeTree PARTITION BY toYYYYMM(d) ORDER BY a SETTINGS auto_statistics_types='', index_granularity=8192, min_bytes_for_wide_part = 1e18, default_compression_codec='ZSTD(3)', add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t(a UInt64, s String, d Date) ENGINE=MergeTree PARTITION BY toYYYYMM(d) ORDER BY a SETTINGS auto_statistics_types='', index_granularity=8192, min_bytes_for_wide_part = 1e18, default_compression_codec='ZSTD(3)';
 
 INSERT INTO t SELECT number, toString(number), today() - INTERVAL (number % 30) DAY FROM numbers(1e6);
 
@@ -49,9 +47,7 @@ SELECT COUNT(*) FROM t WHERE a > 10101 FORMAT Null SETTINGS log_comment='query_6
 
 SELECT COUNT(*) FROM t WHERE a <= 10101 FORMAT Null SETTINGS log_comment='query_7', allow_experimental_projection_optimization=0, optimize_use_implicit_projections=0;
 
--- Read in order: otherwise Top-K filtering keeps the read local with plan-based parallel replicas, so no
--- statistics are collected for it: https://github.com/ClickHouse/ClickHouse/issues/131858
-SELECT a, s FROM t WHERE s LIKE '1%' ORDER BY a DESC LIMIT 10 FORMAT Null SETTINGS log_comment='query_8', optimize_read_in_order=1;
+SELECT a, s FROM t WHERE s LIKE '1%' ORDER BY a DESC LIMIT 10 FORMAT Null SETTINGS log_comment='query_8';
 
 SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
