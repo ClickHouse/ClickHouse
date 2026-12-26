@@ -1,12 +1,13 @@
 #pragma once
 
+#include <Core/Streaming/Time/TimeUnits.h>
+
 #include <base/defines.h>
 #include <base/types.h>
 
 namespace DB
 {
 
-class Field;
 class IDataType;
 struct WindowSettings;
 
@@ -44,11 +45,5 @@ ALWAYS_INLINE Int64 windowEnd(const PaneGrid & grid, Int64 window_start);
 
 /// The time attribute of the rows of the window that starts at window_start: the last unit of the window.
 ALWAYS_INLINE Int64 windowTimeAttribute(const PaneGrid & grid, Int64 window_start);
-
-/// Convert time attribute into the time unit.
-ALWAYS_INLINE Int64 toTimeUnits(const Field & value, const IDataType & time_attribute_type);
-
-/// The reverse of toTimeUnits.
-ALWAYS_INLINE Field fromTimeUnits(Int64 units, const IDataType & time_attribute_type);
 
 }

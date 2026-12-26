@@ -2,7 +2,10 @@
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
+
+#include <Core/Settings.h>
 
 #include <algorithm>
 #include <optional>
@@ -11,8 +14,15 @@
 namespace DB
 {
 
-ReadState::ReadState(const StreamSettings & stream_settings)
-    : partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
+namespace Setting
+{
+    extern const SettingsNonZeroUInt64 streaming_queries_proctime_watermark_interval_ms;
+}
+
+ReadState::ReadState(const ContextPtr & context, const StreamSettings & stream_settings_)
+    : stream_settings(stream_settings_)
+    , proctime_watermark_interval(context->getSettingsRef()[Setting::streaming_queries_proctime_watermark_interval_ms].value)
+    , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
 {
 }
 
@@ -20,6 +30,7 @@ void ReadState::startReadRound(const ClassifiedPartitions & partitions)
 {
     const auto now = std::chrono::steady_clock::now();
 
+    last_round_start_time = now;
     last_round_active_partitions = partitions.pending_partitions;
     last_round_active_partitions->insert_range(partitions.caught_up_partitions);
 
@@ -75,15 +86,17 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
 
 bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
 {
-    return !partitions.pending_partitions.empty() || partitions.caught_up_partitions != last_round_active_partitions;
+    return !partitions.pending_partitions.empty()
+        || partitions.caught_up_partitions != last_round_active_partitions
+        || calculateTimeToNextProctimeWatermark() == 0;
 }
 
-int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_settings) const
+int64_t ReadState::calculateTimeToNextIdle() const
 {
-    const auto & watermark = stream_settings.watermark;
+    const auto & time_settings = stream_settings.time;
     const auto now = std::chrono::steady_clock::now();
 
-    if (!watermark || watermark->idle_timeout.count() == 0 || !last_round_active_partitions)
+    if (!time_settings || time_settings->idle_timeout.count() == 0 || !last_round_active_partitions)
         return -1;
 
     std::optional<std::chrono::steady_clock::time_point> next_idle_time;
@@ -92,7 +105,7 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
         if (!last_round_active_partitions->contains(partition_id))
             continue;
 
-        const auto deadline = last_read_time + watermark->idle_timeout;
+        const auto deadline = last_read_time + time_settings->idle_timeout;
         if (!next_idle_time || deadline < *next_idle_time)
             next_idle_time = deadline;
     }
@@ -104,9 +117,20 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
     return std::max<int64_t>(0, time_to_idle.count());
 }
 
+int64_t ReadState::calculateTimeToNextProctimeWatermark() const
+{
+    const auto now = std::chrono::steady_clock::now();
+
+    if (!isProcessingTimeStream(stream_settings) || !last_round_active_partitions)
+        return -1;
+
+    const auto time_to_watermark = std::chrono::ceil<std::chrono::milliseconds>(last_round_start_time + proctime_watermark_interval - now);
+    return std::max<int64_t>(0, time_to_watermark.count());
+}
+
 bool ReadState::isSourceIdle() const
 {
-    return last_round_active_partitions && last_round_active_partitions->empty();
+    return !isProcessingTimeStream(stream_settings) && last_round_active_partitions && last_round_active_partitions->empty();
 }
 
 PartitionCursor ReadState::getPartitionCursor(const std::string & partition) const
@@ -131,15 +155,15 @@ Field ReadState::getGlobalWatermark() const
     return last_emitted_watermark;
 }
 
-bool ReadState::isPartitionIdle(const std::string & partition, const StreamSettings & stream_settings) const
+bool ReadState::isPartitionIdle(const std::string & partition) const
 {
     const auto now = std::chrono::steady_clock::now();
 
-    if (!stream_settings.watermark)
+    if (!stream_settings.time)
         return false;
 
     auto it = partition_last_read_time.find(partition);
-    return it != partition_last_read_time.end() && isIdleExpired(now, it->second, stream_settings.watermark);
+    return it != partition_last_read_time.end() && isIdleExpired(now, it->second, stream_settings.time);
 }
 
 }

@@ -105,7 +105,7 @@ bool parseInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, Inte
     return true;
 }
 
-std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
+std::optional<TimeSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
 {
     ParserKeyword s_for{Keyword::FOR};
     if (!s_for.ignore(pos, expected))
@@ -125,26 +125,31 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
     if (!expression_p.parse(pos, expression_ast, expected))
         return std::nullopt;
 
-    WatermarkSettings watermark;
-    watermark.time_attribute_column = getIdentifierName(column_ast);
-    watermark.expression = std::move(expression_ast);
+    TimeSettings time_settings;
+    time_settings.event_time_column = getIdentifierName(column_ast);
+    time_settings.watermark_expression = std::move(expression_ast);
 
+    return time_settings;
+}
+
+bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeSettings & time_settings)
+{
     ParserKeyword s_idle_timeout{Keyword::IDLE_TIMEOUT};
-    if (s_idle_timeout.ignore(pos, expected))
-    {
-        UInt64 num_intervals = 0;
-        IntervalKind interval_kind;
-        if (!parseInterval(pos, expected, num_intervals, interval_kind))
-            return std::nullopt;
+    if (!s_idle_timeout.ignore(pos, expected))
+        return true;
 
-        Int64 idle_timeout_ms = 0;
-        if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
-            || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
-        watermark.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
-    }
+    UInt64 num_intervals = 0;
+    IntervalKind interval_kind;
+    if (!parseInterval(pos, expected, num_intervals, interval_kind))
+        return false;
 
-    return watermark;
+    Int64 idle_timeout_ms = 0;
+    if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
+        || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
+    time_settings.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+
+    return true;
 }
 
 std::optional<WindowSettings> parseTumbleClause(IParser::Pos & pos, Expected & expected)
@@ -183,17 +188,21 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     ParserKeyword s_cursor{Keyword::CURSOR};
     ParserKeyword s_tail{Keyword::TAIL};
     ParserKeyword s_watermark{Keyword::WATERMARK};
+    ParserKeyword s_proctime{Keyword::PROCTIME};
     ParserKeyword s_tumble{Keyword::TUMBLE};
     ParserKeyword s_hop{Keyword::HOP};
 
     auto stream_settings = make_intrusive<ASTStreamSettings>();
 
+    /// BOUNDED
     if (s_bounded.ignore(pos, expected))
         stream_settings->setSubscribeForUpdates(false);
 
+    /// UNORDERED
     if (s_unordered.ignore(pos, expected))
         stream_settings->setUnordered(true);
 
+    /// CURSOR | TAIL
     if (s_cursor.ignore(pos, expected))
     {
         auto cursor = parseCursorClause(pos, expected);
@@ -207,15 +216,24 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
         stream_settings->setTail(true);
     }
 
+    /// WATERMARK | PROCTIME
     if (s_watermark.ignore(pos, expected))
     {
-        auto watermark = parseWatermarkClause(pos, expected);
-        if (!watermark.has_value())
+        std::optional<TimeSettings> time_settings = parseWatermarkClause(pos, expected);
+        if (!time_settings.has_value())
             return false;
 
-        stream_settings->setWatermark(std::make_shared<WatermarkSettings>(std::move(watermark.value())));
+        if (!parseIdleTimeoutClause(pos, expected, time_settings.value()))
+            return false;
+
+        stream_settings->setTime(std::make_shared<TimeSettings>(std::move(time_settings.value())));
+    }
+    else if (s_proctime.ignore(pos, expected))
+    {
+        stream_settings->setTime(std::make_shared<TimeSettings>(TimeSettings{ .proctime = true, }));
     }
 
+    /// TUMBLE | HOP
     if (s_tumble.ignore(pos, expected))
     {
         auto window = parseTumbleClause(pos, expected);
@@ -234,7 +252,6 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     }
 
     node = std::move(stream_settings);
-
     return true;
 }
 
@@ -258,7 +275,7 @@ A streaming query reads a table as a stream of rows. It returns the rows that th
 ```sql
 SELECT ...
 FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
-    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit]]
+    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit] | PROCTIME]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 ```
 
@@ -301,7 +318,7 @@ With `STREAM BOUNDED` the query reads the rows that the table has when the query
 
 ### Unordered streams {#unordered-streams}
 
-With `UNORDERED` the rows that are read in one step are returned in any order, and the order is kept only between the steps. This saves a sort. `UNORDERED` cannot be used together with a watermark.
+With `UNORDERED` the rows that are read in one step are returned in any order, and the order is kept only between the steps. This saves a sort. `UNORDERED` cannot be used together with `WATERMARK`.
 
 ### Commit-order projection and min-max indexes {#commit-order-projection-and-min-max-indexes}
 
@@ -343,14 +360,28 @@ For a table with several partitions the watermark is the smallest one among its 
 
 The [`timeAttribute`](/reference/functions/regular-functions/other-functions#timeAttribute) function returns the event time of the current row.
 
+## Processing time {#processing-time}
+
+`PROCTIME` stands in the place of `WATERMARK`. The time of a row is then not a column of the table: it is the time at which the query reads the row, taken from the clock of the server.
+
+```sql
+SELECT timeAttribute(), x FROM events STREAM PROCTIME;
+```
+
+- The time has the type `DateTime64(3)`. The [`timeAttribute`](/reference/functions/regular-functions/other-functions#timeAttribute) function returns it.
+- Rows that are read together get the same time.
+- The rows are never out of order and never late, so `PROCTIME` has no expression and no `IDLE TIMEOUT`.
+- The time is not stored. A row gets another time each time it is read: in another query, or in a query that continues from a cursor.
+- `PROCTIME` can be used together with `UNORDERED`.
+
 ## Windows {#windows}
 
-A stream with a watermark can be split into windows of event time:
+A stream with `WATERMARK` or `PROCTIME` can be split into windows of time:
 
 - `TUMBLE INTERVAL size` makes windows of the length `size` that follow each other without a gap.
 - `HOP INTERVAL size EVERY INTERVAL slide` makes windows of the length `size` that start every `slide`. When `slide` is less than `size` the windows overlap, and a row belongs to every window that covers its time. `slide` cannot be greater than `size`.
 
-An interval has a fixed length and is a whole number of units of the type of the watermark column: days for `Date` and `Date32`, seconds for `DateTime`, and the smallest unit of its scale for `DateTime64`. Windows cannot be used with `STREAM BOUNDED`.
+An interval has a fixed length and is a whole number of units of the type of the watermark column: days for `Date` and `Date32`, seconds for `DateTime`, and the smallest unit of its scale for `DateTime64`. With `PROCTIME` it is a whole number of milliseconds. Windows cannot be used with `STREAM BOUNDED`.
 
 ## Window aggregation {#window-aggregation}
 
@@ -358,6 +389,7 @@ A [`GROUP BY`](/reference/statements/select/group-by), or an aggregate function 
 
 - A window without rows returns nothing.
 - The last window stays open until a later row moves the watermark past its end.
+- With `PROCTIME` the clock moves the watermark, so a window is returned when its end has passed, also when the table gets no new rows. The query looks at the clock once in `streaming_queries_proctime_watermark_interval_ms` milliseconds, which is one second by default.
 - A row that arrives after the watermark has passed the end of a window is not counted in that window. With `HOP` it is still counted in the windows that cover its time and are not returned yet.
 
 ### Example {#window-aggregation-example}
@@ -388,6 +420,13 @@ LIMIT 6;
 
 The windows are four seconds long and start every two seconds, so each row is counted in two of them. The row at `2030-01-01` moves the watermark far ahead: the windows before it are complete and are returned, and its own windows stay open.
 
+With `PROCTIME` the same kind of query counts the rows by the time at which they are read. This one counts the rows that the query reads in each minute:
+
+```sql
+SELECT windowStart(), count()
+FROM events STREAM PROCTIME TUMBLE INTERVAL 1 MINUTE;
+```
+
 ## Limitations {#limitations}
 
 The following restrictions apply to unbounded streams:
@@ -403,7 +442,7 @@ However, `TUMBLE` and `HOP` are supported only on unbounded streams.
         .syntax = R"(
 SELECT ...
 FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
-    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit]]
+    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit] | PROCTIME]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 )",
         .parent = "SELECT",
