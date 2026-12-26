@@ -93,6 +93,7 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/set_dummy_sync_commit_status.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/check_sync_pr_mergeable.py",
+        "python3 ./ci/jobs/scripts/workflow_hooks/check_pr_ci_age.py",
     ],
     # The same hook in the final `Finish Workflow` job: a safety-net sweep over every job
     # that failed the merge group, in case a per-job run did not act.
