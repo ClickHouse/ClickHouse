@@ -1,0 +1,40 @@
+as declared	stored ids	2	1001	1003
+as declared	rows above the declared upper bound	0
+as declared	files skipped there	1
+as declared	rows between the inherited block and the declared bounds	0
+as declared	files skipped there	0
+lower bound only	stored ids	2	1001	1003
+lower bound only	rows above the declared upper bound	0
+lower bound only	files skipped there	0
+lower bound only	rows between the inherited block and the declared bounds	0
+lower bound only	files skipped there	0
+upper bound only	stored ids	2	1001	1003
+upper bound only	rows above the declared upper bound	0
+upper bound only	files skipped there	0
+upper bound only	rows between the inherited block and the declared bounds	0
+upper bound only	files skipped there	0
+truncated lower	stored ids	2	1001	1003
+truncated lower	rows above the declared upper bound	0
+truncated lower	files skipped there	0
+truncated lower	rows between the inherited block and the declared bounds	0
+truncated lower	files skipped there	0
+truncated upper	stored ids	2	1001	1003
+truncated upper	rows above the declared upper bound	0
+truncated upper	files skipped there	0
+truncated upper	rows between the inherited block and the declared bounds	0
+truncated upper	files skipped there	0
+no metrics	stored ids	2	1001	1003
+no metrics	rows above the declared upper bound	0
+no metrics	files skipped there	1
+no metrics	rows between the inherited block and the declared bounds	0
+no metrics	files skipped there	0
+no null count	stored ids	2	1001	1003
+no null count	rows above the declared upper bound	0
+no null count	files skipped there	1
+no null count	rows between the inherited block and the declared bounds	0
+no null count	files skipped there	0
+no nulls	stored ids	2	1001	1003
+no nulls	rows above the declared upper bound	0
+no nulls	files skipped there	1
+no nulls	rows between the inherited block and the declared bounds	0
+no nulls	files skipped there	1

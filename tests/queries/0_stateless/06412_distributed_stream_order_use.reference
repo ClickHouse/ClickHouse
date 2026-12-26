@@ -1,0 +1,10 @@
+-- 1. a PASTE JOIN over the distributed table
+20
+-- 2. an aggregation in order over the distributed table
+10	25
+-- 3. the same read under an aggregation that is not in order
+90
+-- 4. secondary queries: one per shard when the order is needed, one per replica of a shard when not
+so_aggregation_any_order	6
+so_aggregation_in_order	2
+so_paste_join	2
