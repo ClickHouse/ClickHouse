@@ -831,3 +831,623 @@ def test_basic_auth_with_forbidden_authorization():
             node.query("SYSTEM RELOAD CONFIG")
     finally:
         node.query("DROP TABLE IF EXISTS es_forbidden_authorization")
+
+
+PUSHDOWN_MAPPING = {
+    "runtime": {"hidden": {"type": "long", "script": {"source": "emit(2)"}}},
+    "properties": {
+        "hidden": {"type": "long"},
+        "n": {"type": "long"},
+        "k": {"type": "long"},
+        "small": {"type": "integer"},
+        "flag": {"type": "boolean"},
+        "tag": {"type": "keyword"},
+        "arr": {"type": "long"},
+        "ts": {"type": "date"},
+        "local_ts": {"type": "date"},
+        "short_kw": {"type": "keyword", "ignore_above": 5},
+        "messy": {"type": "long", "ignore_malformed": True},
+        "body": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
+        "norm": {"type": "keyword", "normalizer": "lowercase"},
+        "noindex": {"type": "keyword", "index": False},
+        "custom_date": {"type": "date", "format": "yyyy/MM/dd"},
+        "nv": {"type": "keyword", "null_value": "NULL"},
+        "nest": {"type": "nested", "properties": {"k": {"type": "keyword"}}},
+    },
+}
+
+# The keys are the `_id` values: `create_index_with_documents` numbers the documents from 1.
+PUSHDOWN_DOCUMENTS = {
+    1: {"n": -1},
+    2: {"n": 300},
+    3: {"tag": "a", "n": 7, "k": 5, "small": 10, "ts": "2026-01-01T10:00:00.700Z"},
+    4: {"flag": True},
+    5: {"flag": False},
+    6: {"tag": 5.0},
+    7: {"tag": "5"},
+    8: {"tag": ""},
+    9: {"tag": "A"},
+    10: {"tag": []},
+    11: {"arr": []},
+    12: {"arr": [None]},
+    13: {"arr": 7},
+    14: {"ts": "2026-01-01T10:00:00"},
+    15: {"ts": "2026-02-01T00:00:00Z"},
+    16: {"ts": "1900-01-01T00:00:00Z"},
+    17: {"ts": 1767261600700},
+    18: {"local_ts": "2026-01-01T10:00:00"},
+    19: {"short_kw": "toolongvalue"},
+    20: {"short_kw": "ok"},
+    21: {"messy": True},
+    22: {"body": "Hello World"},
+    23: {"norm": "Abc"},
+    24: {"noindex": "v"},
+    25: {"custom_date": "2026/01/02"},
+    26: {"nv": None},
+    27: {"nv": "NULL"},
+    28: {"hidden": 1},
+    29: {"nest": {"k": "v"}},
+}
+
+
+@pytest.fixture(scope="module")
+def pushdown_index(started_cluster):
+    index_name = "pushdown"
+    create_index_with_documents(
+        index_name, list(PUSHDOWN_DOCUMENTS.values()), mapping=PUSHDOWN_MAPPING
+    )
+    return index_name
+
+
+def check_filter_pushdown(
+    table_function, condition, pushed_filter, expected_ids, session_timezone="UTC"
+):
+    query = f"SELECT toUInt32(_id) AS id FROM {table_function} WHERE {condition} ORDER BY id"
+    settings = {"session_timezone": session_timezone}
+
+    for pushdown in [0, 1]:
+        result = node.query(
+            query, settings={**settings, "elasticsearch_filter_pushdown": pushdown}
+        )
+        ids = [int(line) for line in result.splitlines()]
+        assert ids == expected_ids, f"{condition}, elasticsearch_filter_pushdown = {pushdown}"
+
+    plan = node.query(
+        f"EXPLAIN actions = 1 {query} FORMAT TSVRaw",
+        settings={**settings, "elasticsearch_filter_pushdown": 1},
+    )
+    prefix = "Pushed filter: "
+    pushed_filters = [
+        json.loads(line.split(prefix, 1)[1]) for line in plan.splitlines() if prefix in line
+    ]
+    assert pushed_filters == ([pushed_filter] if pushed_filter else []), plan
+
+
+def test_filter_pushdown_numbers(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Int64 > 5",
+        pushed_filter={"range": {"n": {"gt": 5}}},
+        expected_ids=[2, 3],
+    )
+
+    # The constant is on the left, so the operator must be mirrored.
+    check_filter_pushdown(
+        table_function,
+        condition="5 < document.n::Nullable(Int64)",
+        pushed_filter={"range": {"n": {"gt": 5}}},
+        expected_ids=[2, 3],
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.small::Nullable(Int32) = 10",
+        pushed_filter={"term": {"small": 10}},
+        expected_ids=[3],
+    )
+
+    # The constant does not fit into the Elasticsearch type `integer`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.small::Nullable(Int64) = 10000000000",
+        pushed_filter=None,
+        expected_ids=[],
+    )
+
+    # `CAST` changes the value: -1 becomes 4294967295, and 300 becomes 44.
+    check_filter_pushdown(
+        table_function,
+        condition="_id IN ('1', '2', '3') AND document.n::UInt32 > 100",
+        pushed_filter={"ids": {"values": ["1", "2", "3"]}},
+        expected_ids=[1, 2],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="_id IN ('1', '2', '3') AND document.n::Int8 = 44",
+        pushed_filter={"ids": {"values": ["1", "2", "3"]}},
+        expected_ids=[2],
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.flag::Nullable(Bool) = true",
+        pushed_filter={"term": {"flag": True}},
+        expected_ids=[4],
+    )
+
+
+def all_ids_except(*excluded_ids):
+    return [id for id in PUSHDOWN_DOCUMENTS if id not in excluded_ids]
+
+
+def test_filter_pushdown_missing_field(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+    typed_k = elasticsearch_table_function(
+        pushdown_index, extra_arguments="structure = 'document JSON(k Int64)'"
+    )
+    typed_nullable_k = elasticsearch_table_function(
+        pushdown_index, extra_arguments="structure = 'document JSON(k Nullable(Int64))'"
+    )
+
+    check_filter_pushdown(
+        typed_k,
+        condition="document.k = 0",
+        pushed_filter=None,
+        expected_ids=all_ids_except(3),
+    )
+    # The typed path has already replaced the missing field with 0.
+    check_filter_pushdown(
+        typed_k,
+        condition="document.k::Nullable(Int64) = 0",
+        pushed_filter=None,
+        expected_ids=all_ids_except(3),
+    )
+    check_filter_pushdown(
+        typed_nullable_k,
+        condition="document.k = 5",
+        pushed_filter={"term": {"k": 5}},
+        expected_ids=[3],
+    )
+
+    # A missing field is read as 0: `0 > 0` is false, but `0 >= 0` is true.
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Int64 > 0",
+        pushed_filter={"range": {"n": {"gt": 0}}},
+        expected_ids=[2, 3],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Int64 >= 0",
+        pushed_filter=None,
+        expected_ids=all_ids_except(1),
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="10 > document.n::Int64",
+        pushed_filter=None,
+        expected_ids=all_ids_except(2),
+    )
+    # The same condition, but a missing field is `NULL` here.
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Nullable(Int64) < 10",
+        pushed_filter={"range": {"n": {"lt": 10}}},
+        expected_ids=[1, 3],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Int64 IN (7, 0)",
+        pushed_filter=None,
+        expected_ids=all_ids_except(1, 2),
+    )
+
+    typed_tag = elasticsearch_table_function(
+        pushdown_index, extra_arguments="structure = 'document JSON(tag String)'"
+    )
+    check_filter_pushdown(
+        typed_tag,
+        condition="document.tag = ''",
+        pushed_filter=None,
+        expected_ids=all_ids_except(3, 6, 7, 9, 10),
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.flag::Bool = false",
+        pushed_filter=None,
+        expected_ids=all_ids_except(4),
+    )
+
+
+def test_filter_pushdown_strings(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.tag::Nullable(String) = 'a'",
+        pushed_filter={"term": {"tag": "a"}},
+        expected_ids=[3],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.tag::Nullable(String) IN ('a', 'b')",
+        pushed_filter={"terms": {"tag": ["a", "b"]}},
+        expected_ids=[3],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="empty(document.tag::Nullable(String))",
+        pushed_filter={"term": {"tag": ""}},
+        expected_ids=[8],
+    )
+
+    # Elasticsearch indexes 5.0 as "5.0", but ClickHouse converts it to '5'.
+    check_filter_pushdown(
+        table_function,
+        condition="document.tag::String = '5'",
+        pushed_filter=None,
+        expected_ids=[6, 7],
+    )
+    # `.:String` returns only JSON strings, and 5.0 is stored as `Float64`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.tag.:String = '5'",
+        pushed_filter={"term": {"tag": "5"}},
+        expected_ids=[7],
+    )
+
+
+def test_filter_pushdown_is_not_null(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    # Elasticsearch does not index `[]` and `[null]`, but `CAST` converts them to non-empty strings.
+    check_filter_pushdown(
+        table_function,
+        condition="isNotNull(document.tag::Nullable(String))",
+        pushed_filter=None,
+        expected_ids=[3, 6, 7, 8, 9, 10],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="isNotNull(document.tag.:String)",
+        pushed_filter={"exists": {"field": "tag"}},
+        expected_ids=[3, 7, 8, 9],
+    )
+
+    typed_nullable_tag = elasticsearch_table_function(
+        pushdown_index, extra_arguments="structure = 'document JSON(tag Nullable(String))'"
+    )
+    # A typed path converts `[]` to a string too.
+    check_filter_pushdown(
+        typed_nullable_tag,
+        condition="isNotNull(document.tag)",
+        pushed_filter=None,
+        expected_ids=[3, 6, 7, 8, 9, 10],
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="isNotNull(document.arr::Nullable(String))",
+        pushed_filter=None,
+        expected_ids=[11, 12, 13],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="isNotNull(document.arr.:Int64)",
+        pushed_filter={"exists": {"field": "arr"}},
+        expected_ids=[13],
+    )
+
+
+def ts_range(**bounds):
+    return {"range": {"ts": {**bounds, "format": "epoch_millis"}}}
+
+
+def test_filter_pushdown_date_precision(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    for session_timezone in ["UTC", "Etc/UTC"]:
+        check_filter_pushdown(
+            table_function,
+            condition="document.ts::Nullable(DateTime64(3, 'UTC')) = '2026-01-01 10:00:00'",
+            pushed_filter=ts_range(gte=1767261599999, lte=1767261600001),
+            expected_ids=[14],
+            session_timezone=session_timezone,
+        )
+    # A type without a time zone uses the session time zone.
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(3)) = '2026-01-01 10:00:00'",
+        pushed_filter=ts_range(gte=1767261599999, lte=1767261600001),
+        expected_ids=[14],
+    )
+
+    # ClickHouse drops the fraction of a second, so `10:00:00.700` is equal to `10:00:00`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(0, 'UTC')) = '2026-01-01 10:00:00'",
+        pushed_filter=ts_range(gte=1767261599000, lte=1767261601000),
+        expected_ids=[3, 14],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(1, 'UTC')) = '2026-01-01 10:00:00.75'",
+        pushed_filter=ts_range(gte=1767261600600, lte=1767261600800),
+        expected_ids=[3],
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(3, 'UTC')) IN ('2026-01-01 10:00:00', '2026-02-01 00:00:00')",
+        pushed_filter={
+            "bool": {
+                "should": [
+                    ts_range(gte=1767261599999, lte=1767261600001),
+                    ts_range(gte=1769903999999, lte=1769904000001),
+                ],
+                "minimum_should_match": 1,
+            }
+        },
+        expected_ids=[14, 15],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(3, 'UTC')) < '1950-01-01 00:00:00'",
+        pushed_filter=ts_range(lte=-631151999999),
+        expected_ids=[16],
+    )
+
+
+def test_filter_pushdown_date_type(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+    typed_utc = elasticsearch_table_function(
+        pushdown_index,
+        extra_arguments="structure = 'document JSON(ts Nullable(DateTime64(3, \\'UTC\\')))'",
+    )
+    typed_without_time_zone = elasticsearch_table_function(
+        pushdown_index, extra_arguments="structure = 'document JSON(ts Nullable(DateTime64(3)))'"
+    )
+    typed_date_time = elasticsearch_table_function(
+        pushdown_index,
+        extra_arguments="structure = 'document JSON(ts Nullable(DateTime(\\'UTC\\')))'",
+    )
+
+    # ClickHouse reads a date without a time zone in the session time zone before `CAST`,
+    # and Elasticsearch reads it as UTC.
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime64(3, 'UTC')) < '2026-01-01 05:00:00'",
+        pushed_filter=None,
+        expected_ids=[14, 16],
+        session_timezone="Asia/Tokyo",
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.local_ts.:DateTime < toDateTime('2026-01-01 05:00:00', 'UTC')",
+        pushed_filter=None,
+        expected_ids=[18],
+        session_timezone="Asia/Tokyo",
+    )
+    check_filter_pushdown(
+        typed_without_time_zone,
+        condition="document.ts = '2026-01-01 10:00:00'",
+        pushed_filter=None,
+        expected_ids=[14],
+        session_timezone="Asia/Tokyo",
+    )
+    # A typed path uses the time zone of its type.
+    check_filter_pushdown(
+        typed_utc,
+        condition="document.ts < '2026-01-01 05:00:00'",
+        pushed_filter=ts_range(lte=1767243600001),
+        expected_ids=[16],
+        session_timezone="Asia/Tokyo",
+    )
+
+    # The year 1900 does not fit into `DateTime` and becomes 2036.
+    check_filter_pushdown(
+        table_function,
+        condition="document.ts::Nullable(DateTime('UTC')) > '2030-01-01 00:00:00'",
+        pushed_filter=None,
+        expected_ids=[16, 17],
+    )
+    check_filter_pushdown(
+        typed_date_time,
+        condition="document.ts = '2026-01-01 10:00:00'",
+        pushed_filter=ts_range(gte=1767261599000, lte=1767261601000),
+        expected_ids=[3, 14],
+    )
+
+
+def test_filter_pushdown_mapping_parameters(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    # `ignore_above` is 5: the value of document 19 is not indexed.
+    check_filter_pushdown(
+        table_function,
+        condition="document.short_kw::Nullable(String) = 'toolongvalue'",
+        pushed_filter=None,
+        expected_ids=[19],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="isNotNull(document.short_kw.:String)",
+        pushed_filter=None,
+        expected_ids=[19, 20],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.short_kw::Nullable(String) = 'ok'",
+        pushed_filter={"term": {"short_kw": "ok"}},
+        expected_ids=[20],
+    )
+
+    # `true` is malformed for `long`, but ClickHouse converts it to 1.
+    check_filter_pushdown(
+        table_function,
+        condition="document.messy::Nullable(Int64) > 0",
+        pushed_filter={
+            "bool": {
+                "should": [{"range": {"messy": {"gt": 0}}}, {"term": {"_ignored": "messy"}}],
+                "minimum_should_match": 1,
+            }
+        },
+        expected_ids=[21],
+    )
+
+    check_filter_pushdown(
+        table_function,
+        condition="document.body::Nullable(String) = 'Hello World'",
+        pushed_filter={"term": {"body.keyword": "Hello World"}},
+        expected_ids=[22],
+    )
+    # Elasticsearch also returns document 26, where `null` is indexed as "NULL".
+    check_filter_pushdown(
+        table_function,
+        condition="document.nv::Nullable(String) = 'NULL'",
+        pushed_filter={"term": {"nv": "NULL"}},
+        expected_ids=[27],
+    )
+
+    # The normalizer indexes "Abc" as "abc".
+    check_filter_pushdown(
+        table_function,
+        condition="document.norm::Nullable(String) = 'Abc'",
+        pushed_filter=None,
+        expected_ids=[23],
+    )
+    # The field has `index: false`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.noindex::Nullable(String) = 'v'",
+        pushed_filter=None,
+        expected_ids=[24],
+    )
+    # The date format is not a standard one.
+    check_filter_pushdown(
+        table_function,
+        condition="document.custom_date::Nullable(DateTime64(3, 'UTC')) = '2026-01-02 00:00:00'",
+        pushed_filter=None,
+        expected_ids=[25],
+    )
+    # The runtime field with the same name hides the indexed value, and it is always 2.
+    check_filter_pushdown(
+        table_function,
+        condition="document.hidden::Nullable(Int64) = 1",
+        pushed_filter=None,
+        expected_ids=[28],
+    )
+    # A usual query does not find the fields of `nested` objects.
+    check_filter_pushdown(
+        table_function,
+        condition="document.nest.k::Nullable(String) = 'v'",
+        pushed_filter=None,
+        expected_ids=[29],
+    )
+
+
+def test_filter_pushdown_logical_operators(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    # The second branch cannot be pushed down, and only it matches document 9.
+    check_filter_pushdown(
+        table_function,
+        condition="document.tag::Nullable(String) = 'a' OR lower(document.tag::String) = 'a'",
+        pushed_filter=None,
+        expected_ids=[3, 9],
+    )
+
+    # The condition becomes `k < 5`, which is true for a missing field.
+    check_filter_pushdown(
+        table_function,
+        condition="NOT (document.k::Int64 >= 5)",
+        pushed_filter=None,
+        expected_ids=all_ids_except(3),
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="NOT (document.k::Nullable(Int64) < 5)",
+        pushed_filter={"range": {"k": {"gte": 5}}},
+        expected_ids=[3],
+    )
+
+    # `indexHint` does not filter rows.
+    check_filter_pushdown(
+        table_function,
+        condition="indexHint(document.tag::Nullable(String) = 'a')",
+        pushed_filter=None,
+        expected_ids=all_ids_except(),
+    )
+
+
+def test_filter_pushdown_metadata_fields(pushdown_index):
+    table_function = elasticsearch_table_function(pushdown_index)
+
+    check_filter_pushdown(
+        table_function,
+        condition=f"_index = '{pushdown_index}'",
+        pushed_filter={"term": {"_index": pushdown_index}},
+        expected_ids=all_ids_except(),
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="_id IN ('1', '3')",
+        pushed_filter={"ids": {"values": ["1", "3"]}},
+        expected_ids=[1, 3],
+    )
+
+
+def test_filter_pushdown_different_mappings():
+    documents = [{"x": {"k": "v"}}]
+    fields = {"properties": {"k": {"type": "keyword"}}}
+    create_index_with_documents(
+        "pushdown_object", documents, mapping={"properties": {"x": fields}}
+    )
+    create_index_with_documents(
+        "pushdown_nested", documents, mapping={"properties": {"x": {"type": "nested", **fields}}}
+    )
+    condition = "document.x.k::Nullable(String) = 'v'"
+
+    check_filter_pushdown(
+        elasticsearch_table_function("pushdown_object"),
+        condition,
+        pushed_filter={"term": {"x.k": "v"}},
+        expected_ids=[1],
+    )
+    # The filter would lose the document of `pushdown_nested`.
+    check_filter_pushdown(
+        elasticsearch_table_function("pushdown_*"),
+        condition,
+        pushed_filter=None,
+        expected_ids=[1, 1],
+    )
+
+
+def test_filter_pushdown_with_query_argument(pushdown_index):
+    # Document 2 matches only the pushed filter.
+    check_filter_pushdown(
+        elasticsearch_table_function(
+            pushdown_index, extra_arguments="""query('{"term": {"tag": "a"}}')"""
+        ),
+        condition="document.n::Nullable(Int64) > 5",
+        pushed_filter={"range": {"n": {"gt": 5}}},
+        expected_ids=[3],
+    )
+
+
+def test_filter_pushdown_reduces_read_rows(pushdown_index):
+    query = (
+        f"SELECT _id FROM {elasticsearch_table_function(pushdown_index)} "
+        "WHERE document.tag::Nullable(String) = 'a' FORMAT JSON"
+    )
+
+    def documents_read_from_elasticsearch(pushdown):
+        result = node.query(query, settings={"elasticsearch_filter_pushdown": pushdown})
+        # `rows_read` is counted before the `WHERE` of ClickHouse.
+        return json.loads(result)["statistics"]["rows_read"]
+
+    assert documents_read_from_elasticsearch(pushdown=0) == len(PUSHDOWN_DOCUMENTS)
+    assert documents_read_from_elasticsearch(pushdown=1) == 1

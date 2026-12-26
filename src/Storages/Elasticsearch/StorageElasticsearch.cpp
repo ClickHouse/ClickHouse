@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -20,11 +19,15 @@
 #include <Interpreters/Context.h>
 #include <Columns/ColumnString.h>
 
+#include <Processors/IProcessor_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
+#include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
+#include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
 #include <Storages/Elasticsearch/ElasticsearchClient.h>
+#include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -43,27 +46,26 @@
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
 
 #include <Common/Exception.h>
 #include <Common/Macros.h>
-#include <Common/StringUtils.h>
-#include <Common/assert_cast.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
 
 #include <Storages/StorageFactory.h>
 
 #include <fmt/ranges.h>
+#include <Poco/JSON/Object.h>
 
 namespace DB
 {
 
 namespace Setting
 {
+    extern const SettingsBool elasticsearch_filter_pushdown;
     extern const SettingsBool enable_elasticsearch;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool parallelize_output_from_storages;
@@ -78,71 +80,6 @@ namespace ErrorCodes
 namespace
 {
 
-bool isPlainKeyCharacter(char c)
-{
-    return isWordCharASCII(c) || c == '-' || c == '@' || c == '%';
-}
-
-bool isPlainKey(std::string_view key)
-{
-    return !key.empty() && std::ranges::all_of(key, isPlainKeyCharacter);
-}
-
-bool hasOnlyPlainKeys(std::string_view path)
-{
-    return std::ranges::all_of(std::views::split(path, '.'), [](auto && key) { return isPlainKey(std::string_view(key.begin(), key.end())); });
-}
-
-std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool escape_dots_in_keys)
-{
-    if (!column.isSubcolumn())
-        return std::nullopt;
-
-    String path = column.getSubcolumnName();
-
-    if (path.size() >= 2 && path[1] == '`'
-        && (path[0] == DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX || path[0] == DataTypeObject::COMBINED_SUBCOLUMN_PREFIX))
-    {
-        ReadBufferFromMemory buf(std::string_view(path).substr(1));
-        String first_element;
-        if (!tryReadBackQuotedString(first_element, buf))
-            return std::nullopt;
-        path = first_element + String(buf.position(), buf.available());
-    }
-
-    if (path.starts_with(":`"))
-        return std::nullopt;
-
-    if (auto pos = path.find(".:`"); pos != String::npos)
-        path.resize(pos);
-
-    if (path.empty() || path.contains('`'))
-        return std::nullopt;
-
-    if (escape_dots_in_keys && (path.contains("%2E") || path.contains("%25")))
-        return std::nullopt;
-
-    if (!hasOnlyPlainKeys(path))
-        return std::nullopt;
-
-    const auto & typed_paths = assert_cast<const DataTypeObject &>(*column.getTypeInStorage()).getTypedPaths();
-    if (typed_paths.contains(path))
-        return path;
-
-    std::optional<String> enclosing_typed_path;
-    for (const auto & [typed_path, _] : typed_paths)
-    {
-        bool is_inside = path.size() > typed_path.size() && path.starts_with(typed_path) && path[typed_path.size()] == '.';
-        if (is_inside && (!enclosing_typed_path || typed_path.size() < enclosing_typed_path->size()))
-            enclosing_typed_path = typed_path;
-    }
-
-    if (enclosing_typed_path)
-        return enclosing_typed_path;
-
-    return path;
-}
-
 ElasticsearchSourceFilter buildSourceFilter(const NamesAndTypesList & requested_columns, bool escape_dots_in_keys)
 {
     ElasticsearchSourceFilter filter{.kind = ElasticsearchSourceFilter::Kind::None, .includes={}};
@@ -152,7 +89,7 @@ ElasticsearchSourceFilter buildSourceFilter(const NamesAndTypesList & requested_
         if (!isObject(column.getTypeInStorage()))
             continue;
 
-        auto path = tryGetSourcePath(column, escape_dots_in_keys);
+        auto path = tryGetElasticsearchSourcePath(column, escape_dots_in_keys);
         if (!path)
             return {.kind = ElasticsearchSourceFilter::Kind::All, .includes={}};
 
@@ -234,6 +171,7 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
+    void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
     ReadFromElasticsearch(
         const Names & column_names_,
@@ -262,6 +200,8 @@ private:
     ElasticsearchSourceFilter source_filter;
     ElasticsearchSettings es_settings;
     ElasticsearchConfiguration es_config;
+    ElasticsearchFieldCatalog catalog;
+    String pushed_filter;
     const size_t max_num_streams;
 };
 
@@ -271,7 +211,13 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
 
     String json_column_name = storage_snapshot->metadata->getColumns().getOrdinary().front().name;
 
-    auto client = std::make_shared<ElasticsearchClient>(source_filter, es_config, context, es_settings);
+    String query = es_config.query;
+    if (!pushed_filter.empty())
+        query = fmt::format(R"({{"bool":{{"must":[{}],"filter":{}}}}})", es_config.query, pushed_filter);
+
+    auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
+    auto client = std::make_shared<ElasticsearchClient>(
+        std::move(transport), es_config.index, std::move(query), source_filter, es_settings, getFormatSettings(context));
     auto source = std::make_shared<ElasticsearchSource>(std::move(client), source_header, json_column_name);
 
     source->setStorageLimits(query_info.storage_limits);
@@ -304,6 +250,9 @@ void ReadFromElasticsearch::describeActions(FormatSettings & format_settings) co
 
     format_settings.out << prefix << "Source: " << formatSourceFilter(source_filter) << '\n';
 
+    if (!pushed_filter.empty())
+        format_settings.out << prefix << "Pushed filter: " << pushed_filter << '\n';
+
     if (!es_config.named_collection_name.empty())
     {
         format_settings.out << prefix << "Named collection: " << es_config.named_collection_name << '\n';
@@ -319,6 +268,9 @@ void ReadFromElasticsearch::describeActions(JSONBuilder::JSONMap & map) const
 
     map.add("Source", formatSourceFilter(source_filter));
 
+    if (!pushed_filter.empty())
+        map.add("Pushed filter", pushed_filter);
+
     if (!es_config.named_collection_name.empty())
     {
         map.add("Named collection", es_config.named_collection_name);
@@ -326,6 +278,54 @@ void ReadFromElasticsearch::describeActions(JSONBuilder::JSONMap & map) const
     }
     map.add("Index", es_config.index);
     map.add("Query", es_config.query);
+}
+
+void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
+{
+    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+    pushed_filter.clear();
+
+    if (!context->getSettingsRef()[Setting::elasticsearch_filter_pushdown] || !filter_actions_dag)
+        return;
+
+    const auto & inputs = filter_actions_dag->getInputs();
+
+    bool need_mapping = false;
+    bool do_pushdown = false;
+    for (const auto & input : inputs)
+    {
+        auto column = requested_columns.tryGetByName(input->result_name);
+
+        if (!column)
+            continue;
+
+        if (column->name == "_index" || column->name == "_id")
+            do_pushdown = true;
+
+        if (column->isSubcolumn() && isObject(column->getTypeInStorage()))
+        {
+            need_mapping = true;
+            do_pushdown = true;
+        }
+
+        if (need_mapping && do_pushdown)
+            break;
+    }
+
+    if (!do_pushdown)
+        return;
+
+    if (need_mapping && catalog.empty())
+    {
+        ElasticsearchTransport transport(es_config, context);
+        catalog = fetchElasticsearchFieldCatalog(transport, es_config.index);
+    }
+
+    auto filter = translateFilter(*filter_actions_dag, catalog, requested_columns, context);
+    if (!filter)
+        return;
+
+    pushed_filter = filter->stringify();
 }
 
 StorageElasticsearch::StorageElasticsearch(
@@ -456,7 +456,7 @@ The `Elasticsearch` engine allows reading documents from an index in [Elasticsea
 
 The engine is read-only. Documents are fetched with the `_search` API in pages, using a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) so that a query sees a consistent snapshot of the index even while it is being modified. If a shard fails, the query fails instead of returning partial results.
 
-Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
+Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See [Limitations](#limitations).
 
 ## Creating a table {#creating-a-table}
 
@@ -481,12 +481,19 @@ The column list is optional. When omitted, the table has a single column `docume
 
 **Engine parameters**
 
-- `url` — The base URL of the Elasticsearch cluster, for example `https://localhost:9200`. It must be an `http` or `https` URL without credentials, query string or fragment.
-- `index` — The index to read. It can also be an alias, a data stream, a comma-separated list, a wildcard pattern, or a date math expression such as `<logs-{now/d}>`, as accepted by the Elasticsearch point in time API. The value is the literal name and must not be URL-encoded. A pattern that matches no index is an error.
-- `user`, `password` — Optional credentials for HTTP basic authentication.
-- `query('...')` — An optional Elasticsearch [Query DSL](https://www.elastic.co/docs/explore-analyze/query-filter/languages/querydsl) object in JSON that selects the documents to read. It must follow the positional arguments. Default: `{"match_all": {}}`.
+| Parameter      | Description |
+|----------------|-------------|
+| `url`          | The base URL of the Elasticsearch cluster, for example `https://localhost:9200`. It must be an `http` or `https` URL without credentials, query string or fragment. |
+| `index`        | The index to read. It can also be an alias, a data stream, a comma-separated list, a wildcard pattern, or a date math expression such as `<logs-{now/d}>`, as accepted by the Elasticsearch point in time API. The value is the literal name and must not be URL-encoded. A pattern that matches no index is an error. |
+| `user`         | The user name for HTTP basic authentication (optional). |
+| `password`     | The password for HTTP basic authentication (optional, requires `user`). |
+| `query('...')` | An Elasticsearch [Query DSL](https://www.elastic.co/docs/explore-analyze/query-filter/languages/querydsl) object in JSON that selects the documents to read (optional). It must follow the positional parameters. Default: `{"match_all": {}}`. |
+| `bearer_token` | A token sent as `Authorization: Bearer <token>`, for example an Elasticsearch service account token (optional, only in the `key = value` form). |
+| `api_key`      | An Elasticsearch API key, sent as `Authorization: ApiKey <api_key>` (optional, only in the `key = value` form). The value is the base64-encoded `id:api_key` string returned by the create API key API. |
 
-The parameters can also be passed as a [named collection](/concepts/features/configuration/server-config/named-collections) with `key = value` overrides. See the [`elasticsearch` table function](/reference/functions/table-functions/elasticsearch#arguments) for the full list of keys and the description of the [authentication methods](/reference/functions/table-functions/elasticsearch#authentication).
+The `url`, `index`, `user` and `password` parameters can also be given in the `key = value` form; positional parameters fill these slots in this order, and specifying a parameter both positionally and as a key (or the same key twice) is an error.
+
+The parameters can also be passed as a [named collection](/concepts/features/configuration/server-config/named-collections) with `key = value` overrides. A named collection can contain the `query` key. To override it, pass `query('...')` or `query = '...'` after the collection name.
 
 **Engine settings**
 
@@ -497,12 +504,43 @@ The parameters can also be passed as a [named collection](/concepts/features/con
 
 The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change them, recreate the table.
 
+## Authentication {#authentication}
+
+At most one authentication method can be provided:
+
+1. **Basic authentication**. Pass `user` and `password`.
+2. **Bearer token**. Pass `bearer_token`.
+3. **API key**. Pass `api_key`.
+
+Without any of them the request is sent anonymously, which only works when security is disabled in Elasticsearch.
+
+Store credentials in a [named collection](/concepts/features/configuration/server-config/named-collections) to avoid specifying them in each query. A permanent table created from a named collection (with the `Elasticsearch` table engine or `CREATE TABLE ... AS elasticsearch(...)`) is registered as a dependency of the collection, so `DROP NAMED COLLECTION` is blocked while the table exists.
+
 ## Virtual columns {#virtual-columns}
 
 - `_id` — The document id. Type: `String`.
 - `_index` — The name of the index the document was read from. Type: `LowCardinality(String)`.
 
 When a query reads only virtual columns, the document `_source` is not requested from Elasticsearch. An index that does not store `_source` (the `_source` field is disabled in its mapping) can be read only through the virtual columns: a query that reads the `JSON` column from such an index fails with an error instead of returning empty documents.
+
+## Filter pushdown {#filter-pushdown}
+
+With `elasticsearch_filter_pushdown = 1`, ClickHouse sends the `WHERE` conditions that it can translate to Elasticsearch, and then applies the full filter again. To see what is sent, run `EXPLAIN actions = 1` and look for `Pushed filter`.
+
+Recommendations:
+
+- We recommend that you specify the types of the fields that you use in filters. ClickHouse does not send a condition on a field without a type, such as `document.level = 'error'`.
+- `Nullable` types are usually the best choice, because any field can be missing in an Elasticsearch document. For dates, we recommend `Nullable(DateTime64(3, 'UTC'))`.
+- If a field can contain arrays, it is better not to specify a scalar type for it.
+- Filter pushdown works best when the matching documents form a continuous range in the order in which Elasticsearch stores them, much longer than `page_size`. Then the query is usually fast even if many documents match. An example is a time range, when the documents were indexed in the order of time.
+- If there are many gaps between the matching documents, filter pushdown helps only when few documents match. Otherwise, the query can be many times slower than without pushdown: Elasticsearch stores documents in compressed blocks, and it can decompress the same block again for each document that it returns. The operator does not matter: a condition such as `document.price < 100` can also match documents with many gaps between them.
+
+For example, this table specifies the types of two fields:
+
+```sql
+CREATE TABLE logs (document JSON(level Nullable(String), created_at Nullable(DateTime64(3, 'UTC'))))
+ENGINE = Elasticsearch('https://localhost:9200', 'logs-*');
+```
 
 ## Usage example {#usage-example}
 
@@ -513,7 +551,7 @@ SETTINGS page_size = 5000;
 
 SELECT _index, _id, document.message
 FROM logs
-WHERE document.level = 'error'
+WHERE document.level.:String = 'error'
 LIMIT 10;
 ```
 
@@ -526,7 +564,54 @@ ENGINE = Elasticsearch('https://localhost:9200', 'logs-*',
                        api_key = '...');
 ```
 
-Use absolute dates in the `query`: date math such as `now-1h` is evaluated anew for each page, so it can skip documents. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
+Use a named collection:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <my_elasticsearch>
+            <url>https://localhost:9200</url>
+            <user>elastic</user>
+            <password>changeme</password>
+        </my_elasticsearch>
+    </named_collections>
+</clickhouse>
+```
+
+```sql
+CREATE TABLE logs ENGINE = Elasticsearch(my_elasticsearch, index = 'logs');
+```
+
+## Limitations {#limitations}
+
+- The engine is read-only; `INSERT` is not supported.
+- Only filters are sent to Elasticsearch: the `query` parameter and, with [filter pushdown](#filter-pushdown), some of the `WHERE` conditions. For full-text search, use `query`. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
+- Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
+- `count()` reads every document; `count(_id)` reads only the document ids.
+- `LIMIT 10` still downloads a whole page of `page_size` documents.
+- A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
+- Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
+- Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
+- Each read starts with a `GET /` request to get the Elasticsearch version, which requires the corresponding cluster privilege. If Elasticsearch rejects this request with HTTP status 403, the pages are sorted by `_shard_doc` only. The result is the same, but on Elasticsearch 8.2 and later without the fix of [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) each page can scan the whole index, so reading a large index becomes very slow. Grant the privilege for `GET /` to the user or to the API key to avoid it.
+
+### Fields with one value or an array {#fields-with-one-value-or-an-array}
+
+Elasticsearch has no array type: `"tags": "a"` and `"tags": ["a", "b"]` are the same field. In ClickHouse, these values have different types, `String` and `Array(Nullable(String))`, and `document.tags = 'a'` fails with an error. Check both types:
+
+```sql
+SELECT count()
+FROM logs
+WHERE document.tags.:String = 'a' OR has(document.tags.:`Array(Nullable(String))`, 'a');
+```
+
+To see the types of a field, run `SELECT DISTINCT dynamicType(document.tags) FROM ...`.
+
+Objects work the same way. If `user` is an array of objects in some documents, `document.user.first` is `NULL` there, and only `document.user[].first` returns the values. A query that reads only one form returns fewer rows without an error. Check both forms:
+
+```sql
+WHERE document.user.first = 'John' OR has(document.user[].first, 'John')
+```
 
 ## Related {#related}
 
