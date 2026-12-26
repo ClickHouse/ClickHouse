@@ -3090,7 +3090,7 @@ Enabling this setting makes the captured query collect per-processor timings, wh
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
 
-It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
+It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well when the server setting `store_plan_step_description_in_processors_profile_log` is enabled.
 
 The plan carries a `ShapeHash`: a hash of its steps and expressions that is equal for plans that differ only in their constants, so it groups the executions of one query with different parameters. Distributed plans are not supported yet: for remote reads and parallel replicas, the hash depends on the constants the source sends to the other servers. It also depends on the searched string of a direct read from a text index.
 
