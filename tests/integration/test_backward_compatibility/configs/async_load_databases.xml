@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- The tables of the `bad` database fail to load after the upgrade; the server must start anyway. -->
+    <async_load_databases>true</async_load_databases>
+</clickhouse>

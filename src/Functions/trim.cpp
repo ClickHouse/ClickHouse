@@ -133,8 +133,8 @@ private:
 
     /// Default trim strips ASCII spaces only. Consecutive rows that need no trimming form a
     /// run that is copied in a single memcpy; the run breaks at the first row that needs
-    /// trimming, which is trimmed with a SIMD space scan. Output capacity is reserved once
-    /// and the size is set at the end (no per-row reallocation).
+    /// trimming, which is trimmed with a SIMD space scan. The output is sized to the input
+    /// once and shrunk to the result at the end (no per-row reallocation).
     template <bool do_trim_left, bool do_trim_right>
     void vectorSpace(
         ColumnString::CharsView input_data,
@@ -144,7 +144,7 @@ private:
         size_t input_rows_count) const
     {
         res_offsets.resize_exact(input_rows_count);
-        res_data.reserve_exact(input_data.size());
+        res_data.resize_exact(input_data.size());
 
         const UInt8 * const input_begin = input_data.data();
         UInt8 * const res_begin = res_data.data();
@@ -204,8 +204,8 @@ private:
         res_data.resize_exact(res_offset);
     }
 
-    /// Custom trim character set. Per-row scalar scan with O(1) table lookups. Output
-    /// capacity is reserved once and the size is set at the end.
+    /// Custom trim character set. Per-row scalar scan with O(1) table lookups. The output
+    /// is sized to the input once and shrunk to the result at the end.
     template <bool do_trim_left, bool do_trim_right>
     void vectorCustom(
         ColumnString::CharsView input_data,
@@ -216,7 +216,7 @@ private:
         size_t input_rows_count) const
     {
         res_offsets.resize_exact(input_rows_count);
-        res_data.reserve_exact(input_data.size());
+        res_data.resize_exact(input_data.size());
 
         const UInt8 * const input_begin = input_data.data();
         UInt8 * const res_begin = res_data.data();
@@ -259,7 +259,7 @@ private:
         size_t input_rows_count) const
     {
         res_offsets.resize_exact(input_rows_count);
-        res_data.reserve_exact(input_data.size());
+        res_data.resize_exact(input_data.size());
 
         const UInt8 * const input_begin = input_data.data();
         UInt8 * const res_begin = res_data.data();

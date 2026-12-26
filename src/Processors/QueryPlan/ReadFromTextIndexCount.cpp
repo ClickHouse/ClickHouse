@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/ReadFromTextIndexCount.h>
-#include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
@@ -172,8 +171,8 @@ UInt64 countPhraseInPart(
     const auto & analyzer = granule.getAnalyzer();
     const auto & query_builder = analyzer.getQueryBuilder(search_query);
 
-    auto positions_stream = makeTextIndexPositionsStream(index, index_format, part_info, reader_settings);
-    if (!positions_stream || query_builder.is_failed)
+    const auto positions_file = TextIndexPositionsFile::find(index, index_format, part_info, reader_settings);
+    if (!positions_file || query_builder.is_failed)
         return 0;
 
     auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
@@ -188,7 +187,8 @@ UInt64 countPhraseInPart(
     TextIndexPostingsStreams postings_streams;
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule.getPostingsCodecType()),
-        granule.getSerializationVersion());
+        granule.getSerializationVersion(),
+        granule.getScoringKind());
 
     const TextIndexPhraseSources sources
     {
@@ -196,18 +196,11 @@ UInt64 countPhraseInPart(
         .postings_streams = postings_streams,
         .make_postings_stream = [&](const TokenPostingsInfo & token_info)
         {
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            return makeTextIndexInputStream(
-                part_info,
-                index.getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(token_info),
-                /*use_page_cache_lookahead=*/ false);
+            return makeTextIndexPostingsStream(part_info, index.getFileName(), substreams[2], reader_settings, token_info);
         },
         .postings_serialization = postings_serialization,
         .postings_cache = resolved.condition->postingsCache().get(),
-        .positions_stream = *positions_stream,
+        .positions_file = *positions_file,
     };
 
     std::shared_ptr<TextIndexPhraseStream> stream;
@@ -356,18 +349,13 @@ UInt64 computeCountForPart(
             if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
 
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            cursor_streams.push_back(makeTextIndexInputStream(
-                part_info,
-                index.index->getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(*token_info),
-                /*use_page_cache_lookahead=*/ false));
+            cursor_streams.push_back(
+                makeTextIndexPostingsStream(part_info, index.index->getFileName(), substreams[2], reader_settings, *token_info));
 
             cursors.push_back(std::make_shared<PostingListCursor>(
                 *cursor_streams.back(),
                 *token_info,
+                granule->getScoringKind(),
                 resolved.condition->postingsCache().get(),
                 granule->getIndexIdForCaches()));
         }
@@ -384,7 +372,8 @@ UInt64 computeCountForPart(
 
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
-        granule->getSerializationVersion());
+        granule->getSerializationVersion(),
+        granule->getScoringKind());
 
     /// The blocks of a list are read one by one after a seek each, so the buffer fits the largest segment among the lists.
     size_t largest_segment_bytes = 0;
@@ -468,14 +457,12 @@ public:
         StatePtr state_,
         std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved_,
         MergeTreeReaderSettings reader_settings_,
-        QueryStatusPtr query_status_,
-        ContextMutablePtr query_context_)
+        QueryStatusPtr query_status_)
         : ISource(std::move(header), /*enable_auto_progress=*/ false)
         , state(std::move(state_))
         , resolved(std::move(resolved_))
         , reader_settings(std::move(reader_settings_))
         , query_status(std::move(query_status_))
-        , query_context(std::move(query_context_))
     {
     }
 
@@ -500,19 +487,7 @@ protected:
 
         const auto & [part_idx, slice] = state->slices[slice_idx];
         const auto & part = state->parts[part_idx];
-        Stopwatch watch;
         UInt64 count = computeCountForPart(part, slice, *resolved, reader_settings, check_cancelled);
-
-        /// The index answers the query itself, so it keeps no granule. The first slice of a part counts the part.
-        if (query_context)
-        {
-            const bool first_slice = slice.begin == 0;
-            query_context->addDataSkippingIndexReadStats(part.data_part->storage.getStorageID(), resolved->index.index->index.name, DataSkippingIndexReadStats{
-                .parts = first_slice ? 1u : 0u,
-                .granules_before = first_slice ? part.getMarksCount() : 0,
-                .granules_after = 0,
-                .elapsed_us = watch.elapsedMicroseconds()});
-        }
 
         /// Report the rows of the selected ranges as processed instead of the one-row output chunk,
         /// the same as `ReadFromMergeTree` does, so `read_rows` and the `READ_ROWS` quota match the unoptimized read.
@@ -528,11 +503,10 @@ private:
     std::shared_ptr<const ReadFromTextIndexCount::ResolvedQuery> resolved;
     MergeTreeReaderSettings reader_settings;
     QueryStatusPtr query_status;
-    ContextMutablePtr query_context;
 };
 
-/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
-constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 16 chunks of phrase results.
+constexpr size_t phrase_slice_rows = 16 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
 
 SharedHeader makeCountHeader(const String & count_column_name)
 {
@@ -548,14 +522,12 @@ ReadFromTextIndexCount::ReadFromTextIndexCount(
     ResolvedQuery resolved_,
     MergeTreeReaderSettings reader_settings_,
     const String & count_column_name,
-    size_t num_streams_,
-    ContextMutablePtr query_context_)
+    size_t num_streams_)
     : ISourceStep(makeCountHeader(count_column_name))
     , parts(std::move(parts_))
     , resolved(std::make_shared<const ResolvedQuery>(std::move(resolved_)))
     , reader_settings(std::move(reader_settings_))
     , num_streams(num_streams_)
-    , query_context(std::move(query_context_))
 {
 }
 
@@ -607,7 +579,7 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     Pipes pipes;
     for (size_t i = 0; i < streams; ++i)
     {
-        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), state, resolved, reader_settings, settings.process_list_element, query_context);
+        auto source = std::make_shared<TextIndexCountSource>(getOutputHeader(), state, resolved, reader_settings, settings.process_list_element);
 
         if (i == 0)
             source->addTotalRowsApprox(total_rows);

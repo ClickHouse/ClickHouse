@@ -1,16 +1,32 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnVector.h>
+#include <Columns/ColumnsNumber.h>
+#include <Core/ConstantValue.h>
+#include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/hasNullable.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ExpressionActionsSettings.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <base/arithmeticOverflow.h>
 
 #include <limits>
 
 #include <Common/FieldAccurateComparison.h>
+#include <Common/iota.h>
 #include <Common/quoteString.h>
-
-#include <Columns/ColumnNullable.h>
 
 #include <IO/ReadHelpers.h>
 
@@ -21,6 +37,12 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+}
+
+namespace Setting
+{
+    extern const SettingsBool use_minmax_index_bulk_filtering;
+    extern const SettingsUInt64 minmax_index_bulk_filtering_min_granules;
 }
 
 
@@ -204,20 +226,330 @@ void MergeTreeIndexAggregatorMinMax::update(const Block & block, size_t * pos, s
 namespace
 {
 
+constexpr auto OUTPUT_CAN_BE_TRUE = "__minmax_can_be_true";
+
 KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
 {
-    return KeyCondition{filter_dag, context, index.column_names, index.expression};
+    const bool preserve_direct_comparisons = context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering];
+    /// A `NOT IN` atom can skip only a granule that holds one value.
+    return KeyCondition{
+        filter_dag,
+        context,
+        index.column_names,
+        index.expression,
+        /* single_point_ = */ false,
+        /* skip_analysis_ = */ false,
+        /* require_ready_sets_ = */ false,
+        /* require_ready_sets_for_not_in_ = */ true,
+        /* preserve_direct_comparisons_ = */ preserve_direct_comparisons};
+}
+
+using Function = KeyCondition::RPNElement::Function;
+
+String minMaxInputName(bool is_max, size_t column_index)
+{
+    return fmt::format("__minmax_{}_{}", is_max ? "max" : "min", column_index);
+}
+
+const ActionsDAG::Node & addConstUInt8(ActionsDAG & dag, UInt8 value, String name)
+{
+    auto type = make_intrusive<DataTypeUInt8>();
+    auto column = type->createColumnConst(1, Field(value));
+    return dag.addColumn(std::move(column), std::move(type), std::move(name));
+}
+
+const ActionsDAG::Node & addLiteral(ActionsDAG & dag, const ConstantValue & value, const String & name_hint)
+{
+    return dag.addColumn(value.getColumn(), value.getType(), name_hint);
+}
+
+const ActionsDAG::Node & addNamedFunction(ActionsDAG & dag, const String & fn_name, ActionsDAG::NodeRawConstPtrs children, ContextPtr context)
+{
+    auto resolver = FunctionFactory::instance().get(fn_name, context);
+    return dag.addFunction(resolver, std::move(children), {});
+}
+
+/// Whether an SQL comparison of a `key_type` value with a `constant_type` value may have to bring one side
+/// to a different decimal scale. `DecimalComparison` throws `DECIMAL_OVERFLOW` when such a rescaling does
+/// not fit, e.g. for a `DateTime64(9)` key and a `UInt64` bound above `INT64_MAX`, while the scalar `Range`
+/// comparison handles any bound. The rescaled side may also be the key, so the overflow may depend on the data.
+bool comparisonMayRescaleDecimal(const DataTypePtr & key_type, const DataTypePtr & constant_type)
+{
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key_type.get());
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    if (key_tuple || constant_tuple)
+    {
+        if (!key_tuple || !constant_tuple)
+            return true;
+        const auto & key_elements = key_tuple->getElements();
+        const auto & constant_elements = constant_tuple->getElements();
+        if (key_elements.size() != constant_elements.size())
+            return true;
+        for (size_t i = 0; i < key_elements.size(); ++i)
+            if (comparisonMayRescaleDecimal(removeLowCardinality(key_elements[i]), removeLowCardinality(constant_elements[i])))
+                return true;
+        return false;
+    }
+
+    return tryGetDecimalScale(*key_type) != tryGetDecimalScale(*constant_type);
+}
+
+/// Emit the two UInt8 nodes (intersects, contains) for a direct comparison atom.
+std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>
+buildIntersectsAndContains(
+    ActionsDAG & dag,
+    const KeyCondition::RPNElement & element,
+    const DataTypes & index_data_types,
+    const std::vector<std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>> & minmax_input_nodes,
+    ContextPtr context)
+{
+    if (!element.monotonic_functions_chain.empty()
+        || element.bloom_filter_data.has_value()
+        || element.argument_num_of_space_filling_curve.has_value()
+        || element.key_columns.size() != 1
+        || !element.direct_comparison)
+        return {nullptr, nullptr};
+
+    const size_t key_column = element.getKeyColumn();
+    if (key_column >= index_data_types.size() || key_column >= minmax_input_nodes.size())
+        return {nullptr, nullptr};
+
+    /// `lower_bound` below repairs the NaN semantics only for a top-level float. The bounds of a `Tuple`
+    /// are built from `getExtremes` per element, so they may combine a NaN with values of different rows,
+    /// and an SQL comparison of such a bound does not agree with the scalar `Range` ordering.
+    const auto key_type = removeLowCardinality(index_data_types[key_column]);
+    if (!WhichDataType(key_type).isFloat() && KeyCondition::typeMayHideNaN(key_type))
+        return {nullptr, nullptr};
+
+    const auto & comparison = *element.direct_comparison;
+    const ConstantValue * constant = comparison.constant.get();
+
+    /// Compare in the key type when it holds the constant exactly. Otherwise the comparison would rescale
+    /// either the constant, which may overflow, or the bounds, which may overflow depending on the data.
+    std::optional<ConstantValue> constant_of_key_type;
+    if (comparisonMayRescaleDecimal(key_type, removeLowCardinality(constant->getType())))
+    {
+        /// A strict conversion of an integer is exact: a whole number of seconds or units, Null on overflow.
+        /// `tryConvertFieldToTypeExact` would also require the round trip back to the integer type.
+        const auto & constant_type = constant->getType();
+        Field converted = isNativeInteger(constant_type)
+            ? tryConvertFieldToType(constant->getField(), *key_type, constant_type.get(), {}, /*strict=*/ true)
+            : tryConvertFieldToTypeExact(constant->getField(), *key_type, constant_type.get());
+        if (converted.isNull())
+            return {nullptr, nullptr};
+        constant = &constant_of_key_type.emplace(converted, key_type);
+    }
+
+    const auto & min_node = *minmax_input_nodes[key_column].first;
+    const auto & max_node = *minmax_input_nodes[key_column].second;
+    const auto & literal = addLiteral(dag, *constant, fmt::format("__minmax_lit_{}", key_column));
+
+    auto compare = [&](std::string_view name, const ActionsDAG::Node & value)
+    {
+        return &addNamedFunction(dag, String(name), {&value, &literal}, context);
+    };
+
+    auto lower_bound = [&](std::string_view name)
+    {
+        const ActionsDAG::Node * intersects = compare(name, max_node);
+        const ActionsDAG::Node * contains = compare(name, min_node);
+
+        /// SQL comparisons with NaN are unordered, unlike the scalar Range ordering.
+        if (WhichDataType(key_type).isFloat())
+        {
+            const auto & max_is_nan = addNamedFunction(dag, "isNaN", {&max_node}, context);
+            const auto & min_is_nan = addNamedFunction(dag, "isNaN", {&min_node}, context);
+            const auto & max_is_finite = addNamedFunction(dag, "not", {&max_is_nan}, context);
+            const auto & min_is_finite = addNamedFunction(dag, "not", {&min_is_nan}, context);
+            const auto & mixed_finite_and_nan = addNamedFunction(dag, "and", {&max_is_nan, &min_is_finite}, context);
+            intersects = &addNamedFunction(dag, "or", {intersects, &mixed_finite_and_nan}, context);
+            contains = &addNamedFunction(dag, "and", {contains, &max_is_finite}, context);
+        }
+        return std::pair{intersects, contains};
+    };
+
+    using Operator = KeyCondition::RPNElement::DirectComparison::Operator;
+    switch (comparison.op)
+    {
+        case Operator::Less:
+            return {compare("less", min_node), compare("less", max_node)};
+        case Operator::LessOrEquals:
+            return {compare("lessOrEquals", min_node), compare("lessOrEquals", max_node)};
+        case Operator::Greater:
+            return lower_bound("greater");
+        case Operator::GreaterOrEquals:
+            return lower_bound("greaterOrEquals");
+        case Operator::Equals:
+        case Operator::NotEquals:
+        {
+            const auto [intersects_lower, contains_lower] = lower_bound("greaterOrEquals");
+            const auto * intersects_upper = compare("lessOrEquals", min_node);
+            const auto * contains_upper = compare("lessOrEquals", max_node);
+            const auto & intersects = addNamedFunction(dag, "and", {intersects_upper, intersects_lower}, context);
+            const auto & contains = addNamedFunction(dag, "and", {contains_upper, contains_lower}, context);
+            return {&intersects, &contains};
+        }
+    }
+    UNREACHABLE();
+}
+
+/// Lower the RPN into an ActionsDAG producing `can_be_true`, or return nullptr when an
+/// element cannot be represented by direct typed comparisons.
+ExpressionActionsPtr tryBuildMinMaxActions(
+    const KeyCondition & key_condition,
+    const DataTypes & index_data_types,
+    const ContextPtr & context)
+{
+    const auto & rpn = key_condition.getRPN();
+    if (rpn.empty())
+        return nullptr;
+
+    ActionsDAG dag;
+
+    /// Nullable inputs produce nullable comparison masks and have a different serialized shape;
+    /// leave them on the scalar path. This includes a nullable type nested in a `Tuple`, e.g.
+    /// `Tuple(Nullable(Int32), Int32)`, whose comparisons return `Nullable(UInt8)` as well.
+    std::vector<std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>> inputs;
+    inputs.reserve(index_data_types.size());
+    for (size_t i = 0; i < index_data_types.size(); ++i)
+    {
+        if (hasTypeThatCanContainNulls(index_data_types[i]))
+            return nullptr;
+        /// A `LowCardinality` input would make every comparison node return `LowCardinality(UInt8)`,
+        /// and `can_be_true` is consumed as a plain `ColumnUInt8`. The bounds are read as full columns
+        /// in `getPossibleGranules`, so the DAG works on the nested type.
+        const auto input_type = removeLowCardinality(index_data_types[i]);
+        String min_name = minMaxInputName(false, i);
+        String max_name = minMaxInputName(true, i);
+        const auto & min_input = dag.addInput(min_name, input_type);
+        const auto & max_input = dag.addInput(max_name, input_type);
+        inputs.emplace_back(&min_input, &max_input);
+    }
+
+    /// Walk RPN, maintaining a stack of (can_be_true, can_be_false) node pairs.
+    using NodePair = std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+    std::vector<NodePair> stack;
+    stack.reserve(rpn.size());
+
+    auto push_const = [&](bool v)
+    {
+        const auto & ctr = addConstUInt8(dag, v ? 1 : 0, v ? "const_true_ctr" : "const_false_ctr");
+        const auto & cbf = addConstUInt8(dag, v ? 0 : 1, v ? "const_false_cbf" : "const_true_cbf");
+        stack.emplace_back(&ctr, &cbf);
+    };
+
+    auto push_unknown = [&]()
+    {
+        const auto & t = addConstUInt8(dag, 1, "unknown_true");
+        stack.emplace_back(&t, &t);
+    };
+
+    for (const auto & element : rpn)
+    {
+        switch (element.function)
+        {
+            case Function::FUNCTION_UNKNOWN:
+                push_unknown();
+                break;
+            case Function::ALWAYS_TRUE:
+                push_const(true);
+                break;
+            case Function::ALWAYS_FALSE:
+                push_const(false);
+                break;
+            case Function::FUNCTION_IN_RANGE:
+            case Function::FUNCTION_NOT_IN_RANGE:
+            {
+                auto [intersects, contains] = buildIntersectsAndContains(dag, element, index_data_types, inputs, context);
+                if (!intersects || !contains)
+                    return nullptr;
+                /// Same as `KeyCondition::relaxAtomsOverNaNHidingColumns` for the scalar path: the bounds come
+                /// from `getExtremes`, which skips NaN, so a granule may hold a row outside of them.
+                const ActionsDAG::Node * cbf = KeyCondition::typeMayHideNaN(index_data_types[element.getKeyColumn()])
+                    ? &addConstUInt8(dag, 1, "nan_hiding_cbf")
+                    : &addNamedFunction(dag, "not", {contains}, context);
+                if (element.function == Function::FUNCTION_NOT_IN_RANGE)
+                {
+                    /// BoolMask negation: swap (ctr, cbf).
+                    stack.emplace_back(cbf, intersects);
+                }
+                else
+                {
+                    stack.emplace_back(intersects, cbf);
+                }
+                break;
+            }
+            case Function::FUNCTION_AND:
+            {
+                if (stack.size() < 2)
+                    return nullptr;
+                auto rhs = stack.back(); stack.pop_back();
+                auto lhs = stack.back(); stack.pop_back();
+                const auto & ctr = addNamedFunction(dag, "and", {lhs.first, rhs.first}, context);
+                const auto & cbf = addNamedFunction(dag, "or", {lhs.second, rhs.second}, context);
+                stack.emplace_back(&ctr, &cbf);
+                break;
+            }
+            case Function::FUNCTION_OR:
+            {
+                if (stack.size() < 2)
+                    return nullptr;
+                auto rhs = stack.back(); stack.pop_back();
+                auto lhs = stack.back(); stack.pop_back();
+                const auto & ctr = addNamedFunction(dag, "or", {lhs.first, rhs.first}, context);
+                const auto & cbf = addNamedFunction(dag, "and", {lhs.second, rhs.second}, context);
+                stack.emplace_back(&ctr, &cbf);
+                break;
+            }
+            case Function::FUNCTION_NOT:
+            {
+                if (stack.empty())
+                    return nullptr;
+                auto top = stack.back();
+                stack.back() = {top.second, top.first};
+                break;
+            }
+            default:
+                /// FUNCTION_IN_SET, FUNCTION_NOT_IN_SET, FUNCTION_IS_NULL, FUNCTION_IS_NOT_NULL,
+                /// FUNCTION_ARGS_IN_HYPERRECTANGLE, FUNCTION_POINT_IN_POLYGON: not expressible here.
+                return nullptr;
+        }
+    }
+
+    if (stack.size() != 1)
+        return nullptr;
+
+    const auto & output = dag.addAlias(*stack.back().first, OUTPUT_CAN_BE_TRUE);
+    dag.getOutputs().clear();
+    dag.getOutputs().push_back(&output);
+
+    /// Allow expression compilation when enabled by settings.
+    ExpressionActionsSettings expr_settings(context, CompileExpressions::yes);
+    return std::make_shared<ExpressionActions>(std::move(dag), expr_settings);
 }
 
 }
 
 MergeTreeIndexConditionMinMax::MergeTreeIndexConditionMinMax(
-    const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
-    : index_data_types(index.data_types)
-    , condition(buildCondition(index, filter_dag, context))
+    const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context_)
+    : WithContext(context_)
+    , min_granules_for_bulk_filtering(context_->getSettingsRef()[Setting::minmax_index_bulk_filtering_min_granules])
+    , index_data_types(index.data_types)
+    , condition(buildCondition(index, filter_dag, context_))
 {
     /// The granule bound comes from `getExtremes`, which skips NaN.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
+}
+
+bool MergeTreeIndexConditionMinMax::supportsBulkFiltering() const
+{
+    std::call_once(init_minmax_actions, [this]
+    {
+        const auto query_context = getContext();
+        if (query_context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering] && !alwaysUnknownOrTrue())
+            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context);
+    });
+    return minmax_actions != nullptr;
 }
 
 bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
@@ -236,7 +568,7 @@ bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
          KeyCondition::RPNElement::ALWAYS_FALSE});
 }
 
-bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const MergeTreeIndexGranuleMinMax & granule = typeid_cast<const MergeTreeIndexGranuleMinMax &>(*idx_granule);
     return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true;
@@ -263,6 +595,21 @@ MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexCondition(
 {
     ActionsDAGWithInversionPushDown filter_dag(predicate, context, /* boolean_context */ true);
     return std::make_shared<MergeTreeIndexConditionMinMax>(index, filter_dag, context);
+}
+
+bool MergeTreeIndexMinMax::mayBeUsefulForFilter(const NameSet & filter_leaf_names) const
+{
+    if (!index.expression)
+        return true;
+    /// `KeyCondition` matches a filter node to a key subexpression by name: a leaf is named by its result name,
+    /// any other node `f(...)`. Without a match the condition has no key atom and is never useful.
+    for (const auto & action : index.expression->getActions())
+    {
+        const auto & name = action.node->result_name;
+        if (name.ends_with(')') || filter_leaf_names.contains(name))
+            return true;
+    }
+    return false;
 }
 
 MergeTreeIndexFormat MergeTreeIndexMinMax::getPhysicalFormat(
@@ -492,10 +839,238 @@ void MergeTreeIndexBulkGranulesMinMax::getTopKMarks(int direction,
         getTopKMarks<false>(direction, n, index_granularity, parts, result);
 }
 
+namespace
+{
+
+/// About one default block of `UInt64` pairs. A single large granule can exceed the budget.
+constexpr size_t MAX_MINMAX_BATCH_BYTES = 1_MiB;
+
+using ReadPairs = MergeTreeIndexBulkGranulesMinMaxColumnar::ReadPairs;
+
+template <typename T>
+ReadPairs getNativeReader(const IColumn & column)
+{
+    if (!typeid_cast<const ColumnVector<T> *>(&column))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for native minmax index reader", column.getName());
+
+    return [](IColumn & min_col, IColumn & max_col, ReadBuffer & istr, size_t count)
+    {
+        auto & min_data = assert_cast<ColumnVector<T> &>(min_col).getData();
+        auto & max_data = assert_cast<ColumnVector<T> &>(max_col).getData();
+        /// The same byte order as `SerializationNumber::serializeBinary`, which wrote the granule.
+        for (size_t i = 0; i < count; ++i)
+        {
+            T raw;
+            readBinaryLittleEndian(raw, istr);
+            min_data.push_back(raw);
+            readBinaryLittleEndian(raw, istr);
+            max_data.push_back(raw);
+        }
+    };
+}
+
+/// Only types whose bounds are stored as two native numbers, without any wrapper bytes.
+ReadPairs getNativeReader(const IDataType & type, const IColumn & column)
+{
+    WhichDataType which(type);
+    if (which.isUInt8())
+        return getNativeReader<UInt8>(column);
+    if (which.isUInt16() || which.isDate())
+        return getNativeReader<UInt16>(column);
+    if (which.isUInt32() || which.isDateTime())
+        return getNativeReader<UInt32>(column);
+    if (which.isUInt64())
+        return getNativeReader<UInt64>(column);
+    if (which.isInt8() || which.isEnum8())
+        return getNativeReader<Int8>(column);
+    if (which.isInt16() || which.isEnum16())
+        return getNativeReader<Int16>(column);
+    if (which.isInt32() || which.isDate32())
+        return getNativeReader<Int32>(column);
+    if (which.isInt64())
+        return getNativeReader<Int64>(column);
+    if (which.isFloat32())
+        return getNativeReader<Float32>(column);
+    if (which.isFloat64())
+        return getNativeReader<Float64>(column);
+    return nullptr;
+}
+
+}
+
+MergeTreeIndexBulkGranulesMinMaxColumnar::MergeTreeIndexBulkGranulesMinMaxColumnar(const Block & index_sample_block)
+{
+    cols.reserve(index_sample_block.columns());
+    for (const auto & elem : index_sample_block)
+    {
+        const auto & type = elem.type;
+        if (hasTypeThatCanContainNulls(type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Bulk filtering of the minmax index does not support the type {} that can contain NULL", type->getName());
+
+        auto & column = cols.emplace_back();
+        column.min_col = type->createColumn();
+        column.max_col = type->createColumn();
+        column.read_pairs = getNativeReader(*type, *column.min_col);
+        if (!column.read_pairs)
+            column.serialization = type->getDefaultSerialization();
+    }
+
+    if (std::ranges::all_of(cols, &PerColumn::read_pairs))
+    {
+        for (const auto & column : cols)
+            native_bytes_per_granule += 2 * column.min_col->sizeOfValueIfFixed();
+    }
+}
+
+size_t MergeTreeIndexBulkGranulesMinMaxColumnar::batchCapacity(size_t max_granules) const
+{
+    if (native_bytes_per_granule)
+        max_granules = std::min(max_granules, std::max<size_t>(1, MAX_MINMAX_BATCH_BYTES / native_bytes_per_granule));
+    else if (batch_bytes >= MAX_MINMAX_BATCH_BYTES)
+        return 0;
+
+    return max_granules - std::min(max_granules, size());
+}
+
+void MergeTreeIndexBulkGranulesMinMaxColumnar::startGranules(size_t granule_num)
+{
+    const size_t num_granules = size();
+    if (num_granules == 0)
+        first_granule = granule_num;
+    else if (granule_num != first_granule + num_granules)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Granules of the minmax index must be read consecutively, expected granule {}, got {}", first_granule + num_granules, granule_num);
+}
+
+void MergeTreeIndexBulkGranulesMinMaxColumnar::deserializeBinary(
+    size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version)
+{
+    startGranules(granule_num);
+
+    if (version != 1 && version != 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
+
+    const size_t row = size();
+    for (auto & column : cols)
+    {
+        if (column.read_pairs)
+            column.read_pairs(*column.min_col, *column.max_col, istr, 1);
+        else
+        {
+            /// Non-nullable bounds have the same representation in both index versions.
+            Field value;
+            column.serialization->deserializeBinary(value, istr, format_settings);
+            column.min_col->insert(value);
+            column.serialization->deserializeBinary(value, istr, format_settings);
+            column.max_col->insert(value);
+        }
+
+        /// Count repeated `LowCardinality` values at their full size, as in `getPossibleGranules`.
+        batch_bytes += column.min_col->byteSizeAt(row) + column.max_col->byteSizeAt(row);
+    }
+}
+
+size_t MergeTreeIndexBulkGranulesMinMaxColumnar::deserializeBinaryBulk(
+    size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version)
+{
+    if (!native_bytes_per_granule)
+    {
+        /// Do not reserve `count` rows here. Even the reservation for a wide `FixedString` can exceed the budget.
+        size_t read = 0;
+        while (read < count && batch_bytes < MAX_MINMAX_BATCH_BYTES)
+        {
+            deserializeBinary(first_granule_num + read, istr, version);
+            ++read;
+        }
+        return read;
+    }
+
+    startGranules(first_granule_num);
+    for (auto & column : cols)
+    {
+        column.min_col->reserve(column.min_col->size() + count);
+        column.max_col->reserve(column.max_col->size() + count);
+    }
+
+    /// For a single column, dispatch once for the whole range.
+    if (cols.size() == 1)
+    {
+        auto & column = cols.front();
+        column.read_pairs(*column.min_col, *column.max_col, istr, count);
+        return count;
+    }
+
+    /// Multiple columns are interleaved on disk.
+    for (size_t g = 0; g < count; ++g)
+    {
+        for (auto & column : cols)
+            column.read_pairs(*column.min_col, *column.max_col, istr, 1);
+    }
+    return count;
+}
+
+MergeTreeIndexBulkGranulesPtr MergeTreeIndexMinMax::createIndexBulkGranules() const
+{
+    return std::make_shared<MergeTreeIndexBulkGranulesMinMaxColumnar>(index.sample_block);
+}
+
+IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPossibleGranules(
+    const MergeTreeIndexBulkGranulesPtr & idx_granules) const
+{
+    const auto & bulk = assert_cast<const MergeTreeIndexBulkGranulesMinMaxColumnar &>(*idx_granules);
+
+    if (!supportsBulkFiltering())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Minmax index condition {} does not support bulk filtering", getDescription());
+    if (index_data_types.size() != bulk.cols.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Minmax index condition has {} columns, but the granules have {}", index_data_types.size(), bulk.cols.size());
+
+    if (bulk.size() == 0)
+        return {};
+
+    auto all_granules = [&bulk]
+    {
+        FilteredGranules all(bulk.size());
+        iota(all.data(), all.size(), bulk.first_granule);
+        return all;
+    };
+
+    Block block;
+    for (size_t i = 0; i < bulk.cols.size(); ++i)
+    {
+        /// The DAG inputs are declared with the nested type, see `tryBuildMinMaxActions`.
+        const auto type = removeLowCardinality(index_data_types[i]);
+        block.insert(ColumnWithTypeAndName(
+            bulk.cols[i].min_col->convertToFullColumnIfLowCardinality(), type, minMaxInputName(false, i)));
+        block.insert(ColumnWithTypeAndName(
+            bulk.cols[i].max_col->convertToFullColumnIfLowCardinality(), type, minMaxInputName(true, i)));
+    }
+    size_t num_rows = bulk.size();
+    minmax_actions->execute(block, num_rows);
+    const auto & can_be_true = block.getByName(OUTPUT_CAN_BE_TRUE).column;
+    if (const auto * constant = typeid_cast<const ColumnConst *>(can_be_true.get()))
+        return constant->getUInt(0) == 0 ? FilteredGranules{} : all_granules();
+
+    const auto & data = assert_cast<const ColumnUInt8 &>(*can_be_true).getData();
+    FilteredGranules out;
+    out.reserve(data.size());
+    for (size_t i = 0; i < data.size(); ++i)
+        if (data[i])
+            out.push_back(bulk.first_granule + i);
+    return out;
+}
+
 MergeTreeIndexPtr minmaxIndexCreator(
     StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
 {
     return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index);
+}
+
+MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams()
+{
+    /// Format changed `.idx` (v1) -> `.idx2` (v2); a part may hold either.
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)

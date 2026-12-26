@@ -37,6 +37,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -172,8 +173,8 @@ public:
         : SourceStepWithFilter(std::move(sample_block), column_names_, query_info_, storage_snapshot_, context_)
         , logger(getLogger("ReadFromPostgreSQL"))
         , max_block_size(max_block_size_)
-        , remote_table_schema(remote_table_schema_)
-        , remote_table_or_query(remote_table_or_query_)
+        , remote_table_schema(std::move(remote_table_schema_))
+        , remote_table_or_query(std::move(remote_table_or_query_))
         , local_only_columns(std::move(local_only_columns_))
         , pool(std::move(pool_))
     {
@@ -832,7 +833,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
+            engine_args, context, mysqlPostgreSQLSecretArguments(4), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
         configuration = StoragePostgreSQL::processNamedCollectionResult(
             *named_collection, storage_settings, context, caller, /*require_table=*/ true);
@@ -953,6 +954,9 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
         .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
+        /// A query sent to the external database as text.
+        .is_expression_argument_fn = [](const ASTs & arguments, size_t position)
+        { return position == 2 && arguments[2]->as<ASTSubquery>(); },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1299,7 +1303,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
     /// replicas) to obtain the result columns without fetching any data. The wrapping mirrors how the data
     /// is read later (see buildQueryForExternalDatabaseSubquery).
     pqxx::ReadTransaction tx(connection);
-    pqxx::result sample{tx.exec("SELECT * FROM (" + query + ") AS __subquery LIMIT 0")};
+    pqxx::result sample{
+        tx.exec(buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL) + " LIMIT 0")};
 
     const auto num_columns = sample.columns();
     if (num_columns == 0)
@@ -1355,7 +1360,7 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
             ndims_exprs.push_back("array_ndims(c" + std::to_string(i) + ")");
 
         pqxx::result ndims_result{tx.exec(
-            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + ") AS __subquery("
+            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + "\n) AS __subquery("
             + boost::algorithm::join(alias_columns, ",") + ") LIMIT 1")};
 
         if (!ndims_result.empty())

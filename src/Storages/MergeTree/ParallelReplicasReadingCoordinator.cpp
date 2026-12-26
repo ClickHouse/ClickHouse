@@ -10,6 +10,7 @@
 #include <vector>
 #include <consistent_hashing.h>
 
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/Progress.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
@@ -1318,6 +1319,18 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
         response.parts = it->second;
 
     return response;
+}
+
+void ParallelReplicasReadingCoordinator::setDataflowStatistics(ParallelReplicasDataflowStatistics statistics)
+{
+    std::lock_guard lock(mutex);
+    dataflow_statistics = statistics;
+}
+
+std::optional<ParallelReplicasDataflowStatistics> ParallelReplicasReadingCoordinator::getDataflowStatistics() const
+{
+    std::lock_guard lock(mutex);
+    return dataflow_statistics;
 }
 
 ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelReadRequest request)

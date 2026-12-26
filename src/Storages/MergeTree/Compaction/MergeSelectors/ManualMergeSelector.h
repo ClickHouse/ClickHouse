@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/Names.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 
 namespace DB

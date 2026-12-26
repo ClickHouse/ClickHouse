@@ -230,9 +230,6 @@ something a browser has no use for, and each would otherwise dominate the bundle
   which is not the libc++ a wasi-sdk build gets. WebAssembly cannot walk its own call stack from
   user code anyway.
 * **Memory tracking and thread status.** Server bookkeeping; `malloc` is the only budget here.
-* **`Core/Settings.cpp`.** `ParserSetQuery` calls `Settings::castValueUtil` once, only to ask
-  whether a bare `SET x` names a `Bool` setting. That single call pulls in the whole settings
-  schema - every `SettingField*Traits` specialization - which is larger than the parser itself.
 * **The timezone database.** `contrib/cctz-cmake` generates `getTimeZone` with all of tzdata
   compiled into the binary.
 * **Query masking.** Configured on the server; there is nothing to mask client-side.
@@ -343,8 +340,3 @@ against the full build.
 Three of these were misleading at first. `SYSTEM`, `INSERT` and `CREATE` are also instantiated by
 `ParserExplainQuery`, so taking them out of `ParserQuery` alone saves almost nothing - `SYSTEM`
 appeared to cost 41 bytes. The table is from a build that removes them from both.
-
-## Where the remaining size is
-
-re2 and abseil are pulled in by `COLUMNS('regexp')` matchers. `ASTColumnsRegexpMatcher` compiles the pattern while *parsing*, which is
-what forces a regex engine into a component that otherwise only builds a syntax tree.

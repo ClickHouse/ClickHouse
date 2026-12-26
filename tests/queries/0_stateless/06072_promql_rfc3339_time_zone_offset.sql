@@ -30,14 +30,11 @@ SELECT timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:0
 SELECT timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.5+00:a0'); -- { serverError BAD_ARGUMENTS }
 SELECT timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.5+00:0a'); -- { serverError BAD_ARGUMENTS }
 
-SELECT '-- an out-of-range minute or hour is not an offset either';
--- A string that is no RFC3339 time is still offered to parseDateTime64BestEffort, which is lenient about the
--- offset, so the three times below have a 20-digit second fraction: RFC 3339 section 5.6 allows any number of
--- fraction digits (time-secfrac = "." 1*DIGIT) and the RFC3339 parser reads them, while
--- parseDateTime64BestEffort reads at most 19 of them and rejects the string. The date text of the three is the
--- same and valid, so only the offset decides: the in-range one gives an instant, the two out-of-range ones an error.
+SELECT '-- an out-of-range minute or hour is no RFC3339 offset, the parseDateTime64BestEffort fallback reads it';
+-- A string that is no RFC3339 time falls back to parseDateTime64BestEffort, which is lenient
+-- about the offset: it reads '+00:60' as one hour and '+24:00' as one day.
 SELECT '+00:30', timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.11111111111111111111+00:30');
-SELECT timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.11111111111111111111+00:60'); -- { serverError BAD_ARGUMENTS }
-SELECT timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.11111111111111111111+24:00'); -- { serverError BAD_ARGUMENTS }
+SELECT '+00:60', timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.11111111111111111111+00:60');
+SELECT '+24:00', timestamp FROM prometheusQuery('ts_rfc3339_offset', '7', '2024-01-01T00:00:00.11111111111111111111+24:00');
 
 DROP TABLE ts_rfc3339_offset;
