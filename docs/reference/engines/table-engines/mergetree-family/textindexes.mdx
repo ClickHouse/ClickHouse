@@ -608,6 +608,7 @@ Search tokens that the postprocessor maps to an empty string are ignored, i.e. t
 | [match](/reference/functions/regular-functions/string-search-functions#match)                         | yes¹ | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹ | yes¹ |
 | [ilike](/reference/functions/regular-functions/string-search-functions#like)                          | yes² (`lower`/`upper` only) | `splitByNonAlpha`, `array`² | no² |
 | [position](/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, see [below](#functions-example-position)) | `lower`/`upper` only | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`¹ | yes¹ |
+| `position` (`> 0` with a normalized index) | [Specific `replaceRegexpAll` expression](#functions-example-position) | `splitByString([' '])` | no |
 | [positionCaseInsensitive](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper` only² | `splitByNonAlpha`, `array`² | no² |
 | [mapContainsKey](/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)               | yes | all | yes |
 | [mapContainsValue](/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)           | yes | all | yes |
@@ -913,13 +914,29 @@ A condition that only implies that the needle is found, such as `position(col, '
 [positionCaseInsensitive](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (alias `instr`), [positionCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) and [countSubstringsCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) use the index like `col ILIKE '%value%'`.
 `positionCaseInsensitive` and `countSubstringsCaseInsensitive` fold the case of ASCII letters only, so unlike `ILIKE` they also use the index for a needle with `k` or `s`, and with the `array` tokenizer for a needle with non-ASCII characters.
 
-The index is not used for the form with a start position argument, for an empty needle, or if the index has a preprocessor other than `lower` or `upper`.
+The index is not used for the form with a start position argument or for an empty needle.
+If the index has a preprocessor, it must be `lower` or `upper`, with one exception for `position` described below.
 
 Example:
 
 ```sql
 SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0;
 ```
+
+With `use_text_index_for_normalized_substring_search = 1` (disabled by default), `position(comment, 'Error: Disk full') > 0` and equivalent comparisons can also use a normalized index.
+The index must be defined directly on a non-nullable `String` column with the exact preprocessor and tokenizer shown here and no postprocessor.
+
+```sql
+INDEX idx comment TYPE text(
+    tokenizer = splitByString([' ']),
+    preprocessor = replaceRegexpAll(lowerUTF8(comment), '[^\\p{L}\\p{N}]+', ' ')
+)
+```
+
+The needle must be a constant `String` containing only ASCII characters and Russian letters (including `Ё` and `ё`).
+ClickHouse looks up posting lists for words bounded by separators on both sides within the needle, such as `disk` in this example.
+If there are no complete words, ClickHouse can scan the dictionary for one partial word of at least `text_index_like_min_pattern_length` Unicode code points when `use_text_index_like_evaluation_by_dictionary_scan = 1`.
+ClickHouse always checks `position` against the original bytes of candidate rows. If no usable word is available, it evaluates the condition without the index.
 
 #### `hasToken` {#functions-example-hastoken}
 

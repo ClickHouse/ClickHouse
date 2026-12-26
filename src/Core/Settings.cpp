@@ -12411,6 +12411,13 @@ Allow to add hint (additional predicate) for filtering built from the inverted t
 Maximal selectivity of the filter to use the hint built from the inverted text index.
 )", 0, \
         {"25.12", 0.2, 0.2, "New setting"}) \
+    DECLARE(Bool, use_text_index_for_normalized_substring_search, false, R"(
+Use a [normalized text index](/reference/engines/table-engines/mergetree-family/textindexes#functions-example-position) to filter candidates for `position(column, 'needle') > 0` and equivalent comparisons.
+The index must split on a single space after lowercasing with `lowerUTF8` and replacing runs of non-letters and non-numbers with a space.
+The needle can contain ASCII characters and Russian letters. ClickHouse checks the original bytes of every candidate.
+If the needle contains no complete word, scanning the token dictionary can be more expensive than scanning the column.
+)", 0, \
+        {"27.1", false, false, "New setting"}) \
     DECLARE(Bool, use_text_index_like_evaluation_by_dictionary_scan, true, R"(
 Enable evaluation of LIKE/ILIKE queries by scanning the inverted text index dictionary.
 
@@ -12424,6 +12431,7 @@ required to use the text index LIKE evaluation by the dictionary scan.
 Patterns shorter than this threshold match too many dictionary tokens and are skipped to avoid expensive scans.
 
 With the `array` tokenizer, where any pattern qualifies, the threshold is compared against the number of non-wildcard characters in the whole pattern.
+For `position` on a normalized text index, it counts Unicode code points in a partial word. Complete words use posting lists regardless of length.
 
 Requires [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) to be enabled.
 )", 0, \

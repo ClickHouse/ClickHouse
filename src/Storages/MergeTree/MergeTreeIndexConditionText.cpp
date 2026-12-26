@@ -70,6 +70,7 @@ namespace Setting
     extern const SettingsBool use_text_index_postings_cache;
     extern const SettingsUInt64 max_memory_usage;
     extern const SettingsBool use_text_index_like_evaluation_by_dictionary_scan;
+    extern const SettingsBool use_text_index_for_normalized_substring_search;
     extern const SettingsUInt64 text_index_like_min_pattern_length;
     extern const SettingsBool allow_hyperscan;
     extern const SettingsUInt64 max_hyperscan_regexp_length;
@@ -1380,6 +1381,115 @@ static bool isSubstringSearchFunction(std::string_view function_name)
         || function_name == "countSubstringsCaseInsensitiveUTF8";
 }
 
+/// Lowercasing these letters does not depend on the surrounding text. For example, Greek capital sigma
+/// would be unsafe here because the next letter can change its lowercase form.
+static bool isSupportedNormalizedNeedle(const String & needle)
+{
+    const auto * bytes = reinterpret_cast<const UInt8 *>(needle.data());
+    if (needle.empty() || !UTF8::isValidUTF8(bytes, needle.size()))
+        return false;
+
+    for (size_t i = 0; i < needle.size();)
+    {
+        const size_t length = UTF8::seqLength(bytes[i]);
+        if (length > 1)
+        {
+            const auto cp = UTF8::convertUTF8ToCodePoint(needle.data() + i, length);
+            if (!cp || !((*cp >= U'А' && *cp <= U'я') || *cp == U'Ё' || *cp == U'ё'))
+                return false;
+        }
+        i += length;
+    }
+    return true;
+}
+
+bool MergeTreeIndexConditionText::tryNormalizedPosition(const RPNBuilderTreeNode & haystack, const String & needle, RPNElement & out) const
+{
+    const auto & settings = getContext()->getSettingsRef();
+    if (!settings[Setting::use_text_index_for_normalized_substring_search] || has_postprocessor
+        || tokenizer->getType() != ITokenizer::Type::SplitByString)
+        return false;
+
+    static const String space_tokenizer = SplitByStringTokenizer({" "}).getDescription();
+    if (tokenizer->getDescription() != space_tokenizer)
+        return false;
+
+    const auto * node = haystack.getDAGNode();
+    if (!node)
+        return false;
+    const auto * input = node->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(input->result_type) || !isIndexExpression(*input)
+        || !isSupportedNormalizedNeedle(needle))
+        return false;
+
+    /// Only a separator inside the needle proves a word boundary. For example, `ERROR-42` can occur in
+    /// `MYERROR-420`, so `error` is a suffix and `42` is a prefix. The normalizer preserves a space at
+    /// either end if there was a separator there. The single-byte splitter also works on malformed rows.
+    const String normalized = preprocessor->processConstant(needle);
+    VectorWithMemoryTracking<String> words;
+    std::string_view partial;
+    RegexpMatchKind kind = RegexpMatchKind::Substring;
+    forEachToken(*tokenizer, normalized.data(), normalized.size(), [&](const char * data, size_t size)
+    {
+        const bool left_bounded = data != normalized.data();
+        const bool right_bounded = data + size != normalized.data() + normalized.size();
+        const std::string_view token(data, size);
+        if (left_bounded && right_bounded)
+        {
+            if (std::ranges::find(words, token) == words.end())
+                words.emplace_back(token);
+
+            /// Bound the number of posting lists. Dropping a requirement can only add candidates.
+            static constexpr size_t max_required_words = 64;
+            return words.size() == max_required_words;
+        }
+
+        /// Only the first and last words can be partial. Prefer the last (a prefix), which can
+        /// restrict the dictionary range, over the first (a suffix).
+        const size_t anchor_size = left_bounded || right_bounded ? 1 : 0;
+        if (size <= OptimizedRegularExpression::max_pattern_size - anchor_size
+            && UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(data), size) >= settings[Setting::text_index_like_min_pattern_length])
+        {
+            partial = token;
+            kind = left_bounded ? RegexpMatchKind::Prefix : right_bounded ? RegexpMatchKind::Suffix : RegexpMatchKind::Substring;
+        }
+        return false;
+    });
+
+    /// Even a complete word loses case and punctuation. Always recheck `position` on the original bytes.
+    if (!words.empty())
+    {
+        out.function = RPNElement::FUNCTION_EQUALS;
+        out.text_search_queries.emplace_back(
+            std::make_shared<TextSearchQuery>("position", TextSearchMode::All, getHintOrNoneMode(), std::move(words)));
+        return true;
+    }
+
+    if (partial.empty() || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+        return false;
+
+    /// Add wildcards after normalization, which would erase them. Require a byte comparison even if
+    /// the dictionary token has invalid UTF-8 next to the matching substring.
+    String pattern;
+    if (kind != RegexpMatchKind::Prefix)
+        pattern += '%';
+    pattern += partial;
+    if (kind != RegexpMatchKind::Suffix)
+        pattern += '%';
+
+    std::vector<OptimizedRegularExpression> patterns;
+    patterns.emplace_back(Regexps::createRegexp<true, false, true, false>(pattern));
+    if (patterns.front().getMatchKind() != kind || patterns.front().getRequiredSubstring() != partial)
+        return false;
+
+    out.function = RPNElement::FUNCTION_LIKE;
+    out.text_search_queries.emplace_back(
+        std::make_shared<TextSearchQuery>(
+            "position", TextSearchMode::Any, getHintOrNoneMode(),
+            VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+    return true;
+}
+
 bool MergeTreeIndexConditionText::traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
 {
     /// Whether the condition is equivalent to the needle being contained in the haystack, so that the index can
@@ -1402,6 +1512,10 @@ bool MergeTreeIndexConditionText::traverseSubstringSearchNode(const RPNBuilderFu
         auto haystack = position_node.getArgumentAt(0);
         if (unwrapLosslessConversion(haystack, /*allow_drop_nullable=*/ false).getDAGNode() != unwrapLosslessConversion(haystack).getDAGNode())
             equivalent = false;
+
+        if (equivalent && position_node.getFunctionName() == "position" && has_preprocessor && preprocessor->isLowerUTF8WordNormalizer()
+            && isString(needle_type) && needle.getType() == Field::Types::String)
+            return tryNormalizedPosition(haystack, needle.safeGet<String>(), out);
 
         return traverseFunctionNode(position_node, haystack, needle_type, needle, out, /*allow_direct_read=*/ equivalent, condition_node);
     };
