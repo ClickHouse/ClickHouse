@@ -16,7 +16,7 @@ namespace postgres
 {
 
 ConnectionInfo formatConnectionString(
-    const String & dbname, const String & host, UInt16 port, const String & user, const String & password, UInt64 timeout,
+    String dbname, String host, UInt16 port, String user, String password, UInt64 timeout,
     const ConnectionSSLParams & ssl_params)
 {
     DB::WriteBufferFromOwnString out;
@@ -62,15 +62,6 @@ ConnectionInfo formatConnectionString(
     add_credential("sslrootcert", ssl_params.ssl_root_cert, ssl_params.ssl_root_cert_pem, "sslrootcert", "sslrootcert_pem");
     add_credential("sslcert", ssl_params.ssl_cert, ssl_params.ssl_cert_pem, "sslcert", "sslcert_pem");
     add_credential("sslkey", ssl_params.ssl_key, ssl_params.ssl_key_pem, "sslkey", "sslkey_pem");
-
-    /// Keep libpq from presenting an ambient default credential (`~/.postgresql/postgresql.{crt,key}`):
-    /// a user-chosen connection must not authenticate with the service account's default certificate or
-    /// key. Both halves must be bound explicitly - a certificate alone (public material) would still let
-    /// libpq pair it with the default key file. A configured path or PEM contents for each is still sent.
-    const bool has_client_cert = !ssl_params.ssl_cert.empty() || !ssl_params.ssl_cert_pem.empty();
-    const bool has_client_key = !ssl_params.ssl_key.empty() || !ssl_params.ssl_key_pem.empty();
-    if (!has_client_cert || !has_client_key)
-        out << " sslcertmode=disable";
 
     connection_info.connection_string = out.str();
     connection_info.host_port = host + ':' + DB::toString(port);

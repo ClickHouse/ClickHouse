@@ -3,18 +3,11 @@
 #include <Common/logger_useful.h>
 
 #include <cstdlib>
-#if defined(OS_WINDOWS)
-/// `ws2tcpip.h` covers what <arpa/inet.h> and <netdb.h> provide here (`inet_ntop`,
-/// `getnameinfo`), and the descriptor sets that <sys/select.h> would come from are in
-/// `winsock2.h`, pulled in by the header.
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
-#include <netdb.h>
 #include <sys/select.h>
-#endif
 
 #include <ares.h>
+#include <netdb.h>
 
 namespace DB
 {
@@ -163,7 +156,7 @@ CaresPTRResolver::CaresPTRResolver(CaresPTRResolver::provider_token)
     /*
          * ares_library_init is not thread safe. Currently, the only other usage of c-ares seems to be in grpc.
          * In grpc, ares_library_init seems to be called only in Windows.
-         * See https://github.com/grpc/grpc/blob/17d37ac9cf2753e4ea6d820ad5c8bb5dd8b5ce04/src/core/ext/filters/client_channel/resolver/dns/c_ares/grpc_ares_wrapper.cc#L1187
+         * See https://github.com/grpc/grpc/blob/master/src/core/ext/filters/client_channel/resolver/dns/c_ares/grpc_ares_wrapper.cc#L1187
          * That means it's safe to init it here, but we should be cautious when introducing new code that depends on c-ares and even updates
          * to grpc. As discussed in https://github.com/ClickHouse/ClickHouse/pull/37827#discussion_r919189085, c-ares should be adapted to be atomic
          *
@@ -236,16 +229,7 @@ bool CaresPTRResolver::wait_and_process(AresChannelRAII & channel_raii)
     {
         auto timeout = calculate_timeout(channel);
 
-#if defined(OS_WINDOWS)
-        /// Unlike `poll`, `WSAPoll` fails on an empty set. The set is empty once the query has
-        /// completed: a hosts-file hit calls back synchronously, and c-ares closes the last idle
-        /// socket after the answer. That is the same as a `poll` that returns no ready descriptors.
-        int number_of_fds_ready = dns_state.poll_nfds == 0
-            ? 0
-            : WSAPoll(dns_state.poll_fds, static_cast<ULONG>(dns_state.poll_nfds), static_cast<int>(timeout));
-#else
         int number_of_fds_ready = poll(dns_state.poll_fds, static_cast<nfds_t>(dns_state.poll_nfds), static_cast<int>(timeout));
-#endif
 
         if (number_of_fds_ready < 0)
         {
@@ -263,11 +247,8 @@ bool CaresPTRResolver::wait_and_process(AresChannelRAII & channel_raii)
         for (size_t i = 0; i < dns_state.poll_nfds; ++i)
         {
             const struct pollfd & pfd = dns_state.poll_fds[i];
-            /// `ares_socket_t`, not `int`: on Windows it is a `SOCKET`, which is pointer-sized
-            /// and unsigned, and `ARES_SOCKET_BAD` is `INVALID_SOCKET` - neither survives a
-            /// round trip through `int`. It is what `ares_process_fd` takes in any case.
-            const ares_socket_t rfd = (pfd.revents & (POLLIN | POLLERR | POLLHUP)) ? pfd.fd : ARES_SOCKET_BAD;
-            const ares_socket_t wfd = (pfd.revents & POLLOUT) ? pfd.fd : ARES_SOCKET_BAD;
+            const int rfd = (pfd.revents & POLLIN) ? pfd.fd : ARES_SOCKET_BAD;
+            const int wfd = (pfd.revents & POLLOUT) ? pfd.fd : ARES_SOCKET_BAD;
 
             if (rfd != ARES_SOCKET_BAD || wfd != ARES_SOCKET_BAD)
             {
@@ -297,5 +278,14 @@ void CaresPTRResolver::process_possible_timeout(ares_channel channel)
     /* Call ares_process() unconditionally here, even if we simply timed out
         above, as otherwise the ares name resolve won't timeout! */
     ares_process_fd(channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+}
+
+void CaresPTRResolver::process_readable_sockets(std::span<pollfd> readable_sockets, ares_channel channel)
+{
+    for (auto readable_socket : readable_sockets)
+    {
+        auto fd = readable_socket.revents & C_ARES_POLL_EVENTS ? readable_socket.fd : ARES_SOCKET_BAD;
+        ares_process_fd(channel, fd, ARES_SOCKET_BAD);
+    }
 }
 }

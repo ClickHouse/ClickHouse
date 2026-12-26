@@ -3,7 +3,7 @@ description: 'Configuration de la clé et des attributs du dictionnaire'
 sidebarTitle: 'Attributs'
 slug: /sql-reference/statements/create/dictionary/attributes
 title: 'Attributs du dictionnaire'
-doc_type: 'reference'
+doc_type: 'référence'
 ---
 
 import CloudDetails from '/snippets/fr/_snippet_dictionary_in_cloud.mdx';
@@ -53,7 +53,7 @@ Les attributs sont décrits dans le corps de la requête :
 * `AttrName AttrType` — Colonne de données. Il peut y avoir plusieurs attributs.
 
 <div id="key">
-  ## Clé {#key}
+  ## Clé
 </div>
 
 ClickHouse prend en charge les types de clés suivants :
@@ -68,7 +68,7 @@ Une structure XML peut contenir soit `<id>`, soit `<key>`. La requête DDL ne do
 </Note>
 
 <div id="numeric-key">
-  ### Clé numérique {#numeric-key}
+  ### Clé numérique
 </div>
 
 Type : `UInt64`.
@@ -98,15 +98,17 @@ PRIMARY KEY Id
 
 * `PRIMARY KEY` – Le nom de la colonne contenant les clés.
 
-### Clé composite {#composite-key}
+<div id="composite-key">
+  ### Clé composite
+</div>
 
-La clé peut être un `tuple` composé de champs de n’importe quel type. Choisissez un [layout](/fr/reference/statements/create/dictionary/layouts/overview) `complex_key_*` pour les clés composites générales.
+La clé peut être un `tuple` composé de champs de n’importe quel type. Le [layout](/fr/reference/statements/create/dictionary/layouts/overview) doit alors être `complex_key_hashed` ou `complex_key_cache`.
 
 <Tip>
   Une clé composite peut être constituée d’un seul élément. Cela permet par exemple d’utiliser une chaîne comme clé.
 </Tip>
 
-La structure de la clé est définie dans l’élément `<key>`. Les champs de la clé sont spécifiés dans le même format que les [attributs](#attributes) du dictionnaire. Exemple :
+La structure de la clé est définie dans l’élément `<key>`. Les champs de la clé sont spécifiés dans le même format que les [attributs](#attributes) du dictionnaire. Exemple :
 
 ```xml
 <structure>
@@ -122,7 +124,6 @@ La structure de la clé est définie dans l’élément `<key>`. Les champs de l
         ...
     </key>
 ...
-</structure>
 ```
 
 ou
@@ -137,18 +138,12 @@ PRIMARY KEY field1, field2
 ...
 ```
 
-Pour une requête adressée à la fonction `dictGet*`, un tuple est utilisé comme clé. Exemple : `dictGetString('dict_name', 'attr_name', tuple('string for field1', num_for_field2))`.
+Pour une requête adressée à la fonction `dictGet*`, un tuple est utilisé comme clé. Exemple : `dictGetString('dict_name', 'attr_name', tuple('string for field1', num_for_field2))`.
 
 Lorsque la clé composite est constituée d’un seul attribut, la valeur de la clé peut être transmise directement, sans être encapsulée dans `tuple`. Par exemple, `dictGetString('dict_name', 'attr_name', 'key')` et `dictGetString('dict_name', 'attr_name', tuple('key'))` sont tous deux valides.
 
-Les clés composites sont comparées d’après leurs octets sérialisés, et non selon l’égalité SQL des nombres à virgule flottante. Pour les composantes de clé `Float32` et `Float64`, le zéro positif et le zéro négatif constituent des clés distinctes, tout comme des NaN ayant des représentations binaires différentes. Par exemple, si un dictionnaire ne stocke que `0.0`, `dictHas` appliqué à `tuple(-0.0)` renvoie `0`, et `dictGetOrDefault` renvoie la valeur par défaut fournie. Cela s’applique aux layouts `complex_key_*`, y compris `complex_key_direct`.
-
-Une jointure utilisant l’algorithme `direct` compare les clés de la même manière que le dictionnaire. C’est l’algorithme retenu en priorité par la valeur par défaut de [`join_algorithm`](/fr/reference/settings/session-settings/join#join_algorithm) lorsque la table de droite est un dictionnaire et que la jointure porte sur sa clé. Les autres algorithmes de jointure lisent l’intégralité du dictionnaire et comparent les clés à virgule flottante selon leurs propres règles : par exemple, les algorithmes hash-based considèrent `0.0` et `-0.0` comme une seule et même clé.
-
-Si ces distinctions ne sont pas souhaitées, normalisez les clés de manière cohérente à la fois dans la source du dictionnaire et dans les expressions de lookup, ou utilisez une clé qui n’est pas à virgule flottante. Pour les layouts `direct` et `cache`, les comparaisons et conversions effectuées côté source déterminent également les lignes pouvant être récupérées.
-
 <div id="attributes">
-  ## Attributs {#attributes}
+  ## Attributs
 </div>
 
 Exemple de configuration :

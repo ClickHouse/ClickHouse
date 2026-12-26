@@ -96,18 +96,6 @@ namespace DB
  * SELECT * FROM t1 WHERE a AND b AND (c OR d)
  * SELECT * FROM t1 WHERE a AND b
  * -------------------------------
- * In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them,
- * if what is left of the conjuncts is always false, or if one of the conjuncts has nothing left.
- * The conjuncts are kept otherwise: they serve PREWHERE and index analysis better than their combination.
- * -------------------------------
- * SELECT * FROM t1 WHERE (a > 5 OR c) AND (a < 3 OR c)
- * SELECT * FROM t1 WHERE c AND (a OR c)
- *
- * will be transformed into
- *
- * SELECT * FROM t1 WHERE c
- * SELECT * FROM t1 WHERE c
- * -------------------------------
  *
  * 7. Populate constant comparison in AND chains. Support operators <, <=, >, >=, = and mix of them.
  * -------------------------------
@@ -147,11 +135,6 @@ namespace DB
  * -- tighter bound wins
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
- *
- * SELECT * FROM table WHERE a IN (1, 2, 3) AND a IN (2, 3, 4) AND a != 3;
- * -- lists of constants are intersected with each other and with the comparisons
- * will be transformed into
- * SELECT * FROM table WHERE a = 2;
  *
  * SELECT * FROM table WHERE u > 255 AND i > 0;  -- u is UInt8
  * -- out of range: UInt8 cannot exceed 255

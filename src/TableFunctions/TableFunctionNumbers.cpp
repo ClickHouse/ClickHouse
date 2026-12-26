@@ -68,7 +68,7 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionNumbers<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"number", make_intrusive<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"number", std::make_shared<DataTypeUInt64>()}}};
 }
 
 template <bool multithreaded>
@@ -87,10 +87,9 @@ void TableFunctionNumbers<multithreaded>::parseArguments(const ASTPtr & ast_func
     if (arguments.empty())
         return;
 
-    const auto arguments_context = getContextToEvaluateArguments(context);
-    offset = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[0]) : 0;
-    length = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[1]) : evaluateArgument(arguments_context, arguments[0]);
-    step = arguments.size() == 3 ? evaluateArgument(arguments_context, arguments[2]) : 1;
+    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
 
     if (!step)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
@@ -124,7 +123,7 @@ UInt64 TableFunctionNumbers<multithreaded>::evaluateArgument(ContextPtr context,
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -149,30 +148,13 @@ void registerTableFunctionNumbers(TableFunctionFactory & factory)
             },
             .returned_value = {"A table with a single `number` column of type `UInt64`.", {"UInt64"}},
             .examples = {
-                {"The integers from 0 to 9, in an unspecified order", "SELECT * FROM numbers_mt(10) ORDER BY number;", R"(
-┌─number─┐
-│      0 │
-│      1 │
-│      2 │
-│      3 │
-│      4 │
-│      5 │
-│      6 │
-│      7 │
-│      8 │
-│      9 │
-└────────┘
-)"},
-                {"Count rows using multiple threads", "SELECT count() FROM numbers_mt(1000000000);", R"(
-┌────count()─┐
-│ 1000000000 │
-└────────────┘
-)"},
+                {"The integers from 0 to 9, in an unspecified order", "SELECT * FROM numbers_mt(10) ORDER BY number;", ""},
+                {"Count rows using multiple threads", "SELECT count() FROM numbers_mt(1000000000);", ""},
                 {"Limit an infinite stream", "SELECT * FROM numbers_mt() LIMIT 10;", ""},
             },
             .introduced_in = {1, 1},
             .category = FunctionDocumentation::Category::TableFunction,
-        }, SecretArgumentsSpec{},
+        },
         {.allow_readonly = true});
 
     factory.registerFunction<TableFunctionNumbers<false>>(
@@ -261,7 +243,7 @@ LIMIT 1;
 ### Notes {#notes}
 - For performance reasons, if you know how many rows you need, prefer bounded forms (`numbers(N)`, `numbers(N, M[, S])`) over unbounded `numbers()` / `system.numbers`.
 - For parallel generation, use `numbers_mt(...)` or the [`system.numbers_mt`](/reference/system-tables/numbers_mt) table. Note that results may be returned in any order.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         {.allow_readonly = true});
 }
 

@@ -14,13 +14,10 @@ OK
 -- also in a lightweight DELETE and UPDATE
 is not a literal
 is not a literal
--- a typed literal, here of a partition of a source table with another partition key
+-- a typed literal
 ['a']
 -- an ALTER of the structure
 OK
 p
 v
 c
--- an ALTER that reads a table when it is executed, here in its TTL, is executed as the user on this replica
-ACCESS_DENIED
-0

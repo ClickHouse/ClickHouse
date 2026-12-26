@@ -1,9 +1,7 @@
 set (SRCS
     AbstractConfigurationComparison.cpp
     ConfigProcessor.cpp
-    ConfigurationWithUsageTracking.cpp
     getClientConfigPath.cpp
-    getConfigPath.cpp
     getLocalConfigPath.cpp
     ConfigReloader.cpp
     YAMLParser.cpp
@@ -18,8 +16,6 @@ target_link_libraries(clickhouse_common_config
         clickhouse_common_zookeeper
         common
         Poco::XML
-    PRIVATE
-        clickhouse_xml
 )
 
 if (TARGET ch_contrib::yaml_cpp)

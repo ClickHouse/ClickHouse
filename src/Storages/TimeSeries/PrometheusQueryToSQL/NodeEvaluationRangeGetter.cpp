@@ -1,11 +1,9 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 
-#include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/alignTimestampWithStep.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/StepInvariantSubtreesFinder.h>
 
 
 namespace DB::ErrorCodes
@@ -30,25 +28,26 @@ namespace
 NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
                                                      const PrometheusQueryEvaluationSettings & settings_)
     : promql_tree(promql_tree_)
-    , time_scale(settings_.time_scale)
+    , timestamp_data_type(settings_.timestamp_data_type)
+    , timestamp_scale(tryGetDecimalScale(*timestamp_data_type).value_or(0))
 {
-    if (promql_tree->getTimeScale() != time_scale)
+    if (promql_tree->getTimestampScale() != timestamp_scale)
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "PromQL query was parsed with time scale {} but the evaluation settings use time scale {}",
-                        promql_tree->getTimeScale(), time_scale);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Got two different timestamp scales: {} and {}",
+                        promql_tree->getTimestampScale(), timestamp_scale);
     }
 
     /// By default the lookback period is 5 minutes.
     if (settings_.instant_selector_window)
         instant_selector_window = *settings_.instant_selector_window;
     else
-        instant_selector_window = DEFAULT_INSTANT_SELECTOR_WINDOW_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(time_scale);
+        instant_selector_window = DEFAULT_INSTANT_SELECTOR_WINDOW_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(timestamp_scale);
 
     /// The default subquery step is 15 seconds.
     if (settings_.default_subquery_step)
         default_subquery_step = *settings_.default_subquery_step;
     else
-        default_subquery_step = DEFAULT_SUBQUERY_STEP_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(time_scale);
+        default_subquery_step = DEFAULT_SUBQUERY_STEP_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(timestamp_scale);
 
     const auto * root = promql_tree->getRoot();
     if (!root)
@@ -58,7 +57,7 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
 
     if (settings_.use_current_time)
     {
-        range.start_time = DecimalUtils::getCurrentDateTime64(time_scale);
+        range.start_time = DecimalUtils::getCurrentDateTime64(timestamp_scale);
         range.end_time = range.start_time;
         range.step = 0;
     }
@@ -78,54 +77,28 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "step is not specified");
             if (*settings_.step <= 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "step must be positive");
-
-            if (is_query_range && settings_.max_points_per_series)
-            {
-                UInt64 num_steps = (static_cast<UInt64>(settings_.end_time->value) - static_cast<UInt64>(settings_.start_time->value))
-                    / static_cast<UInt64>(settings_.step->value);
-                if (num_steps > settings_.max_points_per_series)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                    "exceeded maximum resolution of {} points per timeseries. "
-                                    "Try decreasing the query resolution (?step=XX) or increasing the setting promql_max_points_per_series",
-                                    settings_.max_points_per_series);
-            }
         }
         range.start_time = *settings_.start_time;
         range.end_time = *settings_.end_time;
         range.step = (has_range || is_query_range) ? *settings_.step : DurationType{0};
     }
 
-    query_range = range;
+    query_start_time = range.start_time;
+    query_end_time = range.end_time;
 
-    const StepInvariantSubtreesFinder step_invariant_subtrees_finder(*promql_tree);
-
-    visitNode(root, range, step_invariant_subtrees_finder);
+    visitNode(root, range);
     setWindows();
 }
 
 
-void NodeEvaluationRangeGetter::visitNode(const Node * node,
-                                          const NodeEvaluationRange & range,
-                                          const StepInvariantSubtreesFinder & step_invariant_subtrees_finder)
+void NodeEvaluationRangeGetter::visitNode(const Node * node, const NodeEvaluationRange & range)
 {
-    checkStackSize();
-
-    auto & node_evaluation_range = evaluation_ranges[node];
-    node_evaluation_range = range;
-    if (step_invariant_subtrees_finder.isStepInvariantSubtreeRoot(node))
-    {
-        repeat_ranges[node] = node_evaluation_range;
-        if (!node_evaluation_range.empty())
-            node_evaluation_range.end_time = node_evaluation_range.start_time;
-    }
-
-    visitChildren(node, node_evaluation_range, step_invariant_subtrees_finder);
+    map[node] = range;
+    visitChildren(node, range);
 }
 
 
-void NodeEvaluationRangeGetter::visitChildren(const Node * node,
-                                              const NodeEvaluationRange & range,
-                                              const StepInvariantSubtreesFinder & step_invariant_subtrees_finder)
+void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvaluationRange & range)
 {
     switch (node->node_type)
     {
@@ -144,12 +117,12 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node,
                     expression_range.end_time = *offset_node->at_timestamp;
                     break;
                 case PrometheusQueryTree::Offset::AtModifier::Start:
-                    expression_range.start_time = query_range.start_time;
-                    expression_range.end_time = query_range.start_time;
+                    expression_range.start_time = query_start_time;
+                    expression_range.end_time = query_start_time;
                     break;
                 case PrometheusQueryTree::Offset::AtModifier::End:
-                    expression_range.start_time = query_range.end_time;
-                    expression_range.end_time = query_range.end_time;
+                    expression_range.start_time = query_end_time;
+                    expression_range.end_time = query_end_time;
                     break;
             }
             if (auto offset_value = offset_node->offset_value)
@@ -157,7 +130,7 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node,
                 expression_range.start_time -= *offset_value;
                 expression_range.end_time -= *offset_value;
             }
-            visitNode(expression, expression_range, step_invariant_subtrees_finder);
+            visitNode(expression, expression_range);
             break;
         }
 
@@ -180,14 +153,14 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node,
             expression_range.end_time = alignTimestampWithStep(range.end_time, step);
             expression_range.step = step;
 
-            visitNode(expression, expression_range, step_invariant_subtrees_finder);
+            visitNode(expression, expression_range);
             break;
         }
 
         default:
         {
             for (const auto * child : node->children)
-                visitNode(child, range, step_invariant_subtrees_finder);
+                visitNode(child, range);
         }
     }
 }
@@ -196,7 +169,7 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node,
 void NodeEvaluationRangeGetter::setWindows()
 {
     /// Assign windows for instant selectors.
-    for (auto & [node, node_range] : evaluation_ranges)
+    for (auto & [node, node_range] : map)
     {
         if (node->node_type == NodeType::InstantSelector)
         {
@@ -212,7 +185,7 @@ void NodeEvaluationRangeGetter::setWindows()
     }
 
     /// Assign windows for range selectors and subqueries, and propagate these ranges to other nodes.
-    for (auto & [node, node_range] : evaluation_ranges)
+    for (auto & [node, node_range] : map)
     {
         if (node->node_type == NodeType::RangeSelector)
         {
@@ -220,7 +193,7 @@ void NodeEvaluationRangeGetter::setWindows()
             auto range = range_selector_node->range;
             node_range.window = range;
             const auto * instant_selector_node = range_selector_node->getInstantSelector();
-            evaluation_ranges.at(instant_selector_node).window = range;
+            map.at(instant_selector_node).window = range;
             /// We propagate the range of a range selector up to its parents until we meet a range-vector function
             /// (e.g. avg_over_time) if any, so such function could user a proper window.
             propagateRangeToParents(node, range);
@@ -235,9 +208,6 @@ void NodeEvaluationRangeGetter::setWindows()
             propagateRangeToParents(node, range);
         }
     }
-
-    for (auto & [node, repeat_range] : repeat_ranges)
-        repeat_range.window = evaluation_ranges.at(node).window;
 }
 
 
@@ -247,7 +217,7 @@ void NodeEvaluationRangeGetter::propagateRangeToParents(const PrometheusQueryTre
     const auto * parent = node->parent;
     while (parent)
     {
-        evaluation_ranges.at(parent).window = range;
+        map.at(parent).window = range;
         if (parent->result_type != ResultType::RANGE_VECTOR)
             break;
         parent = parent->parent;
@@ -255,19 +225,14 @@ void NodeEvaluationRangeGetter::propagateRangeToParents(const PrometheusQueryTre
 }
 
 
-const NodeEvaluationRange & NodeEvaluationRangeGetter::getEvaluationRange(const Node * node) const
+const NodeEvaluationRange & NodeEvaluationRangeGetter::get(const Node * node) const
 {
-    auto it = evaluation_ranges.find(node);
-    if (it == evaluation_ranges.end())
+    auto it = map.find(node);
+    if (it == map.end())
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Not found node {} in NodeEvaluationRangeGetter", node->node_type);
     }
     return it->second;
 }
 
-const NodeEvaluationRange * NodeEvaluationRangeGetter::tryGetRepeatRange(const Node * node) const
-{
-    const auto it = repeat_ranges.find(node);
-    return it == repeat_ranges.end() ? nullptr : &it->second;
-}
 }

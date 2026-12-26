@@ -20,23 +20,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
-/// A CTE keeps the context of the scope that defines it, shared by all its references,
-/// so a reference below a value-changing `SETTINGS` clause gets a copy with that clause's mark.
-void inheritSettingsDifferFromEnclosingScope(ContextMutablePtr & context, const IdentifierResolveScope * parent_scope)
-{
-    if (!parent_scope || !parent_scope->context || !parent_scope->context->settingsDifferFromEnclosingScope()
-        || context->settingsDifferFromEnclosingScope())
-        return;
-
-    context = Context::createCopy(context);
-    context->setSettingsDifferFromEnclosingScope(true);
-}
-
-}
-
 IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, IdentifierResolveScope * parent_scope_)
     : scope_node(std::move(scope_node_))
     , parent_scope(parent_scope_)
@@ -47,8 +30,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         context = parent_scope->context;
         projection_mask_map = parent_scope->projection_mask_map;
         global_with_aliases = parent_scope->global_with_aliases;
-        resolving_join_on_expression = parent_scope->resolving_join_on_expression;
-        allow_compound_table_identifier_qualification = parent_scope->allow_compound_table_identifier_qualification;
+        in_prewhere = parent_scope->in_prewhere;
 
         if (parent_scope->identifier_resolve_cache_force_disabled)
             disableIdentifierCachePermanently();
@@ -62,23 +44,19 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
     {
         if (parent_scope && parent_scope->context)
             union_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
-        if (!allow_compound_table_identifier_qualification)
-            union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
-        inheritSettingsDifferFromEnclosingScope(union_node->getMutableContext(), parent_scope);
 
         context = union_node->getContext();
+        in_prewhere = false;
     }
     else if (auto * query_node = scope_node->as<QueryNode>())
     {
         if (parent_scope && parent_scope->context)
             query_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
-        if (!allow_compound_table_identifier_qualification)
-            query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
-        inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
             && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube());
+        in_prewhere = false;
     }
 
     if (context)
@@ -183,7 +161,7 @@ bool subtreeContainsQueryOrUnion(const QueryTreeNodePtr & root)
 
 /// Whether the subtree contains any node that is a key in `nodes` (the registered nullable GROUP BY
 /// key shapes), compared by the map's hash (ignoring aliases, exact types).
-bool subtreeContainsAnyNode(const QueryTreeNodePtr & root, const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nodes)
+bool subtreeContainsAnyNode(const QueryTreeNodePtr & root, const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nodes)
 {
     std::vector<QueryTreeNodePtr> nodes_to_process;
     nodes_to_process.push_back(root);
@@ -241,15 +219,6 @@ bool IdentifierResolveScope::canCacheIdentifier(
     return true;
 }
 
-IdentifierResolveScope::HiddenExpressionArgumentsInScopes IdentifierResolveScope::getHiddenExpressionArgumentsInScopes() const
-{
-    HiddenExpressionArgumentsInScopes result;
-    for (const auto * scope = this; scope; scope = scope->parent_scope)
-        if (!scope->hidden_expression_arguments.empty())
-            result.emplace_back(scope, scope->hidden_expression_arguments);
-    return result;
-}
-
 std::optional<IdentifierResolveResult> IdentifierResolveScope::findCachedIdentifier(
     const IdentifierLookup & lookup,
     const IdentifierResolveContext & resolve_context)
@@ -261,16 +230,13 @@ std::optional<IdentifierResolveResult> IdentifierResolveScope::findCachedIdentif
     if (it == identifier_resolve_cache.end())
         return {};
 
-    const auto & entry = it->second;
-    if (entry.hidden_expression_arguments != getHiddenExpressionArgumentsInScopes())
-        return {};
-
     /// There are 2 kinds of expressions:
     /// 1. Does not contain any subquery -- it is safe to return by reference
-    /// 2. Contains subqueries -- it is required to make a deep copy because
+    /// 2. Contains subqueries -- it is required to make a deep copy becuase
     ///    distributed queries may fail.
     /// It could be simplified once StorageDistributed and Parallel Replicas
     /// stop using AST to send task to the shards.
+    const auto & entry = it->second;
     if (!entry.needs_clone_on_retrieval)
         return entry.result;
 
@@ -308,16 +274,9 @@ void IdentifierResolveScope::tryCacheIdentifier(
     if (!nullable_group_by_keys.empty() && subtreeContainsAnyNode(result.resolved_identifier, nullable_group_by_keys))
         return;
 
-    const bool needs_clone_on_retrieval = subtreeContainsQueryOrUnion(result.resolved_identifier);
-
-    /// A list is expanded with the projection names registered for that very node, which a copy does not have.
-    if (needs_clone_on_retrieval && result.resolved_identifier->getNodeType() == QueryTreeNodeType::LIST)
-        return;
-
     identifier_resolve_cache[lookup] = IdentifierResolveCacheEntry{
         .result = result,
-        .hidden_expression_arguments = getHiddenExpressionArgumentsInScopes(),
-        .needs_clone_on_retrieval = needs_clone_on_retrieval};
+        .needs_clone_on_retrieval = subtreeContainsQueryOrUnion(result.resolved_identifier)};
 }
 
 namespace

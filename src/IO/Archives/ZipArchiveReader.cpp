@@ -1,145 +1,513 @@
 #include <IO/Archives/ZipArchiveReader.h>
 
-#include "config.h"
-
-#include <IO/Archives/ZipCompression.h>
-#include <IO/Archives/ZipEncryption.h>
-#include <IO/Archives/ZipFormat.h>
-#include <IO/Deflate/Checksums.h>
-#include <IO/LimitSeekableReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
+#if USE_MINIZIP
+#include <IO/Archives/ZipArchiveWriter.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/WithFileSize.h>
-#include <Common/ErrnoException.h>
-#include <Common/Exception.h>
-#include <Common/LockMemoryExceptionInThread.h>
-#include <Common/assert_cast.h>
-#include <Common/iota.h>
 #include <Common/quoteString.h>
-#include <base/unaligned.h>
+#include <base/errnoToString.h>
 
-#include <algorithm>
-#include <limits>
+#include <unzip.h>
+#include <zip.h>
+#include <mz.h>
 
 
 namespace DB
 {
-
 namespace ErrorCodes
 {
-    extern const int BZIP2_STREAM_DECODER_FAILED;
-    extern const int CANNOT_SEEK_THROUGH_FILE;
     extern const int CANNOT_UNPACK_ARCHIVE;
     extern const int LOGICAL_ERROR;
-    extern const int LZMA_STREAM_DECODER_FAILED;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
-    extern const int SUPPORT_IS_DISABLED;
-    extern const int UNEXPECTED_END_OF_FILE;
-    extern const int ZSTD_DECODER_FAILED;
+    extern const int CANNOT_SEEK_THROUGH_FILE;
 }
 
-using namespace ZipFormat;
+using RawHandle = unzFile;
+
 
 namespace
 {
-
-/// The end of central directory record is at the end of the archive, only the comment of the archive is after it,
-/// which is 64 KiB at most. Some more is searched to open the archives that have garbage after them.
-/// The central directory is right before the record, so a small one gets here as well and takes no more reads.
-constexpr size_t MAX_TAIL_SIZE = 1 << 20;
-
-template <typename T>
-T load(const char * data)
-{
-    return unalignedLoadLittleEndian<T>(data);
-}
-
-char normalizeSlash(char c)
-{
-    return c == '\\' ? '/' : c;
-}
-
-/// Compares the names of files so that a backslash is the same as a slash:
-/// the archives made on Windows may have either of them as the separator of directories.
-int compareNames(std::string_view lhs, std::string_view rhs)
-{
-    const size_t common_size = std::min(lhs.size(), rhs.size());
-    for (size_t i = 0; i < common_size; ++i)
+    void checkCompressionMethodIsEnabled(int compression_method_)
     {
-        const auto left = static_cast<unsigned char>(normalizeSlash(lhs[i]));
-        const auto right = static_cast<unsigned char>(normalizeSlash(rhs[i]));
-        if (left != right)
-            return left < right ? -1 : 1;
+        ZipArchiveWriter::checkCompressionMethodIsEnabled(compression_method_);
     }
 
-    if (lhs.size() == rhs.size())
-        return 0;
-    return lhs.size() < rhs.size() ? -1 : 1;
+    void checkEncryptionIsEnabled()
+    {
+        ZipArchiveWriter::checkEncryptionIsEnabled();
+    }
+
+    /// Provides a set of functions allowing the minizip library to read its input
+    /// from a SeekableReadBuffer instead of an ordinary file in the local filesystem.
+    ///
+    /// C++ exceptions must not propagate through the minizip C library (undefined behavior).
+    /// All callbacks catch exceptions and store them for later re-throwing in C++ code.
+    ///
+    /// Exception capture happens at two levels:
+    ///  - in `StreamFromReadBuffer::stored_exception` — used during normal operation,
+    ///    rethrown by `rethrowIfNeeded()`.
+    ///  - in the shared `Opaque::stored_exception` accessible via every callback — used when
+    ///    `unzOpen2_64()` fails: minizip's internal cleanup then invokes `closeFileFunc()`
+    ///    which deletes the stream, leaving the in-stream exception unreachable. Storing a
+    ///    copy in `Opaque` keeps the original error available so we can surface it instead
+    ///    of the generic "Couldn't open zip archive" or "Code = -100" messages.
+    ///
+    /// `Opaque` is heap-allocated (via `std::shared_ptr`) and pinned for the entire lifetime
+    /// of the `unzFile` handle. Minizip stores the `opaque` pointer internally during
+    /// `unzOpen2_64` and dereferences it from every later callback (`readFileFunc`,
+    /// `seekFunc`, `tellFunc`); a stack-local `Opaque` would dangle after `open()` returns
+    /// successfully, so the owning shared pointer is propagated through `OpenResult` and
+    /// stored in `RawHandleWithStream::opaque`.
+    class StreamFromReadBuffer
+    {
+    public:
+        struct Opaque
+        {
+            std::unique_ptr<SeekableReadBuffer> read_buffer;
+            UInt64 total_size = 0;
+            StreamFromReadBuffer * created_stream = nullptr;
+            std::exception_ptr stored_exception;
+        };
+
+        struct OpenResult
+        {
+            RawHandle handle = nullptr;
+            StreamFromReadBuffer * stream = nullptr;
+            std::exception_ptr stored_exception;
+            std::shared_ptr<Opaque> opaque;
+        };
+
+        static OpenResult open(std::unique_ptr<SeekableReadBuffer> archive_read_buffer, UInt64 archive_size)
+        {
+            auto opaque = std::make_shared<Opaque>();
+            opaque->read_buffer = std::move(archive_read_buffer);
+            opaque->total_size = archive_size;
+
+            zlib_filefunc64_def func_def;
+            func_def.zopen64_file = &StreamFromReadBuffer::openFileFunc;
+            func_def.zclose_file = &StreamFromReadBuffer::closeFileFunc;
+            func_def.zread_file = &StreamFromReadBuffer::readFileFunc;
+            func_def.zwrite_file = &StreamFromReadBuffer::writeFileFunc;
+            func_def.zseek64_file = &StreamFromReadBuffer::seekFunc;
+            func_def.ztell64_file = &StreamFromReadBuffer::tellFunc;
+            func_def.zerror_file = &StreamFromReadBuffer::testErrorFunc;
+            func_def.opaque = opaque.get();
+
+            RawHandle handle = unzOpen2_64(/* path= */ nullptr, &func_def);
+
+            /// If `unzOpen2_64` failed, minizip already called `closeFileFunc()`, so
+            /// `opaque->created_stream` now points to freed memory. Do NOT propagate it.
+            if (!handle)
+                return {nullptr, nullptr, std::move(opaque->stored_exception), nullptr};
+
+            return {handle, opaque->created_stream, nullptr, opaque};
+        }
+
+        /// Re-throws a stored exception from a callback, if any.
+        void rethrowIfNeeded() const
+        {
+            if (stored_exception)
+            {
+                auto ex = stored_exception;
+                stored_exception = nullptr;
+                std::rethrow_exception(ex);
+            }
+        }
+
+    private:
+        static void storeException(StreamFromReadBuffer & strm, void * opaque)
+        {
+            auto ex = std::current_exception();
+            if (!strm.stored_exception)
+                strm.stored_exception = ex;
+            /// Also save it in the shared `Opaque` so we can recover the original
+            /// exception even when minizip destroys the stream during a failed open.
+            if (opaque)
+            {
+                auto & opq = *reinterpret_cast<Opaque *>(opaque);
+                if (!opq.stored_exception)
+                    opq.stored_exception = ex;
+            }
+        }
+
+        std::unique_ptr<SeekableReadBuffer> read_buffer;
+        UInt64 start_offset = 0;
+        UInt64 total_size = 0;
+        bool at_end = false;
+        mutable std::exception_ptr stored_exception;
+
+        static void * openFileFunc(void * opaque, const void *, int)
+        {
+            auto & opq = *reinterpret_cast<Opaque *>(opaque);
+            auto * stream = new StreamFromReadBuffer(std::move(opq.read_buffer), opq.total_size);
+            opq.created_stream = stream;
+            return stream;
+        }
+
+        StreamFromReadBuffer(std::unique_ptr<SeekableReadBuffer> read_buffer_, UInt64 total_size_)
+            : read_buffer(std::move(read_buffer_)), start_offset(read_buffer->getPosition()), total_size(total_size_) {}
+
+        static int closeFileFunc(void *, void * stream)
+        {
+            delete reinterpret_cast<StreamFromReadBuffer *>(stream);
+            return ZIP_OK;
+        }
+
+        static StreamFromReadBuffer & get(void * ptr)
+        {
+            return *reinterpret_cast<StreamFromReadBuffer *>(ptr);
+        }
+
+    public:
+        /// True if the underlying archive read buffer was canceled by a prior mid-stream
+        /// read failure. Such a stream must not be reused (see releaseRawHandle).
+        bool isReadBufferCanceled() const { return read_buffer && read_buffer->isCanceled(); }
+
+    private:
+
+        static int testErrorFunc(void *, void * stream)
+        {
+            auto & strm = get(stream);
+            return strm.stored_exception ? ZIP_ERRNO : ZIP_OK;
+        }
+
+        static unsigned long readFileFunc(void * opaque, void * stream, void * buf, unsigned long size) // NOLINT(google-runtime-int)
+        {
+            auto & strm = get(stream);
+            if (strm.stored_exception)
+                return 0;
+            try
+            {
+                if (strm.at_end)
+                    return 0;
+                /// minizip computes the size as `int32_t` from sizes stored in the archive, and a negative one
+                /// arrives here converted to a huge number.
+                if (size > static_cast<unsigned long>(std::numeric_limits<int32_t>::max())) // NOLINT(google-runtime-int)
+                    throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Invalid size of a read from a zip archive: {}", size);
+                return strm.read_buffer->read(reinterpret_cast<char *>(buf), size);
+            }
+            catch (...)
+            {
+                storeException(strm, opaque);
+                return 0;
+            }
+        }
+
+        static ZPOS64_T tellFunc(void * opaque, void * stream)
+        {
+            auto & strm = get(stream);
+            if (strm.stored_exception)
+                return static_cast<ZPOS64_T>(-1);
+            try
+            {
+                if (strm.at_end)
+                    return strm.total_size;
+                return strm.read_buffer->getPosition() - strm.start_offset;
+            }
+            catch (...)
+            {
+                storeException(strm, opaque);
+                return static_cast<ZPOS64_T>(-1);
+            }
+        }
+
+        static long seekFunc(void * opaque, void * stream, ZPOS64_T offset, int origin) // NOLINT(google-runtime-int)
+        {
+            auto & strm = get(stream);
+            if (strm.stored_exception)
+                return -1;
+            try
+            {
+                if (origin == SEEK_END)
+                {
+                    /// Our implementations of SeekableReadBuffer don't support SEEK_END,
+                    /// but the minizip library needs it, so we have to simulate it here.
+                    strm.at_end = true;
+                    return ZIP_OK;
+                }
+                strm.at_end = false;
+                if (origin == SEEK_SET)
+                    offset += strm.start_offset;
+                strm.read_buffer->seek(offset, origin);
+                return ZIP_OK;
+            }
+            catch (...)
+            {
+                storeException(strm, opaque);
+                return -1;
+            }
+        }
+
+        static unsigned long writeFileFunc(void *, void * stream, const void *, unsigned long) // NOLINT(google-runtime-int)
+        {
+            auto & strm = get(stream);
+            if (!strm.stored_exception)
+                strm.stored_exception = std::make_exception_ptr(
+                    Exception(ErrorCodes::LOGICAL_ERROR, "StreamFromReadBuffer::writeFile must not be called"));
+            return 0;
+        }
+    };
 }
 
-/// The errors of the data of an archive, as opposed to the errors of reading it from where it is stored.
-bool isDataError(int code)
+
+/// Holds a raw handle, calls acquireRawHandle() in the constructor and releaseRawHandle() in the destructor.
+class ZipArchiveReader::HandleHolder
 {
-    return code == ErrorCodes::CANNOT_UNPACK_ARCHIVE
-        || code == ErrorCodes::BZIP2_STREAM_DECODER_FAILED
-        || code == ErrorCodes::LZMA_STREAM_DECODER_FAILED
-        || code == ErrorCodes::ZSTD_DECODER_FAILED
-        || code == ErrorCodes::UNEXPECTED_END_OF_FILE;
-}
+public:
+    HandleHolder() = default;
 
-}
+    explicit HandleHolder(const std::shared_ptr<ZipArchiveReader> & reader_) : reader(reader_)
+    {
+        auto handle_info = reader->acquireRawHandle();
+        raw_handle = handle_info.handle;
+        stream = reinterpret_cast<StreamFromReadBuffer *>(handle_info.stream);
+        /// Pin the heap-allocated `StreamFromReadBuffer::Opaque` while the handle is checked
+        /// out — minizip dereferences the stored opaque pointer from every later callback.
+        opaque = std::move(handle_info.opaque);
+    }
 
+    ~HandleHolder()
+    {
+        if (raw_handle)
+        {
+            try
+            {
+                closeFile();
+            }
+            catch (...)
+            {
+                tryLogCurrentException("ZipArchiveReader");
+            }
+            reader->releaseRawHandle({raw_handle, stream, std::move(opaque)});
+        }
+    }
 
-bool ZipArchiveReader::ArchiveStream::readAt(UInt64 offset, char * to, size_t size) const
-{
-    buffer->seek(start_offset + offset, SEEK_SET);
-    return buffer->read(to, size) == size;
-}
+    HandleHolder(HandleHolder && src) noexcept
+    {
+        *this = std::move(src);
+    }
+
+    HandleHolder & operator=(HandleHolder && src) noexcept
+    {
+        reader = std::exchange(src.reader, nullptr);
+        raw_handle = std::exchange(src.raw_handle, nullptr);
+        stream = std::exchange(src.stream, nullptr);
+        opaque = std::exchange(src.opaque, nullptr);
+        file_name = std::exchange(src.file_name, {});
+        file_info = std::exchange(src.file_info, {});
+        return *this;
+    }
+
+    RawHandle getRawHandle() const { return raw_handle; }
+    std::shared_ptr<ZipArchiveReader> getReader() const { return reader; }
+
+    bool locateFile(const String & file_name_)
+    {
+        resetFileInfo();
+        bool case_sensitive = true;
+        int err = unzLocateFile(raw_handle, file_name_.c_str(), reinterpret_cast<unzFileNameComparer>(static_cast<size_t>(case_sensitive)));
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return false;
+        file_name = file_name_;
+        return true;
+    }
+
+    bool locateFile(NameFilter filter)
+    {
+        int err = unzGoToFirstFile(raw_handle);
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return false;
+
+        do
+        {
+            checkResult(err);
+            resetFileInfo();
+            retrieveFileInfo();
+            if (filter(getFileName()))
+                return true;
+
+            err = unzGoToNextFile(raw_handle);
+            rethrowStreamException();
+        } while (err != UNZ_END_OF_LIST_OF_FILE);
+
+        return false;
+    }
+
+    bool tryLocateFile(const String & file_name_)
+    {
+        resetFileInfo();
+        bool case_sensitive = true;
+        int err = unzLocateFile(raw_handle, file_name_.c_str(), reinterpret_cast<unzFileNameComparer>(static_cast<size_t>(case_sensitive)));
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return false;
+        checkResult(err);
+        file_name = file_name_;
+        return true;
+    }
+
+    bool firstFile()
+    {
+        resetFileInfo();
+        int err = unzGoToFirstFile(raw_handle);
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return false;
+        checkResult(err);
+        return true;
+    }
+
+    bool nextFile()
+    {
+        resetFileInfo();
+        int err = unzGoToNextFile(raw_handle);
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return false;
+        checkResult(err);
+        return true;
+    }
+
+    const String & getFileName() const
+    {
+        if (!file_name)
+            retrieveFileInfo();
+        return *file_name;
+    }
+
+    const FileInfoImpl & getFileInfo() const
+    {
+        if (!file_info)
+            retrieveFileInfo();
+        return *file_info;
+    }
+
+    Strings getAllFiles(NameFilter filter)
+    {
+        Strings files;
+        resetFileInfo();
+        int err = unzGoToFirstFile(raw_handle);
+        rethrowStreamException();
+        if (err == UNZ_END_OF_LIST_OF_FILE)
+            return files;
+
+        do
+        {
+            checkResult(err);
+            resetFileInfo();
+            retrieveFileInfo();
+            if (!filter || filter(getFileName()))
+                files.push_back(*file_name);
+            err = unzGoToNextFile(raw_handle);
+            rethrowStreamException();
+        } while (err != UNZ_END_OF_LIST_OF_FILE);
+
+        return files;
+    }
+
+    void closeFile()
+    {
+        int err = unzCloseCurrentFile(raw_handle);
+        rethrowStreamException();
+        /// If err == UNZ_PARAMERROR the file is already closed.
+        if (err != UNZ_PARAMERROR)
+            checkResult(err);
+    }
+
+    /// Re-throw a stored callback exception first so the user sees the real cause
+    /// of the failure (e.g. a network error or `CANNOT_SEEK_THROUGH_FILE`) instead
+    /// of the cryptic minizip error code formatted by `ZipArchiveReader::checkResult`.
+    void checkResult(int code) const
+    {
+        rethrowStreamException();
+        reader->checkResult(code);
+    }
+
+    [[noreturn]] void showError(const String & message) const
+    {
+        rethrowStreamException();
+        reader->showError(message);
+    }
+
+    /// Re-throws a stored exception from the stream's C callback, if any.
+    void rethrowStreamException() const
+    {
+        if (stream)
+            stream->rethrowIfNeeded();
+    }
+
+private:
+    void retrieveFileInfo() const
+    {
+        if (file_name && file_info)
+            return;
+        unz_file_info64 finfo;
+        int err = unzGetCurrentFileInfo64(raw_handle, &finfo, nullptr, 0, nullptr, 0, nullptr, 0);
+        if (err == UNZ_PARAMERROR)
+            showError("No current file");
+        checkResult(err);
+        if (!file_info)
+        {
+            file_info.emplace();
+            file_info->uncompressed_size = finfo.uncompressed_size;
+            file_info->compressed_size = finfo.compressed_size;
+            file_info->compression_method = static_cast<int>(finfo.compression_method);
+            file_info->is_encrypted = (finfo.flag & MZ_ZIP_FLAG_ENCRYPTED);
+        }
+        if (!file_name)
+        {
+            file_name.emplace();
+            file_name->resize(finfo.size_filename);
+            checkResult(unzGetCurrentFileInfo64(raw_handle, nullptr, file_name->data(), finfo.size_filename, nullptr, 0, nullptr, 0));
+        }
+    }
+
+    void resetFileInfo()
+    {
+        file_info.reset();
+        file_name.reset();
+    }
+
+    std::shared_ptr<ZipArchiveReader> reader;
+    RawHandle raw_handle = nullptr;
+    StreamFromReadBuffer * stream = nullptr;
+    /// Pins the heap-allocated `StreamFromReadBuffer::Opaque` for the whole time this handle
+    /// is checked out. Moved back into the free-handle slot in `~HandleHolder` so the cache
+    /// retains ownership across acquire/release cycles.
+    std::shared_ptr<void> opaque;
+    mutable std::optional<String> file_name;
+    mutable std::optional<FileInfoImpl> file_info;
+};
 
 
 /// This class represents a ReadBuffer actually returned by readFile().
 class ZipArchiveReader::ReadBufferFromZipArchive : public ReadBufferFromFileBase
 {
 public:
-    ReadBufferFromZipArchive(std::shared_ptr<ZipArchiveReader> reader_, size_t entry_index_)
-        : reader(std::move(reader_))
-        , entry_index(entry_index_)
-        , entry(reader->entries[entry_index])
-        , file_name(reader->getEntryName(entry_index))
-        /// AE-2 has no CRC-32: the authentication code is what protects the data.
-        , has_checksum(entry.aes_version != AES_VERSION_2)
+    explicit ReadBufferFromZipArchive(HandleHolder && handle_)
+        : ReadBufferFromFileBase(DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0)
+        , handle(std::move(handle_))
     {
-        const bool is_encrypted = entry.flags & FLAG_ENCRYPTED;
+        const auto & file_info = handle.getFileInfo();
+        checkCompressionMethodIsEnabled(file_info.compression_method);
 
-        if (entry.method == METHOD_BZIP2 && !ZipCompression::isMethodSupported(entry.method))
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "bzip2 compression method is disabled");
-
-        String entry_password;
-        if (is_encrypted)
+        const char * password_cstr = nullptr;
+        if (file_info.is_encrypted)
         {
-            entry_password = reader->getPassword();
-            if (entry_password.empty())
-                reader->showError("Password is required");
+            const auto & password_str = handle.getReader()->password;
+            if (password_str.empty())
+                showError("Password is required");
+            password_cstr = password_str.c_str();
+            checkEncryptionIsEnabled();
         }
 
-        try
-        {
-            open(entry_password);
-        }
-        catch (...)
-        {
-            /// Ok: the exception is thrown further, with the name of the file.
-            reader->rethrowWithFileName(file_name);
-        }
-    }
-
-    ~ReadBufferFromZipArchive() override
-    {
-        /// The buffers of the chain refer to the stream.
-        impl.reset();
-        if (!is_broken)
-            reader->releaseArchiveStream(std::move(stream));
+        RawHandle raw_handle = handle.getRawHandle();
+        int err = unzOpenCurrentFilePassword(raw_handle, password_cstr);
+        handle.rethrowStreamException();
+        if (err == MZ_PASSWORD_ERROR)
+            showError("Wrong password");
+        checkResult(err);
     }
 
     off_t seek(off_t off, int whence) override
@@ -162,712 +530,143 @@ public:
         off_t working_buffer_start_pos = current_pos - offset();
         off_t working_buffer_end_pos = current_pos + available();
 
-        /// A seek to the beginning of a file that was read from the middle starts the reading anew, see below.
-        const bool is_restart = new_pos == 0 && !is_sequential;
-
-        if (!is_restart && (working_buffer_start_pos <= new_pos) && (new_pos <= working_buffer_end_pos))
+        if ((working_buffer_start_pos <= new_pos) && (new_pos <= working_buffer_end_pos))
         {
             /// The new position is still inside the buffer.
             position() += new_pos - current_pos;
             return new_pos;
         }
 
-        /// Check that the new position is not beyond the end of the file.
-        if (new_pos > static_cast<off_t>(entry.uncompressed_size))
+        RawHandle raw_handle = handle.getRawHandle();
+
+        /// Check that the new position is now beyond the end of the file.
+        const auto & file_info = handle.getFileInfo();
+        if (new_pos > static_cast<off_t>(file_info.uncompressed_size))
             throw Exception(ErrorCodes::SEEK_POSITION_OUT_OF_BOUND, "Seek position is out of bound");
 
-        /// Only the files that are stored as they are can be read from the middle.
-        if (!seekable_data)
+        /// unzSeek64() works only for non-compressed files.
+        ///
+        /// We used to have a fallback here, where we would:
+        ///  * ignore() to "seek" forward,
+        ///  * unzCloseCurrentFile(raw_handle) + unzOpenCurrentFile(raw_handle) to seek to the
+        ///    beginning of the file.
+        /// But the close+open didn't work: after closing+reopening once, the second
+        /// unzCloseCurrentFile() was failing with MZ_CRC_ERROR in mz_zip_entry_read_close(). Maybe
+        /// it's a bug in minizip where some state was inadvertently left over after close+reopen.
+        /// Didn't investigate because re-reading the whole file should be avoided anyway.
+        if (file_info.compression_method != MZ_COMPRESS_METHOD_STORE)
             throw Exception(ErrorCodes::CANNOT_SEEK_THROUGH_FILE, "Seek in compressed archive is not supported.");
 
-        try
-        {
-            seekable_data->seek(new_pos, SEEK_SET);
-        }
-        catch (...)
-        {
-            /// Ok: the exception is thrown further, with the name of the file.
-            is_broken = true;
-            reader->rethrowWithFileName(file_name);
-        }
+        int err = unzSeek64(raw_handle, new_pos, SEEK_SET);
+        handle.rethrowStreamException();
+        checkResult(err);
 
-        /// Discard the buffered bytes of the previous position.
+        /// Discard buffered bytes from the previous position. Without this, the next read would
+        /// return stale data while getPosition() (= unzTell64() - available()) would also be wrong.
         resetWorkingBuffer();
-        end_position = new_pos;
-        is_finished = false;
-
-        /** The checksum is of the whole file, so it is verified when the file is read from the beginning to the end.
-          * What is read after a seek to the middle of the file cannot be verified without reading the rest of the file,
-          * which is what the seek is there to avoid. A seek to the beginning starts the reading
-          * and the verification anew. (The size of such a file is checked when it is opened.)
-          */
-        is_sequential = new_pos == 0;
-        num_bytes_read = 0;
-        checksum = 0;
 
         return new_pos;
     }
 
-    bool checkIfActuallySeekable() override { return seekable_data != nullptr; }
+    bool checkIfActuallySeekable() override
+    {
+        /// The library doesn't support seeking in compressed files.
+        return handle.getFileInfo().compression_method == MZ_COMPRESS_METHOD_STORE;
+    }
 
-    off_t getPosition() override { return static_cast<off_t>(end_position - available()); }
+    off_t getPosition() override
+    {
+        RawHandle raw_handle = handle.getRawHandle();
+        return unzTell64(raw_handle) - available();
+    }
 
-    String getFileName() const override { return file_name; }
+    String getFileName() const override { return handle.getFileName(); }
 
-    std::optional<size_t> tryGetFileSize() override { return entry.uncompressed_size; }
+    std::optional<size_t> tryGetFileSize() override { return handle.getFileInfo().uncompressed_size; }
 
-    [[nodiscard]] size_t getEntryIndex() const { return entry_index; }
+    /// Releases owned handle to pass it to an enumerator.
+    HandleHolder releaseHandle() &&
+    {
+        handle.closeFile();
+        return std::move(handle);
+    }
 
 private:
-    void open(const String & entry_password)
-    {
-        const bool is_encrypted = entry.flags & FLAG_ENCRYPTED;
-
-        if (entry.flags & (FLAG_STRONG_ENCRYPTION | FLAG_MASKED_LOCAL_HEADERS))
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The strong encryption of PKWARE is not supported");
-
-        /// The method of an entry with a valid description of the AES encryption was replaced by the real one.
-        if (entry.method == METHOD_AES || (entry.aes_version && !is_encrypted))
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The description of the AES encryption is missing or invalid");
-
-        if (!ZipCompression::isMethodSupported(entry.method))
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The compression method {} is not supported", entry.method);
-
-#if !USE_SSL
-        if (entry.aes_version)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Encryption in zip archive is disabled");
-#endif
-
-        /// The data of a file that is stored as it is has the size of the file. It is checked here, not while reading:
-        /// such a file can be read from the middle, and then it is not known how much of it is read.
-        if (entry.method == METHOD_STORE && !is_encrypted && entry.compressed_size != entry.uncompressed_size)
-            throwWrongSize(entry.compressed_size, /* is_final= */ true);
-
-        if (entry.local_header_offset > reader->archive_size || reader->archive_size - entry.local_header_offset < LOCAL_FILE_HEADER_SIZE)
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The local header is outside of the archive");
-
-        stream = reader->acquireArchiveStream();
-
-        /// The local header repeats the record of the central directory, but its name and extra field
-        /// may be of other lengths, and the data is right after them.
-        char local_header[LOCAL_FILE_HEADER_SIZE];
-        if (!stream.readAt(entry.local_header_offset, local_header, sizeof(local_header))
-            || load<UInt32>(local_header) != LOCAL_FILE_HEADER_SIGNATURE)
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The local header is not found at the offset {}", entry.local_header_offset);
-
-        const UInt64 data_offset = entry.local_header_offset + LOCAL_FILE_HEADER_SIZE
-            + load<UInt16>(local_header + LOCAL_FILE_HEADER_NAME_LENGTH_OFFSET)
-            + load<UInt16>(local_header + LOCAL_FILE_HEADER_EXTRA_LENGTH_OFFSET);
-
-        if (data_offset > reader->archive_size || entry.compressed_size > reader->archive_size - data_offset)
-            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE,
-                "The data of {} bytes at the offset {} does not fit into the archive of {} bytes",
-                entry.compressed_size, data_offset, reader->archive_size);
-
-        /// An empty file, such as a directory: some writers set a method of compression and write no data.
-        /// There is nothing to read, but its local header is checked above as the one of any other file,
-        /// and its checksum must be the checksum of no data.
-        if (!is_encrypted && !entry.compressed_size && !entry.uncompressed_size)
-        {
-            reader->releaseArchiveStream(std::move(stream));
-            finish();
-            return;
-        }
-
-        std::unique_ptr<ReadBuffer> in = std::make_unique<LimitSeekableReadBuffer>(
-            *stream.buffer, stream.start_offset + data_offset, entry.compressed_size);
-
-        if (entry.aes_version)
-        {
-#if USE_SSL
-            in = ZipEncryption::createAESDecryptingReadBuffer(std::move(in), entry.compressed_size, entry.aes_strength, entry_password);
-#endif
-        }
-        else if (is_encrypted)
-        {
-            /// An entry with a data descriptor is written before its CRC-32 is known, so the time is checked instead.
-            const UInt8 check_byte = (entry.flags & FLAG_DATA_DESCRIPTOR)
-                ? static_cast<UInt8>(entry.modification_time >> 8)
-                : static_cast<UInt8>(entry.crc32 >> 24);
-            in = ZipEncryption::createPKWAREDecryptingReadBuffer(std::move(in), entry_password, check_byte);
-        }
-
-        impl = ZipCompression::createDecompressingReadBuffer(std::move(in), entry.method, entry.flags, entry.uncompressed_size);
-
-        /// A file that is stored as it is can be read from the middle: `impl` is the buffer of its data then.
-        if (entry.method == METHOD_STORE && !is_encrypted)
-            seekable_data = assert_cast<LimitSeekableReadBuffer *>(impl.get());
-    }
-
     bool nextImpl() override
     {
-        if (is_finished)
+        RawHandle raw_handle = handle.getRawHandle();
+        auto bytes_read = unzReadCurrentFile(raw_handle, internal_buffer.begin(), static_cast<int>(internal_buffer.size()));
+        handle.rethrowStreamException();
+
+        if (bytes_read < 0)
+            checkResult(bytes_read);
+
+        if (!bytes_read)
             return false;
 
-        try
-        {
-            return readNext();
-        }
-        catch (...)
-        {
-            /// Ok: the exception is thrown further, with the name of the file.
-            is_broken = true;
-            reader->rethrowWithFileName(file_name);
-        }
-    }
-
-    /// The data is not copied: the working buffer is the one of the last buffer of the chain.
-    bool readNext()
-    {
-        /// `impl` has pending data after a seek inside its buffer, and when the last byte of the file was held back.
-        if (!impl->hasPendingData() && !impl->next())
-        {
-            finish();
-            return false;
-        }
-
-        char * data = impl->position();
-        size_t size = impl->available();
-        const size_t offset_in_buffer = impl->offset();
-
-        if (!is_sequential)
-        {
-            impl->position() = data + size;
-            end_position += size;
-            working_buffer = impl->buffer();
-            nextimpl_working_buffer_offset = offset_in_buffer;
-            return true;
-        }
-
-        const UInt64 remaining_size = entry.uncompressed_size - num_bytes_read;
-        if (size > remaining_size)
-            throwWrongSize(num_bytes_read + size, /* is_final= */ false);
-
-        /** The end of the file is verified before the caller gets the last byte of it: a caller that reads exactly
-          * the size of the file never asks for more. So the last byte is held back and given out by the next call,
-          * after the verification, and what is before it is given out without copying (it can be the whole file,
-          * if the archive is in memory).
-          */
-        if (size == remaining_size && size > 1)
-            --size;
-
-        impl->position() = data + size;
-        end_position += size;
-        checksum = Deflate::crc32(checksum, data, size);
-        num_bytes_read += size;
-
-        if (num_bytes_read < entry.uncompressed_size)
-        {
-            working_buffer = Buffer(impl->buffer().begin(), data + size);
-            nextimpl_working_buffer_offset = offset_in_buffer;
-            return true;
-        }
-
-        /** It is the last byte of the file. Read the chain up to its end, which also makes it verify
-          * what is at the end of the data: the authentication code of the encryption, the checksum
-          * of the compressed stream. The byte is copied, because reading further overwrites the buffer.
-          */
-        chassert(size == 1);
-        memory.resize(size);
-        memcpy(memory.data(), data, size);
-
-        if (impl->next())
-            throwWrongSize(num_bytes_read + impl->available(), /* is_final= */ false);
-
-        finish();
-
-        working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size);
+        working_buffer = internal_buffer;
+        working_buffer.resize(bytes_read);
         return true;
     }
 
-    void finish()
-    {
-        if (is_sequential)
-        {
-            if (num_bytes_read != entry.uncompressed_size)
-                throwWrongSize(num_bytes_read, /* is_final= */ true);
+    void checkResult(int code) const { handle.checkResult(code); }
+    [[noreturn]] void showError(const String & message) const { handle.showError(message); }
 
-            if (has_checksum && checksum != entry.crc32)
-                throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE,
-                    "Checksum mismatch: the CRC-32 of the data is {:08x}, and the archive has {:08x}", checksum, entry.crc32);
-        }
-
-        is_finished = true;
-    }
-
-    [[noreturn]] void throwWrongSize(UInt64 actual_size, bool is_final) const
-    {
-        throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE,
-            "Size mismatch: the data is {}{} bytes, and the size of the file in the archive is {}",
-            is_final ? "" : "at least ", actual_size, entry.uncompressed_size);
-    }
-
-    const std::shared_ptr<ZipArchiveReader> reader;
-    const size_t entry_index;
-    const Entry entry;
-    const String file_name;
-    const bool has_checksum;
-
-    /// It is declared before `impl`, which refers to it.
-    ArchiveStream stream;
-    /// The chain of buffers: a range of the archive, decryption, decompression. Empty if the file is empty.
-    std::unique_ptr<ReadBuffer> impl;
-    /// The first buffer of the chain, if nothing is after it in the chain.
-    SeekableReadBuffer * seekable_data = nullptr;
-
-    /// The position in the file that corresponds to the end of the working buffer.
-    UInt64 end_position = 0;
-    /// The size and the checksum of what is read, while the file is read from the beginning without seeks to the middle.
-    UInt64 num_bytes_read = 0;
-    UInt32 checksum = 0;
-    bool is_sequential = true;
-    bool is_finished = false;
-    /// Reading has failed: the state of the stream is unknown, so it will not be used again.
-    bool is_broken = false;
+    HandleHolder handle;
 };
 
 
 class ZipArchiveReader::FileEnumeratorImpl : public FileEnumerator
 {
 public:
-    FileEnumeratorImpl(std::shared_ptr<ZipArchiveReader> reader_, size_t entry_index_)
-        : reader(std::move(reader_)), entry_index(entry_index_)
-    {
-        loadCurrentFile();
-    }
+    explicit FileEnumeratorImpl(HandleHolder && handle_) : handle(std::move(handle_)) {}
 
-    [[nodiscard]] const String & getFileName() const override
-    {
-        checkCurrentFile();
-        return file_name;
-    }
+    const String & getFileName() const override { return handle.getFileName(); }
+    const FileInfo & getFileInfo() const override { return handle.getFileInfo(); }
+    bool nextFile() override { return handle.nextFile(); }
 
-    [[nodiscard]] const FileInfo & getFileInfo() const override
-    {
-        checkCurrentFile();
-        return file_info;
-    }
-
-    bool nextFile() override
-    {
-        if (entry_index < reader->entries.size())
-            ++entry_index;
-        loadCurrentFile();
-        return entry_index < reader->entries.size();
-    }
-
-    [[nodiscard]] size_t getEntryIndex() const
-    {
-        checkCurrentFile();
-        return entry_index;
-    }
+    /// Releases owned handle to pass it to a read buffer.
+    HandleHolder releaseHandle() && { return std::move(handle); }
 
 private:
-    void loadCurrentFile()
-    {
-        if (entry_index >= reader->entries.size())
-            return;
-        file_name = reader->getEntryName(entry_index);
-        file_info = reader->getEntryInfo(entry_index);
-    }
-
-    void checkCurrentFile() const
-    {
-        if (entry_index >= reader->entries.size())
-            reader->showError("No current file");
-    }
-
-    const std::shared_ptr<ZipArchiveReader> reader;
-    size_t entry_index;
-    String file_name;
-    FileInfo file_info;
+    HandleHolder handle;
 };
 
 
 ZipArchiveReader::ZipArchiveReader(const String & path_to_archive_)
     : path_to_archive(path_to_archive_)
 {
-    readCentralDirectory();
+    init();
+
 }
 
 ZipArchiveReader::ZipArchiveReader(
     const String & path_to_archive_, const ReadArchiveFunction & archive_read_function_, UInt64 archive_size_)
     : path_to_archive(path_to_archive_), archive_read_function(archive_read_function_), archive_size(archive_size_)
 {
-    readCentralDirectory();
+    init();
 }
 
-ZipArchiveReader::~ZipArchiveReader() = default;
-
-ZipArchiveReader::ArchiveStream ZipArchiveReader::openArchiveStream()
+void ZipArchiveReader::init()
 {
-    ArchiveStream stream;
-
-    if (archive_read_function)
-    {
-        stream.buffer = archive_read_function();
-        stream.start_offset = stream.buffer->getPosition();
-        return stream;
-    }
-
-    try
-    {
-        stream.buffer = std::make_unique<ReadBufferFromFile>(path_to_archive);
-    }
-    catch (const ErrnoException & e)
-    {
-        throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Couldn't open zip archive {}: {}", quoteString(path_to_archive), e.message());
-    }
-
-    return stream;
+    /// Prepare the first handle in `free_handles` and check that the archive can be read.
+    releaseRawHandle(acquireRawHandle());
 }
 
-ZipArchiveReader::ArchiveStream ZipArchiveReader::acquireArchiveStream()
+ZipArchiveReader::~ZipArchiveReader()
 {
+    /// Close all `free_handles`.
+    for (auto & free_handle : free_handles)
     {
-        std::lock_guard lock{mutex};
-        if (!free_streams.empty())
+        try
         {
-            auto stream = std::move(free_streams.back());
-            free_streams.pop_back();
-            return stream;
+            checkResult(unzClose(free_handle.handle));
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ZipArchiveReader");
         }
     }
-
-    return openArchiveStream();
-}
-
-void ZipArchiveReader::releaseArchiveStream(ArchiveStream && stream) noexcept
-{
-    /// If a read has failed, `ReadBuffer::next` has canceled the buffer, and it cannot be read anymore:
-    /// the next reader will open a new one.
-    if (!stream.buffer || stream.buffer->isCanceled())
-        return;
-
-    try
-    {
-        /// It is called from destructors, so growing the pool must not throw `MEMORY_LIMIT_EXCEEDED`.
-        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-        std::lock_guard lock{mutex};
-        free_streams.push_back(std::move(stream));
-    }
-    catch (...)
-    {
-        tryLogCurrentException("ZipArchiveReader");
-    }
-}
-
-void ZipArchiveReader::readCentralDirectory()
-{
-    ArchiveStream stream = openArchiveStream();
-
-    try
-    {
-        if (!archive_read_function)
-            archive_size = getFileSizeFromReadBuffer(*stream.buffer);
-
-        if (archive_size < END_OF_CENTRAL_DIRECTORY_SIZE)
-            showError("The file is too short to be a zip archive");
-
-        /// Read the end of the archive.
-        const size_t tail_size = std::min<UInt64>(archive_size, MAX_TAIL_SIZE);
-        const UInt64 tail_offset = archive_size - tail_size;
-        PODArray<char> tail(tail_size);
-        if (!stream.readAt(tail_offset, tail.data(), tail_size))
-            showError(fmt::format("Cannot read the last {} bytes: the archive is shorter than {} bytes", tail_size, archive_size));
-
-        /// Reads a part of the archive that is most probably in the tail.
-        auto read_at = [&](UInt64 offset, char * to, size_t size)
-        {
-            if (offset > archive_size || size > archive_size - offset)
-                return false;
-            if (offset < tail_offset)
-                return stream.readAt(offset, to, size);
-            memcpy(to, tail.data() + (offset - tail_offset), size);
-            return true;
-        };
-
-        /// Find the end of central directory record: the last one whose comment fits into the archive.
-        const std::string_view tail_view(tail.data(), tail_size);
-        const std::string_view signature("PK\x05\x06", 4);
-        size_t record_pos = tail_size - END_OF_CENTRAL_DIRECTORY_SIZE;
-        while (true)
-        {
-            record_pos = tail_view.rfind(signature, record_pos);
-            if (record_pos == std::string_view::npos)
-                showError("The end of central directory record is not found: the file is not a zip archive");
-
-            const size_t comment_size = load<UInt16>(tail.data() + record_pos + END_OF_CENTRAL_DIRECTORY_SIZE - 2);
-            if (comment_size <= tail_size - record_pos - END_OF_CENTRAL_DIRECTORY_SIZE)
-                break;
-
-            if (!record_pos)
-                showError("The end of central directory record is not found: the file is not a zip archive");
-            --record_pos;
-        }
-
-        const char * record = tail.data() + record_pos;
-        UInt64 disk_number = load<UInt16>(record + 4);
-        UInt64 central_directory_disk_number = load<UInt16>(record + 6);
-        UInt64 num_entries_on_disk = load<UInt16>(record + 8);
-        UInt64 num_entries = load<UInt16>(record + 10);
-        UInt64 central_directory_size = load<UInt32>(record + 12);
-        UInt64 central_directory_offset = load<UInt32>(record + 16);
-
-        /// The central directory is right before this record.
-        UInt64 end_record_offset = tail_offset + record_pos;
-        bool is_zip64 = false;
-
-        /// The values that do not fit are in the Zip64 end of central directory record, which is found by its locator.
-        /// Without the locator the values are what they are: a plain archive can have exactly 65535 files.
-        const bool has_saturated_field = disk_number == SATURATED_16 || central_directory_disk_number == SATURATED_16
-            || num_entries_on_disk == SATURATED_16 || num_entries == SATURATED_16
-            || central_directory_size == SATURATED_32 || central_directory_offset == SATURATED_32;
-
-        char locator[ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_SIZE];
-        if (has_saturated_field
-            && end_record_offset >= sizeof(locator)
-            && read_at(end_record_offset - sizeof(locator), locator, sizeof(locator))
-            && load<UInt32>(locator) == ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_SIGNATURE)
-        {
-            const UInt64 locator_offset = end_record_offset - sizeof(locator);
-            char zip64_record[ZIP64_END_OF_CENTRAL_DIRECTORY_SIZE];
-            auto read_zip64_record = [&](UInt64 offset)
-            {
-                return read_at(offset, zip64_record, sizeof(zip64_record))
-                    && load<UInt32>(zip64_record) == ZIP64_END_OF_CENTRAL_DIRECTORY_SIGNATURE;
-            };
-
-            /// If there is data before the archive, the offset in the locator is less than the real one:
-            /// then the record is looked for right before the locator.
-            UInt64 zip64_record_offset = load<UInt64>(locator + 8);
-            if (!read_zip64_record(zip64_record_offset))
-            {
-                if (locator_offset < sizeof(zip64_record))
-                    showError("The Zip64 end of central directory record is not found");
-                zip64_record_offset = locator_offset - sizeof(zip64_record);
-                if (!read_zip64_record(zip64_record_offset))
-                    showError("The Zip64 end of central directory record is not found");
-            }
-
-            disk_number = load<UInt32>(zip64_record + 16);
-            central_directory_disk_number = load<UInt32>(zip64_record + 20);
-            num_entries_on_disk = load<UInt64>(zip64_record + 24);
-            num_entries = load<UInt64>(zip64_record + 32);
-            central_directory_size = load<UInt64>(zip64_record + 40);
-            central_directory_offset = load<UInt64>(zip64_record + 48);
-            end_record_offset = zip64_record_offset;
-            is_zip64 = true;
-        }
-
-        if (disk_number != central_directory_disk_number || num_entries_on_disk != num_entries)
-            showError("The archives that are split into several volumes are not supported");
-
-        if (!central_directory_size)
-        {
-            if (num_entries)
-                showError(fmt::format("The central directory is empty, but the archive is said to have {} files", num_entries));
-        }
-        else
-        {
-            auto is_central_directory_at = [&](UInt64 offset)
-            {
-                char header_signature[sizeof(UInt32)];
-                return offset <= end_record_offset
-                    && central_directory_size <= end_record_offset - offset
-                    && read_at(offset, header_signature, sizeof(header_signature))
-                    && load<UInt32>(header_signature) == CENTRAL_DIRECTORY_HEADER_SIGNATURE;
-            };
-
-            /// If there is data before the archive (a self-extracting archive), and the offsets were not adjusted,
-            /// all of them are less than the real ones by the size of that data.
-            UInt64 offset_shift = 0;
-            if (!is_central_directory_at(central_directory_offset))
-            {
-                if (central_directory_size > end_record_offset
-                    || central_directory_offset > end_record_offset - central_directory_size
-                    || !is_central_directory_at(end_record_offset - central_directory_size))
-                    showError("The central directory is not found");
-
-                offset_shift = end_record_offset - central_directory_size - central_directory_offset;
-                central_directory_offset += offset_shift;
-            }
-
-            if (central_directory_offset >= tail_offset)
-            {
-                ReadBufferFromMemory in(tail.data() + (central_directory_offset - tail_offset), central_directory_size);
-                parseCentralDirectory(in, central_directory_size, num_entries, is_zip64, offset_shift);
-            }
-            else
-            {
-                stream.buffer->seek(stream.start_offset + central_directory_offset, SEEK_SET);
-                parseCentralDirectory(*stream.buffer, central_directory_size, num_entries, is_zip64, offset_shift);
-            }
-        }
-    }
-    catch (Exception & e)
-    {
-        /// The errors of the format have the name of the archive already.
-        if (e.code() != ErrorCodes::CANNOT_UNPACK_ARCHIVE)
-            e.addMessage("While opening zip archive {}", quoteString(path_to_archive));
-        throw;
-    }
-
-    releaseArchiveStream(std::move(stream));
-}
-
-void ZipArchiveReader::parseCentralDirectory(
-    ReadBuffer & in, UInt64 central_directory_size, UInt64 expected_num_entries, bool is_zip64, UInt64 offset_shift)
-{
-    /// The number of files is not trusted before the central directory is read.
-    entries.reserve(std::min<UInt64>(expected_num_entries, central_directory_size / CENTRAL_DIRECTORY_HEADER_SIZE));
-
-    UInt64 remaining_size = central_directory_size;
-    char header[CENTRAL_DIRECTORY_HEADER_SIZE];
-    PODArray<char> extra;
-
-    while (remaining_size)
-    {
-        if (remaining_size < sizeof(UInt32) || in.read(header, sizeof(UInt32)) != sizeof(UInt32))
-            showError("The central directory is corrupted: unexpected end of it");
-
-        /// The digital signature of the central directory, if any, is after the last header. It is not verified.
-        const UInt32 signature = load<UInt32>(header);
-        if (signature == DIGITAL_SIGNATURE_SIGNATURE)
-            break;
-
-        if (signature != CENTRAL_DIRECTORY_HEADER_SIGNATURE)
-            showError(fmt::format("The central directory is corrupted: no header of a file after {} files", entries.size()));
-
-        if (remaining_size < sizeof(header)
-            || in.read(header + sizeof(UInt32), sizeof(header) - sizeof(UInt32)) != sizeof(header) - sizeof(UInt32))
-            showError("The central directory is corrupted: unexpected end of it");
-        remaining_size -= sizeof(header);
-
-        Entry entry;
-        entry.flags = load<UInt16>(header + 8);
-        entry.method = load<UInt16>(header + 10);
-        entry.modification_time = load<UInt16>(header + 12);
-        entry.crc32 = load<UInt32>(header + 16);
-        entry.compressed_size = load<UInt32>(header + 20);
-        entry.uncompressed_size = load<UInt32>(header + 24);
-        entry.name_size = load<UInt16>(header + 28);
-        const size_t extra_size = load<UInt16>(header + 30);
-        const size_t comment_size = load<UInt16>(header + 32);
-        entry.local_header_offset = load<UInt32>(header + 42);
-
-        if (remaining_size < entry.name_size + extra_size + comment_size)
-            showError("The central directory is corrupted: unexpected end of it");
-        remaining_size -= entry.name_size + extra_size + comment_size;
-
-        entry.name_offset = names.size();
-        names.resize(names.size() + entry.name_size);
-        extra.resize(extra_size);
-        if (in.read(names.data() + entry.name_offset, entry.name_size) != entry.name_size
-            || in.read(extra.data(), extra_size) != extra_size
-            || in.tryIgnore(comment_size) != comment_size)
-            showError("The central directory is corrupted: unexpected end of it");
-
-        /// The extra field is a sequence of records: an identifier (2 bytes), a size (2 bytes), data.
-        /// What is after a record that does not fit is ignored, as other readers of zip do.
-        size_t pos = 0;
-        while (extra_size - pos >= EXTRA_FIELD_HEADER_SIZE)
-        {
-            const UInt16 id = load<UInt16>(extra.data() + pos);
-            const size_t size = load<UInt16>(extra.data() + pos + 2);
-            pos += EXTRA_FIELD_HEADER_SIZE;
-            if (size > extra_size - pos)
-                break;
-
-            const char * data = extra.data() + pos;
-            pos += size;
-
-            if (id == EXTRA_FIELD_ZIP64)
-            {
-                /// It has only the values that do not fit into the header, in this order.
-                const char * end = data + size;
-                if (entry.uncompressed_size == SATURATED_32 && end - data >= 8)
-                {
-                    entry.uncompressed_size = load<UInt64>(data);
-                    data += 8;
-                }
-                if (entry.compressed_size == SATURATED_32 && end - data >= 8)
-                {
-                    entry.compressed_size = load<UInt64>(data);
-                    data += 8;
-                }
-                if (entry.local_header_offset == SATURATED_32 && end - data >= 8)
-                    entry.local_header_offset = load<UInt64>(data);
-            }
-            else if (id == EXTRA_FIELD_AES && size >= EXTRA_FIELD_AES_DATA_SIZE && entry.method == METHOD_AES)
-            {
-                /// The version, the vendor ("AE"), the strength of the encryption, the real method of compression.
-                const UInt16 version = load<UInt16>(data);
-                const UInt8 strength = static_cast<UInt8>(data[4]);
-                if ((version == AES_VERSION_1 || version == AES_VERSION_2) && data[2] == 'A' && data[3] == 'E' && strength >= 1 && strength <= 3)
-                {
-                    entry.aes_version = static_cast<UInt8>(version);
-                    entry.aes_strength = strength;
-                    entry.method = load<UInt16>(data + 5);
-                }
-            }
-        }
-
-        /// An offset outside of the archive is an error when that file is read: the other files are still readable.
-        if (entry.local_header_offset <= archive_size && offset_shift <= archive_size - entry.local_header_offset)
-            entry.local_header_offset += offset_shift;
-        else
-            entry.local_header_offset = std::numeric_limits<UInt64>::max();
-
-        entries.push_back(entry);
-    }
-
-    /// The archives without Zip64 that have more than 65535 files keep the lower 16 bits of the number.
-    if (entries.size() != expected_num_entries && (is_zip64 || (entries.size() & 0xFFFF) != expected_num_entries))
-        showError(fmt::format("The central directory is corrupted: it has {} files instead of {}", entries.size(), expected_num_entries));
-}
-
-std::string_view ZipArchiveReader::getEntryName(size_t index) const
-{
-    const Entry & entry = entries[index];
-    return {names.data() + entry.name_offset, entry.name_size};
-}
-
-ZipArchiveReader::FileInfo ZipArchiveReader::getEntryInfo(size_t index) const
-{
-    const Entry & entry = entries[index];
-    FileInfo info;
-    info.uncompressed_size = entry.uncompressed_size;
-    info.compressed_size = entry.compressed_size;
-    info.is_encrypted = entry.flags & FLAG_ENCRYPTED;
-    return info;
-}
-
-std::optional<size_t> ZipArchiveReader::findEntry(std::string_view filename)
-{
-    std::lock_guard lock{mutex};
-
-    if (!entries_by_name_built)
-    {
-        /// Of the files with the same name, the first one in the central directory is found.
-        entries_by_name.resize(entries.size());
-        iota(entries_by_name.data(), entries_by_name.size(), UInt64{0});
-        std::sort(entries_by_name.begin(), entries_by_name.end(), [this](UInt64 lhs, UInt64 rhs)
-        {
-            const int res = compareNames(getEntryName(lhs), getEntryName(rhs));
-            return res ? res < 0 : lhs < rhs;
-        });
-        entries_by_name_built = true;
-    }
-
-    auto it = std::lower_bound(entries_by_name.begin(), entries_by_name.end(), filename, [this](UInt64 index, std::string_view name)
-    {
-        return compareNames(getEntryName(index), name) < 0;
-    });
-
-    if (it == entries_by_name.end() || compareNames(getEntryName(*it), filename) != 0)
-        return {};
-    return *it;
 }
 
 const std::string & ZipArchiveReader::getPath() const
@@ -877,84 +676,81 @@ const std::string & ZipArchiveReader::getPath() const
 
 bool ZipArchiveReader::fileExists(const String & filename)
 {
-    return findEntry(filename).has_value();
+    return acquireHandle().tryLocateFile(filename);
 }
 
 ZipArchiveReader::FileInfo ZipArchiveReader::getFileInfo(const String & filename)
 {
-    auto index = findEntry(filename);
-    if (!index)
+    auto handle = acquireHandle();
+    if (!handle.locateFile(filename))
         showError(fmt::format("File {} was not found in archive", quoteString(filename)));
-    return getEntryInfo(*index);
+
+    return handle.getFileInfo();
 }
 
 std::unique_ptr<ZipArchiveReader::FileEnumerator> ZipArchiveReader::firstFile()
 {
-    if (entries.empty())
+    auto handle = acquireHandle();
+    if (!handle.firstFile())
         return nullptr;
-    return std::make_unique<FileEnumeratorImpl>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), 0);
+    return std::make_unique<FileEnumeratorImpl>(std::move(handle));
 }
 
 std::unique_ptr<ReadBufferFromFileBase> ZipArchiveReader::readFile(const String & filename, bool throw_on_not_found)
 {
-    auto index = findEntry(filename);
-    if (!index)
+    auto handle = acquireHandle();
+    if (!handle.locateFile(filename))
     {
         if (throw_on_not_found)
             showError(fmt::format("File {} was not found in archive", quoteString(filename)));
+
         return nullptr;
     }
 
-    return std::make_unique<ReadBufferFromZipArchive>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), *index);
+    return std::make_unique<ReadBufferFromZipArchive>(std::move(handle));
 }
 
 std::unique_ptr<ReadBufferFromFileBase> ZipArchiveReader::readFile(NameFilter filter, bool throw_on_not_found)
 {
-    for (size_t index = 0; index < entries.size(); ++index)
+    auto handle = acquireHandle();
+    if (!handle.locateFile(filter))
     {
-        if (filter(String(getEntryName(index))))
-            return std::make_unique<ReadBufferFromZipArchive>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), index);
+        if (throw_on_not_found)
+            showError(fmt::format("No file satisfying filter in archive"));
+
+        return nullptr;
     }
 
-    if (throw_on_not_found)
-        showError("No file satisfying filter in archive");
-    return nullptr;
+    return std::make_unique<ReadBufferFromZipArchive>(std::move(handle));
 }
 
 std::unique_ptr<ReadBufferFromFileBase> ZipArchiveReader::readFile(std::unique_ptr<FileEnumerator> enumerator)
 {
-    const auto * enumerator_impl = dynamic_cast<const FileEnumeratorImpl *>(enumerator.get());
-    if (!enumerator_impl)
+    if (!dynamic_cast<FileEnumeratorImpl *>(enumerator.get()))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong enumerator passed to readFile()");
-
-    const size_t index = enumerator_impl->getEntryIndex();
-    return std::make_unique<ReadBufferFromZipArchive>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), index);
+    auto enumerator_impl = std::unique_ptr<FileEnumeratorImpl>(static_cast<FileEnumeratorImpl *>(enumerator.release()));
+    auto handle = std::move(*enumerator_impl).releaseHandle();
+    return std::make_unique<ReadBufferFromZipArchive>(std::move(handle));
 }
 
 std::unique_ptr<ZipArchiveReader::FileEnumerator> ZipArchiveReader::nextFile(std::unique_ptr<ReadBuffer> read_buffer)
 {
-    const auto * read_buffer_from_zip = dynamic_cast<const ReadBufferFromZipArchive *>(read_buffer.get());
-    if (!read_buffer_from_zip)
+    if (!dynamic_cast<ReadBufferFromZipArchive *>(read_buffer.get()))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong ReadBuffer passed to nextFile()");
-
-    const size_t index = read_buffer_from_zip->getEntryIndex() + 1;
-    read_buffer.reset();
-
-    if (index >= entries.size())
+    auto read_buffer_from_zip = std::unique_ptr<ReadBufferFromZipArchive>(static_cast<ReadBufferFromZipArchive *>(read_buffer.release()));
+    auto handle = std::move(*read_buffer_from_zip).releaseHandle();
+    if (!handle.nextFile())
         return nullptr;
-    return std::make_unique<FileEnumeratorImpl>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), index);
+    return std::make_unique<FileEnumeratorImpl>(std::move(handle));
 }
 
 std::unique_ptr<ZipArchiveReader::FileEnumerator> ZipArchiveReader::currentFile(std::unique_ptr<ReadBuffer> read_buffer)
 {
-    const auto * read_buffer_from_zip = dynamic_cast<const ReadBufferFromZipArchive *>(read_buffer.get());
-    if (!read_buffer_from_zip)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong ReadBuffer passed to currentFile()");
-
-    const size_t index = read_buffer_from_zip->getEntryIndex();
-    read_buffer.reset();
-
-    return std::make_unique<FileEnumeratorImpl>(std::static_pointer_cast<ZipArchiveReader>(shared_from_this()), index);
+    if (!dynamic_cast<ReadBufferFromZipArchive *>(read_buffer.get()))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong ReadBuffer passed to nextFile()");
+    auto read_buffer_from_zip = std::unique_ptr<ReadBufferFromZipArchive>(static_cast<ReadBufferFromZipArchive *>(read_buffer.release()));
+    auto handle = std::move(*read_buffer_from_zip).releaseHandle();
+    return std::make_unique<FileEnumeratorImpl>(std::move(handle));
 }
 
 Strings ZipArchiveReader::getAllFiles()
@@ -964,14 +760,8 @@ Strings ZipArchiveReader::getAllFiles()
 
 Strings ZipArchiveReader::getAllFiles(NameFilter filter)
 {
-    Strings files;
-    for (size_t index = 0; index < entries.size(); ++index)
-    {
-        String name(getEntryName(index));
-        if (!filter || filter(name))
-            files.push_back(std::move(name));
-    }
-    return files;
+    auto handle = acquireHandle();
+    return handle.getAllFiles(filter);
 }
 
 void ZipArchiveReader::setPassword(const String & password_)
@@ -980,10 +770,113 @@ void ZipArchiveReader::setPassword(const String & password_)
     password = password_;
 }
 
-String ZipArchiveReader::getPassword() const
+ZipArchiveReader::HandleHolder ZipArchiveReader::acquireHandle()
+{
+    return HandleHolder{std::static_pointer_cast<ZipArchiveReader>(shared_from_this())};
+}
+
+ZipArchiveReader::RawHandleWithStream ZipArchiveReader::acquireRawHandle()
 {
     std::lock_guard lock{mutex};
-    return password;
+
+    if (!free_handles.empty())
+    {
+        auto handle_info = free_handles.back();
+        free_handles.pop_back();
+        return handle_info;
+    }
+
+    RawHandleWithStream result;
+    std::exception_ptr stored_exception;
+    if (archive_read_function)
+    {
+        auto open_result = StreamFromReadBuffer::open(archive_read_function(), archive_size);
+        result.handle = open_result.handle;
+        result.stream = open_result.stream;
+        /// The heap-allocated `Opaque` must outlive the `unzFile` handle: minizip stores
+        /// `&opaque` internally during `unzOpen2_64` and dereferences it from every later
+        /// stream callback. Pinning it via the shared pointer keeps the post-open callbacks
+        /// from touching freed memory; the storage is released only when `unzClose()` runs
+        /// in the destructor of `ZipArchiveReader`.
+        result.opaque = std::move(open_result.opaque);
+        stored_exception = std::move(open_result.stored_exception);
+    }
+    else
+    {
+        result.handle = unzOpen64(path_to_archive.c_str());
+    }
+
+    if (!result.handle)
+    {
+        /// If a callback threw while reading the underlying buffer (e.g. an S3 seek
+        /// error during EOCD lookup), surface that original exception instead of the
+        /// generic `Couldn't open zip archive` message. Otherwise minizip's internal
+        /// error code (frequently `MZ_END_OF_LIST`) bubbles up as the unhelpful
+        /// `Code = -100` reported in issue #104681.
+        if (stored_exception)
+        {
+            try
+            {
+                std::rethrow_exception(stored_exception);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("while opening zip archive {}", quoteString(path_to_archive));
+                throw;
+            }
+        }
+        throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Couldn't open zip archive {}", quoteString(path_to_archive));
+    }
+
+    return result;
+}
+
+void ZipArchiveReader::releaseRawHandle(RawHandleWithStream handle_info)
+{
+    if (!handle_info.handle)
+        return;
+
+    /// If a prior read failed mid-stream, ReadBuffer::next() called cancel() on the underlying
+    /// archive buffer and rethrew. The `canceled` flag is terminal: a subsequent read on that
+    /// buffer trips chassert(!isCanceled()) in ReadBuffer::next() (LOGICAL_ERROR in debug builds).
+    /// Both the minizip stream and the buffer are in an undefined state, so this handle must not
+    /// be pooled for reuse. Close it; the next acquireRawHandle() opens a fresh one.
+    auto * stream = reinterpret_cast<StreamFromReadBuffer *>(handle_info.stream);
+    if (stream && stream->isReadBufferCanceled())
+    {
+        try
+        {
+            checkResult(unzClose(handle_info.handle));
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ZipArchiveReader");
+        }
+        return;
+    }
+
+    std::lock_guard lock{mutex};
+    free_handles.push_back(handle_info);
+}
+
+void ZipArchiveReader::checkResult(int code) const
+{
+    if (code >= UNZ_OK)
+        return;
+
+    String message = "Code = ";
+    switch (code)
+    {
+        case UNZ_OK: return;
+        case UNZ_ERRNO: message += "ERRNO, errno = " + errnoToString(); break;
+        case UNZ_PARAMERROR: message += "PARAMERROR"; break;
+        case UNZ_BADZIPFILE: message += "BADZIPFILE"; break;
+        case UNZ_INTERNALERROR: message += "INTERNALERROR"; break;
+        case UNZ_CRCERROR: message += "CRCERROR"; break;
+        case UNZ_BADPASSWORD: message += "BADPASSWORD"; break;
+        default: message += std::to_string(code); break;
+    }
+    showError(message);
 }
 
 void ZipArchiveReader::showError(const String & message) const
@@ -991,20 +884,6 @@ void ZipArchiveReader::showError(const String & message) const
     throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Couldn't unpack zip archive {}: {}", quoteString(path_to_archive), message);
 }
 
-void ZipArchiveReader::rethrowWithFileName(std::string_view filename) const
-{
-    try
-    {
-        throw;
-    }
-    catch (Exception & e)
-    {
-        if (isDataError(e.code()))
-            showError(fmt::format("Cannot read file {}: {}", quoteString(filename), e.message()));
-
-        e.addMessage("While reading file {} from zip archive {}", quoteString(filename), quoteString(path_to_archive));
-        throw;
-    }
 }
 
-}
+#endif

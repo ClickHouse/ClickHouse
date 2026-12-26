@@ -1,6 +1,7 @@
 ---
 description: 'Exactly computes the quantile of a numeric data sequence, taking into
   account the weight of each element.'
+slug: /sql-reference/aggregate-functions/reference/quantileexactweighted
 title: 'quantileExactWeighted'
 doc_type: 'reference'
 ---
@@ -50,7 +51,7 @@ Quantile of the specified level. For numeric data types the output format matche
 ```sql title=Query
 CREATE TABLE t (
     n Int32,
-    val UInt32
+    val Int32
 ) ENGINE = Memory;
 
 -- Insert the sample data
