@@ -632,7 +632,10 @@ std::optional<RelationStats> estimateDirectRelationStats(
         const bool use_statistics = reading->getContext()->getSettingsRef()[Setting::use_statistics];
         if (use_statistics)
         {
-            if (auto estimator = reading->getConditionSelectivityEstimator(reading->getAllColumnNames(), analyzed_result))
+            /// The rows of the read do not depend on which of its columns have statistics: a read of subcolumns of a
+            /// `JSON` column only is estimated like a read that also takes a column with statistics.
+            if (auto estimator = reading->getConditionSelectivityEstimator(
+                    reading->getAllColumnNames(), analyzed_result, /*allow_without_column_statistics=*/ true))
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
                 RelationStats stats{

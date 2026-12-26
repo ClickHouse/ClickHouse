@@ -614,6 +614,12 @@ public:
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const override;
 
+    /// An estimator that knows the rows of `parts` and no column statistics, for a read none of whose columns has
+    /// statistics, e.g. of subcolumns of a `JSON` column only. Returns nullptr if no part has statistics of any column:
+    /// such a table is estimated as one without statistics.
+    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorWithoutColumnStatistics(
+        const RangesInDataParts & parts, const StorageMetadataPtr & metadata, ContextPtr local_context) const;
+
     /// Calls `load_part(part_index)` for every part index in `[0, num_parts)`, using up to `max_threads`
     /// threads, and `consume_part(part_index)` for every part index in their order in the calling thread.
     /// It is used to load the statistics (or the estimates) of many parts at once: each part does several

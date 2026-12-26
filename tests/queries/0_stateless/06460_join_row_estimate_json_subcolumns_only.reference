@@ -1,0 +1,11 @@
+only JSON subcolumns are read
+0	1
+a column with statistics is read too
+0	1
+the estimate is the same in both cases
+1
+1000
+no statistics in the parts
+1
+statistics are declared but not in the parts
+1

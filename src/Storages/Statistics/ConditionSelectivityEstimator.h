@@ -189,7 +189,10 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
+    /// The estimator, or nullptr if no statistics were added.
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// The estimator also when no statistics were added: it knows the rows and estimates every condition by a default factor.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimatorWithoutColumnStatistics() const { return estimator; }
 
 private:
     bool has_data = false;

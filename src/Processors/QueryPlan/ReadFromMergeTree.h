@@ -664,7 +664,10 @@ public:
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
     /// Compose statistics over the part set of the given partition/PK analysis result
     /// instead of all prepared parts. Passing nullptr falls back to getParts().
-    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const;
+    /// With `allow_without_column_statistics`, a read none of whose columns has statistics still gets an estimator
+    /// that knows its rows, see `MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics`.
+    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(
+        const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics = false) const;
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorForPrewhere(
         const Names & required_columns, const ActionsDAG::Node * predicate) const;
