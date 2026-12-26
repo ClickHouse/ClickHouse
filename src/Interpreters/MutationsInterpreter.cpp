@@ -1127,8 +1127,7 @@ bool MutationsInterpreter::projectionComputesFromColumn(
     const ProjectionDescription & projection,
     const String & column_name,
     const ColumnsDescription & columns,
-    const std::function<bool(const String &)> & is_computed_for_part,
-    const IMergeTreeDataPart * part)
+    const std::function<bool(const String &)> & is_computed_for_part)
 {
     /// An input of the projection is the column or one of its subcolumns, such as `x.dt` of a `Tuple`. The column metadata tells a
     /// subcolumn from a column whose name has a dot.
@@ -1151,6 +1150,16 @@ bool MutationsInterpreter::projectionComputesFromColumn(
     if (projection.where_clause_ast && usesColumn(projection.where_clause_ast, column_name, columns))
         return true;
 
+    UnorderedSetWithMemoryTracking<String> visited;
+    for (const auto & required_column : projection.required_columns)
+        if (!is_column_or_subcolumn(required_column) && isComputedFromColumn(required_column, column_name, columns, is_computed_for_part, visited))
+            return true;
+
+    const bool column_read = std::ranges::any_of(projection.required_columns, is_column_or_subcolumn);
+    /// A part that does not store the column computes it from its default with the new type, while the projection keeps converting
+    /// the values it stores, so a projection that reads the column is rebuilt for such a part.
+    if (column_read && is_computed_for_part(column_name))
+        return true;
     /// `_parent_part_offset` is the `_part_offset` of the table renamed, not computed from its columns.
     const bool computes_columns = std::ranges::any_of(
         projection.sample_block,
@@ -1159,48 +1168,22 @@ bool MutationsInterpreter::projectionComputesFromColumn(
             return column.name != "_parent_part_offset"
                 && std::ranges::find(projection.required_columns, column.name) == projection.required_columns.end();
         });
-
-    /// A projection that only stores columns as is does not keep a column that its part does not store, as one added after the part
-    /// was written. A column that the projection reads but does not store, as for its order, tells nothing by its absence.
-    const IMergeTreeDataPart * projection_part = nullptr;
-    if (part && !computes_columns)
-        if (auto it = part->getProjectionParts().find(projection.name); it != part->getProjectionParts().end())
-            projection_part = it->second.get();
-    auto keeps_input = [&](const String & name)
-    {
-        return !projection_part || !projection.sample_block.has(name) || projection_part->tryGetColumnForTable(name, columns);
-    };
-
-    UnorderedSetWithMemoryTracking<String> visited;
-    for (const auto & required_column : projection.required_columns)
-        if (!is_column_or_subcolumn(required_column) && keeps_input(required_column)
-            && isComputedFromColumn(required_column, column_name, columns, is_computed_for_part, visited))
-            return true;
-
-    const bool column_read = std::ranges::any_of(projection.required_columns, is_column_or_subcolumn);
-    /// A part that does not store the column computes it from its default with the new type, while the projection keeps converting
-    /// the values it stores, so a projection that reads the column is rebuilt for such a part.
-    const bool column_kept = std::ranges::any_of(
-        projection.required_columns, [&](const String & name) { return is_column_or_subcolumn(name) && keeps_input(name); });
-    if (column_kept && is_computed_for_part(column_name))
-        return true;
     return column_read && computes_columns;
 }
 
 bool MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
     const MutationCommands & pending_commands,
-    const IMergeTreeDataPart & part,
+    const NamesAndTypesList & part_columns,
     const ProjectionDescription & projection,
     const ColumnsDescription & columns)
 {
-    const auto & part_columns = part.getColumns();
     auto is_computed_for_part = [&](const String & name) { return !part_columns.contains(name); };
     return std::ranges::any_of(
         pending_commands,
         [&](const MutationCommand & command)
         {
             return command.type == MutationCommand::READ_COLUMN && command.data_type
-                && projectionComputesFromColumn(projection, command.column_name, columns, is_computed_for_part, &part);
+                && projectionComputesFromColumn(projection, command.column_name, columns, is_computed_for_part);
         });
 }
 
@@ -2067,7 +2050,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                     for (const auto & projection : metadata_snapshot->getProjections())
                     {
-                        if (!projectionComputesFromColumn(projection, command.column_name, columns_desc, is_computed_for_part, part.get()))
+                        if (!projectionComputesFromColumn(projection, command.column_name, columns_desc, is_computed_for_part))
                             continue;
 
                         /// A projection that the part does not have is not built, such as one added without `MATERIALIZE PROJECTION`,

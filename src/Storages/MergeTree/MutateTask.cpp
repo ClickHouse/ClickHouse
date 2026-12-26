@@ -982,7 +982,7 @@ static void splitAndModifyMutationCommands(
             if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
                 continue;
             if (!MutationsInterpreter::projectionComputesFromColumn(
-                    projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(nameInPart(name)); }, part.get()))
+                    projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(nameInPart(name)); }))
                 continue;
             if (rebuilt_projections.emplace(projection.name).second)
                 rebuilds.push_back({
@@ -1405,7 +1405,7 @@ static void splitAndModifyMutationCommands(
                 [&](const String & column_name)
                 {
                     return MutationsInterpreter::projectionComputesFromColumn(
-                        projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(name); }, part.get());
+                        projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(name); });
                 });
             if (computes_from_converted_column)
                 projections_to_rebuild.insert(projection.name);
@@ -5365,7 +5365,7 @@ static void addRebuildOfProjectionsComputedFromColumn(
     {
         if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
             continue;
-        if (!MutationsInterpreter::projectionComputesFromColumn(projection, column_name, metadata_snapshot->getColumns(), is_computed_for_part, part.get()))
+        if (!MutationsInterpreter::projectionComputesFromColumn(projection, column_name, metadata_snapshot->getColumns(), is_computed_for_part))
             continue;
         if (rebuilt_projections.emplace(projection.name).second)
             commands.push_back({
