@@ -695,7 +695,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// Travels with `const_value`: the map branches below replace the value with the map key, whose
     /// type is not the compared expression's type. `convertFieldToType` dispatches on this.
     DataTypePtr const_source_type = value_type;
-    /// An index on `lower` of the compared expression itself is probed with the original value, not the map key.
+    /// An index on `lower`, `mapKeys` or `mapValues` of the compared expression is probed with the original value, not the map key.
     const Field original_needle = const_value;
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
@@ -835,7 +835,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             out.key_column = *map_key_index;
             out.function = RPNElement::FUNCTION_HAS;
             out.bloom_filter = std::make_unique<BloomFilter>(params);
-            auto & value = const_value.safeGet<String>();
+            const auto & value = original_needle.safeGet<String>();
             tokenizer->stringToBloomFilter(value.data(), value.size(), *out.bloom_filter);
             return true;
         }
@@ -844,7 +844,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             out.key_column = *map_key_index;
             out.function = RPNElement::FUNCTION_HAS;
             out.bloom_filter = std::make_unique<BloomFilter>(params);
-            auto & value = const_value.safeGet<String>();
+            const auto & value = original_needle.safeGet<String>();
             tokenizer->stringLikeToBloomFilter(value.data(), value.size(), *out.bloom_filter);
             return true;
         }
@@ -858,7 +858,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             out.key_column = *map_value_index;
             out.function = RPNElement::FUNCTION_HAS;
             out.bloom_filter = std::make_unique<BloomFilter>(params);
-            auto & value = const_value.safeGet<String>();
+            const auto & value = original_needle.safeGet<String>();
             tokenizer->stringToBloomFilter(value.data(), value.size(), *out.bloom_filter);
             return true;
         }
@@ -867,7 +867,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             out.key_column = *map_value_index;
             out.function = RPNElement::FUNCTION_HAS;
             out.bloom_filter = std::make_unique<BloomFilter>(params);
-            auto & value = const_value.safeGet<String>();
+            const auto & value = original_needle.safeGet<String>();
             tokenizer->stringLikeToBloomFilter(value.data(), value.size(), *out.bloom_filter);
             return true;
         }
