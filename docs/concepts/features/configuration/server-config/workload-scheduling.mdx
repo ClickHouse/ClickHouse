@@ -9,9 +9,11 @@ When ClickHouse executes multiple queries simultaneously, they use shared resour
 
 ## Resources {#resources}
 
-By default, workload scheduling is disabled. To enable it you have to create resources that will be used for scheduling and at least one workload. All resources are independent and could be used in any combination.
+Since version 27.1, CPU is scheduled by workloads by default. ClickHouse creates the resource `__server_cpu__` and the workload `default` implicitly, see [Server-wide limits](#server_wide_limits).
 
-To enable CPU scheduling, you have to create CPU resource for MASTER or WORKER threads (see [CPU scheduling](#cpu_scheduling) for details):
+To schedule other resources, create them together with at least one workload. To divide CPU between workloads, create the workloads. All resources are independent and could be used in any combination.
+
+To use your own CPU resource instead of the implicit one, create it for MASTER or WORKER threads (see [CPU scheduling](#cpu_scheduling) for details):
 
 ```sql
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)
@@ -195,10 +197,10 @@ CPU scheduling is not supported for merges and mutations yet.
 
 To provide fair allocations for workload it is necessary to perform preemption and down-scaling during query execution. Every thread renews its CPU slot periodically (according to `cpu_slot_quantum_ns` server setting). Such a renewal can block execution if CPU is overloaded. When execution is blocked for a prolonged time (see `cpu_slot_preemption_timeout_ms` server setting), the query scales down and the number of concurrently running threads decreases dynamically. Note that CPU time fairness is guaranteed between workloads, but between queries inside the same workload it might be violated in some corner cases.
 
-While a thread holds a CPU slot it does not always use the CPU, and by default the slot stays held even when it is not — so other queries cannot use it even though the CPU is idle. Enabling the `cpu_slot_parking` server setting lets a thread release ("park") its CPU slot at certain waits where it is not using the CPU — an idle worker with no task to run, a thread waiting on a remote or asynchronous source, a cached read fetching data from storage, or a thread paused by read-bandwidth throttling — and acquire a slot again when it resumes CPU work. Not every non-CPU wait releases the slot; an ordinary local file read, for example, does not. This allows other queries to use the freed CPU capacity while a query is stalled, which improves CPU utilization and query latency under overload. Parking applies only when a single CPU resource defines both `MASTER THREAD` and `WORKER THREAD` (as in the `CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)` example above); in other configurations it has no effect.
+While a thread holds a CPU slot it does not always use the CPU, and other queries cannot use the held slot even though the CPU is idle. The `cpu_slot_parking` server setting, enabled by default, lets a thread release ("park") its CPU slot at certain waits where it is not using the CPU — an idle worker with no task to run, a thread waiting on a remote or asynchronous source, a cached read fetching data from storage, or a thread paused by read-bandwidth throttling — and acquire a slot again when it resumes CPU work. Not every non-CPU wait releases the slot; an ordinary local file read, for example, does not. This allows other queries to use the freed CPU capacity while a query is stalled, which improves CPU utilization and query latency under overload. Parking applies only when a single CPU resource defines both `MASTER THREAD` and `WORKER THREAD` (as in the `CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)` example above); in other configurations it has no effect.
 
 <Note>
-Declaring CPU resource disables effect of [`concurrent_threads_soft_limit_num`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_num) and [`concurrent_threads_soft_limit_ratio_to_cores`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_ratio_to_cores) settings. Instead, workload setting `max_concurrent_threads` is used to limit the number of CPUs allocated for a specific workload. To get a similar thread limit, create only WORKER THREAD resource, set `max_concurrent_threads` for the workload `all` to the same value as `concurrent_threads_soft_limit_num` and use `workload = "all"` query setting. Like [`concurrent_threads_scheduler`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_scheduler) set to "fair_round_robin", it gives the master thread a free slot, but unlike it, worker threads are preempted and downscaled.
+By default since version 27.1, the settings [`concurrent_threads_soft_limit_num`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_num) and [`concurrent_threads_soft_limit_ratio_to_cores`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_ratio_to_cores) limit all workloads together, also if you declare your own CPU resource. If `workloads_respect_server_cpu_limit` is disabled, declaring a CPU resource disables the effect of these settings. In both cases, workload setting `max_concurrent_threads` is used to limit the number of CPUs allocated for a specific workload. To get a similar thread limit, create only WORKER THREAD resource, set `max_concurrent_threads` for the workload `all` to the same value as `concurrent_threads_soft_limit_num` and use `workload = "all"` query setting. Like [`concurrent_threads_scheduler`](/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_scheduler) set to "fair_round_robin", it gives the master thread a free slot, but unlike it, worker threads are preempted and downscaled.
 </Note>
 
 ## Query-aware scheduling {#query_aware_scheduling}
@@ -394,6 +396,30 @@ Blocked queries will wait indefinitely and do not appear in `SHOW PROCESSLIST` u
 
 The server settings `workloads_respect_server_cpu_limit` and `workloads_respect_server_memory_limit` apply the server-wide limits `concurrent_threads_soft_limit_num` and `max_server_memory_usage` through the workload scheduler. They create the resources `__server_cpu__` (`MASTER THREAD, WORKER THREAD`) and `__server_memory__` (`MEMORY RESERVATION`) unless a resource is defined for the same role, and set `max_concurrent_threads` and `max_memory` of the root workload (the workload with an empty name), so all workloads share one budget.
 
+Since version 27.1, `workloads_respect_server_cpu_limit` and `implicit_default_workload` are enabled by default. `workloads_respect_server_memory_limit` is disabled by default.
+
+How CPU slots are shared by default:
+
+- The limit matters only when all CPU slots are busy.
+- Queries without a `workload` setting belong to the implicit workload `default`, unless you define `default` yourself.
+- Inside the implicit `default` workload, the slots are granted in `fifo` order, see [Query-aware scheduling](#query_aware_scheduling).
+- Your own top-level workloads and the implicit `default` workload share the slots by `weight`, equal by default.
+
+What changes in version 27.1 on a server with its own workloads or resources:
+
+- **CPU resource without a `default` workload.** Queries without a `workload` setting had no CPU limit. Now they share the server-wide limit.
+- **CPU resource with workloads.** The server-wide limit now covers all workloads of this resource together.
+- **Workloads without a CPU resource.** Their weights, priorities and thread limits now apply to CPU too.
+- **Memory resource without a `default` workload.** Queries without a `workload` setting now reserve memory.
+- **`throw_on_unknown_workload` without a `default` workload.** Queries without a `workload` setting are no longer rejected.
+
+A query with a `workload` setting that names an unknown workload has no CPU limit, or is rejected if `throw_on_unknown_workload` is enabled. Before version 27.1, on a server without a CPU resource, the built-in concurrency control limited such a query.
+
+To restore the old behavior, change the server configuration and reload it. A restart is not needed.
+
+- Set `workloads_respect_server_cpu_limit` to `false` to remove the implicit CPU resource and the server-wide limit from workloads. Without your own CPU resource, the server returns to the built-in concurrency control. Running queries are not affected.
+- Set `implicit_default_workload` to `false` to remove the implicit workload. Queries that run in this workload at the time of the reload can fail.
+
 With `workloads_respect_server_memory_limit`, the root workload also gets a soft memory limit: its `max_memory_to_spill_ratio` is set to the server setting `workloads_server_memory_to_spill_ratio` (`0.8` by default, `0` disables it). When the memory reserved by all workloads together exceeds this fraction of the budget, queries are asked to spill reclaimable memory to disk, see [Spilling reclaimable memory](#spilling-reclaimable-memory). Workloads can still define their own soft limits.
 
 <Note>
@@ -443,8 +469,10 @@ Another use case is different configuration for different nodes in a heterogeneo
 
 To enforce all queries to follow resource scheduling policies there is a server setting `throw_on_unknown_workload`. If it is set to `true` then every query is required to use valid `workload` query setting, otherwise `RESOURCE_ACCESS_DENIED` exception is thrown. If it is set to `false` then such a query does not use resource scheduler, i.e. it will get unlimited access to any `RESOURCE`. Query setting 'use_concurrency_control = 0' allows query to avoid CPU scheduler and get unlimited access to CPU. To enforce CPU scheduling create a setting constraint to keep 'use_concurrency_control' read-only constant value.
 
+Since version 27.1, a query without a `workload` setting is valid by default, because it uses the implicit `default` workload. To reject such queries, set the server setting `implicit_default_workload` to `false`.
+
 <Note>
-Do not set `throw_on_unknown_workload` to `true` unless `CREATE WORKLOAD default` is executed. It could lead to server startup issues if a query without explicit setting `workload` is executed during startup.
+If `implicit_default_workload` is disabled, do not set `throw_on_unknown_workload` to `true` unless `CREATE WORKLOAD default` is executed. It could lead to server startup issues if a query without explicit setting `workload` is executed during startup.
 </Note>
 
 ### Scheduling nodes hierarchy {#hierarchy}
