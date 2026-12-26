@@ -349,6 +349,8 @@ namespace DB
     PAUSEABLE_ONCE(database_replicated_drop_pause_before_marking_replica) \
     PAUSEABLE_ONCE(database_replicated_drop_pause_before_removing_replica) \
     PAUSEABLE(database_replicated_pause_after_database_name_fetch) \
+    PAUSEABLE(rmt_fetch_pause_before_publish_to_detached) \
+    PAUSEABLE(merge_tree_pause_before_clone_to_detached) \
     REGULAR(remove_merge_tree_part_delay) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \

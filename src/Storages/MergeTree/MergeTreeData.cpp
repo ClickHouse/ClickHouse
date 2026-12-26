@@ -479,6 +479,7 @@ namespace FailPoints
 {
     extern const char merge_tree_drop_all_data_pause_before_removing_parts[];
     extern const char claim_inject_stale_part_dir[];
+    extern const char merge_tree_pause_before_clone_to_detached[];
     /// Pauses the asynchronous loading of outdated parts right before the next part is taken, so a
     /// test can make the table read-only while the loading is pending and check that it stops.
     extern const char mt_pause_before_loading_outdated_part[];
@@ -10301,6 +10302,7 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
             String part_dir = part->getDataPartStorage().getPartDirectory();
             LOG_INFO(log, "Detaching {}", part_dir);
             auto holder = getTemporaryPartDirectoryHolder(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part_dir));
+            FailPointInjection::pauseFailPoint(FailPoints::merge_tree_pause_before_clone_to_detached);
             part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {});
         }
     }

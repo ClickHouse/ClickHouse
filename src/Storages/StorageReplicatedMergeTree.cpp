@@ -289,6 +289,7 @@ namespace FailPoints
     extern const char rmt_mutation_prune_pause_before_zk_partition_list[];
     extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
+    extern const char rmt_fetch_pause_before_publish_to_detached[];
     extern const char check_table_inject_shutdown_abort[];
     extern const char check_table_inject_no_keeper[];
 }
@@ -3825,6 +3826,9 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
         part = get_part();
         // The fetched part is valuable and should not be cleaned like a temp part.
         part->is_temp = false;
+        /// Keeps replacing an existing directory: a re-executed CLONE_PART_FROM_SHARD entry has no
+        /// "already in detached" early return, so refusing would fail forever on its own leftover
+        /// and stall MOVE PARTITION TO SHARD before DESTINATION_ATTACH.
         part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / entry.new_part_name), true);
 
         LOG_INFO(log, "Cloned part {} to detached directory", part->name);
@@ -6066,9 +6070,30 @@ bool StorageReplicatedMergeTree::fetchPart(
         }
         else
         {
-            // The fetched part is valuable and should not be cleaned like a temp part.
+            /// `ALTER TABLE ... DETACH` claims the canonical `detached/` name under `lockParts`, so the
+            /// check and the rename below hold it too and never replace a directory somebody else owns.
+            /// Keep this region small: no download and no ZooKeeper access under the lock.
+            FailPointInjection::pauseFailPoint(FailPoints::rmt_fetch_pause_before_publish_to_detached);
+
+            /// A part downloaded without zero-copy is the only owner of its blobs,
+            /// so if it is not published they must be removed together with its metadata.
+            if (!part_to_clone && !try_fetch_shared)
+                part->remove_tmp_policy = IMergeTreeDataPart::BlobsRemovalPolicyForTemporaryParts::REMOVE_BLOBS;
+
+            auto data_parts_lock = lockParts();
+
+            /// `rename` below only sees our own disk, while the detached namespace spans the whole
+            /// storage policy, so a copy on another disk has to be rejected explicitly.
+            if (tryGetDiskForDetachedPart(part_name))
+                throw Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS,
+                    "Detached part directory {} already exists", part_name);
+
+            part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part_name), /*remove_new_dir_if_exists=*/ false);
+
+            /// Only now the part is published: while the rename can still fail, the staging
+            /// directory must stay temporary so that the destructor removes it (nothing sweeps
+            /// leftovers inside `detached/`).
             part->is_temp = false;
-            part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part_name), true);
         }
     }
     catch (const Exception & e)
