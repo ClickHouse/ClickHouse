@@ -112,7 +112,7 @@ labels "SELECT count() FROM t JOIN dim_s ON t.s = dim_s.s" ${OFF}
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t JOIN dim_s ON t.s = dim_s.s"
 
 # A new snapshot of 1000 rows, without statistics; the statistics of the first one stay in metadata.json.
-${CLICKHOUSE_CLIENT} ${PINS} --query "
+${CLICKHOUSE_CLIENT} ${PINS} --iceberg_write_table_statistics_ndv=0 --query "
     INSERT INTO t SELECT number + 3000, ((number + 3000) % 10) * 10, concat('x', number % 200), -5, 0.25, number, NULL
     FROM numbers(1000)"
 
