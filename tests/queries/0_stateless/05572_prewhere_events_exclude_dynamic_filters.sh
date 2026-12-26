@@ -26,6 +26,15 @@ dump_events() {
   "
 }
 
+# Prints 1 when PREWHERE runs the runtime filter before the conversion of the query's WHERE condition.
+rf_before_conversion() {
+  local query=$1; shift
+  ${CLICKHOUSE_CLIENT} --explain_query_plan_default=legacy "$@" -q "
+    SELECT position(explain, '__applyFilter(') > 0 AND position(explain, '__applyFilter(') < position(explain, 'toInt64(')
+    FROM (EXPLAIN actions = 1 $query) WHERE explain LIKE '%Prewhere filter column%'
+  "
+}
+
 ${CLICKHOUSE_CLIENT} -q "
   DROP TABLE IF EXISTS t_facts;
   DROP TABLE IF EXISTS t_dim;
@@ -85,36 +94,53 @@ ${CLICKHOUSE_CLIENT} --enable_join_runtime_filters 1 --enable_join_runtime_filte
   --query_id "$qid_rf_mixed" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x WHERE t.c % 2 = 0 FORMAT Null"
 
 # -------- A join runtime filter interleaved between two user steps is not counted --------
-# With `optimize_prewhere_after_pushdown`, `PREWHERE c % 2 = 0` and the pushed-down `WHERE a < 199999` become
-# two user steps with the runtime filter `__applyFilter` between them: `c % 2 = 0` -> `__applyFilter` -> `a < 199999`.
+# With `optimize_prewhere_after_pushdown`, `PREWHERE c % 2 = 0` and the pushed-down `WHERE toInt64(a) < 199999` become
+# two user steps with the runtime filter `__applyFilter` between them. The conversion is computed lazily and reads no
+# less data than `b` (the same values), so the runtime filter runs before it:
+# `c % 2 = 0` -> `__applyFilter(b)` -> `toInt64(a) < 199999`.
+# The conversion makes the probe side look smaller than `join_runtime_filter_min_probe_rows`, which would skip the runtime filter, so it is 0 here.
 # The runtime filter empties almost every granule, but a granule it empties must not be attributed to PREWHERE,
 # even though a later user step reads the already-emptied granule. Neither user predicate empties a granule
-# (`c % 2 = 0` keeps half of each, `a < 199999` drops only the single last row), so: 25 read, 0 dropped, 100000
+# (`c % 2 = 0` keeps half of each, `toInt64(a) < 199999` drops only the single last row), so: 25 read, 0 dropped, 100000
 # rows dropped. A boundary snapshot at the last user step would still see the runtime filter's drops; per-step
 # attribution does not.
 qid_rf_interleaved="${CLICKHOUSE_DATABASE}_rf_interleaved_$RANDOM$RANDOM"
-${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 \
+${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
   --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
   --max_threads 1 --use_query_condition_cache 0 \
-  --query_id "$qid_rf_interleaved" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE t.a < 199999 FORMAT Null"
+  --query_id "$qid_rf_interleaved" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) < 199999 FORMAT Null"
+rf_before_conversion "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) < 199999" \
+  --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
+  --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
+  --max_threads 1 --use_query_condition_cache 0
 
 # -------- A runtime filter that only partially empties a granule, then a user step empties the remnant --------
-# `c % 2 = 0` -> `__applyFilter(b)` -> `a > 100`. The runtime filter keeps only b in {42,100} of granule 0, then
-# `a > 100` rejects both, emptying the granule. But granule 0 has many rows satisfying both user predicates
-# (even a > 100), so the user predicate alone does NOT empty it -- the runtime filter did. The granule must not
+# `c % 2 = 0` -> `__applyFilter(b)` -> `toInt64(a) > 100`: the conversion is computed lazily and reads no less data than
+# `b` (the same values), so the runtime filter runs before it (`join_runtime_filter_min_probe_rows` is 0 as above).
+# The runtime filter keeps only b in {42,100} of granule 0, then `toInt64(a) > 100` rejects both, emptying the granule.
+# But granule 0 has many rows satisfying both user predicates (even a > 100), so the user predicate alone does NOT
+# empty it -- the runtime filter did. The granule must not
 # be attributed to PREWHERE. Counting the last-emptying user step would wrongly credit it. Run at two block sizes
 # so a granule split into fragments is covered: the verdict must be the same, 25 read, 0 dropped.
 qid_rf_partial_big="${CLICKHOUSE_DATABASE}_rf_partial_big_$RANDOM$RANDOM"
-${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 \
+${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
   --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
   --max_threads 1 --max_block_size 65409 --use_query_condition_cache 0 \
-  --query_id "$qid_rf_partial_big" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE t.a > 100 FORMAT Null"
+  --query_id "$qid_rf_partial_big" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) > 100 FORMAT Null"
+rf_before_conversion "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) > 100" \
+  --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
+  --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
+  --max_threads 1 --max_block_size 65409 --use_query_condition_cache 0
 
 qid_rf_partial_small="${CLICKHOUSE_DATABASE}_rf_partial_small_$RANDOM$RANDOM"
-${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 \
+${CLICKHOUSE_CLIENT} --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
   --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
   --max_threads 1 --max_block_size 4096 --use_query_condition_cache 0 \
-  --query_id "$qid_rf_partial_small" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE t.a > 100 FORMAT Null"
+  --query_id "$qid_rf_partial_small" -q "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) > 100 FORMAT Null"
+rf_before_conversion "SELECT t.a FROM t_facts t JOIN t_dim d ON t.b = d.x PREWHERE t.c % 2 = 0 WHERE toInt64(t.a) > 100" \
+  --optimize_prewhere_after_pushdown 1 --enable_join_runtime_filters 1 --join_runtime_filter_min_probe_rows 0 \
+  --enable_join_runtime_filters_index_analysis 0 --query_plan_join_swap_table 0 --enable_multiple_prewhere_read_steps 1 \
+  --max_threads 1 --max_block_size 4096 --use_query_condition_cache 0
 
 # -------- A fused step mixing a user predicate with top-K is not counted --------
 # With step splitting disabled the user `c % 2 = 0` and the top-K `__topKFilter` share one fused step whose

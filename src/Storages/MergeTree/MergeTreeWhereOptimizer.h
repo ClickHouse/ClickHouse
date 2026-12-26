@@ -11,6 +11,7 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -60,13 +61,15 @@ public:
     /// during the scan to them (see `extractStringValueFilters`).
     /// `top_k_filter_column` is the column of the `__topKFilter` that will be prepended to PREWHERE, empty if none.
     /// `existing_prewhere_actions` is the PREWHERE that the moved conditions are appended to, nullptr if none.
+    /// `can_read_columns_ahead` tells whether no part converts or fills these columns on read (see `ReadFromMergeTree::canReadColumnsAhead`), empty if unknown.
     FilterActionsOptimizeResult optimize(const ActionsDAG & filter_dag,
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        const std::function<bool(const NameSet &)> & can_read_columns_ahead = {});
 
 private:
     struct Condition
@@ -102,6 +105,10 @@ private:
 
         /// Every conjunct is a join runtime filter, which is estimated to pass every row.
         bool is_runtime_filter = false;
+
+        /// Every conjunct contains a function that short-circuit evaluation computes lazily, e.g. `match`, `LIKE` or a string
+        /// transformation: one that is worth computing only for the rows the conditions before it pass.
+        bool has_lazily_evaluated_function = false;
 
         /// Does the condition contain primary key column?
         /// If so, it is better to move it further to the end of PREWHERE chain depending on minimal position in PK of any
@@ -140,10 +147,16 @@ private:
                 table_columns.size());
         }
 
+        [[nodiscard]] auto tupleBeforeRuntimeFilter() const
+        {
+            return std::make_tuple(!viable, expensive, !good);
+        }
+
         [[nodiscard]] auto tuple() const
         {
-            return std::make_tuple(
-                !viable, expensive, !good, -min_position_in_primary_key, is_runtime_filter, bytes_per_rejected_row, table_columns.size());
+            return std::tuple_cat(
+                tupleBeforeRuntimeFilter(),
+                std::make_tuple(is_runtime_filter, -min_position_in_primary_key, bytes_per_rejected_row, table_columns.size()));
         }
 
         /// Is condition a better candidate for moving to PREWHERE?
@@ -170,6 +183,7 @@ private:
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+        std::function<bool(const NameSet &)> can_read_columns_ahead;
     };
 
     struct OptimizeResult

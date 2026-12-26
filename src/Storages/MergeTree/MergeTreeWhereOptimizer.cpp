@@ -2,6 +2,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -220,7 +221,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     bool is_final,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const ActionsDAG * existing_prewhere_actions,
+    const std::function<bool(const NameSet &)> & can_read_columns_ahead)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -254,6 +256,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
+    where_optimizer_context.can_read_columns_ahead = can_read_columns_ahead;
 
     const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
     /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
@@ -537,6 +540,35 @@ static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, Short
     return result;
 }
 
+static bool hasLazilyEvaluatedFunction(const RPNBuilderTreeNode & node)
+{
+    const auto * root = node.getDAGNode();
+    if (!root)
+        return false;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{root};
+    while (!stack.empty())
+    {
+        const auto * dag_node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(dag_node).second)
+            continue;
+        if (dag_node->type == ActionsDAG::ActionType::FUNCTION && !dag_node->column && dag_node->function_base)
+        {
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(dag_node->children.size());
+            for (const auto * child : dag_node->children)
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+            if (dag_node->function_base->isSuitableForShortCircuitArgumentsExecution(arguments))
+                return true;
+        }
+        for (const auto * child : dag_node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
 static bool computesSharedNode(const RPNBuilderTreeNode & node, const std::unordered_set<const ActionsDAG::Node *> * shared_nodes)
 {
     if (!shared_nodes || shared_nodes->empty())
@@ -631,6 +663,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         bool expensive = false;
         bool must_follow_preceding_conditions = false;
         bool must_be_first_in_prewhere = false;
+        bool has_lazily_evaluated_function = false;
     };
 
     std::vector<ConjunctInfo> infos;
@@ -673,6 +706,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
         info.must_be_first_in_prewhere
             = info.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
+        info.has_lazily_evaluated_function = hasLazilyEvaluatedFunction(conjunct);
 
         infos.push_back(std::move(info));
     }
@@ -810,6 +844,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             bool group_good = false;
             bool group_is_runtime_filter = true;
             bool group_must_follow_preceding_conditions = false;
+            bool group_has_lazily_evaluated_function = true;
 
             for (size_t idx : group.indices)
             {
@@ -820,6 +855,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                     group_good = group_good || isConditionGood(infos[idx].node, table_columns);
                 group_is_runtime_filter = group_is_runtime_filter && isJoinRuntimeFilter(infos[idx].node);
                 group_must_follow_preceding_conditions = group_must_follow_preceding_conditions || infos[idx].must_follow_preceding_conditions;
+                group_has_lazily_evaluated_function = group_has_lazily_evaluated_function && infos[idx].has_lazily_evaluated_function;
             }
 
             Condition cond(std::move(group_nodes));
@@ -831,6 +867,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             cond.is_runtime_filter = group_is_runtime_filter;
             cond.must_follow_preceding_conditions = group_must_follow_preceding_conditions;
             cond.must_be_first_in_prewhere = info.must_be_first_in_prewhere;
+            cond.has_lazily_evaluated_function = group_has_lazily_evaluated_function;
 
             if (where_optimizer_context.use_statistics)
             {
@@ -983,6 +1020,16 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         }
     };
 
+    /// A column of size 0 is not measured (compact parts, or added after the parts were written), so it is not known to be small.
+    auto has_measured_size = [&](const Condition & condition)
+    {
+        return std::ranges::all_of(condition.table_columns, [&](const String & column)
+        {
+            auto size = column_sizes.find(column);
+            return size != column_sizes.end() && size->second > 0;
+        });
+    };
+
     /// Move conditions unless the ratio of total_size_of_moved_conditions to the total_size_of_queried_columns is less than some threshold.
     while (!where_conditions.empty())
     {
@@ -1008,6 +1055,23 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
 
         if (it == where_conditions.end())
             break;
+
+        /// A join runtime filter, a lookup per row, goes before a lazily computed condition when it reads no more data.
+        if (!it->is_runtime_filter && it->has_lazily_evaluated_function)
+        {
+            auto runtime_filter = where_conditions.end();
+            for (auto candidate = where_conditions.begin(); candidate != where_conditions.end(); ++candidate)
+            {
+                if (candidate->is_runtime_filter && candidate->viable && !candidate->must_follow_preceding_conditions
+                    && !candidate->must_be_first_in_prewhere && candidate->tupleBeforeRuntimeFilter() == it->tupleBeforeRuntimeFilter()
+                    && has_measured_size(*candidate) && candidate->columns_size <= it->columns_size
+                    && (runtime_filter == where_conditions.end() || *candidate < *runtime_filter)
+                    && where_optimizer_context.can_read_columns_ahead && where_optimizer_context.can_read_columns_ahead(candidate->table_columns))
+                    runtime_filter = candidate;
+            }
+            if (runtime_filter != where_conditions.end())
+                it = runtime_filter;
+        }
 
         /// If any non-expensive conditions stay in WHERE then don't move expensive conditions to PREWHERE
         if (it->expensive && std::ranges::any_of(where_conditions, [](const Condition & cond) { return !cond.expensive; }))
