@@ -657,8 +657,9 @@ TupleElementRows toTupleElementRows(const ColumnPtr & element, size_t first_row,
         return {element, first_row};
 
     const ColumnPtr part = first_row == 0 && rows == element->size() ? element : element->cut(first_row, rows);
-    /// The join matches `-0.` and `0.` as equal keys.
-    return {replaceNegativeZeros(part->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality()), 0};
+    /// The join matches `-0.` and `0.` as equal keys. `LowCardinality` is removed also inside of the element, such as
+    /// in `Array(LowCardinality(UInt64))`: an array of a dictionary column has no contiguous values to hash.
+    return {replaceNegativeZeros(recursiveRemoveLowCardinality(part->convertToFullIfWrapped())), 0};
 }
 
 /// The keys of a tuple whose elements all have a fixed size, as one fixed-size value per tuple: the elements side by
