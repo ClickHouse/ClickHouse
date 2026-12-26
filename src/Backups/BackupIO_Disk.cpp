@@ -55,7 +55,8 @@ bool BackupReaderDisk::isRemote() const
 }
 
 void BackupReaderDisk::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                      DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+                                      DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                      const CopyFileToDiskWrapper & wrapper)
 {
     /// Use `IDisk::copyFile` as a more optimal way to copy a file if it's possible.
     /// However `IDisk::copyFile` can't use throttling for reading, and can't copy an encrypted file or do appending.
@@ -73,7 +74,7 @@ void BackupReaderDisk::copyFileToDisk(const String & path_in_backup, size_t file
     }
 
     /// Fallback to copy through buffers.
-    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode, wrapper);
 }
 
 

@@ -220,6 +220,8 @@ namespace
     M(Bool, use_same_s3_credentials_for_base_backup) \
     M(Bool, use_same_password_for_base_backup) \
     M(Bool, restore_broken_parts_as_detached) \
+    M(Bool, check_parts) \
+    M(Bool, check_parts_by_reading_back) \
     LIST_OF_CLOUD_RESTORE_SETTINGS(M) \
     M(Bool, internal) \
     M(String, host_id) \

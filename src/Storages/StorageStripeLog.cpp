@@ -755,7 +755,7 @@ void StorageStripeLog::restoreDataImpl(
             if (!backup->fileExists(data_path_in_backup_file))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_path_in_backup_file);
 
-            backup->copyFileToDisk(data_path_in_backup_file, disk, data_file_path, WriteMode::Append, /* sync= */ false);
+            backup->copyFileToDisk(data_path_in_backup_file, disk, data_file_path, WriteMode::Append, /* sync= */ false, /* wrapper= */ {});
         }
 
         /// Append the index.

@@ -49,7 +49,8 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderFile::readFileForPackedMembe
 }
 
 void BackupReaderFile::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                      DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+                                      DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                      const CopyFileToDiskWrapper & wrapper)
 {
     /// std::filesystem::copy() can copy from the filesystem only, and can't do throttling or appending.
     bool has_throttling = static_cast<bool>(read_settings.local_throttler);
@@ -80,7 +81,7 @@ void BackupReaderFile::copyFileToDisk(const String & path_in_backup, size_t file
     }
 
     /// Fallback to copy through buffers.
-    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode, wrapper);
 }
 
 

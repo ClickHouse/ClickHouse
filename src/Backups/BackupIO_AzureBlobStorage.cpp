@@ -215,7 +215,8 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderAzureBlobStorage::readFile(c
 }
 
 void BackupReaderAzureBlobStorage::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                    DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+                                    DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                    const CopyFileToDiskWrapper & wrapper)
 {
     auto destination_data_source_description = destination_disk->getDataSourceDescription();
     LOG_TRACE(log, "Source description {}, destination description {}", data_source_description.description, maskedDescription(destination_data_source_description));
@@ -257,7 +258,7 @@ void BackupReaderAzureBlobStorage::copyFileToDisk(const String & path_in_backup,
     }
 
     /// Fallback to copy through buffers.
-    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+    BackupReaderDefault::copyFileToDisk(path_in_backup, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode, wrapper);
 }
 
 
