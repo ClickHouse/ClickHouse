@@ -63,9 +63,12 @@ def get_scheduler_settings():
 def get_implicit_entities():
     return node.query(
         """
-        SELECT name FROM system.resources WHERE name = '__server_cpu__' AND source = 'implicit'
-        UNION ALL
-        SELECT name FROM system.workloads WHERE name = 'default' AND source = 'implicit'
+        SELECT name FROM
+        (
+            SELECT name FROM system.resources WHERE name = '__server_cpu__' AND source = 'implicit'
+            UNION ALL
+            SELECT name FROM system.workloads WHERE name = 'default' AND source = 'implicit'
+        )
         ORDER BY name
         """
     )
