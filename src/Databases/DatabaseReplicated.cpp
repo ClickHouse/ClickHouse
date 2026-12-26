@@ -2794,9 +2794,10 @@ void DatabaseReplicated::restoreDatabaseInKeeper(ContextPtr)
 
 void DatabaseReplicated::drop(ContextPtr context_)
 {
-    if (is_probably_dropped)
+    /// Don't need to drop anything from ZooKeeper, unless a previous `DROP` failed after marking the replica dropped
+    String replica_host_id;
+    if (is_probably_dropped && (!getZooKeeper()->tryGet(replica_path, replica_host_id) || replica_host_id != DROPPED_MARK))
     {
-        /// Don't need to drop anything from ZooKeeper
         DatabaseAtomic::drop(context_);
         return;
     }
