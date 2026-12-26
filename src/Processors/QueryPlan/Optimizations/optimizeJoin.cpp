@@ -1082,32 +1082,59 @@ constexpr bool isSwapOnlyJoinStrictness(JoinStrictness strictness)
     return strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti;
 }
 
-/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
-/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
-static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+/// The first node at or below `node` that is not an expression or filter, renaming `name` along; nullptr if the column is computed.
+static const QueryPlan::Node * findColumnThroughRenames(const QueryPlan::Node & node, String & name)
 {
-    for (const auto * current = &node; current != &reading; current = current->children.front())
+    const auto * current = &node;
+    while (true)
     {
-        if (current->children.size() != 1)
-            return false;
         const ActionsDAG * dag = nullptr;
         if (const auto * expression = typeid_cast<const ExpressionStep *>(current->step.get()))
             dag = &expression->getExpression();
         else if (const auto * filter = typeid_cast<const FilterStep *>(current->step.get()))
             dag = &filter->getExpression();
         else
-            return false;
+            return current;
+        if (current->children.size() != 1)
+            return nullptr;
 
         const auto * output = dag->tryFindInOutputs(name);
         if (!output)
-            return false;
+            return nullptr;
         while (output->type == ActionsDAG::ActionType::ALIAS)
             output = output->children.front();
         if (output->type != ActionsDAG::ActionType::INPUT)
-            return false;
+            return nullptr;
         name = output->result_name;
+        current = current->children.front();
     }
-    return name == column;
+}
+
+/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
+/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
+static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+{
+    return findColumnThroughRenames(node, name) == &reading && name == column;
+}
+
+/// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
+static bool coversSortingKey(const QueryPlan::Node & node, const NameSet & columns)
+{
+    const QueryPlan::Node * reading_node = nullptr;
+    NameSet read_columns;
+    for (String name : columns)
+    {
+        const auto * current = findColumnThroughRenames(node, name);
+        if (!current || !typeid_cast<const ReadFromMergeTree *>(current->step.get()))
+            continue;
+        reading_node = current;
+        read_columns.insert(name);
+    }
+    if (!reading_node)
+        return false;
+    const auto & sorting_key = typeid_cast<const ReadFromMergeTree &>(*reading_node->step).getStorageMetadata()->getSortingKey();
+    return !sorting_key.column_names.empty()
+        && std::ranges::all_of(sorting_key.column_names, [&](const auto & name) { return read_columns.contains(name); });
 }
 
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
@@ -1206,6 +1233,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         if (typeid_cast<const JoinStepLogicalLookup *>(query_graph_builder.inputs[i]->step.get()))
             query_graph.prepared_storage_relations.set(i);
     }
+
+    query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
+    {
+        return relation < inputs.size() && coversSortingKey(*inputs[relation], columns);
+    };
 
     /// The joins of this graph may become sort-merge joins unless their own `join_algorithm` is explicit without it.
     if (const auto & context = *query_graph_builder.context; context.optimization_settings.query_plan_join_order_use_interesting_orders)
