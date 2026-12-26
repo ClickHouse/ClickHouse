@@ -9,7 +9,7 @@ The HTML report (`json.html?REF=…&sha=…&name_0=<workflow>&name_1=<job>`) is 
 renderer for one public JSON file. Fetch that instead:
 
 ```bash
-curl -s "https://s3.amazonaws.com/clickhouse-test-reports/REFs/<ref>/<sha>/result_<normalized_workflow_name>.json"
+curl -s "https://s3.amazonaws.com/clickhouse-test-reports/REFs/<ref>/<sha>/<normalized_workflow_name>/result_<normalized_workflow_name>.json"
 ```
 
 `<normalized_workflow_name>` is `Utils.normalize_string(workflow.name)` (lowercase,
