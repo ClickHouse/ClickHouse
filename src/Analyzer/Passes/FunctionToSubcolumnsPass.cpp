@@ -24,6 +24,10 @@
 
 #include <Storages/IStorage.h>
 
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+
 #include <Functions/FunctionFactory.h>
 
 #include <Interpreters/Context.h>
@@ -68,6 +72,7 @@ namespace Setting
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool optimize_functions_to_subcolumns_on_shards;
 }
 
 namespace
@@ -229,11 +234,11 @@ private:
     std::vector<ColumnInSourceSet> stack;
 };
 
-using NodeToSubcolumnTransformer = std::function<void(QueryTreeNodePtr &, FunctionNode &, ColumnContext &)>;
+using NodeToSubcolumnTransformer = void(*)(QueryTreeNodePtr &, FunctionNode &, ColumnContext &);
 
-using ChainedNodeToSubcolumnTransformer = std::function<void(
+using ChainedNodeToSubcolumnTransformer = void(*)(
     QueryTreeNodePtr &, FunctionNode &, ColumnContext &,
-    std::vector<FunctionNode *> & intermediate_functions)>;
+    std::vector<FunctionNode *> & intermediate_functions);
 
 /// Before columns to substream optimization, we need to make sure, that column with such name as substream does not exists, otherwise the optimize will use it instead of substream.
 bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
@@ -262,8 +267,6 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
     return false;
 }
 
-using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
-
 /// A rewrite means one specific subcolumn of the column - its array sizes, its null map, its Map
 /// keys, one Tuple element. Three independent things can make `<column>.<name>` not be it:
 ///
@@ -283,7 +286,7 @@ using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPat
 bool canOptimizeToExpectedSubcolumn(
     const ColumnContext & ctx,
     const String & subcolumn_name,
-    const SubcolumnPredicate & is_expected_subcolumn,
+    const auto & is_expected_subcolumn,
     const DataTypePtr & expected_type)
 {
     auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
@@ -574,14 +577,14 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
             return;
 
     /// ``Tuple(`t.a` UInt64, t Tuple(a UInt64))`` resolves `c.t.a` to the sibling, not to `t`.`a`.
-    SubcolumnPredicate is_expected_subcolumn;
-    if constexpr (std::is_same_v<DataType, DataTypeVariant>)
-        is_expected_subcolumn = [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
-    else
-        is_expected_subcolumn = [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
 
     if (sourceHasColumn(ctx.column_source, column.name)
-        || !canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, [&]{
+            if constexpr (std::is_same_v<DataType, DataTypeVariant>)
+                return [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
+            else
+                return [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
+        }(), column.type))
         return;
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
@@ -978,6 +981,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
 [[clang::no_destroy]] std::set<std::pair<TypeIndex, String>> transformers_safe_with_indexes =
 {
     {TypeIndex::Map, "arrayElement"},
+    {TypeIndex::Object, "arrayElement"},
 };
 
 /// Transformers that should mark their identifier for filter-only optimization
@@ -1014,6 +1018,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     {TypeIndex::Nullable, "tupleElement"},
     {TypeIndex::Variant, "variantElement"},
     {TypeIndex::QBit, "tupleElement"},
+    {TypeIndex::Object, "arrayElement"},
 };
 
 /// Some filter-only rewrites are beneficial only in PREWHERE when the full
@@ -1045,7 +1050,7 @@ std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool 
 /// Optimizes:
 ///   tupleElement(... tupleElement(arrayElement(ColumnNode(Dynamic), N), 'f1') ..., 'fK')
 /// to:
-///   arrayElement(ColumnNode("col.:`Array(JSON)`.f1...fK", type), N)
+///   arrayElement(ColumnNode("col.:`Array(JSON)`.@`f1`" or "col.:`Array(JSON)`.f1...fK", type), N)
 ///
 /// intermediate_functions contains the chain from outermost to innermost,
 /// e.g. [inner_tupleElement_1, ..., inner_tupleElement_M, arrayElement].
@@ -1123,10 +1128,15 @@ void optimizeJSONArrayElement(
     if (!found_json_ancestor)
         return;
 
-    /// Build the new subcolumn name: "col.:`Array(JSON)`.f1.f2...fK".
+    /// Build the new subcolumn name: "col.:`Array(JSON)`.@`f1`" for one field, else "col.:`Array(JSON)`.f1.f2...fK".
+    /// The combined (`@`) subcolumn also returns a sub-object at the path, like tupleElement does, while the literal
+    /// one returns NULL for it. A longer path stays literal: a combined lookup of it would skip a scalar at f1.
     String new_col_name = ctx.column.name + ".:`Array(JSON)`";
-    for (const auto & field : field_names)
-        new_col_name += "." + field;
+    if (field_names.size() == 1)
+        new_col_name += "." + DataTypeObject::getCombinedSubcolumnName(field_names[0]);
+    else
+        for (const auto & field : field_names)
+            new_col_name += "." + field;
 
     /// Verify the subcolumn exists in storage.
     auto new_column = storage_snapshot->tryGetColumn(
@@ -1216,6 +1226,21 @@ void optimizeJSONArrayElementChain(
     /// First element is back-quoted (required by tryGetPrefixedSubcolumn);
     /// subsequent elements are plain dot-separated path components.
     const auto & data_type_object = assert_cast<const DataTypeObject &>(*ctx.column.type);
+    const auto & typed_paths = data_type_object.getTypedPaths();
+
+    /// Don't flatten across typed subcolumn boundaries (e.g. JSON(a JSON) or JSON(a Map)).
+    if (!typed_paths.empty())
+    {
+        String prefix;
+        for (size_t i = 0; i + 1 < keys.size(); ++i)
+        {
+            if (i > 0)
+                prefix += ".";
+            prefix += keys[i];
+            if (typed_paths.contains(prefix))
+                return;
+        }
+    }
 
     String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(keys[0]);
     for (size_t i = 1; i < keys.size(); ++i)
@@ -1466,12 +1491,23 @@ getTypedNodesForChainedOptimization(
     return {function_node, first_argument_column_node, column_source, std::move(intermediates)};
 }
 
+bool isOptimizationEnabled(const Settings & settings, bool only_filter_clauses)
+{
+    return settings[Setting::optimize_functions_to_subcolumns]
+        && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
+}
+
 /// First pass collects info about identifiers to determine which identifiers are allowed to optimize.
 class FunctionToSubcolumnsVisitorFirstPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorFirstPass>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorFirstPass>;
-    using Base::Base;
+
+    FunctionToSubcolumnsVisitorFirstPass(ContextPtr context_, bool only_filter_clauses_)
+        : Base(std::move(context_))
+        , only_filter_clauses(only_filter_clauses_)
+    {
+    }
 
     void enterImpl(const QueryTreeNodePtr & node)
     {
@@ -1484,7 +1520,7 @@ public:
             query_nodes.push_back(node);
         }
 
-        if (!getSettings()[Setting::optimize_functions_to_subcolumns])
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<TableNode>() || node->as<TableFunctionNode>())
@@ -1566,7 +1602,7 @@ public:
             query_nodes.pop_back();
         }
 
-        if (!getSettings()[Setting::optimize_functions_to_subcolumns])
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<QueryNode>())
@@ -1659,6 +1695,8 @@ public:
     }
 
 private:
+    const bool only_filter_clauses = false;
+
     /// On a storage whose `PREWHERE` takes only top-level columns, a `Map` is read whole if `PREWHERE` reads it or its parent
     /// tuple, or if the query reads another column of its table (a filter on that column can reach `PREWHERE` from the query plan).
     [[nodiscard]] bool mustReadWholeMap(const ColumnInSource & map) const
@@ -1683,6 +1721,7 @@ private:
     std::vector<bool> in_prewhere_stack;
 
     ColumnInSourceSet all_key_columns;
+    ColumnInSourceMap<std::unordered_set<String>> key_subscript_keys;
     ColumnInSourceMap<UInt64> identifiers_count;
     ColumnInSourceMap<UInt64> optimized_identifiers_count;
     /// Counts only uses of transformers from `transformers_safe_with_indexes`.
@@ -1708,6 +1747,34 @@ private:
     /// tupleElement(tupleElement(arrayElement(col, N), 'b'), 'c').
     std::unordered_set<const IQueryTreeNode *> chained_pattern_inner_nodes;
 
+    static void collectKeySubscriptKeys(
+        const IAST * ast,
+        ColumnInSourceMap<std::unordered_set<String>> & subscript_keys,
+        const QueryTreeNodePtr & column_source)
+    {
+        if (!ast)
+            return;
+
+        if (const auto * func = ast->as<ASTFunction>())
+        {
+            if (func->name == "arrayElement" && func->arguments && func->arguments->children.size() == 2)
+            {
+                const auto & args = func->arguments->children;
+                if (const auto * ident = args[0]->as<ASTIdentifier>())
+                {
+                    if (const auto * lit = args[1]->as<ASTLiteral>())
+                    {
+                        if (lit->value.getType() == Field::Types::String)
+                            subscript_keys[makeColumnInSource(column_source, ident->name())].insert(lit->value.safeGet<String>());
+                    }
+                }
+            }
+        }
+
+        for (const auto & child : ast->children)
+            collectKeySubscriptKeys(child.get(), subscript_keys, column_source);
+    }
+
     void enterColumnSource(const QueryTreeNodePtr & column_source)
     {
         auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
@@ -1731,6 +1798,19 @@ private:
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
             add_key_columns(index.expression->getRequiredColumns());
+
+        collectKeySubscriptKeys(metadata_snapshot->getPrimaryKeyAST().get(), key_subscript_keys, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getSortingKeyAST().get(), key_subscript_keys, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getPartitionKeyAST().get(), key_subscript_keys, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getPrimaryKey().expression_list_ast.get(), key_subscript_keys, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getSortingKey().expression_list_ast.get(), key_subscript_keys, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getPartitionKey().expression_list_ast.get(), key_subscript_keys, column_source);
+
+        for (const auto & index : metadata_snapshot->getSecondaryIndices())
+        {
+            collectKeySubscriptKeys(index.definition_ast.get(), key_subscript_keys, column_source);
+            collectKeySubscriptKeys(index.expression_list_ast.get(), key_subscript_keys, column_source);
+        }
     }
 
     void enterImpl(const ColumnNode & column_node)
@@ -1780,7 +1860,28 @@ private:
 
             ++optimized_identifiers_count[qualified_name];
             if (transformers_safe_with_indexes.contains(transformer_key))
-                ++optimized_identifiers_index_safe_count[qualified_name];
+            {
+                bool is_index_safe = true;
+                if (column.type->getTypeId() == TypeIndex::Object && function_node.getFunctionName() == "arrayElement")
+                {
+                    auto it = key_subscript_keys.find(qualified_name);
+                    if (it != key_subscript_keys.end())
+                    {
+                        const auto & args = function_node.getArguments().getNodes();
+                        if (args.size() == 2)
+                        {
+                            if (auto key = tryGetJSONPathElement(args[1], /*allow_nullable_or_low_cardinality=*/ true))
+                            {
+                                if (it->second.contains(*key))
+                                    is_index_safe = false;
+                            }
+                        }
+                    }
+                }
+
+                if (is_index_safe)
+                    ++optimized_identifiers_index_safe_count[qualified_name];
+            }
             if (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
                 && !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back()
                 && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
@@ -1907,6 +2008,32 @@ private:
 
     CorrelatedColumnsStack correlated_columns;
     SubcolumnSupportCache subcolumn_support_cache;
+    const bool only_filter_clauses = false;
+
+    [[nodiscard]] bool shouldOptimizeIdentifier(
+        const ColumnInSource & qualified_name,
+        const IQueryTreeNode * node,
+        const std::pair<TypeIndex, String> & transformer_key) const
+    {
+        /// The first pass never counts a correlated use, but the identifier can still be in
+        /// `filter_only` because of a use of the same column in the outer query's WHERE.
+        if (correlated_columns.contains(qualified_name))
+            return false;
+
+        if (identifiers_to_optimize.everywhere.contains(qualified_name))
+            return true;
+
+        /// For "filter_only" identifiers, only optimize when inside WHERE/PREWHERE,
+        /// and only when rewriting the node cannot affect another clause.
+        /// The permission is intentionally scoped to the whole identifier, except
+        /// for transformers that require PREWHERE to avoid introducing an extra read.
+        return identifiers_to_optimize.filter_only.contains(qualified_name)
+            && !in_where_prewhere_stack.empty()
+            && in_where_prewhere_stack.back()
+            && !filter_nodes_not_to_rewrite.back().contains(node)
+            && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
+                || (!in_prewhere_stack.empty() && in_prewhere_stack.back()));
+    }
 
 public:
     using Base = InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorSecondPass>;
@@ -1914,10 +2041,12 @@ public:
 
     FunctionToSubcolumnsVisitorSecondPass(ContextPtr context_,
         IdentifiersToOptimize identifiers_to_optimize_,
-        std::unordered_set<const IQueryTreeNode *> outer_joined_tables_)
+        std::unordered_set<const IQueryTreeNode *> outer_joined_tables_,
+        bool only_filter_clauses_)
         : Base(std::move(context_))
         , identifiers_to_optimize(std::move(identifiers_to_optimize_))
         , outer_joined_tables(std::move(outer_joined_tables_))
+        , only_filter_clauses(only_filter_clauses_)
     {
     }
 
@@ -1938,7 +2067,7 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (!getSettings()[Setting::optimize_functions_to_subcolumns])
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (auto * query_node = node->as<QueryNode>())
@@ -1967,27 +2096,9 @@ public:
         {
             auto column = first_argument_column_node->getColumn();
             auto qualified_name = makeColumnInSource(column_source, column.name);
-
-            /// The first pass never counts a correlated use, but the identifier can still be in
-            /// `filter_only` because of a use of the same column in the outer query's WHERE.
-            if (correlated_columns.contains(qualified_name))
-                return;
-
-            /// For "filter_only" identifiers, only optimize when inside WHERE/PREWHERE.
-            /// The permission is intentionally scoped to the whole identifier, except
-            /// for transformers that require PREWHERE to avoid introducing an extra read.
             auto transformer_key = std::make_pair(column.type->getTypeId(), function_node->getFunctionName());
-            bool should_optimize = identifiers_to_optimize.everywhere.contains(qualified_name);
-            if (!should_optimize
-                && identifiers_to_optimize.filter_only.contains(qualified_name)
-                && !in_where_prewhere_stack.empty()
-                && in_where_prewhere_stack.back()
-                && !filter_nodes_not_to_rewrite.back().contains(node.get())
-                && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
-                    || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
-                should_optimize = true;
 
-            if (!should_optimize)
+            if (!shouldOptimizeIdentifier(qualified_name, node.get(), transformer_key))
                 return;
 
             auto result_type = function_node->getResultType();
@@ -2012,11 +2123,12 @@ public:
         {
             auto column = chain_col->getColumn();
             auto qualified_name = makeColumnInSource(chain_source, column.name);
+            auto transformer_key = std::make_pair(column.type->getTypeId(), chain_func->getFunctionName());
 
-            if (correlated_columns.contains(qualified_name) || !identifiers_to_optimize.everywhere.contains(qualified_name))
+            if (!shouldOptimizeIdentifier(qualified_name, node.get(), transformer_key))
                 return;
 
-            auto it = chained_node_transformers.find({column.type->getTypeId(), chain_func->getFunctionName()});
+            auto it = chained_node_transformers.find(transformer_key);
             if (it != chained_node_transformers.end()
                 && (it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(chain_source.get())))
             {
@@ -2032,7 +2144,7 @@ public:
 
     void leaveImpl(const QueryTreeNodePtr & node)
     {
-        if (!getSettings()[Setting::optimize_functions_to_subcolumns])
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<QueryNode>())
@@ -2111,9 +2223,16 @@ public:
 
 void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    FunctionToSubcolumnsVisitorFirstPass first_visitor(context);
+    FunctionToSubcolumnsVisitorFirstPass first_visitor(context, only_filter_clauses);
     first_visitor.visit(query_tree_node);
     auto identifiers_to_optimize = first_visitor.getIdentifiersToOptimize();
+
+    if (only_filter_clauses)
+    {
+        identifiers_to_optimize.filter_only.insert(
+            identifiers_to_optimize.everywhere.begin(), identifiers_to_optimize.everywhere.end());
+        identifiers_to_optimize.everywhere.clear();
+    }
 
     if (identifiers_to_optimize.empty())
         return;
@@ -2123,7 +2242,11 @@ void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPt
     /// Therefore, functions on Nullable columns from outer-joined tables cannot be optimized.
     GetOuterJoinedTablesVisitor outer_join_visitor(context);
     outer_join_visitor.visit(query_tree_node);
-    FunctionToSubcolumnsVisitorSecondPass second_visitor(std::move(context), std::move(identifiers_to_optimize), std::move(outer_join_visitor.outer_joined_tables));
+    FunctionToSubcolumnsVisitorSecondPass second_visitor(
+        std::move(context),
+        std::move(identifiers_to_optimize),
+        std::move(outer_join_visitor.outer_joined_tables),
+        only_filter_clauses);
     second_visitor.visit(query_tree_node);
 }
 

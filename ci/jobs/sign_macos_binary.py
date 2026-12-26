@@ -46,6 +46,9 @@ NOTARY_MAX_WAIT_SECONDS = 3000
 # Printed only when the submission request fails. That is before the upload and the wait,
 # so retrying it cannot overrun the job timeout (3600 s).
 NOTARY_SUBMIT_REQUEST = "POST https://appstoreconnect.apple.com/notary/v2/submissions"
+# The same request with no response (connect error, or reqwest's 30 s timeout). The ")"
+# keeps out the poll URLs `.../submissions/<id>`, which are requested only after the upload.
+NOTARY_SUBMIT_NO_RESPONSE = "error sending request for url (https://appstoreconnect.apple.com/notary/v2/submissions)"
 
 MAX_SIZE_GROWTH_BYTES = 32 * 1024 * 1024
 
@@ -235,7 +238,7 @@ def notarize():
         f" --wait --max-wait-seconds {NOTARY_MAX_WAIT_SECONDS} {SIGNED_ZIP}",
         verbose=True,
         retries=5,
-        retry_errors=[NOTARY_SUBMIT_REQUEST],
+        retry_errors=[NOTARY_SUBMIT_REQUEST, NOTARY_SUBMIT_NO_RESPONSE],
     )
 
 
