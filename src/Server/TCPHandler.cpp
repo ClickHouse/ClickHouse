@@ -37,6 +37,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/InternalTextLogsQueue.h>
+#include <Interpreters/ReplicatedTableDelay.h>
 #include <Interpreters/Session.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/TablesStatus.h>
@@ -1961,18 +1962,26 @@ void TCPHandler::processTablesStatusRequest()
         if (!table)
             continue;
 
-        TableStatus status;
-        /// The initiator asks about this table by name, so a lazily loaded replica is loaded to report its delay.
-        /// A table function is not executed for that: it can take as long as its remote source answers,
-        /// and the initiator asks while it connects, before every query to the table.
-        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get())
+        /// The initiator asks about this table by name, so lazily loaded replicas are loaded to report their delay.
+        /// To find the tables that a view reads, its query is analyzed, but the request does not carry the settings
+        /// of the query. If the analysis needs one of them and fails, the table is reported as not replicated, as
+        /// before the views were followed: a query that works must not fail only because its delay is unknown.
+        ReplicatedTableDelay delay_info;
+        try
         {
-            status.is_replicated = true;
-            status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
-            status.is_readonly = replicated_table->isTableReadOnly();
+            delay_info = getReplicatedDelay(table, context_to_resolve_table_names);
         }
-        else
-            status.is_replicated = false;
+        catch (const Exception &)
+        {
+            tryLogCurrentException(
+                log,
+                fmt::format("Cannot find the replicated tables that {} reads, reporting it as not replicated", table->getStorageID().getNameForLogs()),
+                LogsLevel::debug);
+        }
+        TableStatus status {
+            .is_replicated = delay_info.is_replicated,
+            .absolute_delay = static_cast<UInt32>(delay_info.max_absolute_delay),
+            .is_readonly = delay_info.is_readonly };
 
         response.table_states_by_id.emplace(table_name, std::move(status));
     }
