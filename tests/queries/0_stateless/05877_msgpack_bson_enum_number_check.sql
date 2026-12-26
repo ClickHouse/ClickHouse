@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: the MsgPack format is not built in the fast test
-
 -- A number read into an Enum must be one of its elements (check_conversion_from_numbers_to_enum, on by default), as for CAST.
 -- Rejected reads cast to the underlying integer, so a stored non-element would be printed rather than fail the output.
 SELECT 'MsgPack';

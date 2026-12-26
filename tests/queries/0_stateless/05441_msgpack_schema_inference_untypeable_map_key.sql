@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: MsgPack format is not available in the fasttest environment
-
 -- A MsgPack map whose first key has no inferable type (nil, empty array, empty map, nested map with a nil key)
 -- must be reported as "cannot determine type", not dereferenced.
 

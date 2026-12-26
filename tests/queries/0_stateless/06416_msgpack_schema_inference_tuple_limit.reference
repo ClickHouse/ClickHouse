@@ -1,0 +1,17 @@
+-- at the limit and above it
+139280	5967040968242519693	Nullable(String)
+Too many elements in the Tuple types
+-- the limit is for the whole row: two columns, and two nested arrays
+69648	12081225245106890372	Nullable(String)
+Too many elements in the Tuple types
+69655	15140384227529278837	Array(Nullable(String))
+Too many elements in the Tuple types
+-- only the Tuple types that are kept count: an array of many equal pairs
+Array(Nullable(Tuple(Nullable(Int64), Nullable(String))))	100000
+c1 Nullable(Int64)
+c2 139280
+-- an array of elements of one type is not limited
+Array(Nullable(Int64))	100000
+-- every copy of a type in a Tuple counts with its own Tuple elements
+8010
+Too many elements in the Tuple types

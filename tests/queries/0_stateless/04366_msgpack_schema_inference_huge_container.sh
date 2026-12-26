@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: MsgPack format is not supported in fast test
 
 # Regression test: MsgPack schema inference built the whole object tree with msgpack::unpack, which
 # eagerly allocates storage for every array/map/str/bin sized by the count/length declared in the

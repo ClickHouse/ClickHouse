@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: the MsgPack format is not built in the fast test
-
 -- Input values that do not fit into the read buffer are collected in the own memory of
 -- PeekableReadBuffer (src/IO/PeekableReadBuffer.cpp, resizeOwnMemoryIfNecessary). Growing that
 -- memory must not lose the unread data, the checkpoint or the current position, so every row
