@@ -183,6 +183,10 @@ public:
 
     virtual size_t getApproxBytesReadForChunk() const { return 0; }
 
+    /// Number of rows skipped because of `input_format_allow_errors_num` / `input_format_allow_errors_ratio`
+    /// since the last `resetParser`.
+    virtual size_t getNumSkippedRowsWithErrors() const { return 0; }
+
     /// The approximate number of rows that the format read to produce the last chunk, including the rows that it
     /// filtered out, e.g. by `PREWHERE`. 0 if the format does not count them: then the rows of the chunk count.
     virtual size_t getApproxRowsReadForChunk() const { return 0; }

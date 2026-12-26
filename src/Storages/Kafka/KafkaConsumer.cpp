@@ -814,6 +814,7 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
         .assignments = std::move(assignments),
         .last_poll_time = last_poll_timestamp.load(),
         .num_messages_read = num_messages_read.load(),
+        .num_messages_skipped = num_messages_skipped.load(),
 
         .last_commit_timestamp = last_commit_timestamp.load(),
         .last_rebalance_timestamp = last_rebalance_timestamp.load(),
