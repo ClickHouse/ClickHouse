@@ -127,17 +127,20 @@ WITH initial_queries AS
       AND is_initial_query = 1
       AND log_comment LIKE '05275_reuse_%'
 )
-SELECT q.log_comment, sum(ProfileEvents['TextIndexPostingsIntersectionsReused']) > 0 AS reused
+SELECT
+    q.log_comment,
+    sum(ProfileEvents['TextIndexReaderTotalMicroseconds']) > 0 AS direct_read,
+    sum(ProfileEvents['TextIndexPostingsIntersectionsReused']) > 0 AS reused
 FROM system.query_log AS l
 INNER JOIN initial_queries AS q ON l.initial_query_id = q.query_id
 WHERE l.event_date >= yesterday() AND l.event_time >= now() - 600
   AND l.type = 'QueryFinish'
 GROUP BY q.log_comment
 ORDER BY q.log_comment;
-05275_reuse_tab	1
-05275_reuse_tab_container	0
-05275_reuse_tab_multi	0
-05275_reuse_tab_single_token	0
+05275_reuse_tab	1	1
+05275_reuse_tab_container	1	0
+05275_reuse_tab_multi	1	0
+05275_reuse_tab_single_token	1	0
 DROP TABLE tab;
 DROP TABLE tab_parts;
 DROP TABLE tab_wide;

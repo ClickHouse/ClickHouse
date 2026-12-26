@@ -780,8 +780,6 @@ PostingList MergeTreeReaderTextIndex::intersectPostingsInContainer(
             return {};
 
         reuse = reuse && step < steps.size() && steps[step].window_begin == window_begin && steps[step].blocks == read_blocks;
-        if (reuse && step == 0)
-            ProfileEvents::increment(ProfileEvents::TextIndexPostingsIntersectionsReused);
         if (!reuse)
         {
             if (!window)
@@ -799,8 +797,14 @@ PostingList MergeTreeReaderTextIndex::intersectPostingsInContainer(
         ++step;
 
         if (!roaring::api::roaring_bitmap_intersect_with_range(&postings->roaring, range.begin, static_cast<UInt64>(range.end) + 1))
-            return {};
+        {
+            postings = nullptr;
+            break;
+        }
     }
+
+    if (reuse && step > 0)
+        ProfileEvents::increment(ProfileEvents::TextIndexPostingsIntersectionsReused);
 
     if (!postings)
         return {};

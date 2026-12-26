@@ -125,7 +125,10 @@ WITH initial_queries AS
       AND is_initial_query = 1
       AND log_comment LIKE '05275_reuse_%'
 )
-SELECT q.log_comment, sum(ProfileEvents['TextIndexPostingsIntersectionsReused']) > 0 AS reused
+SELECT
+    q.log_comment,
+    sum(ProfileEvents['TextIndexReaderTotalMicroseconds']) > 0 AS direct_read,
+    sum(ProfileEvents['TextIndexPostingsIntersectionsReused']) > 0 AS reused
 FROM system.query_log AS l
 INNER JOIN initial_queries AS q ON l.initial_query_id = q.query_id
 WHERE l.event_date >= yesterday() AND l.event_time >= now() - 600
