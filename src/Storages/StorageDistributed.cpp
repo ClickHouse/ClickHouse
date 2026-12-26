@@ -2477,9 +2477,44 @@ void StorageDistributed::flushClusterNodesAllDataImpl(ContextPtr local_context, 
     }
 }
 
+void StorageDistributed::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    /// Nothing on disk to move (a `remote()`/`cluster()` table function).
+    if (relative_data_path.empty())
+        return;
+
+    /// `ATTACH ... FROM` calls rename() with an unchanged StorageID only to move the data into
+    /// place, before the table is reachable. That is not a rename of a live table.
+    if (getStorageID() == new_name)
+        return;
+
+    /// An Atomic database keys the data directory by UUID and never moves it, so only a UUID-less
+    /// (Ordinary) endpoint reaches renameOnDisk below.
+    if (getStorageID().hasUUID() && new_name.hasUUID())
+        return;
+
+    /// The Ordinary-to-Atomic conversion assigns a UUID to each table and runs during startup.
+    /// Requiring the acquired UUID keeps a startup script renaming within Ordinary out of the
+    /// exemption, since startup scripts also run before the server is completely started.
+    const bool converting_ordinary_to_atomic = !getStorageID().hasUUID() && new_name.hasUUID();
+    if (converting_ordinary_to_atomic
+        && getContext()->getApplicationType() == Context::ApplicationType::SERVER
+        && !getContext()->isServerCompletelyStarted())
+        return;
+
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "Cannot rename Distributed table {} because its asynchronous insert queue directory would have to be moved, "
+        "which cannot be done while inserts and sends are running. Use an Atomic database, where the data directory "
+        "is keyed by UUID and is not moved. An existing Ordinary database can be converted by creating the "
+        "'convert_ordinary_to_atomic' file in the flags directory and restarting the server",
+        getStorageID().getNameForLogs());
+}
+
 void StorageDistributed::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
 {
     chassert(relative_data_path != new_path_to_table_data);
+    checkTableCanBeRenamed(new_table_id);
     if (!relative_data_path.empty())
         renameOnDisk(new_path_to_table_data);
     renameInMemory(new_table_id);
@@ -2514,20 +2549,26 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
 
 void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
 {
+    /// Only reached when nothing else uses the table: `ATTACH ... FROM` before the table is
+    /// reachable, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
+    /// were created from the old directory, and their pending files are absolute paths into it,
+    /// so stop them before the move (the files stay on disk) and recreate them from the new
+    /// directory afterwards, instead of repointing them.
+    {
+        std::lock_guard lock(cluster_nodes_mutex);
+        cluster_nodes_data.clear();
+    }
+
     for (const DiskPtr & disk : data_volume->getDisks())
     {
         disk->createDirectories(new_path_to_table_data);
         disk->moveDirectory(relative_data_path, new_path_to_table_data);
-
-        auto new_path = disk->getPath() + new_path_to_table_data;
-        LOG_DEBUG(log, "Updating path to {}", new_path);
-
-        std::lock_guard lock(cluster_nodes_mutex);
-        for (auto & node : cluster_nodes_data)
-            node.second.directory_queue->updatePath(new_path_to_table_data);
+        LOG_DEBUG(log, "Moved data directory to {}", disk->getPath() + new_path_to_table_data);
     }
 
     relative_data_path = new_path_to_table_data;
+
+    initializeFromDisk();
 }
 
 void StorageDistributed::delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const

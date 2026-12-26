@@ -771,19 +771,4 @@ std::string DistributedAsyncInsertDirectoryQueue::getLoggerName() const
     return storage.getStorageID().getFullTableName() + ".DistributedInsertQueue." + disk->getName();
 }
 
-void DistributedAsyncInsertDirectoryQueue::updatePath(const std::string & new_relative_path)
-{
-    task_handle->deactivate();
-    std::lock_guard lock{mutex};
-
-    {
-        std::lock_guard status_lock(status_mutex);
-        relative_path = new_relative_path;
-        path = pathToGenericString(pathFromString(disk->getPath()) / pathFromString(relative_path) / "");
-    }
-    current_batch_file_path = path + "current_batch.txt";
-
-    task_handle->activateAndSchedule();
-}
-
 }
