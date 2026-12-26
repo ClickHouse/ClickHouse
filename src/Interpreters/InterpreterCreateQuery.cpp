@@ -2111,6 +2111,8 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// A replay can arrive as a plain `CREATE` (see `isReplayedTableDefinition`) and may come from an older version.
+        validation_settings.validate_type_name_depth = !isReplayedTableDefinition(mode, create, getContext());
         /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
         if (create.attach || getContext()->isDDLOrOnClusterInternal())
             validation_settings.allow_suspicious_aggregate_function_version_0 = true;
@@ -2124,6 +2126,7 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
         DataTypeValidationSettings version_0_settings;
         version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
         version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        version_0_settings.validate_type_name_depth = validation_settings.validate_type_name_depth;
         for (const auto & name_and_type_pair : properties.columns.getAliases())
             validateDataType(name_and_type_pair.type, version_0_settings);
         for (const auto & name_and_type_pair : properties.columns.getEphemeral())
@@ -3664,8 +3667,14 @@ void checkForUnsupportedColumns(
 
     if (!isReplayedTableDefinition(mode, create, context))
     {
+        DataTypeValidationSettings type_name_depth_settings;
+        type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
+            /// which dropping the refused storage can delete.
+            if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
+                validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     storage.getName(), backQuote(column.name));
@@ -3924,6 +3933,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+        table_function->setReplaysNewDefinition(isReplayedNewTableDefinition(create, getContext()));
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is

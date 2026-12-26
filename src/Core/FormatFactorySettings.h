@@ -1681,6 +1681,33 @@ Write statistics about read rows, bytes, time elapsed in suitable output formats
 
 Enabled by default
 )", 0) \
+    DECLARE(Bool, output_format_write_utf8_bom, false, R"(
+Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the output of a text format.
+
+Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
+
+If a client writes the results of several queries to the same stream, every result starts with the mark.
+
+The setting has no effect on:
+
+- Binary formats, `RawBLOB` and `Null`.
+- Data appended to a non-empty file.
+- The results of the functions `formatRow`, `formatRowNoNewline` and `groupFormat`.
+- Messages of `Kafka` and the other message queue engines.
+- Data sent to executable and WebAssembly functions, to HTTP dictionaries and to MySQL.
+- `COPY ... TO` over the PostgreSQL protocol.
+
+RFC 8259 does not allow the mark in JSON sent over a network, so some parsers reject such JSON.
+
+ClickHouse skips the mark when it reads most text formats. The exceptions are:
+
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled, and the structure is not specified or the first column is a `String`.
+- `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
+- `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, false, "New setting to write the UTF-8 byte order mark at the start of the output of text formats."}) \
     DECLARE(Bool, output_format_pretty_row_numbers, true, R"(
 Add row numbers before each row for pretty output format
 )", 0, \
@@ -1856,6 +1883,10 @@ Buffering blocks can increase memory use and delay the first record batch until 
 `0` (the default) disables the byte target. Try `1048576` (1 MiB) as a starting value.
 )", 0, \
         {"26.9", 0, 0, "New setting to combine small blocks in `Arrow` and `ArrowStream` output using a target size in bytes of accumulated data. The default `0` preserves one record batch per block."}) \
+    DECLARE(UInt64, output_format_arrow_row_group_size, 1000000, R"(
+Maximum number of rows per record batch for Arrow and ArrowStream output formats. It may split larger incoming blocks into multiple Arrow record batches, but it does not combine smaller incoming blocks into larger record batches.
+)", 0, \
+        {"27.1", 1000000, 1000000, "New setting controlling the maximum number of rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats."}) \
     DECLARE(UInt64, output_format_arrow_max_record_batch_size_bytes, 2147483646, R"(
 Upper bound on the `Utf8`, `Binary` and `List` buffers of a single record batch in the `Arrow` and `ArrowStream` output formats, and in the Arrow record batches the `Vortex` output format is written from. A block whose strings, binary values or list elements exceed this is written as several record batches.
 
