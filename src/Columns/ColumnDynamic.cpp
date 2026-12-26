@@ -403,6 +403,11 @@ void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
         return;
     }
 
+    insertFromWithTypePromotion(dynamic_src, n);
+}
+
+void ColumnDynamic::insertFromWithTypePromotion(const ColumnDynamic & dynamic_src, size_t n)
+{
     auto & variant_col = getVariantColumn();
     const auto & src_variant_col = dynamic_src.getVariantColumn();
     auto src_global_discr = src_variant_col.globalDiscriminatorAt(n);
@@ -464,6 +469,35 @@ void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
         src_offset);
 }
 
+/// Older parts can store a type in both the regular and shared variants. Copying the regular
+/// values first and appending the shared ones would put that variant out of row order.
+static bool hasOverlappingVariants(const ColumnDynamic & src, size_t start, size_t length)
+{
+    if (length < 2 || src.getSharedVariant().empty() || src.getVariantInfo().variant_names.size() == 1)
+        return false;
+
+    const auto & variant = src.getVariantColumn();
+    const auto shared_discr = variant.localDiscriminatorByGlobal(src.getSharedVariantDiscriminator());
+    const auto & shared = src.getSharedVariant();
+    std::string_view previous_type;
+    for (size_t i = start; i < start + length; ++i)
+    {
+        if (variant.localDiscriminatorAt(i) != shared_discr)
+            continue;
+
+        /// The binary type encoding is prefix-free. Decode it only once for a run of the same type.
+        std::string_view value = shared.getDataAt(variant.offsetAt(i));
+        if (!previous_type.empty() && value.starts_with(previous_type))
+            continue;
+
+        ReadBufferFromMemory buf(value);
+        if (src.getVariantInfo().variant_name_to_discriminator.contains(decodeDataType(buf)->getName()))
+            return true;
+        previous_type = value.substr(0, buf.count());
+    }
+    return false;
+}
+
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
 void ColumnDynamic::insertRangeFrom(const IColumn & src_, size_t start, size_t length)
 #else
@@ -492,6 +526,13 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     /// If variants are different, we need to extend our variant with new variants.
     if (auto * global_discriminators_mapping = combineVariants(dynamic_src.variant_info))
     {
+        if (hasOverlappingVariants(dynamic_src, start, length))
+        {
+            for (size_t i = start; i < start + length; ++i)
+                insertFromWithTypePromotion(dynamic_src, i);
+            return;
+        }
+
         size_t prev_size = variant_col.size();
         auto shared_variant_discr = getSharedVariantDiscriminator();
         variant_col.insertRangeFrom(*dynamic_src.variant_column, start, length, *global_discriminators_mapping, shared_variant_discr);
