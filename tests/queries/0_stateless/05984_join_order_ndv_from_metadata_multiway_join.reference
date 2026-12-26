@@ -1,0 +1,8 @@
+The join with `ids` leaves the 100 rows of `fact` whose keys are not in `ones`: rows of the join of the three tables	0
+The estimated rows of that join, by each algorithm of the join order: not the 100 rows times the 10000 rows of `ones`.
+dpsub	10.00 thousand
+dpsize	10.00 thousand
+dphyp	10.00 thousand
+greedy	10.00 thousand
+The join of the two tables themselves takes the numbers of both keys: every row of `ones` joins most rows of `fact`.
+1.00 billion
