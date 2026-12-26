@@ -157,7 +157,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_release)' --workflow "NightlyKeeperFaults" --ci --timestamp
 
   keeper_stress_faults:
-    runs-on: [self-hosted, arm-large]
+    runs-on: [self-hosted, keeper-disk-primary]
     needs:
     - build_arm_release
     - config_workflow
@@ -195,6 +195,46 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Keeper Stress (Faults)' --workflow "NightlyKeeperFaults" --ci --timestamp
 
+  keeper_stress_faults_retry:
+    runs-on: [self-hosted, keeper-disk-alternate]
+    needs:
+    - build_arm_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - keeper_stress_faults
+    if: ${{ !cancelled() && needs.keeper_stress_faults.result == 'failure' && needs.keeper_stress_faults.outputs.pipeline_status == 'failure' && needs.keeper_stress_faults.outputs.data != '' && fromJson(needs.keeper_stress_faults.outputs.data).retry_requested == true }}
+    name: "Keeper Stress (Faults retry)"
+    timeout-minutes: 1445
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Keeper Stress (Faults retry)' --workflow "NightlyKeeperFaults" --ci --timestamp
+
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
@@ -203,6 +243,7 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - keeper_stress_faults
+    - keeper_stress_faults_retry
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:

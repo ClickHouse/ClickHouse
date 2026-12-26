@@ -373,6 +373,21 @@ class PullRequestPushYamlGen:
                 (j for j in self.workflow_config.config.jobs if j.name == job.name),
                 None,
             )
+            if orig_job and orig_job.gh_retry_of:
+                # The upstream failure stays visible. Avoid queueing a retry
+                # on lost runners, cancellation, or missing job output.
+                source = orig_job.gh_retry_of
+                if not job.always_run or source not in orig_job.run_after or orig_job.digest_config:
+                    raise ValueError(f"{job.name} must be an uncached always_run job ordered after {source}")
+                upstream = f"needs.{Utils.normalize_string(source)}"
+                if_expression = (
+                    "\n    if: ${{ !cancelled()"
+                    f" && {upstream}.result == 'failure'"
+                    f" && {upstream}.outputs.pipeline_status == 'failure'"
+                    f" && {upstream}.outputs.data != ''"
+                    f" && fromJson({upstream}.outputs.data).retry_requested == true"
+                    " }}"
+                )
             if (
                 orig_job
                 and getattr(orig_job, "timeout", None)

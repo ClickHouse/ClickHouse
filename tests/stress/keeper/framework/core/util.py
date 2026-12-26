@@ -98,7 +98,7 @@ def host_sh(cmd, timeout=None):
                 print(f"[keeper][host_sh] timeout={timeout} cmd={cmd} (killed process group)")
                 raise
         print(f"[keeper][host_sh] cmd={cmd} res={p.returncode} stdout={out}")
-        return {"out": out or ""}
+        return {"out": out or "", "returncode": p.returncode}
     except subprocess.TimeoutExpired:
         raise
     except Exception:
