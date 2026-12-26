@@ -531,6 +531,9 @@ public:
         /// checks that would break the loading of already-existing tables are gated on it.
         void check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const;
 
+        /// `merged_block` may also have calculated columns, such as the key expressions, which are not stored in the part.
+        void checkNestedArraySizes(const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const;
+
         [[nodiscard]] String getModeName() const;
 
         /// True when both tables would merge a part with identical semantics, i.e. every
@@ -2804,6 +2807,8 @@ private:
         size_t backoff_ms,
         size_t max_backoff_ms,
         size_t max_tries);
+
+    void loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception);
 
     /// Create zero-copy exclusive lock for part and disk. Useful for coordination of
     /// distributed operations which can lead to data duplication. Implemented only in ReplicatedMergeTree.

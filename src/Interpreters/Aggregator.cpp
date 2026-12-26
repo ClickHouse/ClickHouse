@@ -925,10 +925,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (!params.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
         method_chosen = AggregatedDataVariants::Type::key_string;
 
-    /// See `Params::enable_fixed_and_packed_string_keys` and
-    /// `Params::enable_nullable_fixed_and_packed_string_keys`.
+    /// See `Params::enable_fixed_and_packed_string_keys` and `AggregationHashVersion`.
     if (AggregatedDataVariants::isKeysAndPackedString(method_chosen)
-        && (!params.enable_fixed_and_packed_string_keys || (has_nullable_keys && !params.enable_nullable_fixed_and_packed_string_keys)))
+        && (!params.enable_fixed_and_packed_string_keys
+            || (has_nullable_keys && params.hash_version < AggregationHashVersion::NullableKeysAndPackedString)))
         method_chosen = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method_chosen, has_nullable_keys);
 
     /// Special case of `GROUP BY` with no aggregate functions (effectively `DISTINCT`): use a void-mapped
