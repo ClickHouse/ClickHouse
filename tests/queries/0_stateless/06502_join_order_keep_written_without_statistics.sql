@@ -59,7 +59,7 @@ CREATE TABLE nation_policy (id UInt64, name String) ENGINE = MergeTree ORDER BY 
 CREATE TABLE nation_tags (id UInt64, tags Array(String)) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE nation_log (id UInt64, name String) ENGINE = Log;
 
-INSERT INTO orders SELECT number, number % 1000 FROM numbers(50000);
+INSERT INTO orders SELECT number, number % 1000 FROM numbers(5000);
 INSERT INTO customer SELECT number, number % 25 FROM numbers(1000);
 INSERT INTO nation SELECT number, concat('n', toString(number)) FROM numbers(25);
 INSERT INTO nation_stats SELECT number, concat('n', toString(number)) FROM numbers(25);
@@ -263,8 +263,9 @@ FROM (
     EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
 )
 WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
-SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7';
-SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+-- The written order without the optimizer builds the cross product, so the results are compared on a part of `orders`.
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7' AND o.id < 500;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7' AND o.id < 500
 SETTINGS query_plan_optimize_join_order_limit = 0;
 
 SELECT '-- a CROSS JOIN that only another order avoids: reordered';
