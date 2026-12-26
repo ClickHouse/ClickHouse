@@ -845,16 +845,20 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
     /// when a filesystem cache is below; without one, leave the header read as the plain case does.
     const bool cache_below = !filesystem_caches.empty();
     ReadBufferFromFileBase * bounded_source = nullptr;
+    std::optional<size_t> source_bound;
     if (layers && bound_encryption_header_read && cache_below)
     {
         const size_t headers_size = layers * FileEncryption::Header::kSize;
         impl->setReadUntilPosition(headers_size);
         impl->setReadBounds(0, headers_size);
         bounded_source = impl.get();
+        source_bound = headers_size;
     }
     else if (layers && initial_read_until_position)
     {
-        impl->setReadUntilPosition(*initial_read_until_position + layers * FileEncryption::Header::kSize);
+        const size_t bound = *initial_read_until_position + layers * FileEncryption::Header::kSize;
+        impl->setReadUntilPosition(bound);
+        source_bound = bound;
     }
 
     /// The header of a file never changes: the cache is only set for disks where every write creates a new blob, so it is
@@ -869,10 +873,12 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             header_cache_key = &blob.remote_path;
     }
 
+    size_t remaining_layers = layers;
     for (const auto & dec : decryption_stages)
     {
         if (!dec.key_finder)
             continue;
+        --remaining_layers;
 
         FileEncryption::Header header;
         if (header_cache_key)
@@ -908,6 +914,14 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             std::move(impl),
             key,
             header);
+        /// Propagate the initial right bound set on the underlying source onto each decryption
+        /// wrapper so its tracked `read_until_position` stays in sync with `in` and a subsequent
+        /// `setReadUntilEnd()` does not short-circuit as a no-op.
+        if (source_bound)
+        {
+            const size_t layer_bound = *source_bound - (layers - remaining_layers) * FileEncryption::Header::kSize;
+            impl->setReadUntilPosition(layer_bound);
+        }
     }
 
     /// The header bounds would otherwise stay for the buffer's lifetime and cut the cache's segments of later reads at
