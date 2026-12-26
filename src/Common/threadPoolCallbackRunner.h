@@ -464,6 +464,8 @@ public:
     }
 };
 
+class ShutdownHelper;
+
 /// Has a task queue and a set of threads from ThreadPool.
 /// Per-task overhead is lower than in ThreadPool because ThreadGroup is not switched, stack trace is
 /// not propagated, etc.
@@ -532,7 +534,8 @@ private:
     std::mutex mutex;
     size_t threads = 0;
     bool shutdown_requested = false;
-    std::condition_variable shutdown_cv;
+    /// Held by the workers that run. `threads` also counts the ones still in the pool's queue.
+    std::shared_ptr<ShutdownHelper> alive;
 
     std::deque<std::function<void()>> queue;
 
@@ -569,6 +572,7 @@ private:
     ///     from step 2). We're stuck.
     void startMoreThreadsIfNeeded(size_t active_tasks_, std::unique_lock<std::mutex> &);
 
+    NamedJob makeWorkerJob();
     void threadFunction();
 };
 

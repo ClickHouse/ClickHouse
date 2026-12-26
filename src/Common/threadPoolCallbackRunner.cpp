@@ -5,6 +5,8 @@
 
 #include <Common/futex.h>
 
+#include <shared_mutex>
+
 namespace DB
 {
 
@@ -23,6 +25,7 @@ void ThreadPoolCallbackRunnerFast::initThreadPool(ThreadPool & pool_, size_t max
     max_threads = max_threads_;
     thread_name = thread_name_;
     thread_group = thread_group_;
+    alive = makeServerOwned<ShutdownHelper>();
 }
 
 ThreadPoolCallbackRunnerFast::ThreadPoolCallbackRunnerFast(Mode mode_) : mode(mode_)
@@ -47,17 +50,32 @@ void ThreadPoolCallbackRunnerFast::shutdown()
 #else
     queue_cv.notify_all();
 #endif
-    shutdown_cv.wait(lock, [&] { return threads == 0; });
+    lock.unlock();
 
+    /// The workers still in the pool's queue find the shutdown when they start and do not touch `this`.
+    if (alive)
+        alive->shutdown();
+
+    lock.lock();
     if (mode == Mode::ThreadPool)
         chassert(active_tasks.load() == queue.size());
+}
+
+NamedJob ThreadPoolCallbackRunnerFast::makeWorkerJob()
+{
+    return NamedJob{thread_name, makeServerOwnedJob([this, alive_ = alive]
+    {
+        std::shared_lock lock(*alive_, std::try_to_lock);
+        if (lock.owns_lock())
+            threadFunction();
+    })};
 }
 
 void ThreadPoolCallbackRunnerFast::startMoreThreadsIfNeeded(size_t active_tasks_, std::unique_lock<std::mutex> &)
 {
     while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
     {
-        pool->scheduleOrThrow(NamedJob{thread_name, [this] { threadFunction(); }});
+        pool->scheduleOrThrow(makeWorkerJob());
         ++threads; // only if scheduleOrThrow didn't throw
     }
 }
@@ -112,11 +130,21 @@ bool ThreadPoolCallbackRunnerFast::trySchedule(std::function<void()> f)
 
         if (mode == Mode::ThreadPool)
         {
-            while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
+            try
             {
-                if (!pool->trySchedule(NamedJob{thread_name, [this] { threadFunction(); }}))
-                    break;
-                ++threads;
+                while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
+                {
+                    if (!pool->trySchedule(makeWorkerJob()))
+                        break;
+                    ++threads;
+                }
+            }
+            catch (...)
+            {
+                /// Same as in `operator()`.
+                queue.pop_back();
+                active_tasks.fetch_sub(1, std::memory_order_relaxed);
+                throw;
             }
 
             if (threads == 0)
@@ -261,15 +289,13 @@ void ThreadPoolCallbackRunnerFast::threadFunction()
 
             if (shutdown_requested || timed_out)
             {
-                /// Important that we destroy the `ThreadGroupSwitcher` before decrementing `threads`.
+                /// Important that we destroy the `ThreadGroupSwitcher` before `shutdown()` returns.
                 /// Otherwise ~ThreadGroupSwitcher may access global Context after the query is
                 /// finished, which may race with mutating Context (specifically, Settings) at the
                 /// start of next query.
                 switcher.reset();
 
                 threads -= 1;
-                if (threads == 0)
-                    shutdown_cv.notify_all();
 
                 return;
             }
