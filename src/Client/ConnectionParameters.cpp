@@ -12,6 +12,7 @@
 #include <Common/isLocalAddress.h>
 #include <Common/DNSResolver.h>
 #include <Client/ClientBaseHelpers.h>
+#include <Client/TerminalPrompts.h>
 
 #include "config.h"
 
@@ -29,6 +30,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int REQUIRED_PASSWORD;
     extern const int SSH_AGENT_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -109,18 +111,34 @@ String readPublicKeyBlob(const String & private_key_filename)
     return blob;
 }
 
-String askPassphrase(const String & key_name)
+String askPassphrase(const String & key_name, bool & cancelled)
 {
-    String prompt = fmt::format("Enter the passphrase for the SSH key {}: ", key_name);
-    char buf[1000] = {};
-    if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), 0))
-        return result;
+    String prompt = fmt::format("Enter the passphrase for the SSH key {}: ", escapeForPrompt(key_name));
+    /// Do not throw across `libssh`'s C callback frame: returning an empty passphrase causes
+    /// `ssh_pki_import_privkey_file` to fail cleanly without unwinding through C code.
+    if (auto passphrase = readPassword(prompt))
+        return std::move(*passphrase);
+    cancelled = true;
     return {};
 }
 
 SSHKey loadPrivateKey(const String & filename, const std::optional<String> & passphrase)
 {
-    SSHKey key = SSHKeyFactory::makePrivateKeyFromFile(filename, passphrase, [&filename] { return askPassphrase(filename); });
+    bool cancelled = false;
+    SSHKey key;
+    try
+    {
+        key = SSHKeyFactory::makePrivateKeyFromFile(
+            filename, passphrase, [&filename, &cancelled] { return askPassphrase(filename, cancelled); });
+    }
+    catch (...)
+    {
+        if (cancelled)
+            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Passphrase input was cancelled");
+        throw;
+    }
+    if (cancelled)
+        throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Passphrase input was cancelled");
     if (!key.isPrivate())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "File {} did not contain a private key (is it a public key?)", filename);
     return key;
@@ -251,6 +269,8 @@ SSHKey getSSHKey(const String & host, const String & user, UInt16 port, const St
         }
         catch (const Exception & e)
         {
+            if (e.code() == ErrorCodes::REQUIRED_PASSWORD)
+                throw;
             fmt::print(stderr, "Cannot use the SSH key from {}: {}\n", identity_file, e.message());
             unusable_identity_files.push_back(identity_file);
             continue;
@@ -359,10 +379,11 @@ ConnectionParameters::ConnectionParameters(const Poco::Util::AbstractConfigurati
         }
         if (password_prompt)
         {
-            std::string prompt{"Password for user (" + user + "): "};
-            char buf[1000] = {};
-            if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), 0))
-                password = result;
+            String prompt = fmt::format("Password for user ({}): ", escapeForPrompt(user));
+            if (auto typed = readPassword(prompt))
+                password = std::move(*typed);
+            else
+                throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Password input was cancelled");
         }
 
         if (config.has("one-time-password"))
@@ -372,7 +393,7 @@ ConnectionParameters::ConnectionParameters(const Poco::Util::AbstractConfigurati
         }
         else if (config.getBool("ask-password-2fa", false))
         {
-            std::string prompt{"TOTP for user (" + user + "): "};
+            String prompt = fmt::format("TOTP for user ({}): ", escapeForPrompt(user));
             char buf[1000] = {};
             if (auto * result = readpassphrase(prompt.c_str(), buf, sizeof(buf), RPP_ECHO_ON))
                 password += "+" + std::string(result);
