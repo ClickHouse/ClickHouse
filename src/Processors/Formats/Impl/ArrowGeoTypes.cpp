@@ -206,7 +206,7 @@ inline bool readWKTEmptyToken(ReadBuffer & in_buffer)
 }
 
 /// "()" (separators allowed in between) is an empty element list: "LINESTRING()" == "LINESTRING
-/// EMPTY". Legal at every nesting depth, so "POLYGON(())" is a polygon with one empty ring.
+/// EMPTY". Legal at every nesting depth, so "POLYGON(())" is an empty polygon too.
 /// Call right after readOpenBracket; consumes the closing ')' when the list is empty.
 inline bool checkWKTEmptyList(ReadBuffer & in_buffer)
 {
@@ -572,13 +572,20 @@ static void appendLineStringToGeoColumn(const Geo::LineString & line, IColumn & 
 static void appendPolygonToGeoColumn(const Geo::Polygon & polygon, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
+    auto & offsets = array.getOffsets();
+
+    /// `Geo::Polygon` always has an exterior ring: it is empty when the polygon has no rings.
+    if (polygon.outer.empty() && polygon.inners.empty())
+    {
+        offsets.push_back(offsets.back());
+        return;
+    }
 
     appendLineStringToGeoColumn(Geo::LineString(polygon.outer.begin(), polygon.outer.end()), array.getData());
 
     for (const auto & inner_circle : polygon.inners)
         appendLineStringToGeoColumn(Geo::LineString(inner_circle.begin(), inner_circle.end()), array.getData());
 
-    auto & offsets = array.getOffsets();
     offsets.push_back(offsets.back() + polygon.inners.size() + 1);
 }
 
