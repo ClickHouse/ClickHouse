@@ -60,3 +60,6 @@ enum_checked	0	1
 1
 f	1
 1.6725
+float_precise	0	1
+1.6725
+float_precise_again	1	0

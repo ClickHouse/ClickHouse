@@ -153,7 +153,11 @@ touch -d "1 minute ago" "${USER_FILES_PATH}/${FLOAT_FILE}"
 FLOAT_SOURCE="file('${FLOAT_FILE}', Parquet, 'f Float64')"
 $CLICKHOUSE_CLIENT -q "SELECT f != 1.6725 FROM ${FLOAT_SOURCE} SETTINGS use_columns_cache = 1, precise_float_parsing = 0"
 $CLICKHOUSE_CLIENT -q "SELECT column, count() FROM system.columns_cache WHERE endsWith(part, '/${FLOAT_FILE}') GROUP BY column"
-$CLICKHOUSE_CLIENT -q "SELECT f FROM ${FLOAT_SOURCE} SETTINGS use_columns_cache = 1, precise_float_parsing = 1"
+FLOAT_QUERY="SELECT f FROM ${FLOAT_SOURCE} SETTINGS use_columns_cache = 1, precise_float_parsing = 1"
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_float_precise" -q "${FLOAT_QUERY}"
+events float_precise
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_float_precise_again" -q "${FLOAT_QUERY}"
+events float_precise_again
 rm -f "${USER_FILES_PATH}/${FLOAT_FILE}"
 
 rm -f "${FILE_PATH}"

@@ -29,6 +29,10 @@ SELECT x != 1.6725, f32 = toFloat32('-7.887994e-21'), s = x, n = x, nd = x, lc =
 FROM file(currentDatabase() || '_06492.{{ format }}', '{{ format }}', '{{ STRUCTURE }}') ORDER BY id
 SETTINGS precise_float_parsing = 0;
 
+INSERT INTO FUNCTION file(currentDatabase() || '_06492_malformed.{{ format }}', '{{ format }}') SELECT 'e5' AS f;
+SELECT f FROM file(currentDatabase() || '_06492_malformed.{{ format }}', '{{ format }}', 'f Float64'); -- { serverError CANNOT_PARSE_NUMBER }
+SELECT f FROM file(currentDatabase() || '_06492_malformed.{{ format }}', '{{ format }}', 'f Float64') SETTINGS precise_float_parsing = 0;
+
 {% endfor -%}
 
 SELECT 'Arrow, BFloat16 as text';
