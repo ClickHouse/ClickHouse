@@ -393,7 +393,6 @@ namespace JSONUtils
         return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
     }
 
-    /// Inserts `text` if the column can hold it as a string or as the name of an enum value.
     static bool tryInsertText(IColumn & column, const DataTypePtr & type, const String & text)
     {
         auto nested_type = removeNullable(type);
