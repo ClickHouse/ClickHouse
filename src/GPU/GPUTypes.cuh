@@ -132,7 +132,20 @@ enum class GPUAggregationKind : int
     Max = 2,
     Count = 3,
     Mean = 4,
+    VarPop = 5,
+    VarSamp = 6,
+    StddevPop = 7,
+    StddevSamp = 8,
+    /// Of `x * x`: only a partial result of a variance, not an aggregate of a query.
+    SumSquares = 9,
 };
+
+/// A variance or a standard deviation, which is finished of a `count`, a `sum` and a `SumSquares`.
+__host__ __device__ constexpr bool isVariance(GPUAggregationKind aggregation)
+{
+    return aggregation == GPUAggregationKind::VarPop || aggregation == GPUAggregationKind::VarSamp
+        || aggregation == GPUAggregationKind::StddevPop || aggregation == GPUAggregationKind::StddevSamp;
+}
 
 struct GPUGroupByAggregate
 {
