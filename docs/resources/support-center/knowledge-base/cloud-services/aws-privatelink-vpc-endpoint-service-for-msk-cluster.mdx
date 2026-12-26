@@ -10,13 +10,12 @@ keywords: ['AWS PrivateLink', 'VPC endpoint service', 'MSK', 'Kafka', 'ClickPipe
 
 This guide explains how to expose an Amazon MSK cluster to ClickPipes with [AWS PrivateLink VPC endpoint services](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html).
 
-Use this approach when [MSK multi-VPC connectivity](/integrations/clickpipes/networking/aws-privatelink#msk-multi-vpc) is not available or not sufficient, for example:
+If ClickPipes and your MSK Provisioned cluster are in the same AWS Region, we recommend [MSK multi-VPC connectivity](/integrations/clickpipes/networking/aws-privatelink#msk-multi-vpc). See the [AWS requirements and limitations](https://docs.aws.amazon.com/msk/latest/developerguide/aws-access-mult-vpc.html#mvpc-requirements).
+
+Use VPC endpoint services when multi-VPC connectivity does not meet your requirements, for example:
 
 - Cross-region connectivity from ClickPipes to MSK.
-- MSK Express clusters.
 - Kafka setups that must preserve broker hostnames over private connectivity.
-
-For same-region standard MSK clusters, MSK multi-VPC connectivity is usually simpler and is the recommended option.
 
 The same PrivateLink pattern can also be used for self-managed or on-premises Kafka clusters that are exposed through AWS, but the examples in this article use MSK.
 
