@@ -209,12 +209,6 @@ public:
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
 
-    /// Detach all source-side view-dependency edges of a source table (the table is the source of one
-    /// or more materialized views) and return the list of dependent views. Used by `RENAME TABLE`
-    /// to re-key these edges under the new storage id via `addSourceViewDependencies`.
-    std::vector<StorageID> takeSourceViewDependencies(const StorageID & source_table_id);
-    void addSourceViewDependencies(const StorageID & source_table_id, const std::vector<StorageID> & view_ids);
-
     /// Check that all dependent views of a streaming source table are ready.
     /// Returns the list of ready views, or empty if not all are ready yet.
     /// During server startup, returns empty to prevent streaming engines from
@@ -380,8 +374,9 @@ private:
     /// View dependencies between a source table and its view.
     ///
     /// Both tables of an edge are identified by name only, never by UUID. The edges come from the names in the
-    /// definitions of the views (they are added while the metadata is loaded, before the tables exist), and they
-    /// follow the names on `RENAME` and `EXCHANGE`.
+    /// definitions of the views (they are added while the metadata is loaded, before the tables exist).
+    /// A rename of a view moves its edge to the new name of the view. A rename or an exchange of a source leaves
+    /// the edges on the name, because it does not rewrite the definitions of the views.
     ///
     /// `getDependentViews` returns the id of a view as it is stored here, and the insert pipeline uses this id as
     /// the identity of the view: it is a part of the insert deduplication token, see `DeduplicationInfo::setViewID`.

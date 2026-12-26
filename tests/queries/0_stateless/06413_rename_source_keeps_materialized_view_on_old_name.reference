@@ -1,0 +1,6 @@
+swap, views of	t	['mv']
+swap, views of	t_old	[]
+swap, rows in dst	[1]
+rename back, rows in dst	[1,3]
+drop, views of	r	[]
+drop, rows in r and v	1	0
