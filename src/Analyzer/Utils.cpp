@@ -1884,7 +1884,6 @@ bool decimalFieldFitsPrecision(const Field & field, const IDataType & type)
         case Field::Types::Decimal64: return decimalFitsPrecision<Decimal64>(field, type);
         case Field::Types::Decimal128: return decimalFitsPrecision<Decimal128>(field, type);
         case Field::Types::Decimal256: return decimalFitsPrecision<Decimal256>(field, type);
-        case Field::Types::Decimal512: return decimalFitsPrecision<Decimal512>(field, type);
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -2181,7 +2180,6 @@ bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const D
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
-        case TypeIndex::Decimal512:
         {
             const Field value = (*column)[row];
             if (!decimalFieldFitsPrecision(value, *type))
