@@ -20,20 +20,13 @@ namespace ErrorCodes
 template <bool reverse>
 struct ArrayFillImpl
 {
-    /// Declarative signature — fills positions where the lambda returns
-    /// false with the previous (or next, for the reverse variant) element;
-    /// element type of the source array is preserved. Lambda return type
-    /// follows the boolean-predicate convention used by `arrayFilter`.
-    static constexpr auto signature =
-        "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array(T : Any), ...) -> Array(T)";
-
     static bool needBoolean() { return true; }
     static bool needExpression() { return true; }
     static bool needOneArray() { return false; }
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return make_intrusive<DataTypeArray>(array_element);
+        return std::make_shared<DataTypeArray>(array_element);
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
@@ -41,38 +34,51 @@ struct ArrayFillImpl
         const ColumnUInt8 * column_fill = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
         const IColumn & in_data = array.getData();
-        IColumn::OffsetsView in_offsets = array.getOffsets();
+        const IColumn::Offsets & in_offsets = array.getOffsets();
         auto column_data = in_data.cloneEmpty();
         IColumn & out_data = *column_data.get();
 
         if (column_fill)
         {
-            IColumn::FilterView fill = column_fill->getData();
+            const IColumn::Filter & fill = column_fill->getData();
 
             size_t array_begin = 0;
+            size_t array_end = 0;
             size_t begin = 0;
+            size_t end = 0;
 
             out_data.reserve(in_data.size());
 
             for (auto in_offset : in_offsets)
             {
-                const size_t array_end = in_offset;
+                array_end = in_offset;
 
-                while (begin < array_end)
+                for (; end < array_end; ++end)
                 {
-                    const UInt8 value = fill[begin];
-                    size_t end = begin + 1;
-                    while (end < array_end && fill[end] == value)
-                        ++end;
+                    if (end + 1 == array_end || fill[end + 1] != fill[begin])
+                    {
+                        if (fill[begin])
+                            out_data.insertRangeFrom(in_data, begin, end + 1 - begin);
+                        else
+                        {
+                            if constexpr (reverse)
+                            {
+                                if (end + 1 == array_end)
+                                    out_data.insertManyFrom(in_data, end, end + 1 - begin);
+                                else
+                                    out_data.insertManyFrom(in_data, end + 1, end + 1 - begin);
+                            }
+                            else
+                            {
+                                if (begin == array_begin)
+                                    out_data.insertManyFrom(in_data, array_begin, end + 1 - begin);
+                                else
+                                    out_data.insertManyFrom(in_data, begin - 1, end + 1 - begin);
+                            }
+                        }
 
-                    if (value)
-                        out_data.insertRangeFrom(in_data, begin, end - begin);
-                    else if constexpr (reverse)
-                        out_data.insertManyFrom(in_data, end == array_end ? end - 1 : end, end - begin);
-                    else
-                        out_data.insertManyFrom(in_data, begin == array_begin ? array_begin : begin - 1, end - begin);
-
-                    begin = end;
+                        begin = end + 1;
+                    }
                 }
 
                 array_begin = array_end;
@@ -97,14 +103,6 @@ struct ArrayFillImpl
 
             for (auto in_offset : in_offsets)
             {
-                /// Skip empty sub-arrays: there is nothing to fill, and computing
-                /// `array_end = in_offset - 1` would underflow to SIZE_MAX,
-                /// which can cause out-of-bounds reads in `insertManyFrom` for
-                /// column types that eagerly access the source offsets/chars
-                /// (e.g. `ColumnString`). See issue #12263 for the original report.
-                if (in_offset == array_begin)
-                    continue;
-
                 array_end = in_offset - 1;
 
                 if constexpr (reverse)
@@ -145,8 +143,8 @@ regardless of any condition.
         {"[, cond1_arr, ... , condN_arr]", "Optional. N condition arrays providing additional arguments to the lambda function.", {"Array(T)"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns an array", {"Array(T)"}};    FunctionDocumentation::Examples examples = {
-        {"Example with single array", "SELECT arrayFill(x -> not isNull(x), [1, null, 2, null]) AS res", "[1,1,2,2]"},
-        {"Example with two arrays", "SELECT arrayFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], [10, 2, 8, 5]) AS res", "[5,5,6,6]"}
+        {"Example with single array", "SELECT arrayFill(x -> not isNull(x), [1, null, 2, null]) AS res", "[1, 1, 2, 2]"},
+        {"Example with two arrays", "SELECT arrayFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], [10, 2, 8, 5]) AS res", "[5, 5, 6, 6]"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
@@ -170,8 +168,8 @@ regardless of any condition.
     };
     FunctionDocumentation::ReturnedValue returned_value_reverse = {"Returns an array with elements of the source array replaced by the results of the lambda.", {"Array(T)"}};
     FunctionDocumentation::Examples examples_reverse = {
-        {"Example with a single array", "SELECT arrayReverseFill(x -> not isNull(x), [1, null, 2, null]) AS res", "[1,2,2,NULL]"},
-        {"Example with two arrays", "SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], [10, 2, 8, 5]) AS res;", "[5,6,6,2]"}
+        {"Example with a single array", "SELECT arrayReverseFill(x -> not isNull(x), [1, null, 2, null]) AS res", "[1, 2, 2, NULL]"},
+        {"Example with two arrays", "SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], [10, 2, 8, 5]) AS res;", "[5, 6, 6, 2]"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_reverse = {20, 1};
     FunctionDocumentation::Category category_reverse = FunctionDocumentation::Category::Array;

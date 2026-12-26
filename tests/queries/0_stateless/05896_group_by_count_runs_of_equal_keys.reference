@@ -1,9 +1,0 @@
-UInt32 runs4	1
-UInt64 runs4	1
-UInt32 r65	1
-UInt64 first_window_40_runs	1
-UInt64 first_window_41_runs	1
-UInt64 first_window_49_runs	1
-UInt64 runs4 max_block_size=128	1
-Float64 runs4	1
-UInt64 runs4 max_threads=4 frozen	1

@@ -1,44 +1,34 @@
 #pragma once
 
 #include "config.h"
-#include <base/clickhouseGetEnv.h>
 
 #if USE_NURAFT
 
-#include <atomic>
 #include <filesystem>
 
-#include <Coordination/ACLMap.h>
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
-#include <Coordination/KeeperStorage.h>
-#include <Coordination/KeeperStorageImpl.h>
-#include <Coordination/KeeperMemNodesStorage.h>
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Coordination/KeeperCommon.h>
-#include <Coordination/KeeperLogStore.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <Disks/DiskLocal.h>
-#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
-
-#include <IO/ReadBufferFromFileDecorator.h>
 
 #include <Poco/Logger.h>
 #include <Poco/ConsoleChannel.h>
 
 #include <libnuraft/log_entry.hxx>
+#include <libnuraft/log_store.hxx>
 
 #include <gtest/gtest.h>
 
 namespace DB::CoordinationSetting
 {
+    extern const CoordinationSettingsBool experimental_use_rocksdb;
     extern const CoordinationSettingsNonZeroUInt64 rotate_log_storage_interval;
     extern const CoordinationSettingsUInt64 reserved_log_items;
     extern const CoordinationSettingsUInt64 snapshot_distance;
-    extern const CoordinationSettingsMilliseconds nuraft_snapshot_sync_ctx_timeout_ms;
 }
 
 namespace fs = std::filesystem;
@@ -46,7 +36,7 @@ struct ChangelogDirTest
 {
     std::string path;
     bool drop;
-    explicit ChangelogDirTest(std::string path_, bool drop_ = true) : path(std::move(path_)), drop(drop_)
+    explicit ChangelogDirTest(std::string path_, bool drop_ = true) : path(path_), drop(drop_)
     {
         EXPECT_FALSE(fs::exists(path)) << "Path " << path << " already exists, remove it to run test";
         fs::create_directory(path);
@@ -59,101 +49,103 @@ struct ChangelogDirTest
     }
 };
 
-DB::KeeperContextPtr makeKeeperContext(bool use_lsmt_storage, std::shared_ptr<DB::CoordinationSettings> settings = nullptr);
+struct CompressionParam
+{
+    bool enable_compression;
+    std::string extension;
+};
 
-/// Shared fixture logic. Not instantiated directly: the concrete fixtures below pick the parameter
-/// set (storage implementation, optionally times compression).
-class CoordinationTestBase
+template <typename TStorage, bool enable_compression_param>
+struct TestParam
+{
+    using Storage = TStorage;
+    static constexpr bool enable_compression = enable_compression_param;
+};
+
+template<typename TestType>
+class CoordinationTest : public ::testing::Test
 {
 public:
+    using Storage = typename TestType::Storage;
+    static constexpr bool enable_compression = TestType::enable_compression;
+    std::string extension;
+
     DB::KeeperContextPtr keeper_context;
     LoggerPtr log{getLogger("CoordinationTest")};
-    bool use_lsmt_storage = false;
 
-    /// A fully-operational fixture context (logs already preprocessed).
-    [[nodiscard]] DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
+    void SetUp() override
     {
-        auto context = ::makeKeeperContext(use_lsmt_storage, std::move(settings));
-        context->setLocalLogsPreprocessed();
-        return context;
-    }
-
-    void commonSetup()
-    {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
-        const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
-        Poco::Logger::root().setLevel(log_level ? log_level : "none");
-        keeper_context = makeKeeperContext();
+        Poco::Logger::root().setLevel("trace");
+
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+#if USE_ROCKSDB
+        (*settings)[DB::CoordinationSetting::experimental_use_rocksdb] = std::is_same_v<Storage, DB::KeeperRocksStorage>;
+#else
+        (*settings)[DB::CoordinationSetting::experimental_use_rocksdb] = 0;
+#endif
+        keeper_context = std::make_shared<DB::KeeperContext>(true, settings);
+        keeper_context->setLocalLogsPreprocessed();
+        keeper_context->setRocksDBOptions();
+        extension = enable_compression ? ".zstd" : "";
     }
 
-    void setLogDirectory(const std::string & path) const { keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", path)); }
+    void setLogDirectory(const std::string & path) { keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", path)); }
 
-    void setSnapshotDirectory(const std::string & path) const
+    void setSnapshotDirectory(const std::string & path)
     {
         keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", path));
     }
 
-    void setStateFileDirectory(const std::string & path) const
+    void setRocksDBDirectory(const std::string & path)
+    {
+        keeper_context->setRocksDBDisk(std::make_shared<DB::DiskLocal>("RocksDisk", path));
+    }
+
+    void setStateFileDirectory(const std::string & path)
     {
         keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", path));
     }
 };
 
-/// Parametrized by storage implementation.
-class CoordinationTest : public CoordinationTestBase, public ::testing::TestWithParam</*use_lsmt_storage*/ bool>
+template <typename Storage>
+void addNode(Storage & storage, const std::string & path, const std::string & data, int64_t ephemeral_owner = 0, uint64_t acl_id = 0)
 {
-    void SetUp() override
-    {
-        use_lsmt_storage = GetParam();
-        commonSetup();
-    }
-};
+    using Node = typename Storage::Node;
+    Node node{};
+    node.setData(data);
+    if (ephemeral_owner)
+        node.stats.setEphemeralOwner(ephemeral_owner);
+    node.acl_id = acl_id;
+    storage.container.insertOrReplace(path, node);
+    auto child_it = storage.container.find(path);
+    auto child_path = Coordination::getBaseNodeName(child_it->key);
+    storage.container.updateValue(
+        Coordination::parentNodePath(path),
+        [&](auto & parent)
+        {
+            parent.addChild(child_path);
+            parent.stats.increaseNumChildren();
+        });
+}
 
-struct StorageTypeAndCompression
-{
-    bool use_lsmt_storage = false;
-    bool enable_compression = false;
-};
-
-/// Parametrized by storage implementation times snapshot/log compression. Use for tests that read
-/// `enable_compression` / `extension`.
-class CoordinationTestWithCompression : public CoordinationTestBase, public ::testing::TestWithParam<StorageTypeAndCompression>
-{
-public:
-    bool enable_compression = false;
-    std::string extension;
-
-private:
-    void SetUp() override
-    {
-        use_lsmt_storage = GetParam().use_lsmt_storage;
-        enable_compression = GetParam().enable_compression;
-        extension = enable_compression ? ".zstd" : "";
-        commonSetup();
-    }
-};
-
-/// Creates a committed node.
-void addNode(DB::KeeperStorage & storage, const std::string & path, const std::string & data, int64_t ephemeral_owner = 0, DB::ACLId acl_id = 0, int64_t seq_num = 0);
-
-Coordination::ACLs getUncommittedACLs(DB::KeeperStorage & storage, std::string_view path);
-
-/// Committed-node helpers that only use the implementation-agnostic KeeperStorage API.
-bool committedNodeExists(DB::KeeperStorage & storage, std::string_view path);
-/// Returns "<NO NODE>" if node doesn't exist.
-std::string committedNodeData(DB::KeeperStorage & storage, std::string_view path);
-/// Returns "<NO NODE>" if node doesn't exist.
-std::string uncommittedNodeData(DB::KeeperStorage & storage, std::string_view path);
+using Implementation = testing::Types<TestParam<DB::KeeperMemoryStorage, true>
+                                      ,TestParam<DB::KeeperMemoryStorage, false>
+#if USE_ROCKSDB
+                                      ,TestParam<DB::KeeperRocksStorage, true>
+                                      ,TestParam<DB::KeeperRocksStorage, false>
+#endif
+                                      >;
+TYPED_TEST_SUITE(CoordinationTest, Implementation);
 
 using LogEntryPtr = nuraft::ptr<nuraft::log_entry>;
 
 LogEntryPtr getLogEntry(const std::string & s, size_t term);
 
-/// Wait until the flush that the caller requested (`end_of_append_batch`) makes all logs durable.
-void waitDurableLogs(DB::KeeperLogStore & log_store);
+void waitDurableLogs(nuraft::log_store & log_store);
 
-void assertFileDeleted(const std::string & path);
+void assertFileDeleted(std::string path);
 
 nuraft::ptr<nuraft::log_entry>
 getLogEntryFromZKRequest(size_t term, int64_t session_id, int64_t zxid, const Coordination::ZooKeeperRequestPtr & request);
@@ -164,56 +156,5 @@ ResponseType getSingleResponse(const auto & responses)
     EXPECT_FALSE(responses.empty());
     return dynamic_cast<ResponseType &>(*responses[0].response);
 }
-
-class FailingSnapshotReadBuffer : public DB::ReadBufferFromFileDecorator
-{
-public:
-    FailingSnapshotReadBuffer(std::unique_ptr<DB::ReadBufferFromFileBase> impl_, const std::atomic<bool> & fail_)
-        : DB::ReadBufferFromFileDecorator(std::move(impl_))
-        , fail(fail_)
-    {
-    }
-
-    bool nextImpl() override
-    {
-        if (fail)
-            throw std::runtime_error("Injected snapshot read failure");
-        return DB::ReadBufferFromFileDecorator::nextImpl();
-    }
-
-    size_t getFileOffsetOfBufferEnd() const override { return impl->getFileOffsetOfBufferEnd(); }
-
-private:
-    const std::atomic<bool> & fail;
-};
-
-class TestLocalObjectStorage : public DB::LocalObjectStorage
-{
-public:
-    mutable std::atomic<int> read_count{0};
-    /// Lets a test break one reader mid-transfer: the buffer of this `readObject` call (1-based) throws once `fail_reads` is set.
-    std::atomic<int> failing_read{0};
-    std::atomic<bool> fail_reads{false};
-
-    explicit TestLocalObjectStorage(DB::LocalObjectStorageSettings settings)
-        : DB::LocalObjectStorage(std::move(settings)) {}
-
-    std::unique_ptr<DB::ReadBufferFromFileBase> readObject( /// NOLINT
-        const DB::StoredObject & object,
-        const DB::ReadSettings & read_settings,
-        std::optional<size_t> read_hint,
-        bool use_external_buffer,
-        bool restrict_seek) const override
-    {
-        auto buf = DB::LocalObjectStorage::readObject(object, read_settings, read_hint, use_external_buffer, restrict_seek);
-        if (++read_count == failing_read)
-            return std::make_unique<FailingSnapshotReadBuffer>(std::move(buf), fail_reads);
-        return buf;
-    }
-};
-
-/// The disk class a `type=s3` Keeper disk builds, with local blobs instead of S3.
-std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
-    const std::string & meta_path, const std::string & obj_path, bool plain_metadata = false, DB::DiskPtr meta_disk = nullptr);
 
 #endif

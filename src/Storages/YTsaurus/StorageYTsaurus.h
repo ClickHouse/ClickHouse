@@ -6,8 +6,7 @@
 #if USE_YTSAURUS
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/SecretArgumentsSpec.h>
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 #include <Core/YTsaurus/YTsaurusClient.h>
 #include <Storages/YTsaurus/YTsaurusSettings.h>
 
@@ -19,15 +18,10 @@ struct StorageID;
 struct YTsaurusStorageConfiguration
 {
     YTsaurusSettings settings;
-    VectorWithMemoryTracking<String> http_proxy_urls{};
+    std::vector<String> http_proxy_urls{};
     String cypress_path{};
-    SecretString oauth_token{};
+    String oauth_token{};
     std::optional<String> ytsaurus_columns_description{};
-
-    /// Throws `BAD_ARGUMENTS` if the configuration cannot be used to read a table, e.g. when `cypress_path` is empty.
-    /// It is checked at the configuration level so that every entry point (the table engine, the `ytsaurus` table
-    /// function and the dictionary source) rejects such a configuration instead of failing later while reading.
-    void validate() const;
 };
 
 /**
@@ -35,7 +29,7 @@ struct YTsaurusStorageConfiguration
  *  One stream for dynamic table source.
  *  Multiple stream for static table source.
  */
-class StorageYTsaurus final : public StorageWithCommonVirtualColumns
+class StorageYTsaurus final : public IStorage
 {
 public:
     static YTsaurusStorageConfiguration getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id = nullptr);
@@ -54,10 +48,6 @@ public:
     bool isRemote() const override { return true; }
     bool isExternalDatabase() const override { return true; }
 
-    static VirtualColumnsDescription createVirtuals();
-
-    using StorageWithCommonVirtualColumns::read;
-
     Pipe read(
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
@@ -74,9 +64,6 @@ private:
 
     LoggerPtr log;
 };
-
-/// The `SecretArgumentsSpec` of the `YTsaurus` table engine and the `ytsaurus` table function.
-SecretArgumentsSpec ytsaurusSecretArguments();
 
 }
 #endif

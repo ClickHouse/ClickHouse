@@ -1,27 +1,95 @@
 #pragma once
+#include "config.h"
 
-#include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnString.h>
-#include <DataTypes/DataTypeString.h>
-#include <Functions/FunctionBaseXXConversion.h>
-#include <Interpreters/Context_fwd.h>
-#include <Common/Base64Codec.h>
+#if USE_BASE64
+#    include <base/MemorySanitizer.h>
+#    include <Columns/ColumnFixedString.h>
+#    include <Columns/ColumnString.h>
+#    include <DataTypes/DataTypeString.h>
+#    include <Functions/FunctionBaseXXConversion.h>
+#    include <Interpreters/Context_fwd.h>
+#    include <libbase64.h>
 
-#include <cstddef>
-#include <functional>
-#include <string_view>
+#    include <cstddef>
+#    include <string_view>
 
 namespace DB
 {
 
-using Base64Variant = Base64::Variant;
+enum class Base64Variant : uint8_t
+{
+    Normal,
+    URL
+};
+
+inline std::string preprocessBase64URL(std::string_view src)
+{
+    std::string padded_src;
+    padded_src.reserve(src.size() + 3);
+
+    // Do symbol substitution as described in https://datatracker.ietf.org/doc/html/rfc4648#section-5
+    for (auto s : src)
+    {
+        switch (s)
+        {
+        case '_':
+            padded_src += '/';
+            break;
+        case '-':
+            padded_src += '+';
+            break;
+        default:
+            padded_src += s;
+            break;
+        }
+    }
+
+    /// Insert padding to please aklomp library
+    size_t remainder = src.size() % 4;
+    switch (remainder)
+    {
+        case 0:
+            break; // no padding needed
+        case 1:
+            padded_src.append("==="); // this case is impossible to occur with valid base64-URL encoded input, however, we'll insert padding anyway
+            break;
+        case 2:
+            padded_src.append("=="); // two bytes padding
+            break;
+        default: // remainder == 3
+            padded_src.append("="); // one byte padding
+            break;
+    }
+
+    return padded_src;
+}
+
+inline size_t postprocessBase64URL(UInt8 * dst, size_t out_len)
+{
+    // Do symbol substitution as described in https://datatracker.ietf.org/doc/html/rfc4648#section-5
+    for (size_t i = 0; i < out_len; ++i)
+    {
+        switch (dst[i])
+        {
+        case '/':
+            dst[i] = '_';
+            break;
+        case '+':
+            dst[i] = '-';
+            break;
+        case '=': // stop when padding is detected
+            return i;
+        default:
+            break;
+        }
+    }
+    return out_len;
+}
+
 
 template<Base64Variant variant>
 struct Base64EncodeTraits
 {
-    /// Base64 conversion is linear, so there is no size limit.
-    static constexpr size_t max_input_size = 0;
-
     template<typename Col>
     static size_t getBufferSize(Col const& src_column)
     {
@@ -30,27 +98,25 @@ struct Base64EncodeTraits
         return ((string_length - string_count) / 3 + string_count) * 4 + string_count;
     }
 
-    /// Base64 conversion is linear in the input length, so the cancellation callback is unused.
-    static size_t perform(std::string_view src, UInt8 * dst, const std::function<void()> &, size_t &)
+    static size_t perform(std::string_view src, UInt8 * dst)
     {
-        return Base64::encode(src.data(), src.size(), reinterpret_cast<char *>(dst), variant);
-    }
+        size_t outlen = 0;
+        base64_encode(src.data(), src.size(), reinterpret_cast<char *>(dst), &outlen, 0);
 
-    /// Encodes all rows at once, see `Base64::encodeRows`.
-    static void performRows(const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * dst, UInt64 * dst_offsets)
-    {
-        Base64::encodeRows(reinterpret_cast<const char *>(chars), offsets, n, count, reinterpret_cast<char *>(dst), dst_offsets, variant);
+        /// Base64 library is using AVX-512 with some shuffle operations.
+        /// Memory sanitizer doesn't understand if there was uninitialized memory in SIMD register but it was not used in the result of shuffle.
+        __msan_unpoison(dst, outlen);
+
+        if constexpr (variant == Base64Variant::URL)
+            outlen = postprocessBase64URL(dst, outlen);
+
+        return outlen;
     }
 };
 
 template<Base64Variant variant>
 struct Base64DecodeTraits
 {
-    static constexpr bool has_size_optimization = false;
-    /// Base64 conversion is linear, so there is no size limit.
-    static constexpr size_t max_input_size = 0;
-
-    /// At least `Base64::maxDecodedSize` of every row, as `Base64::decode` requires.
     template<typename Col>
     static size_t getBufferSize(Col const& src_column)
     {
@@ -59,19 +125,25 @@ struct Base64DecodeTraits
         return ((string_length - string_count) / 4 + string_count) * 3 + string_count;
     }
 
-    /// Base64 conversion is linear in the input length, so the cancellation callback is unused.
-    static std::optional<size_t> perform(std::string_view src, UInt8 * dst, const std::function<void()> &, size_t &)
+    static std::optional<size_t> perform(std::string_view src, UInt8 * dst)
     {
-        return Base64::decode(src.data(), src.size(), reinterpret_cast<char *>(dst), variant);
-    }
-
-    /// Decodes all rows at once, see `Base64::decodeRows`.
-    static size_t performRows(
-        const UInt8 * chars, const UInt64 * offsets, size_t n, size_t count, UInt8 * dst, UInt64 * dst_offsets, bool empty_on_invalid)
-    {
-        return Base64::decodeRows(
-            reinterpret_cast<const char *>(chars), offsets, n, count, reinterpret_cast<char *>(dst), dst_offsets, variant, empty_on_invalid);
+        int rc;
+        size_t outlen = 0;
+        if constexpr (variant == Base64Variant::URL)
+        {
+            std::string src_padded = preprocessBase64URL(src);
+            rc = base64_decode(src_padded.data(), src_padded.size(), reinterpret_cast<char *>(dst), &outlen, 0);
+        }
+        else
+        {
+            rc = base64_decode(src.data(), src.size(), reinterpret_cast<char *>(dst), &outlen, 0);
+        }
+        if (rc != 1) [[unlikely]]
+            return std::nullopt;
+        return outlen;
     }
 };
 
 }
+
+#endif

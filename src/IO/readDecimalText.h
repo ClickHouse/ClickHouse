@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/FieldVisitorToString.h>
+#include <IO/ReadHelpers.h>
 #include <Common/intExp.h>
 #include <base/arithmeticOverflow.h>
 
@@ -136,7 +137,7 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
 
                 digits += places;
                 if (after_point)
-                    exponent -= static_cast<int32_t>(places);
+                    exponent -= places;
 
                 if (check_overflow)
                 {
@@ -226,9 +227,9 @@ inline ReturnType readDecimalText(ReadBuffer & buf, T & x, uint32_t precision, u
     {
         int64_t divisor_exp = -static_cast<int64_t>(exponent) - static_cast<int64_t>(scale);
 
-        /// The mantissa fits the native integer, so it is less than 10^(digits10 + 1).
-        if (divisor_exp > std::numeric_limits<typename T::NativeType>::digits10)
+        if (divisor_exp >= std::numeric_limits<typename T::NativeType>::digits10)
         {
+            /// Too big negative exponent
             x.value = 0;
             scale = 0;
             return ReturnType(true);
@@ -242,7 +243,7 @@ inline ReturnType readDecimalText(ReadBuffer & buf, T & x, uint32_t precision, u
         return ReturnType(true);
     }
 
-    scale = static_cast<uint32_t>(static_cast<int32_t>(scale) + exponent);
+    scale += exponent;
     return ReturnType(true);
 }
 
