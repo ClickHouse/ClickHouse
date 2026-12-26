@@ -30,6 +30,8 @@ struct ActionDAGNodes;
 class MergeTreeSetIndex;
 struct KeyDescription;
 
+/// A packed tuple set key can cast the probe by name, while indexes pair the tuple elements by position.
+bool setCastMayReorderTupleElements(const DataTypePtr & probe_type, const Set & set);
 
 /// Canonize the predicate
 /// * push down NOT to leaf nodes
