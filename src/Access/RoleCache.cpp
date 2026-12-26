@@ -24,8 +24,8 @@ namespace DB
 {
 RoleCache::RoleCache(const AccessControl & access_control_, int expiration_time_seconds)
     : access_control(access_control_)
-    , cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
-    , recently_used_enabled_roles(expiration_time_seconds * 1000ll)
+    , cache(std::chrono::seconds(expiration_time_seconds))
+    , recently_used_enabled_roles(std::chrono::seconds(expiration_time_seconds))
 {
 }
 
@@ -58,7 +58,7 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
         if (auto enabled_roles = it->second.lock())
         {
             /// Restarts the expiration time.
-            recently_used_enabled_roles.add(params, enabled_roles);
+            recently_used_enabled_roles.set(params, enabled_roles);
             return enabled_roles;
         }
         enabled_roles_by_params.erase(it);
@@ -68,7 +68,7 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
     EnabledRoles::Notifications notifications;
     collectEnabledRoles(*res, [this](const UUID & id) TSA_NO_THREAD_SAFETY_ANALYSIS { return getRole(id); }, referenced_roles, notifications);
     chassert(notifications.empty()); /// A new `EnabledRoles` has no subscribers yet.
-    recently_used_enabled_roles.add(params, res);
+    recently_used_enabled_roles.set(params, res);
     enabled_roles_by_params.emplace(std::move(params), res);
     return res;
 }
@@ -213,7 +213,7 @@ RolePtr RoleCache::getRole(const UUID & role_id)
     auto role = access_control.tryRead<Role>(role_id);
     if (role)
     {
-        cache.add(role_id, role);
+        cache.set(role_id, role);
         return role;
     }
 
@@ -225,13 +225,9 @@ void RoleCache::roleChanged(const UUID & role_id, const RolePtr & changed_role)
 {
     /// `mutex` is already locked.
 
-    auto role_from_cache = cache.get(role_id);
-    if (role_from_cache)
-    {
-        /// We update the role stored in a cache entry only if that entry has not expired yet.
-        *role_from_cache = changed_role;
-        cache.update(role_id, role_from_cache);
-    }
+    /// We update the role stored in a cache entry only if that entry has not expired yet.
+    if (cache.get(role_id))
+        cache.set(role_id, changed_role);
 
     /// Recalculate the access rights only if this role takes part in some enabled set.
     if (referenced_roles.contains(role_id))
