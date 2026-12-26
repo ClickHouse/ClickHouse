@@ -1,7 +1,3 @@
--- Tags: no-fasttest
--- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
-
 -- A value the query hides is hidden whole in its messages, also when it contains credentials that are hidden anyway,
 -- and a credential that overlaps a hidden value is hidden together with it.
 

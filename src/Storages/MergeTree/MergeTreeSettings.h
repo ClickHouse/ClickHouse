@@ -66,6 +66,7 @@ struct MutableColumnsAndConstraints;
     M(CLASS_NAME, MergeTreeObjectSharedDataSerializationVersion) \
     M(CLASS_NAME, MergeTreeDynamicSerializationVersion) \
     M(CLASS_NAME, MergeTreeObjectTypedSharedDataSerializationVersion) \
+    M(CLASS_NAME, MergeTreeSerializationSpillErrorMode) \
     M(CLASS_NAME, MergeTreePatchPartsVersion) \
     M(CLASS_NAME, MergeTreeMapBucketsStrategy) \
     M(CLASS_NAME, MergeTreeMapSerializationVersion) \
@@ -136,6 +137,7 @@ struct MergeTreeSettings
     static bool isReadonlySetting(const String & name);
     static std::optional<bool> getExplicitPre2609ModuloForSortingKey(const ASTStorage & storage_def);
     static bool usePre2609ModuloForSortingKey(const ASTStorage & storage_def, const ContextPtr & context);
+    static bool usePre2609ModuloForStoredKey(const ASTStorage & storage_def, const ContextPtr & context);
     static void checkCanSet(std::string_view name, const Field & value);
     static bool isPartFormatSetting(const String & name);
 

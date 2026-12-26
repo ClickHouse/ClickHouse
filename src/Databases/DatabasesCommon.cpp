@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -14,6 +15,8 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -22,7 +25,9 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
@@ -163,17 +168,21 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (!new_query.storage)
         return;
     const auto & storage = *new_query.storage;
+    const bool use_pre_26_9_modulo = MergeTreeSettings::usePre2609ModuloForStoredKey(storage, stored_context);
 
     std::optional<KeyDescription> primary_key;
     /// First get the key description from order by, so if there is no primary key we will use that
     if (storage.order_by)
-        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(
+            storage.order_by->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.primary_key)
-        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(
+            storage.primary_key->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.partition_by)
         KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.sample_by)
-        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(
+            storage.sample_by->ptr(), columns_desc, virtuals, stored_context, {}, {}, use_pre_26_9_modulo);
     if (storage.ttl_table && primary_key.has_value())
         TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
 }
@@ -318,6 +327,52 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
     /// projection it finds, so they can only be put back once it has run.
     for (const auto & definition_ast : metadata.projections.getUnavailableDefinitions())
         ast_create_query.columns_list->projections->children.push_back(definition_ast->clone());
+}
+
+void rewriteStoredDataTypes(ASTCreateQuery & create)
+{
+    if (create.columns_list && create.columns_list->columns)
+    {
+        for (const auto & column : create.columns_list->columns->children)
+        {
+            auto * declaration = column->as<ASTColumnDeclaration>();
+            if (!declaration || !declaration->getType())
+                continue;
+            const ASTPtr type = declaration->getType();
+
+            /// A stored `T NULL` is read as a stored `Nullable(T)`, see `InterpreterCreateQuery::getColumnType`.
+            if (declaration->null_modifier && *declaration->null_modifier)
+            {
+                ASTPtr nullable = getStoredDataTypeAST(makeASTDataType("Nullable", type));
+                if (const auto * top = nullable->as<ASTDataType>(); top && top->name != "Nullable")
+                {
+                    declaration->setType(std::move(nullable));
+                    declaration->null_modifier.reset();
+                    continue;
+                }
+            }
+
+            if (ASTPtr stored = getStoredDataTypeAST(type); stored != type)
+                declaration->setType(std::move(stored));
+        }
+    }
+
+    if (create.dictionary_attributes_list)
+    {
+        for (const auto & attribute : create.dictionary_attributes_list->children)
+        {
+            auto * declaration = attribute->as<ASTDictionaryAttributeDeclaration>();
+            if (!declaration || !declaration->type)
+                continue;
+            ASTPtr stored = getStoredDataTypeAST(declaration->type);
+            if (stored == declaration->type)
+                continue;
+            declaration->replace(declaration->type, std::move(stored));
+        }
+    }
+
+    if (create.is_time_series_table)
+        rewriteTimeSeriesStoredTypes(create);
 }
 
 

@@ -321,10 +321,12 @@ StorageMaterializedView::StorageMaterializedView(
     }
 
     if (to_table_engine && to_table_engine->primary_key)
-        storage_metadata.primary_key = KeyDescription::getKeyFromAST(to_table_engine->primary_key->ptr(),
-                                                                     storage_metadata.columns,
-                                                                     {},
-                                                                     local_context->getGlobalContext());
+    {
+        const auto global_context = local_context->getGlobalContext();
+        const bool use_pre_26_9_modulo = MergeTreeSettings::usePre2609ModuloForStoredKey(*to_table_engine, global_context);
+        storage_metadata.primary_key = KeyDescription::getKeyFromAST(
+            to_table_engine->primary_key->ptr(), storage_metadata.columns, {}, global_context, {}, {}, use_pre_26_9_modulo);
+    }
     /// Use the database where the materialized view is created to resolve nested views
     ContextMutablePtr mv_db_context = Context::createCopy(local_context);
     mv_db_context->setCurrentDatabase(table_id_.database_name);
@@ -949,6 +951,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -1227,6 +1230,12 @@ void StorageMaterializedView::checkMutationIsPossible(const MutationCommands & c
 {
     checkStatementCanBeForwarded();
     getTargetTable()->checkMutationIsPossible(commands, settings);
+}
+
+StoragePtr StorageMaterializedView::getStorageForMutations(const ContextPtr &) const
+{
+    checkStatementCanBeForwarded();
+    return getTargetTable();
 }
 
 Pipe StorageMaterializedView::alterPartition(

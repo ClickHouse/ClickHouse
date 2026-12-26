@@ -19,13 +19,6 @@ namespace DB
 namespace
 {
 
-/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
-bool readsArgumentNames(const IFunctionBase & function)
-{
-    const auto name = function.getName();
-    return name == "formatRow" || name == "formatRowNoNewline";
-}
-
 /// The column of a constant node, or nullptr. A set (`IN`) is a dummy column without a value.
 const IColumn * tryGetConstantData(const ActionsDAG::Node & node)
 {
@@ -261,7 +254,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     const UInt64 hash = hashConstant(*value_type, *value);
     if (auto it = constants_by_hash.find(hash); it != constants_by_hash.end())
         for (const auto & constant : it->second)
-            if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
+            if (isSameTypeWithTimeZones(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
                 return constant.class_id;
 
     if (!keep)
@@ -282,7 +275,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
                 function_name = to;
     }
 
-    const bool with_names = readsArgumentNames(*node.function_base);
+    /// For example, `formatRow` writes the names of its arguments into the result. See `IFunctionBase::dependsOnArgumentNames`.
+    const bool with_names = node.function_base->dependsOnArgumentNames();
 
     FunctionCall call{
         .function = node.function_base,
@@ -325,7 +319,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             /// compare them in `hasSameResultFor`.
             if (is_constant)
             {
-                if (!isSameType(*other.arguments[i].type, *call.arguments[i].type)
+                if (!isSameTypeWithTimeZones(*other.arguments[i].type, *call.arguments[i].type)
                     || !isSameValue(*other.arguments[i].column, *other.arguments[i].type, 0, *call.arguments[i].column, *call.arguments[i].type, 0))
                     same_types = false;
             }

@@ -50,6 +50,20 @@ ASTPtr makeIdentifier(const String & name)
     return make_intrusive<ASTIdentifier>(name);
 }
 
+/// Aliases that describe scalar UDF results must not leak into nested SQL expressions.
+void clearScalarFunctionAliases(const ASTPtr & expression)
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function)
+        return;
+
+    checkStackSize();
+    expression->setAlias({});
+    if (function->arguments)
+        for (const auto & argument : function->arguments->children)
+            clearScalarFunctionAliases(argument);
+}
+
 bool isLiteralWrapper(const String & name)
 {
     static const SetWithMemoryTracking<String> literal_wrappers{
@@ -1033,7 +1047,14 @@ ASTPtr KQLParser::callScalarFunction(const String & name, const KQLToken & call_
         if (!consume(KQLTokenType::Semicolon))
             fail("expected ';' after a 'let' statement in a function body");
     }
+    const size_t expression_start = index;
     ASTPtr result = parseExpression();
+    if (in_aggregation && result->tryGetAlias().empty())
+    {
+        const String alias = defaultAggregateAlias(result, expression_start);
+        if (!alias.empty())
+            result->setAlias(alias);
+    }
 
     if (index != definition.body_end)
         fail(fmt::format("unexpected text at the end of the body of '{}'", name));
@@ -1101,7 +1122,17 @@ void KQLParser::parseLetStatement()
     if (expressionLooksTabular(index, statementEnd(index, tokens.size()), scopeTabularNames(), scopeScalarNames()))
         scope.tabulars[name] = parseTabularExpression();
     else
-        scope.scalars[name] = parseExpression();
+    {
+        const size_t expression_start = index;
+        ASTPtr value = parseExpression();
+        if (in_aggregation && value->tryGetAlias().empty())
+        {
+            const String alias = defaultAggregateAlias(value, expression_start);
+            if (!alias.empty())
+                value->setAlias(alias);
+        }
+        scope.scalars[name] = std::move(value);
+    }
 }
 
 KQLTabularExpressionPtr KQLParser::parseTabularExpression()
@@ -1694,31 +1725,51 @@ KQLNamedExpression KQLParser::parseNamedExpression()
     size_t expression_start = index;
     named.expression = parseExpression();
 
-    /// Name the KQL aggregates at their call sites, so native `uniqExact` calls
-    /// keep their existing result names. Parentheses and unary `+` preserve the call.
-    if (in_aggregation && named.alias.empty())
+    /// A scalar UDF can carry the name of an aggregate returned through a local binding.
+    if (in_aggregation)
     {
-        const auto * function = named.expression->as<ASTFunction>();
-        if (function && (function->name == "uniqExact" || function->name == "uniqExactIf"))
+        if (named.alias.empty())
         {
-            while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
-                   || tokens[expression_start].type == KQLTokenType::Plus)
-                ++expression_start;
-
-            const String original_name(tokens[expression_start].text());
-            const String name = Poco::toLower(original_name);
-            if (!scope.functions.contains(original_name)
-                && ((name == "count_distinct" && function->name == "uniqExact")
-                    || (name == "count_distinctif" && function->name == "uniqExactIf")))
-            {
-                named.alias = name + "_";
-                if (function->arguments && !function->arguments->children.empty())
-                    if (const auto * identifier = function->arguments->children.front()->as<ASTIdentifier>())
-                        named.alias += identifier->shortName();
-            }
+            named.alias = named.expression->tryGetAlias();
+            if (named.alias.empty())
+                named.alias = defaultAggregateAlias(named.expression, expression_start);
         }
+
+        /// Keep the result name on the select item, not on an aggregate nested inside it.
+        clearScalarFunctionAliases(named.expression);
     }
     return named;
+}
+
+String KQLParser::defaultAggregateAlias(const ASTPtr & expression, size_t expression_start) const
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function)
+        return {};
+
+    /// Parentheses and unary plus do not change the aggregate being named.
+    while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
+           || tokens[expression_start].type == KQLTokenType::Plus)
+        ++expression_start;
+
+    const String original_name(tokens[expression_start].text());
+    if (scope.functions.contains(original_name))
+        return {};
+
+    const String name = Poco::toLower(original_name);
+    const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
+        || (name == "count_distinctif" && function->name == "uniqExactIf");
+    const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
+        || (name == "arg_min" && function->name == "argMin");
+    if (!is_count_distinct && !is_kql_arg_min_max)
+        return {};
+
+    String alias = name + "_";
+    const size_t selector_index = is_kql_arg_min_max ? 1 : 0;
+    if (function->arguments && function->arguments->children.size() > selector_index)
+        if (const auto * identifier = function->arguments->children[selector_index]->as<ASTIdentifier>())
+            alias += identifier->shortName();
+    return alias;
 }
 
 ASTPtr KQLParser::parseExpression()

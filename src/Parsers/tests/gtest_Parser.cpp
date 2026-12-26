@@ -20,6 +20,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -72,6 +73,7 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
 
     const std::vector<TestCase> test_cases = {
         {"COPY t TO STDOUT", "COPY t TO STDOUT"},
+        {"COPY t TO STDOUT;", "COPY t TO STDOUT"},
         {"COPY t FROM STDIN", "COPY t FROM STDIN"},
         {"COPY db.t (a, b) TO STDOUT", "COPY db.t (a, b) TO STDOUT"},
         {"COPY db.t (a, b) FROM STDIN", "COPY db.t (a, b) FROM STDIN"},
@@ -80,11 +82,28 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
             "COPY `db name`.`table name` (`first col`, second) TO STDOUT",
         },
         {"COPY t TO STDOUT WITH (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT WITH FORMAT csv", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv);", "COPY t TO STDOUT WITH (FORMAT CSV)"},
         {"COPY t TO STDOUT WITH (FORMAT csv, HEADER)", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER)", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER);", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
         {"COPY t FROM STDIN WITH (HEADER)", "COPY t FROM STDIN WITH (HEADER)"},
         {"COPY t TO STDOUT WITH (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
         {"COPY t TO STDOUT WITH (FORMAT text)", "COPY t TO STDOUT"},
+        {"COPY t FROM STDIN (FORMAT text)", "COPY t FROM STDIN"},
         {"COPY t TO STDOUT WITH CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER;", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER;", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"copy t from stdin csv header", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER false", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT BINARY", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t FROM STDIN BINARY", "COPY t FROM STDIN WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT CSV DELIMITER AS ','", "COPY t TO STDOUT WITH (FORMAT CSV)"},
     };
 
     for (const auto & test_case : test_cases)
@@ -111,6 +130,30 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
         EXPECT_EQ(before->column_names, after->column_names) << "query: " << test_case.query;
         EXPECT_EQ(before->format, after->format) << "query: " << test_case.query;
         EXPECT_EQ(before->header, after->header) << "query: " << test_case.query;
+    }
+}
+
+/// The parser does not throw for options it cannot serve: it records the reason in `unsupported_option`,
+/// and the PostgreSQL handler answers with an `ErrorResponse`. This holds without `WITH` as well.
+TEST(ParserCopyQuery, RecordsUnsupportedOptionsWithoutWith)
+{
+    const std::vector<String> queries = {
+        "COPY t TO STDOUT (FORMAT csv, HEADER csv)",
+        "COPY t TO STDOUT CSV DELIMITER ';'",
+        "COPY t FROM STDIN CSV QUOTE '|'",
+        "COPY t TO STDOUT CSV ENCODING 'UTF8'",
+        "COPY t TO STDOUT (FORMAT csv, ENCODING 'UTF8')",
+        "COPY t TO STDOUT (FORMAT parquet)",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+        const auto * copy_query = ast->as<ASTCopyQuery>();
+        ASSERT_NE(nullptr, copy_query) << "query: " << query;
+        EXPECT_FALSE(copy_query->unsupported_option.empty()) << "query: " << query;
     }
 }
 
@@ -275,6 +318,50 @@ TEST(ParserQueryWithOutput, CloneOwnsItsChildren)
         /// and its clone hash the same.
         EXPECT_EQ(ast->getTreeHash(false), cloned->getTreeHash(false)) << "clone of: " << query;
     }
+}
+
+/// In implicit-SELECT mode (no `SELECT` keyword, e.g. `clickhouse-local`'s `1 + 2`), the very
+/// first element of the SELECT expression list starts at the very first token of the whole
+/// query, i.e. there is no previous token at all. `ExpressionLayer`'s trailing-comma-before-alias
+/// lookahead used to decrement a copy of the token iterator without checking for this,
+/// underflowing `TokenIterator::index` (an unsigned `size_t`) to `SIZE_MAX` and corrupting the
+/// shared token cache used to compute where the statement ends - which broke splitting
+/// multi-statement input. This must parse cleanly, not hang or misparse.
+TEST(ParserQuery, ImplicitSelectTrailingCommaDoesNotUnderflow)
+{
+    const std::vector<String> queries = {
+        "1 AS from",
+        "1 AS from, FROM numbers(1)",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size(), /*allow_settings_after_format_in_insert*/ false, /*implicit_select*/ true);
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+
+        String formatted = ast->formatWithSecretsOneLine();
+        ASTPtr reparsed = parseQuery(parser, formatted, "", 0, 0, 0);
+        ASSERT_NE(nullptr, reparsed) << "reparse of: " << formatted;
+        EXPECT_EQ(ast->getTreeHash(false), reparsed->getTreeHash(false)) << "roundtrip of: " << query;
+    }
+}
+
+/// The underflow corrupted the shared token cache used to compute where a statement ends, which
+/// is exactly what `splitMultipartQuery` relies on to find the boundary between two statements
+/// in multi-query input. Exercise that path directly rather than just parsing a single statement
+/// in isolation, matching the original bug report (`1 AS from; upper('Hello')` merged into one
+/// oversized "statement" and was rejected as "Multi-statements are not allowed").
+TEST(ParserQuery, ImplicitSelectTrailingCommaDoesNotCorruptMultiStatementSplit)
+{
+    const String queries_text = "1 AS from; upper('Hello')";
+    std::vector<String> queries_list;
+    auto parse_res = splitMultipartQuery(queries_text, queries_list, 0, 0, 0, false, true);
+
+    ASSERT_TRUE(parse_res.second) << "failed to fully split: " << queries_text;
+    ASSERT_EQ(2, queries_list.size());
+    EXPECT_EQ("1 AS from;", queries_list[0]);
+    EXPECT_EQ("upper('Hello')", queries_list[1]);
 }
 
 TEST(ParserShowTablesQuery, PreserveEmptyLike)
@@ -1801,6 +1888,24 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         /// so the unrelated setting survives in two carriers (and the timeout is stripped from both).
         EXPECT_EQ(2u, countSettingOccurrences(ast, "max_block_size")) << "dropped an unrelated setting: " << query;
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
+    }
+}
+
+TEST(ParserSystemQuery, DropDatabaseReplicaOnClusterPreservesTarget)
+{
+    for (const String & suffix :
+         {"'r' FROM SHARD 's' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM ZKPATH '/db' WITH TABLES"s,
+          "'r' FROM SHARD 's' FROM DATABASE db WITH TABLES"s,
+          "'s|r'"s})
+    {
+        const String query = "SYSTEM DROP DATABASE REPLICA ON CLUSTER c " + suffix;
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        const auto & system_query = ast->as<ASTSystemQuery &>();
+        EXPECT_EQ(
+            "SYSTEM DROP DATABASE REPLICA " + suffix,
+            system_query.getRewrittenQueryWithoutOnCluster({.default_database = "worker_db", .host_id = "h"}));
     }
 }
 

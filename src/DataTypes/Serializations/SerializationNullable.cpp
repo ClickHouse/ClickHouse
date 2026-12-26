@@ -29,8 +29,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -129,10 +129,12 @@ void SerializationNullable::enumerateStreams(
         settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
     settings.path.back().data = data;
 
+    /// The prefix of the nested serialization is the prefix of this one, so it shares the deserialize state.
     auto next_data = SubstreamData(nested)
                          .withType(type_nullable ? type_nullable->getNestedType() : nullptr)
                          .withColumn(column_nullable ? column_nullable->getNestedColumnPtr() : nullptr)
-                         .withSerializationInfo(data.serialization_info);
+                         .withSerializationInfo(data.serialization_info)
+                         .withDeserializeState(data.deserialize_state);
 
     nested->enumerateStreams(settings, callback, next_data);
     settings.path.pop_back();
@@ -315,7 +317,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
 
     if (null_map_size != nested_column.size())
         throw Exception(
-            settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+            settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
             "Sizes of nested column and null map of Nullable column are not equal after deserialization (null map size = {}, nested "
             "column size = {})",
             null_map_size,

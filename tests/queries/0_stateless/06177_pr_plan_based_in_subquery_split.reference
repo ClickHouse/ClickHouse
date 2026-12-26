@@ -1,0 +1,32 @@
+aggregation is shipped
+1
+join is shipped
+1	1	1
+sort is shipped
+1	1
+aggregation over a view and a union branch is shipped
+1
+1
+a set that cannot be shipped keeps the read local
+0
+a set that cannot be shipped on the broadcast side keeps the join local, the read is distributed
+1
+results
+count	14286	714264285
+join	1000	499500
+limit 0	0	0
+not in	50000	2500000000
+outer and subquery	4762	238054761
+unshippable set on the broadcast side	100	5216774
+view	14286	714264285
+99995
+99988
+99981
+limit 0 on the broadcast side
+0
+100000	0
+materialized CTE in the sets	4
+materialized CTE in the outer query	143	71071
+count	14286	714264285
+join	1000	499500
+outer and subquery	4762	238054761
