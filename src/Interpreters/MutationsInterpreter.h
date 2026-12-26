@@ -9,6 +9,8 @@
 #include <IO/Progress.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <set>
+
 
 namespace DB
 {
@@ -23,6 +25,8 @@ using QueryPipelineBuilderPtr = std::unique_ptr<QueryPipelineBuilder>;
 
 class AffectedRowsCounter;
 using AffectedRowsCounterPtr = std::shared_ptr<AffectedRowsCounter>;
+
+struct NestedSizesCheck;
 
 struct IsStorageTouched
 {
@@ -180,6 +184,9 @@ public:
     /// Only changed columns.
     [[nodiscard]] Block getUpdatedHeader() const;
 
+    /// Size checks for the `Nested` members among `written` that have none of their own; `header` is the writer's input.
+    [[nodiscard]] VectorWithMemoryTracking<NestedSizesCheck> getNestedSizesChecks(const Names & written, const Block & header) const;
+
     [[nodiscard]] const ColumnDependencies & getColumnDependencies() const;
 
     /// Columns whose values the commands change, including the `MATERIALIZED` columns recomputed from them.
@@ -285,10 +292,16 @@ private:
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
 
-    /// The members of `Nested` table `table` that the source part stores as arrays, in metadata order, minus `excluded`:
+    /// Whether the source part stores the column as an array, as its reader decides: only then are the column's array
+    /// sizes the stored ones (converting an array to another array type keeps them).
+    [[nodiscard]] bool isStoredAsArrayInSourcePart(const String & name) const;
+    [[nodiscard]] bool checksNestedSizesOnWrite() const;
+    /// The members of `Nested` table `group` that the source part stores as arrays, in metadata order, minus `excluded`:
     /// with `share_nested_offsets`, a member the part does not store reads with their sizes.
     /// TODO: the P5 helper of https://github.com/ClickHouse/ClickHouse/issues/142052 replaces it.
-    [[nodiscard]] Names getStoredNestedMembers(const String & table, const NameSet & excluded) const;
+    [[nodiscard]] Names getStoredNestedMembers(const String & group, const NameSet & excluded) const;
+    /// The `Nested` groups of the members among `written` that have no size check of their own.
+    [[nodiscard]] std::set<String> getNestedGroupsToCheck(const NameSet & written) const;
 
     Source source;
     StorageMetadataPtr metadata_snapshot;
@@ -417,6 +430,9 @@ private:
     NameSet materialized_projections;
     NameSet materialized_statistics;
     NameSet dropped_indices; /// Indices dropped by mutation due to alter_column_secondary_index_mode
+
+    /// `Nested` members written by `MATERIALIZE COLUMN`, a `MATERIALIZED` recalculation or a patch, with no size check.
+    NameSet nested_written_without_size_check;
 
     MutationKind mutation_kind; /// Do we meet any index or projection mutation.
 
