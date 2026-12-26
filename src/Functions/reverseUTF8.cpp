@@ -98,7 +98,7 @@ struct ReverseUTF8Impl
             starts = (in_string & ~ones1) | sequence2 | (invalid & ~(invalid >> 1));
         }
 
-        ALWAYS_INLINE UInt64 bytesWithBit(uint8_t bit) const
+        [[nodiscard]] ALWAYS_INLINE UInt64 bytesWithBit(uint8_t bit) const
         {
             const UInt8x64 masked = bytes & bit;
             return bytes64MaskToBits64Mask(reinterpret_cast<const UInt8 *>(&masked));
