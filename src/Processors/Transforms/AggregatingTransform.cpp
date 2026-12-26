@@ -2484,7 +2484,7 @@ bool AggregatingTransform::retireCurrentDictionary()
             }
 
             if (!params->aggregator.mergeOnBlock(
-                    std::move(columns), rows, chunk.is_overflows, *dictionary_aggregation_result, no_more_keys, is_cancelled))
+                    columns, rows, chunk.is_overflows, *dictionary_aggregation_result, no_more_keys, is_cancelled))
                 return false;
         }
     }
