@@ -1,0 +1,36 @@
+alias before its sibling
+CAT_VAL	CUR_VAL	1
+CAT_VAL	CUR_VAL	2
+alias after its sibling
+CUR_VAL	CAT_VAL	1
+CUR_VAL	CAT_VAL	2
+expression alias
+CAT_VALX	CUR_VAL	1
+CAT_VALX	CUR_VAL	2
+alias of two columns alone
+CAT_VAL+CUR_VAL	1
+CAT_VAL+CUR_VAL	2
+alias of two columns and one of them
+CAT_VAL+CUR_VAL	CAT_VAL	1
+CAT_VAL+CUR_VAL	CAT_VAL	2
+alias next to its input
+CAT_VAL	CAT_VAL	1
+CAT_VAL	CAT_VAL	2
+remote shard
+CAT_VAL	CUR_VAL	1
+CAT_VAL	CUR_VAL	2
+CAT_VAL+CUR_VAL	1
+CAT_VAL+CUR_VAL	2
+merge definition
+CUR_VAL	CAT_VALM	1
+CUR_VAL	CAT_VALM	2
+duplicate keys
+CAT_VAL	CAT_VAL	CAT_VAL+CUR_VAL	2
+no window
+CAT_VAL	CUR_VAL	CAT_VAL+CUR_VAL
+CAT_VAL	CUR_VAL	CAT_VAL+CUR_VAL
+local table
+CAT_VAL	CUR_VAL	CAT_VAL+CUR_VAL	1
+merge over merge
+CAT_VAL	CUR_VAL	1
+CAT_VAL	CUR_VAL	2
