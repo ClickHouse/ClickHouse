@@ -157,6 +157,7 @@ DECLARE_SETTING_MULTI_ENUM_WITH_RENAME(JoinAlgorithm, QueryPlanJoinAlgorithm)
 DECLARE_SETTING_MULTI_ENUM(JoinOrderAlgorithm)
 DECLARE_SETTING_ENUM(JoinOrderConflictDetector)
 DECLARE_SETTING_ENUM(HashJoinLayout)
+DECLARE_SETTING_ENUM(JoinRuntimeBloomFilterBuiltByJoin)
 DECLARE_SETTING_ENUM(HashJoinAmacMode)
 
 /// Which rows should be included in TOTALS.
@@ -529,6 +530,7 @@ enum class DatabaseDataLakeCatalogType : uint8_t
     S3_TABLES,
     ICEBERG_DELTA_SHARING,
     ICEBERG_HORIZON,
+    ICEBERG_CLICKHOUSE,
 };
 
 DECLARE_SETTING_ENUM(DatabaseDataLakeCatalogType)
@@ -584,6 +586,7 @@ DECLARE_SETTING_ENUM(MergeTreeObjectSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectSharedDataSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeDynamicSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectTypedSharedDataSerializationVersion)
+DECLARE_SETTING_ENUM(MergeTreeSerializationSpillErrorMode)
 DECLARE_SETTING_ENUM(MergeTreePatchPartsVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapBucketsStrategy)
@@ -614,6 +617,7 @@ enum class MergeTreeTextIndexSerializationVersion : uint8_t
     V0_Initial = 0,
     V1_WithCodec = 1,
     V2_WithPositions = 2,
+    V3_WithScoring = 3,
 };
 
 DECLARE_SETTING_ENUM(MergeTreeTextIndexSerializationVersion)

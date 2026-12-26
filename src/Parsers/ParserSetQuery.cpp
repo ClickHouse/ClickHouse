@@ -536,7 +536,11 @@ SET TIME ZONE 'America/New_York';
 SELECT getSetting('session_timezone');
 ```
 
-The time zone value must be a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server - or a fixed offset spelled `Fixed/UTC±HH:MM:SS`. Any other value, including a name that only the operating system's time zone database has, results in an error.
+The time zone value must be a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server - an offset from UTC such as `+03:00`, or an abbreviation such as `PST`; see [Time zone names](/reference/data-types/datetime#time-zone-names). Any other value, including a name that only the operating system's time zone database has, results in an error.
+
+<Note>
+A positive offset is east of Greenwich, as in ISO 8601: `SET TIME ZONE '+03:00'` and `SET TIME ZONE 'UTC+3'` select the time three hours ahead of UTC. PostgreSQL reads such a text as a POSIX time zone specification, which counts the offset in the opposite direction.
+</Note>
 
 For more information about the `session_timezone` setting, see [session_timezone](/reference/settings/session-settings/other#session_timezone).
 
