@@ -543,7 +543,7 @@ struct UseProjectionsResult
 };
 
 UseProjectionsResult optimizeUseAggregateProjections(
-    QueryPlan::Node & node,
+    const Stack & stack,
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & optimization_settings);
 

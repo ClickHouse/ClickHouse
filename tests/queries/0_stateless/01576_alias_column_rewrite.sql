@@ -91,9 +91,9 @@ EXPLAIN description = 0 SELECT toDate(timestamp) AS s FROM test_table ORDER BY t
 
 
 SELECT 'optimize_aggregation_in_order';
-EXPLAIN description = 0 SELECT day, count() AS s FROM test_table GROUP BY day SETTINGS optimize_aggregation_in_order = 0, enable_parallel_replicas = 0;
-EXPLAIN description = 0 SELECT day, count() AS s FROM test_table GROUP BY day SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0;
-EXPLAIN description = 0 SELECT toDate(timestamp), count() AS s FROM test_table GROUP BY toDate(timestamp) SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0;
+EXPLAIN description = 0 SELECT day, count() AS s FROM test_table GROUP BY day SETTINGS optimize_aggregation_in_order = 0, enable_parallel_replicas = 0, use_primary_key_for_group_by_count = 0;
+EXPLAIN description = 0 SELECT day, count() AS s FROM test_table GROUP BY day SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0, use_primary_key_for_group_by_count = 0;
+EXPLAIN description = 0 SELECT toDate(timestamp), count() AS s FROM test_table GROUP BY toDate(timestamp) SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0, use_primary_key_for_group_by_count = 0;
 
 DROP TABLE test_table;
 
