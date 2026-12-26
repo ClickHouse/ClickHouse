@@ -2,14 +2,17 @@
 rows	2	30
 new snapshot: operation=replace total-records=absent total-files-size=carried total-data-files=carried
 rows	2	30
-BAD_ARGUMENTS
+new snapshot: operation=append total-records=absent total-files-size=changed total-data-files=changed
+rows	3	60
 --- absent total-files-size
 rows	2	30
 new snapshot: operation=replace total-records=carried total-files-size=absent total-data-files=carried
 rows	2	30
-BAD_ARGUMENTS
+new snapshot: operation=append total-records=changed total-files-size=absent total-data-files=changed
+rows	3	60
 --- absent total-data-files
 rows	2	30
 new snapshot: operation=replace total-records=carried total-files-size=carried total-data-files=absent
 rows	2	30
-BAD_ARGUMENTS
+new snapshot: operation=append total-records=changed total-files-size=changed total-data-files=absent
+rows	3	60

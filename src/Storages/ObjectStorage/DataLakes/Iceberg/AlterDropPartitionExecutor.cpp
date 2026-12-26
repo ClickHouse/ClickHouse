@@ -635,18 +635,6 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
-    /// TODO: make generateNextMetadata to accept SnapshotSummaryUpdate
-    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
-        filename_generator,
-        metadata_info.path,
-        parent_snapshot_id,
-        /*added_files=*/0,
-        /*added_records=*/0,
-        /*added_files_size=*/0,
-        /*num_partitions=*/0,
-        /*added_delete_files=*/0,
-        /*num_deleted_rows=*/0);
-
     Poco::JSON::Object::Ptr parent_snapshot;
     auto snapshots = state.metadata_object->getArray(f_snapshots);
     for (size_t i = 0; snapshots && i < snapshots->size(); ++i)
@@ -671,10 +659,11 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             parent_snapshot_id,
             parsed_summary.error());
 
-    auto summary = SnapshotSummary{plan.snapshot_summary_update, parsed_summary->getTotals()}.toJSON();
-    if (parent_summary->has(f_refresh_cursor))
-        summary->set(f_refresh_cursor, parent_summary->getValue<String>(f_refresh_cursor));
-    new_snapshot->set(f_summary, summary);
+    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
+        filename_generator,
+        metadata_info.path,
+        parent_snapshot_id,
+        plan.snapshot_summary_update);
 
     const String storage_manifest_list_path = components.path_resolver.resolve(manifest_list_path);
     files_for_cleanup.push_back(storage_manifest_list_path);
