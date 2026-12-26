@@ -424,9 +424,21 @@ static bool hasAggregateFunctions(const IAST * ast)
         if (AggregateUtils::isAggregateFunction(*func))
             return true;
 
+    /// A table function can have the name of an aggregate function, e.g. `merge`: only its arguments are looked at.
+    const auto * table_expression = typeid_cast<const ASTTableExpression *>(ast);
     for (const auto & child : ast->children)
+    {
+        if (table_expression && child == table_expression->table_function)
+        {
+            if (const auto * function = child->as<ASTFunction>(); function && function->arguments
+                && hasAggregateFunctions(function->arguments.get()))
+                return true;
+            continue;
+        }
+
         if (hasAggregateFunctions(child.get()))
             return true;
+    }
 
     return false;
 }
@@ -1850,6 +1862,8 @@ BlockIO InterpreterInsertQuery::execute()
             }
             if (!res.pipeline.initialized())
             {
+                /// The route above may have expanded the CTEs in place; this one analyzes the user's SELECT.
+                query.select = saved_select->clone();
                 auto pipeline = buildInsertSelectPipelineParallelReplicas(query, table);
                 if (pipeline)
                     res.pipeline = std::move(*pipeline);
