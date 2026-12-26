@@ -1,5 +1,6 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/replaceSubcolumnsToGetSubcolumnFunctionInQuery.h>
 #include <Parsers/IAST.h>
@@ -40,6 +41,19 @@ const NamesAndTypesList & MaterializedColumnDependencies::getSourceColumns() con
         source_columns->push_back(column);
     }
 
+    /// INSERT lets a MATERIALIZED expression read a flattened `Nested` group as a whole, and analysing it without the
+    /// groups fails with UNKNOWN_IDENTIFIER. The groups are not stored, so they are kept apart from the source columns.
+    /// A group with a MATERIALIZED array member is left out: the recalculation would read the group with the old member.
+    const auto source_column_names = source_columns->getNameSet();
+    NameSet groups_with_materialized_member;
+    for (const auto & member : *source_columns)
+        if (materialized_columns.contains(member.name) && isArray(member.type))
+            groups_with_materialized_member.insert(Nested::splitName(member.name).first);
+
+    for (const auto & column : Nested::collect(*source_columns))
+        if (!source_column_names.contains(column.name) && !groups_with_materialized_member.contains(column.name))
+            nested_groups.push_back(column);
+
     return *source_columns;
 }
 
@@ -70,7 +84,21 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
 
     /// `analyze` rewrites in place, so keep `materialized.expression` pristine for callers.
     auto query = materialized.expression->clone();
-    materialized.dependencies = TreeRewriter(context).analyze(query, source_columns_)->requiredSourceColumns();
+    auto columns_to_analyze = source_columns_;
+    columns_to_analyze.insert(columns_to_analyze.end(), nested_groups.begin(), nested_groups.end());
+    for (const auto & dependency : TreeRewriter(context).analyze(query, columns_to_analyze)->requiredSourceColumns())
+    {
+        if (!nested_groups.contains(dependency))
+        {
+            materialized.dependencies.push_back(dependency);
+            continue;
+        }
+
+        /// A dependency on a `Nested` group is one on the arrays it is stored as.
+        for (const auto & column : source_columns_)
+            if (isArray(column.type) && Nested::splitName(column.name).first == dependency)
+                materialized.dependencies.push_back(column.name);
+    }
     materialized.reads_ephemeral = std::ranges::any_of(
         materialized.dependencies, [&](const auto & dependency) { return ephemeral_columns.contains(dependency); });
 
