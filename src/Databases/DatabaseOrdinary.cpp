@@ -79,6 +79,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int ASYNC_LOAD_CYCLE;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
@@ -984,6 +985,14 @@ LoadTaskPtr DatabaseOrdinary::startupDatabaseAsync(
     return startup_database_task = makeLoadTask(async_loader, {job});
 }
 
+[[noreturn]] static void throwStartupWaitsForCurrentLoad(const String & database_name, const String & table_name)
+{
+    throw Exception(ErrorCodes::ASYNC_LOAD_CYCLE,
+        "Cannot wait for table {}.{} to start up: it starts up only after the table load that is waiting for it. "
+        "Probably an expression evaluated at table load (for example, a subquery of a projection or TTL) reads the table being loaded",
+        backQuoteIfNeed(database_name), backQuoteIfNeed(table_name));
+}
+
 void DatabaseOrdinary::waitTableStarted(const String & name) const
 {
     /// Prioritize jobs (load and startup the table) to be executed in foreground pool and wait for them synchronously
@@ -995,7 +1004,11 @@ void DatabaseOrdinary::waitTableStarted(const String & name) const
     }
 
     if (task)
+    {
+        if (dependsOnCurrentLoadJob(task))
+            throwStartupWaitsForCurrentLoad(getDatabaseName(), name);
         waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
+    }
 }
 
 void DatabaseOrdinary::waitDatabaseStarted() const
@@ -1038,14 +1051,23 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
         //  - not attached and thus will be missed in the snapshot;
         //  - not started, which is not good for DDL operations.
         LoadTaskPtrs tasks_to_wait;
+        std::optional<String> table_starting_after_current_load;
         {
             std::lock_guard lock(mutex);
             if (!filter_by_table_name)
                 tasks_to_wait.reserve(startup_table.size());
             for (const auto & [table_name, task] : startup_table)
+            {
                 if (!filter_by_table_name || filter_by_table_name(table_name))
+                {
+                    if (!table_starting_after_current_load && dependsOnCurrentLoadJob(task))
+                        table_starting_after_current_load = table_name;
                     tasks_to_wait.emplace_back(task);
+                }
+            }
         }
+        if (table_starting_after_current_load)
+            throwStartupWaitsForCurrentLoad(getDatabaseName(), *table_starting_after_current_load);
         waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait);
     }
     return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);

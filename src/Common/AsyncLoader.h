@@ -486,6 +486,9 @@ private:
 // It should be used for waiting other load jobs in places that can be executed from load jobs
 size_t currentPoolOr(size_t pool);
 
+// Returns whether `task` can finish only after the load job that calls it, so that waiting for it there never ends
+bool dependsOnCurrentLoadJob(const LoadTaskPtr & task);
+
 inline void scheduleLoad(AsyncLoader & loader, const LoadJobSet & jobs)
 {
     loader.schedule(jobs);
