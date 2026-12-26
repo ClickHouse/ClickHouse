@@ -1,0 +1,7 @@
+ts
+recentsamples	[]
+samples	[]
+tags	[]
+recentsamples	['min_partition_age_to_force_merge_seconds = 900']
+samples	['min_partition_age_to_force_merge_seconds = 3600']
+tags	[]
