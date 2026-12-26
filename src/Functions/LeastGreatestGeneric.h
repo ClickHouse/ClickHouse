@@ -125,6 +125,13 @@ private:
         if (ColumnPtr res = executeNumeric(converted_columns, result_type, input_rows_count))
             return res;
 
+        if constexpr (kind == LeastGreatest::Greatest)
+        {
+            const auto * array = typeid_cast<const ColumnArray *>(converted_columns.front().column.get());
+            if (array && checkAndGetColumn<ColumnNullable>(&array->getData()))
+                return greatestNullableArrays(converted_columns, result_type, input_rows_count);
+        }
+
         if (ColumnPtr res = executeWithOneNonConstColumn(converted_columns, result_type, input_rows_count))
             return res;
 
@@ -193,6 +200,50 @@ private:
         }
 
         return result_column;
+    }
+
+    /// A `NULL` element sorts after a value in array comparisons, whereas a top-level `NULL` argument is ignored.
+    /// `compareAt` takes one hint for `NULL` and `NaN`. Check nulls separately so a number still wins over `NaN`.
+    static ColumnPtr greatestNullableArrays(
+        const VectorWithMemoryTracking<ConvertedColumn> & columns, const DataTypePtr & result_type, size_t input_rows_count)
+    {
+        auto greater = [](const ColumnArray & lhs, size_t l, const ColumnArray & rhs, size_t r)
+        {
+            const auto & left = lhs.getData();
+            const auto & right = rhs.getData();
+            const size_t left_size = lhs.getSize(l);
+            const size_t right_size = rhs.getSize(r);
+            const size_t common_size = std::min(left_size, right_size);
+            for (size_t i = 0; i < common_size; ++i)
+            {
+                const size_t a = lhs.getOffset(l) + i;
+                const size_t b = rhs.getOffset(r) + i;
+                const int hint = left.isNullAt(a) || right.isNullAt(b) ? 1 : -1;
+                if (int cmp = left.compareAt(a, b, right, hint))
+                    return cmp > 0;
+            }
+            return left_size > right_size;
+        };
+
+        auto result = result_type->createColumn();
+        result->reserve(input_rows_count);
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            const auto * best = &assert_cast<const ColumnArray &>(*columns.front().column);
+            size_t best_row = columns.front().is_const ? 0 : row;
+            for (size_t arg = 1; arg < columns.size(); ++arg)
+            {
+                const auto & current = assert_cast<const ColumnArray &>(*columns[arg].column);
+                const size_t current_row = columns[arg].is_const ? 0 : row;
+                if (greater(current, current_row, *best, best_row))
+                {
+                    best = &current;
+                    best_row = current_row;
+                }
+            }
+            result->insertFrom(*best, best_row);
+        }
+        return result;
     }
 
     /// One non-constant argument and constant ones. Does the same comparisons as the per-row loop, without a virtual call
