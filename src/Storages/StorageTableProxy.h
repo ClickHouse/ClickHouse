@@ -173,15 +173,14 @@ public:
         }
     }
 
-    /// Does not load the table: one that is not loaded yet is refreshed when its first snapshot is taken.
+    /// A table that is not loaded yet is refreshed when its first snapshot is taken.
     void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override
     {
         if (auto loaded = tryGetNested())
             loaded->updateExternalDynamicMetadataIfExists(query_context);
     }
 
-    /// The snapshot carries the metadata and the data of the loaded table, and `read` passes both back to it:
-    /// a query must read with what it was analyzed with, whatever is altered or inserted in between.
+    /// A query must read with the metadata and the data it was analyzed with, whatever is altered or inserted in between.
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
     {
         auto storage = getNested();
@@ -314,14 +313,14 @@ public:
     }
 
 private:
-    /// The same metadata and data, with the loaded table as `storage`, as the methods of that table expect.
+    /// The methods of a table expect a snapshot with that table as its `storage`.
     static StorageSnapshotPtr getNestedSnapshot(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot)
     {
         return std::make_shared<StorageSnapshot>(storage, storage_snapshot->metadata, storage_snapshot->data);
     }
 
-    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes. The metadata of a data lake table without
-    /// a table state is as old: another query has loaded the table, but has not refreshed it yet.
+    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes.
+    /// A data lake table has no table state until it is refreshed, and another query may have loaded it without a refresh yet.
     StorageMetadataPtr resolveMetadata(IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
     {
         const bool is_never_refreshed = storage.isDataLake() && !base_metadata->datalake_table_state;
