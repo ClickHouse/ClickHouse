@@ -20,6 +20,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageSnapshot.h>
 
 namespace DB
 {
@@ -113,23 +114,28 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
-bool isTableColumn(const QueryTreeNodePtr & query_or_union_node, size_t index)
+bool isStoredColumn(const QueryTreeNodePtr & query_or_union_node, size_t index)
 {
     if (const auto * union_node = query_or_union_node->as<UnionNode>())
-        return std::ranges::all_of(union_node->getQueries().getNodes(), [index](const auto & query) { return isTableColumn(query, index); });
+        return std::ranges::all_of(union_node->getQueries().getNodes(), [index](const auto & query) { return isStoredColumn(query, index); });
 
     /// the kept column must not be a column of an outer query
     const auto & query_node = query_or_union_node->as<const QueryNode &>();
     const auto * column_node = query_node.getProjection().getNodes().at(index)->as<ColumnNode>();
-    if (!column_node || query_node.isCorrelated() || column_node->hasExpression())
+    if (!column_node || query_node.isCorrelated())
         return false;
 
     const auto source = column_node->getColumnSource();
     const auto * table_node = source->as<TableNode>();
-    return table_node && !table_node->getStorage()->isView();
+    if (!table_node || !table_node->getStorage()->isMergeTree())
+        return false;
+
+    /// a default can be computed on read from other columns
+    const auto & columns = table_node->getStorageSnapshot()->metadata->getColumns();
+    return columns.has(column_node->getColumnName()) && !columns.hasDefault(column_node->getColumnName());
 }
 
-/// a computed column with a small type can need a wide one, so only table columns replace the first column
+/// a computed column with a small type can need a wide one, so only stored columns replace the first column
 size_t getProjectionIndexToKeep(const QueryTreeNodePtr & query_or_union_node)
 {
     const auto * query_node = query_or_union_node->as<QueryNode>();
@@ -137,7 +143,7 @@ size_t getProjectionIndexToKeep(const QueryTreeNodePtr & query_or_union_node)
 
     size_t result = 0;
     for (size_t i = 1; i < projection_columns.size(); ++i)
-        if (isTableColumn(query_or_union_node, i)
+        if (isStoredColumn(query_or_union_node, i)
             && ExpressionActions::getSmallestColumn({projection_columns[result], projection_columns[i]}, /*skip_subcolumns=*/ false) != projection_columns[result])
             result = i;
 
