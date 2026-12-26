@@ -481,7 +481,7 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
 
     /// `load` replays the logs with the new window, which can bring back block ids that are no longer in memory,
     /// so the block ids that stay in the window are written to a new log, and all the older logs are dropped.
-    if (deduplication_window != 0 && deduplication_window != deduplication_window_)
+    if (deduplication_window != deduplication_window_ && (deduplication_window != 0 || !existing_logs.empty()))
     {
         size_t evicted = deduplication_map.size() > deduplication_window_ ? deduplication_map.size() - deduplication_window_ : 0;
         size_t snapshot_log_number = current_log_number + 1;

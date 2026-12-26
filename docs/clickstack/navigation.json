@@ -72,6 +72,7 @@
                     {
                       "group": "December",
                       "pages": [
+                        "clickstack/observability/demo-days/2026/2026-12-10",
                         "clickstack/observability/demo-days/2026/2026-12-04"
                       ]
                     },
@@ -489,7 +490,8 @@
                 "clickstack/features/dashboards/dashboard-templates",
                 "clickstack/features/dashboards/sql-visualizations",
                 "clickstack/features/dashboards/row-click-drilldowns",
-                "clickstack/features/dashboards/release-markers"
+                "clickstack/features/dashboards/release-markers",
+                "clickstack/features/dashboards/promql"
               ]
             },
             "clickstack/text-to-chart",
@@ -510,6 +512,7 @@
                     {
                       "group": "December",
                       "pages": [
+                        "clickstack/demo-days/2026/2026-12-10",
                         "clickstack/demo-days/2026/2026-12-04"
                       ]
                     },
