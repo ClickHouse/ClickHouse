@@ -103,6 +103,25 @@ def test_system_db():
     )
 
 
+def test_query_masking_rules():
+    node.query(
+        "CREATE QUERY MASKING RULE qmr_disabled REGEXP 'qmr_disabled_[0-9]+' REPLACE '[hidden]'"
+    )
+    try:
+        expected_error = "necessary to have the grant QUERY MASKING RULE ADMIN ON *.*"
+        assert expected_error in node.query_and_get_error(
+            "SELECT count() FROM system.query_masking_rules", user="sqluser"
+        )
+
+        node.query("GRANT QUERY MASKING RULE ADMIN ON *.* TO sqluser")
+        assert (
+            node.query("SELECT name FROM system.query_masking_rules", user="sqluser")
+            == "qmr_disabled\n"
+        )
+    finally:
+        node.query("DROP QUERY MASKING RULE IF EXISTS qmr_disabled")
+
+
 def test_system_db_authentication_method_grants():
     node.query(
         "CREATE USER OR REPLACE sqluser IDENTIFIED WITH plaintext_password BY 'full', plaintext_password BY 'token' GRANTS (SELECT ON mydb.table1)"
