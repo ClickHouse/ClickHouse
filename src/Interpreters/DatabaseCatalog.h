@@ -383,11 +383,10 @@ private:
     /// definitions of the views (they are added while the metadata is loaded, before the tables exist), and they
     /// follow the names on `RENAME` and `EXCHANGE`.
     ///
-    /// `getDependentViews` returns the id of a view as it is stored here, and the insert pipeline uses this id as
-    /// the identity of the view: it is a part of the insert deduplication token, see `DeduplicationInfo::setViewID`.
-    /// So the id of a view must not depend on which query has added the edge: a node of `TablesDependencyGraph`
-    /// remembers a UUID once any query mentions it, and then the same view would be `db.view` after `CREATE` or
-    /// a server restart, but a UUID after `ALTER`, and a retried `INSERT` would not be deduplicated in the view.
+    /// Keeping edges name-only ensures the graph does not depend on which query added an edge: a node of
+    /// `TablesDependencyGraph` remembers a UUID once any query mentions it. For insert deduplication,
+    /// `ExecutingInnerQueryFromViewTransform` uses `view_storage->getStorageID()` (with its UUID when
+    /// available) rather than the id returned by `getDependentViews`.
     ///
     /// Add edges only with `addViewDependencyUnlocked`, which maintains this.
     TablesDependencyGraph view_dependencies TSA_GUARDED_BY(databases_mutex);
