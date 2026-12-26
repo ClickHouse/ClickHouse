@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -11,6 +12,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/CompressionInfo.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
@@ -1596,25 +1598,22 @@ void TCPHandler::readEndOfExternalTables(QueryState & state)
         return;
     }
 
-    /// Read the compressed block to memory first, to check both of its sizes before it is decompressed.
-    constexpr size_t max_size = 1024;
+    /// The block is not decompressed: a codec can allocate memory for the sizes that are written inside of the compressed data.
+    /// The header is enough, because a block with a column is larger than an empty one. `BlockInfo` takes up to 10 bytes,
+    /// the numbers of columns and rows take 2.
+    constexpr size_t max_empty_block_size = 12;
+    constexpr size_t max_compressed_size = 1024;
     constexpr size_t checksum_size = sizeof(CityHash_v1_0_2::uint128);
-    constexpr size_t header_size = 1 + 2 * sizeof(UInt32); /// Codec, compressed size with this header, decompressed size
 
-    String compressed(checksum_size + header_size, 0);
-    in->readStrict(compressed.data(), compressed.size());
-    const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1);
-    const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1 + sizeof(UInt32));
-    if (compressed_size < header_size || compressed_size > max_size || decompressed_size > max_size)
+    std::array<char, checksum_size + COMPRESSED_BLOCK_HEADER_SIZE> header{};
+    in->readStrict(header.data(), header.size());
+    /// The codec takes one byte. The compressed size includes the header without the checksum.
+    const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(header.data() + checksum_size + 1);
+    const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(header.data() + checksum_size + 1 + sizeof(UInt32));
+    if (compressed_size < COMPRESSED_BLOCK_HEADER_SIZE || compressed_size > max_compressed_size || decompressed_size > max_empty_block_size)
         throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
 
-    compressed.resize(checksum_size + compressed_size);
-    in->readStrict(compressed.data() + checksum_size + header_size, compressed_size - header_size);
-
-    ReadBufferFromString compressed_in(compressed);
-    CompressedReadBuffer decompressed_in(compressed_in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
-    decompressed_in.refuseGatedCodecs();
-    readEmptyBlock(decompressed_in, client_tcp_protocol_version);
+    in->ignore(compressed_size - COMPRESSED_BLOCK_HEADER_SIZE);
 }
 
 
