@@ -194,6 +194,9 @@ protected:
     /// been delivered yet.
     void resynchronizeConnectionAfterError();
 
+    /// The current exception as `client_exception`: its message and code, still remote if it came from the server.
+    std::unique_ptr<Exception> getCurrentExceptionForClient() const;
+
     /// Start a query exchange: arm `connection_needs_resynchronization` for its duration and run
     /// `send_query` (a `sendQuery` call on the shared connection). If the call fails before the
     /// first byte of the query packet has been written, the flag is disarmed again: the protocol
@@ -543,7 +546,7 @@ private:
     bool receiveSampleBlock(Block & out, ColumnsDescription & columns_description, ASTPtr parsed_query, bool wait_for_timezone_update);
     bool receiveEndOfQueryForInsert(ASTPtr parsed_query);
     void cancelQuery();
-    bool sendCancel(std::exception_ptr exception_ptr = nullptr);
+    bool sendCancel(const std::exception_ptr & exception_ptr = nullptr);
 
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);

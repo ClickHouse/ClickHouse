@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 
 # A condition with a constant of `smalldatetime` up to 2079-06-06 23:59, the last value of the type, is sent to SQL Server.
 # A later constant is out of the range of the type, and SQL Server cannot convert it.
