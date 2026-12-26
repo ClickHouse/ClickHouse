@@ -3,6 +3,7 @@
 #if USE_AWS_S3
 
 #include <Common/logger_useful.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
@@ -227,18 +228,41 @@ void deleteFilesFromS3(
             {
                 auto time_now = std::chrono::system_clock::now();
                 LOG_TRACE(log, "Writing Delete operation for blobs [{}]", comma_separated_keys);
+
+                /// A successful response can still list objects that were not removed.
+                UnorderedMapWithMemoryTracking<std::string_view, const Aws::S3::Model::Error *> object_errors;
+                if (outcome.IsSuccess())
+                {
+                    for (const auto & err : outcome.GetResult().GetErrors())
+                        object_errors.emplace(err.GetKey(), &err);
+                }
+
                 for (size_t i = first_position; i < current_position; ++i)
                 {
                     const String & local_path_for_blob_storage_log = (i < local_paths_for_blob_storage_log.size()) ? local_paths_for_blob_storage_log[i] : empty_string;
                     size_t file_size_for_blob_storage_log = (i < file_sizes_for_blob_storage_log.size()) ? file_sizes_for_blob_storage_log[i] : 0;
+
+                    Int32 error_code = 0;
+                    std::string_view error_message;
+                    if (!outcome.IsSuccess())
+                    {
+                        error_code = static_cast<Int32>(outcome.GetError().GetErrorType());
+                        error_message = outcome.GetError().GetMessage();
+                    }
+                    else if (auto it = object_errors.find(keys[i]); it != object_errors.end())
+                    {
+                        const auto & err = *it->second;
+                        error_code = static_cast<Int32>(Aws::S3::S3ErrorMapper::GetErrorForName(err.GetCode().c_str()).GetErrorType());
+                        error_message = err.GetMessage();
+                    }
 
                     /// For the elapsed time, record the average per file.
                     blob_storage_log->addEvent(BlobStorageLogElement::EventType::Delete,
                                                bucket, keys[i],
                                                local_path_for_blob_storage_log, file_size_for_blob_storage_log,
                                                elapsed / (current_position - first_position),
-                                               outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                                               outcome.IsSuccess() ? "" : outcome.GetError().GetMessage(),
+                                               error_code,
+                                               error_message,
                                                time_now);
                 }
             }
