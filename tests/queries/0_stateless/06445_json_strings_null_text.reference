@@ -1,0 +1,21 @@
+round trip of the text
+0	\N	1
+1	null	0
+2	NULL	0
+3	Null	0
+4	x	0
+0	\N	1
+1	null	0
+2	NULL	0
+3	Null	0
+4	x	0
+types that can hold the text
+{"i":0,"s":"null","ns":"null","fs":"null","ls":"null","lns":"null","e8":"null","e16":"null","v":"null","d":"null"}
+{"i":1,"s":"def","ns":null,"fs":null,"ls":"","lns":null,"e8":null,"e16":"a","v":null,"d":null}
+types that cannot
+{"n":null,"nd":7,"dt":null,"fs":null,"e":null,"a":[1],"v":null}
+without null_as_default
+{"s":"null","ns":"null","n":null}
+the charset of Pretty formats does not change NULL
+{"s":"ᴺᵁᴸᴸ","t":"NULL"}	["ᴺᵁᴸᴸ", "NULL"]
+["ᴺᵁᴸᴸ"]

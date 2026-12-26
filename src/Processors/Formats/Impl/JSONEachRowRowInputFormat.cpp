@@ -631,6 +631,10 @@ Importing data columns with unknown names will be skipped if setting [input_form
 
 Differs from the [`JSONEachRow`](/reference/formats/JSON/JSONEachRow) only in that data fields are output in strings, not in typed JSON values.
 
+A `NULL` field is written as `"ᴺᵁᴸᴸ"`.
+
+Since version 27.1, `"null"` (in any case) is read as text in a column that can hold it, such as `Nullable(String)`. In other columns, such as `Nullable(UInt8)`, it is read as `NULL`.
+
 ## Example usage {#example-usage}
 
 ### Inserting data {#inserting-data}

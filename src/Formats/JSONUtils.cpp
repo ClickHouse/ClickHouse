@@ -7,10 +7,12 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/TypeTree.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
 #include <Common/typeid_cast.h>
@@ -391,6 +393,26 @@ namespace JSONUtils
         return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
     }
 
+    /// Inserts `text` if the column can hold it as a string or as the name of an enum value.
+    static bool tryInsertText(IColumn & column, const DataTypePtr & type, const String & text)
+    {
+        auto nested_type = removeNullable(type);
+
+        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(nested_type.get()))
+        {
+            Int8 value = 0;
+            return enum8->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(nested_type.get()))
+        {
+            Int16 value = 0;
+            return enum16->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        return column.tryInsert(text);
+    }
+
     bool readField(
         ReadBuffer & in,
         IColumn & column,
@@ -417,6 +439,10 @@ namespace JSONUtils
                         type->insertDefaultInto(column);
                     return false;
                 }
+
+                /// The output formats write NULL as 'ᴺᵁᴸᴸ', so 'null' is a value in a column that can hold this text.
+                if (equalsCaseInsensitive(str, "null") && tryInsertText(column, type, str))
+                    return true;
 
                 ReadBufferFromString buf(str);
 
@@ -554,6 +580,12 @@ namespace JSONUtils
 
         if (yield_strings)
         {
+            if (column.isNullAt(row_num))
+            {
+                writeJSONString("ᴺᵁᴸᴸ", out, settings);
+                return;
+            }
+
             WriteBufferFromOwnString buf;
 
             serialization.serializeText(column, row_num, buf, settings);
