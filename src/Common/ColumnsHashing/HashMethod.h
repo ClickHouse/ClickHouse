@@ -1187,8 +1187,8 @@ struct HashMethodKeysFixed
 
         using Array = PaddedPODArray<Key>;
         const size_t rows = packs_in_chunks ? std::min(num_rows, maxBytesInKeyChunk() / sizeof(Key)) : num_rows;
-        return roundUpToPowerOfTwoOrZero(
-            PODArrayDetails::minimum_memory_for_elements(rows, sizeof(Key), Array::pad_left, Array::pad_right));
+        return roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
+            rows, sizeof(Key), Array::pad_left, Array::pad_right + Array::right_guard_size));
     }
 
     HashMethodKeysFixed(const ColumnRawPtrs & key_columns, const Sizes & key_sizes_, const HashMethodContextPtr &, RowRange rows = {})

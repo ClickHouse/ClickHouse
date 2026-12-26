@@ -173,12 +173,12 @@ def test_result_within_the_limit_is_stored_on_disk(started_cluster):
 
 
 def test_limit_applies_to_the_serialized_size(started_cluster):
-    # A single-row `Const` result: its in-memory weight is one padded allocation, while the serialized entry additionally carries
-    # the fixed header, the access metadata and the compression framing, so the serialized entry is the larger one. The sizes are
-    # measured at runtime instead of being hardcoded, since both depend on allocator and codec details.
+    # An empty result: it has no weight in memory, while the serialized entry still carries the fixed header, the access metadata
+    # and the compression framing, so the serialized entry is the larger one. The sizes are measured at runtime instead of being
+    # hardcoded, since both depend on allocator and codec details.
     # Both backends must accept the entry to measure it.
     set_max_entry_size_in_bytes(1073741824)
-    query = "SELECT 1"
+    query = "SELECT 1 WHERE 0"
     in_memory_weight, serialized_size = measure_entry_sizes(query, "const_measure")
     assert in_memory_weight < serialized_size
 
