@@ -1,9 +1,9 @@
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Parsers/Prometheus/PrometheusQueryParsingUtil.h>
 
+#include <algorithm>
 #include <limits>
 
 
@@ -45,50 +45,50 @@ UInt64 parseDurationSeconds(std::string_view text, std::string_view level_text)
 
 }
 
-TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::parse(std::string_view text)
+TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::fromMap(const Map & map)
 {
     TimeSeriesDownsamplingPeriods result;
-    if (trimWhitespace(text).empty())
-        return result;
-
-    if (text.contains('{') || text.contains('}'))
-        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-            "`samples_downsampling_periods` does not accept a series filter, got '{}'", text);
-
-    for (size_t pos = 0; pos != std::string_view::npos;)
+    result.levels.reserve(map.size());
+    for (const auto & element : map)
     {
-        const auto comma = text.find(',', pos);
-        const auto level_text = trimWhitespace(text.substr(pos, comma - pos));
-        pos = (comma == std::string_view::npos) ? comma : (comma + 1);
-        if (level_text.empty())
-            throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "`samples_downsampling_periods` contains an empty level");
-
-        const auto colon = level_text.find(':');
-        if (colon == std::string_view::npos || level_text.find(':', colon + 1) != std::string_view::npos)
-            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-                "Level '{}' of `samples_downsampling_periods` must have the form offset:interval", level_text);
-
+        const auto & key_and_value = element.safeGet<Tuple>();
         Level level;
-        level.offset_seconds = parseDurationSeconds(level_text.substr(0, colon), level_text);
-        level.interval_seconds = parseDurationSeconds(level_text.substr(colon + 1), level_text);
+        level.offset = key_and_value.at(0).safeGet<String>();
+        level.interval = key_and_value.at(1).safeGet<String>();
 
-        if (!result.levels.empty())
-        {
-            const auto & previous = result.levels.back();
-            if (level.offset_seconds <= previous.offset_seconds)
-                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-                    "Offsets in `samples_downsampling_periods` must increase, but {}s follows {}s",
-                    level.offset_seconds, previous.offset_seconds);
-            if (level.interval_seconds % previous.interval_seconds != 0)
-                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-                    "Interval {}s in `samples_downsampling_periods` must be a multiple of the previous interval {}s",
-                    level.interval_seconds, previous.interval_seconds);
-        }
+        const String level_text = fmt::format("{}:{}", level.offset, level.interval);
+        level.offset_seconds = parseDurationSeconds(level.offset, level_text);
+        level.interval_seconds = parseDurationSeconds(level.interval, level_text);
+        result.levels.push_back(std::move(level));
+    }
 
-        result.levels.push_back(level);
+    /// A map has no order, so the levels are sorted.
+    std::ranges::stable_sort(result.levels, {}, &Level::offset_seconds);
+
+    for (size_t i = 1; i < result.levels.size(); ++i)
+    {
+        const auto & previous = result.levels[i - 1];
+        const auto & level = result.levels[i];
+        if (level.offset_seconds == previous.offset_seconds)
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                "Offsets '{}' and '{}' in `samples_downsampling_periods` are the same {}s",
+                previous.offset, level.offset, level.offset_seconds);
+        if (level.interval_seconds % previous.interval_seconds != 0)
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                "Interval {}s in `samples_downsampling_periods` must be a multiple of the interval {}s of the smaller offset",
+                level.interval_seconds, previous.interval_seconds);
     }
 
     return result;
+}
+
+Map TimeSeriesDownsamplingPeriods::toMap() const
+{
+    Map map;
+    map.reserve(levels.size());
+    for (const auto & level : levels)
+        map.push_back(Tuple{Field{level.offset}, Field{level.interval}});
+    return map;
 }
 
 }
