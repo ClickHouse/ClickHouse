@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <Core/CaseAwareBlockNameMap.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
 #include <Common/Exception.h>
@@ -202,7 +203,7 @@ void collapseCSVHeaderTupleNames(
         {
             if (check_types)
                 for (size_t k = 0; k < match->num_leaves; ++k)
-                    if (type_names[pos + k] != leaf_types[match->first_leaf + k])
+                    if (!isStoredNameOfDataType(type_names[pos + k], leaf_types[match->first_leaf + k]))
                         throw Exception(
                             ErrorCodes::INCORRECT_DATA,
                             "Type of '{}' must be {}, not {}",

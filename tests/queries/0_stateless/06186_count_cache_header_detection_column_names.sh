@@ -76,7 +76,10 @@ make_file "${FILE}" 't.a,t.b\n1,2\n3,4\n'
 ${CLICKHOUSE_LOCAL} -m --query "
 SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};
 SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS}, input_format_csv_deserialize_separate_columns_into_tuple = 0;
-SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};"
+SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};
+CREATE TEMPORARY TABLE hits AS SELECT sum(value) AS value FROM system.events WHERE event = 'SchemaInferenceCacheNumRowsHits';
+SELECT count() FROM file('${FILE}', 'CSV', 't Tuple(a String, b String)') SETTINGS ${SETTINGS};
+SELECT (SELECT sum(value) FROM system.events WHERE event = 'SchemaInferenceCacheNumRowsHits') - (SELECT value FROM hits);"
 
 echo "-- without header detection the names are not compared"
 FILE="${DATA_FILE}_no_detect.csv"

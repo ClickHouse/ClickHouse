@@ -162,12 +162,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
                 continue;
 
             const String type_name = data_types[*column_index]->getName();
-            if (type_name == type_names[i])
-                continue;
-
-            /// A header written by an older version can spell the type the way `getStoredDataType` reads it.
-            const auto stored_type = tryGetStoredDataType(type_names[i]);
-            if (!stored_type || stored_type->getName() != type_name || !isRewrittenStoredDataType(type_names[i]))
+            if (!isStoredNameOfDataType(type_names[i], type_name))
             {
                 throw Exception(
                     ErrorCodes::INCORRECT_DATA,

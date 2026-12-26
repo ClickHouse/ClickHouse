@@ -356,6 +356,15 @@ DataTypePtr tryGetStoredDataType(const String & name)
     return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
 }
 
+bool isStoredNameOfDataType(const String & stored_name, const String & type_name)
+{
+    if (stored_name == type_name)
+        return true;
+
+    const auto stored_type = tryGetStoredDataType(stored_name);
+    return stored_type && stored_type->getName() == type_name && isRewrittenStoredDataType(stored_name);
+}
+
 static bool hasSimpleAggregateFunction(const DataTypePtr & type)
 {
     if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
