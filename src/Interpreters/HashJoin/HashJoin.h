@@ -151,6 +151,16 @@ public:
         return true;
     }
 
+    /// A bucket that has all the cells it may get keeps its fill limit when its keys pile up: a lower one would not make it grow,
+    /// it would refuse the next keys.
+    bool onCellsShifted(size_t num_cells, size_t num_elems)
+    requires GrowerWithRobinHood<Base>
+    {
+        if (growth_stop && (growth_stop->growth_disabled || (growth_stop->max_cells && Base::bufSize() >= growth_stop->max_cells)))
+            return false;
+        return Base::onCellsShifted(num_cells, num_elems);
+    }
+
     /// A step that would pass `growth_stop->max_cells` stops at it, see `HashTable::resize`.
     void increaseSize()
     {
