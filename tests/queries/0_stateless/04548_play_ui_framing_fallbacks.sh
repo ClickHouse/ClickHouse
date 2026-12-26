@@ -157,6 +157,9 @@ echo "$page" | grep -qF "$ndjson_dispatch" && echo 'restore replays ndjson packe
 # presence of that branch on the served page (the response handling is a browser-only flow).
 non_ok_ndjson_dispatch="else if (!response.ok && content_type.startsWith('application/x-ndjson') && ndjson_exception_prefix !== null)"
 echo "$page" | grep -qF "$non_ok_ndjson_dispatch" && echo 'non-200 ndjson dispatched as packets: OK'
+# An image MIME type can describe the payload of a `JSONEachPacketBase64` stream. The image branch
+# must let the packet reader see the stream, including any late exception.
+echo "$page" | grep -A2 -F "content_type.startsWith('image/') || image_mime" | grep -qF "!content_type.startsWith('application/x-ndjson')" && echo 'image results respect ndjson framing: OK'
 # The framing-compatibility retry is decided from the terminal `exception` packet's message, not from
 # the whole buffered error stream.
 echo "$page" | grep -q -F "const framed_error_message = framedFailureMessage(framed_error_stream, 'event_stream', null)" \
