@@ -689,11 +689,14 @@ void SerializationTuple::serializeTextCSV(const IColumn & column, size_t row_num
         }
     }
     else
-    {
-        WriteBufferFromOwnString wb;
-        serializeText(column, row_num, wb, settings);
-        writeCSV(wb.str(), ostr);
-    }
+        serializeTextCSVAsSingleField(column, row_num, ostr, settings);
+}
+
+void SerializationTuple::serializeTextCSVAsSingleField(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    WriteBufferFromOwnString wb;
+    serializeText(column, row_num, wb, settings);
+    writeCSV(wb.str(), ostr);
 }
 
 void SerializationTuple::deserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -722,12 +725,15 @@ void SerializationTuple::deserializeTextCSV(IColumn & column, ReadBuffer & istr,
         });
     }
     else
-    {
-        String s;
-        readCSV(s, istr, settings.csv);
-        ReadBufferFromString rb(s);
-        deserializeText(column, rb, settings, true);
-    }
+        deserializeTextCSVFromSingleField(column, istr, settings);
+}
+
+void SerializationTuple::deserializeTextCSVFromSingleField(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+{
+    String s;
+    readCSV(s, istr, settings.csv);
+    ReadBufferFromString rb(s);
+    deserializeText(column, rb, settings, true);
 }
 
 bool SerializationTuple::tryDeserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -764,6 +770,11 @@ bool SerializationTuple::tryDeserializeTextCSV(IColumn & column, ReadBuffer & is
         });
     }
 
+    return tryDeserializeTextCSVFromSingleField(column, istr, settings);
+}
+
+bool SerializationTuple::tryDeserializeTextCSVFromSingleField(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+{
     String s;
     if (!tryReadCSV(s, istr, settings.csv))
         return false;

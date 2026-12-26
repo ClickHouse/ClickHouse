@@ -47,6 +47,12 @@ public:
     void serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const override;
     void deserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
     bool tryDeserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
+
+    /// The whole tuple as one CSV field, regardless of the settings about separate columns.
+    void serializeTextCSVAsSingleField(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const;
+    void deserializeTextCSVFromSingleField(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const;
+    bool tryDeserializeTextCSVFromSingleField(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const;
+
     void serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const override;
 
     /** Each sub-column in a tuple is serialized in separate stream.

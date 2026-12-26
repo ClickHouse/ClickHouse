@@ -261,13 +261,14 @@ private:
         IColumn & column, ReadBuffer & istr, const FormatSettings & settings,
         ReadField && read_field, TryDeserializeVariant && try_deserialize_variant) const;
 
-    /// Try to deserialize the field as each variant type in priority order.
+    /// Try to deserialize the field as each variant type in priority order (`Tuple` types go first if `tuples_first`).
     /// Returns true if any variant matched.
     bool tryDeserializeVariantFromField(
         IColumn & column,
         const String & field,
         std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-        const FormatSettings & settings) const;
+        const FormatSettings & settings,
+        bool tuples_first = false) const;
 
     bool tryDeserializeTextQuotedImpl(IColumn & column, const String & field, const FormatSettings & settings) const;
     bool tryDeserializeWholeTextImpl(IColumn & column, const String & field, const FormatSettings & settings) const;
@@ -279,7 +280,8 @@ private:
         const String & field,
         std::function<bool(ReadBuffer &)> check_for_null,
         std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-        const FormatSettings & settings) const;
+        const FormatSettings & settings,
+        bool tuples_first = false) const;
 
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
@@ -287,6 +289,10 @@ private:
     VectorWithMemoryTracking<size_t> deserialize_text_order;
     /// The order computed when `Time`, `Time64`, `BFloat16` and `Interval` have no rank.
     VectorWithMemoryTracking<size_t> deserialize_text_fallback_order;
+    /// The same two orders with the `Tuple` types first. In CSV an array can be written without brackets,
+    /// so `(1,2)` is also an array of one tuple.
+    VectorWithMemoryTracking<size_t> deserialize_csv_order;
+    VectorWithMemoryTracking<size_t> deserialize_csv_fallback_order;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };
