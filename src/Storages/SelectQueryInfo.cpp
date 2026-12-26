@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <algorithm>
 
 namespace DB
 {
@@ -29,6 +30,18 @@ bool SelectQueryInfo::isFinal() const
 bool SelectQueryInfo::isStream() const
 {
     return table_expression_modifiers && table_expression_modifiers->hasStream();
+}
+
+bool SelectQueryInfo::mayStopReadingEarly() const
+{
+    /// The source also enforces limits inherited from enclosing queries.
+    return storage_limits && std::ranges::any_of(*storage_limits, [](const StorageLimits & limits)
+    {
+        const auto & local = limits.local_limits;
+        return (local.size_limits.overflow_mode != OverflowMode::THROW && local.size_limits.hasLimits())
+            || (limits.leaf_limits.overflow_mode != OverflowMode::THROW && limits.leaf_limits.hasLimits())
+            || (local.timeout_overflow_mode != OverflowMode::THROW && local.speed_limits.max_execution_time != 0);
+    });
 }
 
 /// With a query tree, every table expression carries its own modifiers, while the query AST holds

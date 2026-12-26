@@ -971,10 +971,9 @@ namespace
     {
         ASTs conditions;
 
-        /// Emit the time range conditions BEFORE the `id IN <set>` condition: on the default schema
-        /// (ORDER BY (id, bucket), or ORDER BY (id, timestamp) in tables of earlier versions) primary-key pruning
-        /// already returns mostly granules of matched series, so the `id IN <set>` check passes almost all read rows,
-        /// while the time range is the selective condition (e.g. a few rows per granule for a short lookback).
+        /// Emit the time range conditions before the `id IN <set>` condition. With `id` first in the key,
+        /// primary-key pruning already selects mostly granules of matched series. With `bucket` first,
+        /// the primary index can skip older buckets and the time bounds still filter individual rows.
         /// The PREWHERE optimizer keeps this order whenever its selectivity estimation is inconclusive,
         /// and running the cheap comparisons before the hash-set probe of `in` significantly
         /// reduces the scan CPU of short-window selectors.

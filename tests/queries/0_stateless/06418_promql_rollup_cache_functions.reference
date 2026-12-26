@@ -1,0 +1,8 @@
+[1,2]
+[1,2,3]
+3
+{'__name__':'cpu'}	[2,6,12]
+{'__name__':'cpu'}	[2,6,12]
+rc_function_disjoint	0	0	1
+rc_function_name	0	1	0
+rc_function_overlap	0	0	0

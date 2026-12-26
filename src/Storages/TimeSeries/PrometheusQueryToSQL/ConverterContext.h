@@ -3,6 +3,7 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/StorageID.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/RollupSubqueries.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 
@@ -30,6 +31,7 @@ struct ConverterContext
     const ResultType result_type;
     const NodeEvaluationRangeGetter node_range_getter;
     SQLSubqueries subqueries;
+    std::optional<RollupSubqueries> rollup_subqueries;
 
     /// Data types of the result columns `value`, `histogram` and `histograms`, see getResultColumns.
     /// Null if the result doesn't have the column.

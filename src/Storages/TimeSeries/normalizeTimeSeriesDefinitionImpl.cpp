@@ -668,6 +668,13 @@ namespace
         return result;
     }
 
+    /// A short lookback can skip entire granules when series from the same time bucket
+    /// are adjacent. Use the source version as well when recognizing generated keys for `CREATE AS`.
+    bool isBucketFirstByDefault(const TimeSeriesSettings & settings, ViewTarget::Kind kind)
+    {
+        return kind == ViewTarget::RecentSamples && settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES;
+    }
+
     /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
     /// otherwise the default of the setting for a table with buckets of samples (its rows are much bigger than the rows
     /// of the tables of earlier versions, so the default is smaller), or the default of the earlier versions.
@@ -992,6 +999,9 @@ namespace
         /// The same for `samples_downsampling_periods`.
         if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
             old_settings.removeSetting("samples_downsampling_periods");
+
+        if (new_version < TimeSeriesVersion::MIN_WITH_ROLLUP_CACHE_SETTINGS)
+            old_settings.removeSettings({"rollup_cache_size_bytes", "rollup_cache_expiration_seconds"});
 
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
@@ -1527,7 +1537,8 @@ namespace
                 /// The generated sorting key and settings follow the version of the old table (see TimeSeriesVersion.h):
                 /// a table with buckets of samples merges the rows of the same bucket, the tables of earlier versions don't merge rows.
                 const bool bucketed = settings.hasBucketedSamples();
-                if (!inner_engine.primary_key && sorting_key_equals(bucketed ? "id, bucket" : "id, timestamp"))
+                const auto default_key = isBucketFirstByDefault(settings, inner_table_kind) ? "bucket, id" : (bucketed ? "id, bucket" : "id, timestamp");
+                if (!inner_engine.primary_key && sorting_key_equals(default_key))
                     inner_engine.reset(inner_engine.order_by);
 
                 std::unordered_map<std::string_view, Field> expected_inner_settings{{"index_granularity", getIndexGranularityFromSettings(settings, inner_table_kind)}};
@@ -2305,16 +2316,17 @@ namespace
             case ViewTarget::Samples:
             case ViewTarget::RecentSamples:
             {
-                /// The recent samples table gets the same generated engine as the samples table; it becomes
-                /// partitioned and TTL'd below.
                 const bool bucketed = settings.hasBucketedSamples();
 
                 checkSamplesInnerEngine(inner_engine.engine->name, inner_table_kind, settings, table_id);
 
                 if (needs_sorting_key())
                 {
-                    set_sorting_key({make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID),
-                        make_intrusive<ASTIdentifier>(bucketed ? TimeSeriesColumnNames::Bucket : TimeSeriesColumnNames::Timestamp)});
+                    ASTs columns{make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID),
+                        make_intrusive<ASTIdentifier>(bucketed ? TimeSeriesColumnNames::Bucket : TimeSeriesColumnNames::Timestamp)};
+                    if (isBucketFirstByDefault(settings, inner_table_kind))
+                        std::swap(columns[0], columns[1]);
+                    set_sorting_key(std::move(columns));
                 }
 
                 const bool is_samples = (inner_table_kind == ViewTarget::Samples);

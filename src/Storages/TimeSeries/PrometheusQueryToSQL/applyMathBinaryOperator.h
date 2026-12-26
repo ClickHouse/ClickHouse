@@ -10,6 +10,9 @@ namespace DB::PrometheusQueryToSQL
 /// '+', '-', '*', '/', '%', '^', 'atan2'
 bool isMathBinaryOperator(std::string_view operator_name);
 
+/// Fold only numeric literals and arithmetic using the same scalar operators as the converter.
+std::optional<Float64> tryGetConstantScalar(const PrometheusQueryTree::Node & node);
+
 /// Builds `f(x, y)` for a prometheus math binary operator.
 ASTPtr applyMathBinaryOperatorToAST(std::string_view operator_name, ASTPtr x, ASTPtr y);
 

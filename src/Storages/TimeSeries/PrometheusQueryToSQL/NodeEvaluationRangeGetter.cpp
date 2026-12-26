@@ -1,11 +1,14 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 
+#include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/alignTimestampWithStep.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/StepInvariantSubtreesFinder.h>
+#include <Storages/TimeSeries/getPromQLResultTimestampType.h>
+#include <utility>
 
 
 namespace DB::ErrorCodes
@@ -29,15 +32,10 @@ namespace
 
 NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
                                                      const PrometheusQueryEvaluationSettings & settings_)
-    : promql_tree(promql_tree_)
+    : promql_tree(std::move(promql_tree_))
     , time_scale(settings_.time_scale)
+    , query_range(calculateQueryRange(*promql_tree, settings_))
 {
-    if (promql_tree->getTimeScale() != time_scale)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "PromQL query was parsed with time scale {} but the evaluation settings use time scale {}",
-                        promql_tree->getTimeScale(), time_scale);
-    }
-
     /// By default the lookback period is 5 minutes.
     if (settings_.instant_selector_window)
         instant_selector_window = *settings_.instant_selector_window;
@@ -54,9 +52,36 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
     if (!root)
         return;
 
+    const StepInvariantSubtreesFinder step_invariant_subtrees_finder(*promql_tree);
+
+    visitNode(root, query_range, step_invariant_subtrees_finder);
+    setWindows();
+}
+
+
+NodeEvaluationRange NodeEvaluationRangeGetter::calculateQueryRange(
+    const PrometheusQueryTree & tree, const PrometheusQueryEvaluationSettings & settings)
+{
+    const auto time_scale = settings.time_scale;
+    if (tree.getTimeScale() != time_scale)
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "PromQL query was parsed with time scale {} but the evaluation settings use time scale {}",
+                        tree.getTimeScale(), time_scale);
+    }
+
+    const UInt32 min_scale = getPromQLResultTimestampScale(settings.table_timestamp_type);
+    if (time_scale < min_scale)
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The timestamps in the result of the query have scale {} which is less than the minimum scale {}",
+                        time_scale, min_scale);
+    }
+
+    if (!tree.getRoot())
+        return {};
+
     NodeEvaluationRange range{};
 
-    if (settings_.use_current_time)
+    if (settings.use_current_time)
     {
         range.start_time = DecimalUtils::getCurrentDateTime64(time_scale);
         range.end_time = range.start_time;
@@ -64,43 +89,38 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
     }
     else
     {
-        if (!settings_.start_time)
+        if (!settings.start_time)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "start_time is not specified");
-        if (!settings_.end_time)
+        if (!settings.end_time)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "end_time is not specified");
-        if (*settings_.start_time > *settings_.end_time)
+        if (*settings.start_time > *settings.end_time)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "start_time must not be greater than end_time");
-        const bool has_range = *settings_.start_time < *settings_.end_time;
-        const bool is_query_range = settings_.mode == PrometheusQueryEvaluationMode::QUERY_RANGE;
+        const bool has_range = *settings.start_time < *settings.end_time;
+        const bool is_query_range = settings.mode == PrometheusQueryEvaluationMode::QUERY_RANGE;
         if (has_range || is_query_range)
         {
-            if (!settings_.step)
+            if (!settings.step)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "step is not specified");
-            if (*settings_.step <= 0)
+            if (*settings.step <= 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "step must be positive");
 
-            if (is_query_range && settings_.max_points_per_series)
+            if (is_query_range && settings.max_points_per_series)
             {
-                UInt64 num_steps = (static_cast<UInt64>(settings_.end_time->value) - static_cast<UInt64>(settings_.start_time->value))
-                    / static_cast<UInt64>(settings_.step->value);
-                if (num_steps > settings_.max_points_per_series)
+                UInt64 num_steps = (static_cast<UInt64>(settings.end_time->value) - static_cast<UInt64>(settings.start_time->value))
+                    / static_cast<UInt64>(settings.step->value);
+                if (num_steps > settings.max_points_per_series)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                     "exceeded maximum resolution of {} points per timeseries. "
                                     "Try decreasing the query resolution (?step=XX) or increasing the setting promql_max_points_per_series",
-                                    settings_.max_points_per_series);
+                                    settings.max_points_per_series);
             }
         }
-        range.start_time = *settings_.start_time;
-        range.end_time = *settings_.end_time;
-        range.step = (has_range || is_query_range) ? *settings_.step : DurationType{0};
+        range.start_time = *settings.start_time;
+        range.end_time = *settings.end_time;
+        range.step = (has_range || is_query_range) ? *settings.step : DurationType{0};
     }
 
-    query_range = range;
-
-    const StepInvariantSubtreesFinder step_invariant_subtrees_finder(*promql_tree);
-
-    visitNode(root, range, step_invariant_subtrees_finder);
-    setWindows();
+    return range;
 }
 
 

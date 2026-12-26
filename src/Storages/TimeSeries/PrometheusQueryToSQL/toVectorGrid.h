@@ -6,6 +6,9 @@
 namespace DB::PrometheusQueryToSQL
 {
 
+/// Keep a series if at least one step in `values` has a sample.
+ASTPtr makeGridHasValuesCondition();
+
 /// Converts a query piece of type INSTANT_VECTOR to StoreMethod::VECTOR_GRID.
 /// We use that when we need to aggregate by tags.
 /// The passed argument must be an instant vector of one of the following store methods:

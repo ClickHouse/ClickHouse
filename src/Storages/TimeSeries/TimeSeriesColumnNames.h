@@ -72,6 +72,7 @@ struct TimeSeriesColumnNames
     static constexpr const char * OperandIndex = "operand_index";
     static constexpr const char * FirstOperandIndexes = "first_operand_indexes";
     static constexpr const char * Values = "values";
+    static constexpr const char * RollupGrid = "_rollup_grid";
     static constexpr const char * ValueCounts = "value_counts";
     static constexpr const char * SelectedGroups = "selected_groups";
     static constexpr const char * StepsMask = "steps_mask";
