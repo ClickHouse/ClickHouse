@@ -87,13 +87,15 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 {
     auto actions_settings = settings.getActionsSettings();
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
+    /// `ExpressionActions` folds these nodes, and its DAG does not show them any more.
+    const bool has_nodes_to_fold = actions_dag.hasNodesToFold();
     auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream.
     SharedHeader transformed_header;
-    if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
+    if (!has_nodes_to_fold && isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
     {
         transformed_header = output_header;
         chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));

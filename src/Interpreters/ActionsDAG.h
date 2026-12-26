@@ -398,6 +398,9 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
+    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
+    /// while constant folding turns it into a constant.
+    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
