@@ -8,6 +8,7 @@ namespace DB
 {
 
 struct StorageInMemoryMetadata;
+class ColumnsDescription;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -24,7 +25,8 @@ public:
         const MutationCommands & mutation_commands_,
         const PatchPartsForReader & patch_parts_,
         const ContextPtr & context,
-        bool is_patch_part_ = false);
+        bool is_patch_part_ = false,
+        bool may_serve_data_mutation_ = false);
 
     struct RenamePair
     {
@@ -77,6 +79,9 @@ public:
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
+    /// Whether a data mutation, maybe older than a pending ALTER, may use the values read. True for every merge and mutation task:
+    /// replicas that run the same one must write the same data, whatever mutations are in their queues.
+    [[nodiscard]] bool mayServeDataMutation() const { return may_serve_data_mutation || hasMutations(); }
     [[nodiscard]] bool hasLightweightDelete() const;
     /// True if a pending ALTER DELETE filters out rows on read without touching any column.
     /// Such a delete is not reflected in all_updated_columns or _row_exists, so callers that
@@ -133,6 +138,9 @@ private:
     /// The conversions are for a patch part, whose system columns are not columns of the table.
     bool is_patch_part = false;
 
+    /// See `mayServeDataMutation`.
+    bool may_serve_data_mutation = false;
+
     /// Columns that were dropped by pending mutations.
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
@@ -167,6 +175,21 @@ private:
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
+struct NestedSizesSource
+{
+    String name;
+    String name_in_part;
+};
+
+/// The members of each `Nested` of `nested_names` that give its array sizes in a part: arrays in `columns`, stored as arrays
+/// in `part_columns` (under the old name of a pending rename), not dropped by a pending mutation. In the order of `columns`.
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets);
 
 struct MutationCounters
 {

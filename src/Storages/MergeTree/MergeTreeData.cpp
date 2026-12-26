@@ -17786,7 +17786,8 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
         });
     }
 
-    return std::make_shared<AlterConversions>(commands, patches_for_reader, query_context, /*is_patch_part_=*/ part->info.isPatch());
+    return std::make_shared<AlterConversions>(
+        commands, patches_for_reader, query_context, /*is_patch_part_=*/ part->info.isPatch(), mutations->mayServeDataMutation());
 }
 
 #if CLICKHOUSE_CLOUD

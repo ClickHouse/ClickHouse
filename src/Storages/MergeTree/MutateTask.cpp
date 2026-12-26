@@ -5534,6 +5534,7 @@ bool MutateTask::prepare()
         .need_data_mutations = false,
         .need_alter_mutations = true,
         .need_patch_parts = true,
+        .may_serve_data_mutation = true,
     };
 
     auto mutations_snapshot = ctx->data->getMutationsSnapshot(params);

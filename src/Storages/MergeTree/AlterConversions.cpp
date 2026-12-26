@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NestedUtils.h>
 #include <queue>
 #include <ranges>
 
@@ -135,8 +136,10 @@ AlterConversions::AlterConversions(
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
     const ContextPtr & context,
-    bool is_patch_part_)
+    bool is_patch_part_,
+    bool may_serve_data_mutation_)
     : is_patch_part(is_patch_part_)
+    , may_serve_data_mutation(may_serve_data_mutation_)
 {
     for (const auto & command : mutation_commands_)
         addMutationCommand(command, context);
@@ -757,6 +760,32 @@ void MutationCounters::assertNotNegative() const
 
     if (num_metadata < 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "On-fly metadata mutations counter is negative ({})", num_metadata);
+}
+
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets)
+{
+    std::vector<NestedSizesSource> sources;
+    for (const auto & column : columns)
+    {
+        if (!isArray(column.type) || !nested_names.contains(Nested::extractTableName(column.name)) || !columns.hasPhysical(column.name))
+            continue;
+
+        String name_in_part = column.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+        auto column_in_part = part_columns.tryGetPhysical(name_in_part);
+        if (column_in_part && isArray(column_in_part->type)
+            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
+            sources.push_back({column.name, std::move(name_in_part)});
+    }
+
+    return sources;
 }
 
 }

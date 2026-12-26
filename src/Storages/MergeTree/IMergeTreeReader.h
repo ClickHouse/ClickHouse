@@ -267,7 +267,7 @@ protected:
     /// In case of part of the nested column does not exist, offsets should be
     /// read, but only the offsets for the current column, that is why it
     /// returns pair of size_t, not just one.
-    [[nodiscard]] std::optional<ColumnForOffsets> findColumnForOffsets(const NameAndTypePair & column) const;
+    [[nodiscard]] std::optional<ColumnForOffsets> findColumnForOffsets(const NameAndTypePair & column);
 
     NameSet partially_read_columns;
 
@@ -285,6 +285,12 @@ protected:
     /// The names of the columns of `columns_to_read` that are missing from the part only because a pending mutation
     /// drops their column. Its files are still in the part, and they must not be read for them.
     NameSet columns_read_in_place_of_dropped;
+
+    /// The names of the columns of `columns_to_read` that need the sizes of a `Nested` that no column of the part gives.
+    NameSet columns_without_sizes_source;
+
+    /// The names in the part of the columns that give the sizes of `nested_name`, the `Nested` of a requested column, or nullptr.
+    [[nodiscard]] const NameSet * tryGetNestedSizesSourcesInPart(const String & nested_name);
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
@@ -387,6 +393,7 @@ private:
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
         bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
+        bool storage_column_missing = false; /// absent from the part together with its column in storage
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -423,6 +430,8 @@ private:
     /// `n.x.y.z`, requested as the subcolumn `y.z` of `n.x`. The leaf cannot always be found in the `Nested` type alone,
     /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
     std::unordered_map<String, String> nested_leaf_of_converted_column;
+
+    std::optional<std::unordered_map<String, NameSet>> nested_sizes_sources_in_part;
 
     /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
     struct FrozenColumn

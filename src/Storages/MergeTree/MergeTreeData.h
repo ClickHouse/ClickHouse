@@ -691,6 +691,8 @@ public:
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
             bool has_lightweight_delete_parts = false;
+            /// See `AlterConversions::mayServeDataMutation`.
+            bool may_serve_data_mutation = false;
             /// `max_mutation_versions` are the block numbers that the query (a lightweight update) holds locked while it runs.
             bool max_mutation_versions_are_locked_by_query = false;
         };
@@ -716,6 +718,7 @@ public:
         [[nodiscard]] virtual bool hasAlterMutations() const = 0;
         [[nodiscard]] virtual bool hasMetadataMutations() const = 0;
         [[nodiscard]] virtual bool hasLightweightDeletedMask() const = 0;
+        [[nodiscard]] virtual bool mayServeDataMutation() const = 0;
     };
 
     struct MutationsSnapshotBase : public IMutationsSnapshot
@@ -737,6 +740,7 @@ public:
         [[nodiscard]] bool hasMetadataMutations() const final { return counters.num_metadata > 0; }
         [[nodiscard]] bool hasAnyMutations() const { return hasDataMutations() || hasAlterMutations() || hasMetadataMutations(); }
         [[nodiscard]] bool hasLightweightDeletedMask() const final;
+        [[nodiscard]] bool mayServeDataMutation() const final { return params.may_serve_data_mutation; }
 
     protected:
         [[nodiscard]] NameSet getColumnsUpdatedInPatches() const;
