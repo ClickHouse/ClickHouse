@@ -39,7 +39,8 @@ public:
         const ColumnsDescription & columns_,
         const String & comment,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_);
+        const String & collection_name_,
+        KafkaConfigLoader::NamedCollectionOverrides collection_overrides_);
 
     ~StorageKafka() override;
 
@@ -167,6 +168,7 @@ private:
 
     /// If named_collection is specified.
     String collection_name;
+    const KafkaConfigLoader::NamedCollectionOverrides collection_overrides;
 
     void scheduleStreamingTasksImpl() override;
 

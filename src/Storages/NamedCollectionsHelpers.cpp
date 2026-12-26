@@ -139,11 +139,20 @@ namespace
                 continue;
 
             KafkaProperty property{String(key.substr(prefix.size())), false};
+            /// The section of a topic, `kafka_topic` or `kafka_<topic>`, sets the properties of the same client.
+            if (const auto dot = property.name.find('.'); dot != String::npos && property.name.starts_with("kafka_"))
+                property.name.erase(0, dot + 1);
             /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
+            if (property.name.starts_with("topic."))
+                property.name.erase(0, strlen("topic."));
             if (property.name == "bootstrap.servers")
                 property.name = "metadata.broker.list";
+            else if (property.name == "sasl.mechanisms")
+                property.name = "sasl.mechanism";
+            else if (property.name == "compression.type")
+                property.name = "compression.codec";
             return property;
         }
         return std::nullopt;
@@ -292,6 +301,11 @@ std::optional<std::string> getNamedCollectionName(const ASTs & asts)
         return std::nullopt;
 
     return identifier->name();
+}
+
+String normalizeNamedCollectionKey(std::string_view key)
+{
+    return normalizeKey(key);
 }
 
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)

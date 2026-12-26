@@ -7,6 +7,7 @@
 #include <Formats/FormatSettings.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
+#include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Storages/Kafka/KeeperHandlingConsumer.h>
@@ -72,7 +73,8 @@ public:
         const ColumnsDescription & columns_,
         const String & comment,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_);
+        const String & collection_name_,
+        KafkaConfigLoader::NamedCollectionOverrides collection_overrides_);
 
     ~StorageKafka2() override;
 
@@ -185,6 +187,7 @@ private:
     bool thread_per_consumer = false;
     /// If named_collection is specified.
     String collection_name;
+    const KafkaConfigLoader::NamedCollectionOverrides collection_overrides;
 
     void scheduleStreamingTasksImpl() override;
 

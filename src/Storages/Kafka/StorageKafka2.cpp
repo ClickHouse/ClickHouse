@@ -157,7 +157,8 @@ StorageKafka2::StorageKafka2(
     const ColumnsDescription & columns_,
     const String & comment,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_)
+    const String & collection_name_,
+    KafkaConfigLoader::NamedCollectionOverrides collection_overrides_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , keeper(getContext()->getZooKeeper())
@@ -182,6 +183,7 @@ StorageKafka2::StorageKafka2(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
+    , collection_overrides(std::move(collection_overrides_))
     , active_node_identifier(toString(ServerUUID::get()))
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKafka2::StorageKafka2");
@@ -559,7 +561,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
     KafkaConfigLoader::ProducerConfigParams config_params{
-        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()}, brokers, client_id};
+        {getContext()->getConfigRefSlow(), collection_name, collection_overrides, topics, log, getContext()}, brokers, client_id};
     auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
@@ -715,7 +717,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
 KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, collection_overrides, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,

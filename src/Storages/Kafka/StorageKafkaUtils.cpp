@@ -147,6 +147,7 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
+        KafkaConfigLoader::NamedCollectionOverrides collection_overrides;
         String definer_key_from_named_collection;
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
@@ -158,14 +159,16 @@ void registerStorageKafka(StorageFactory & factory)
             args.storage_def->settings);
         if (named_collection)
         {
+            collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
+            collection_overrides = KafkaConfigLoader::getNamedCollectionOverrides(*named_collection);
+
             /// Only for a statement of the user: a replayed definition must stay loadable, and consumers and producers check the collection again.
             const auto local_context = args.getLocalContext();
             if (!isLoadingFromExistingMetadata(args.mode) && !isSecondaryDDLReplay(local_context)
                 && !local_context->isRecoveryFromStoredMetadata())
-                KafkaConfigLoader::checkNamedCollection(*named_collection);
+                KafkaConfigLoader::checkNamedCollection(collection_name, collection_overrides, local_context);
 
             kafka_settings->loadFromNamedCollection(named_collection);
-            collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
             definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
                 *named_collection, *args.storage_def, {"kafka_broker_list", "kafka_topic_list", "kafka_format"});
         }
@@ -341,7 +344,13 @@ void registerStorageKafka(StorageFactory & factory)
                     "(requires 'kafka_keeper_path' and 'kafka_replica_name' to be set)");
 
             auto storage = std::make_shared<StorageKafka>(
-                args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+                args.table_id,
+                args.getContext(),
+                args.columns,
+                args.comment,
+                std::move(kafka_settings),
+                collection_name,
+                std::move(collection_overrides));
             storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
             return storage;
         }
@@ -426,7 +435,13 @@ void registerStorageKafka(StorageFactory & factory)
         (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
 
         auto storage = std::make_shared<StorageKafka2>(
-            args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+            args.table_id,
+            args.getContext(),
+            args.columns,
+            args.comment,
+            std::move(kafka_settings),
+            collection_name,
+            std::move(collection_overrides));
         storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
         return storage;
     };
@@ -581,6 +596,7 @@ For `ENGINE = Kafka(named_collection)`:
 
 - Top-level `kafka_*` keys in the named collection are Kafka table-engine settings (brokers, topic, format, and the protocol/SASL settings listed above).
 - Keys with the `kafka.` prefix in `CREATE NAMED COLLECTION`, or nested under `<kafka>` in XML, are properties of the Kafka client. Underscores in the key name are converted to dots (for example `kafka.ssl_ca_location` → `ssl.ca.location`, or `<ssl_ca_location>` under `<kafka>` → `ssl.ca.location`).
+- These keys can also be set or overridden for one table, for example ``ENGINE = Kafka(named_collection, `kafka.consumer.fetch_min_bytes` = '1000')``. A property set this way must be on the allowlist below, even if the collection is defined in the server configuration file. The brokers, the consumer group, and the client id cannot be set this way: use `kafka_broker_list`, `kafka_group_name`, and `kafka_client_id`. The other properties are still read from the collection, so a later `ALTER NAMED COLLECTION` applies to them.
 
 When a named collection is used, **the global server `<kafka>` block in `config.xml` is not merged**. Each collection must include every extended property the table needs (including TLS files and `security.protocol` when it is not set via non-empty table `SETTINGS`).
 

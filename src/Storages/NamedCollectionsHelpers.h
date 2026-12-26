@@ -34,6 +34,9 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
 /// The named collection that the arguments of a table engine or a table function name: the first one, if it is an identifier.
 std::optional<std::string> getNamedCollectionName(const ASTs & asts);
 
+/// The key without the indexes, the escapes and the redundant dots that the paths of a named collection can have.
+String normalizeNamedCollectionKey(std::string_view key);
+
 /// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
 /// Does not check privileges. Used where the override was already authorized when the object was created,
 /// for example when a dictionary source is loaded in the background.

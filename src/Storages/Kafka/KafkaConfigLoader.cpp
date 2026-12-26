@@ -12,6 +12,7 @@
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Interpreters/Context.h>
 #include <IO/ReadHelpers.h>
 #include <IO/S3/getAvailabilityZone.h>
@@ -922,44 +923,114 @@ std::string_view namedCollectionPropertyKey(std::string_view key)
     return key;
 }
 
-void loadNamedCollectionConfig(KafkaProperties & properties, const NamedCollection & collection, const String & config_prefix)
+/// The current state of a named collection with the overrides of a table applied to it.
+struct EffectiveNamedCollection
 {
-    for (const auto & key : collection.getKeys(-1, config_prefix))
+    NamedCollectionPtr collection;
+    /// The keys below `kafka` that have another value than in the stored collection, as the collection lists them.
+    NamedCollection::Keys overridden_keys;
+
+    /// A value from the server configuration is trusted. A value from the definition of a table never is.
+    bool isSetFromSQL(const String & key) const
     {
-        const auto property_key = namedCollectionPropertyKey(key);
-        if (property_key.empty() || key.size() != config_prefix.size() + 1 + property_key.size())
-            continue; /// Subsections are loaded separately.
-        const String param_name(property_key);
-        const auto value = collection.get<String>(key);
-        /// The check when the table is created or loaded is not sufficient: the collection is read again here,
-        /// and `ALTER NAMED COLLECTION` can add a property while the table exists.
-        setKafkaConfigValue(properties, param_name, value, collection.getSourceId() != NamedCollection::SourceId::CONFIG);
+        return collection->getSourceId() != NamedCollection::SourceId::CONFIG || overridden_keys.contains(key);
+    }
+};
+
+/// The brokers, the group and the client id have table settings, which are checked when the table is created
+/// and are shown in the system tables. A nested key must not replace them behind the back of these checks.
+void checkOverriddenKafkaProperty(const String & name)
+{
+    static constexpr std::pair<std::string_view, std::string_view> table_settings[] = {
+        {"metadata.broker.list", "kafka_broker_list"},
+        {"group.id", "kafka_group_name"},
+        {"client.id", "kafka_client_id"},
+    };
+
+    const auto * info = findProperty(name);
+    if (!info)
+        return;
+
+    for (const auto & [property, setting] : table_settings)
+        if (info->name == property)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Kafka property `{}` cannot override a named collection in the definition of a table, use `{}` instead",
+                name,
+                setting);
+}
+
+EffectiveNamedCollection getEffectiveNamedCollection(
+    const String & collection_name, const KafkaConfigLoader::NamedCollectionOverrides & overrides, const ContextPtr & context)
+{
+    const auto stored = NamedCollectionFactory::instance().get(collection_name, context);
+    if (overrides.empty())
+        return {stored, {}};
+
+    auto collection = stored->duplicate();
+    for (const auto & [key, value] : overrides)
+    {
+        /// The collection could have been changed since the table was created.
+        checkNamedCollectionOverrideLock(*stored, key);
+        collection->setOrUpdate<String>(key, value, {});
+    }
+
+    /// The same key can be spelled in many ways (`kafka[0].x`, `.kafka.x`), so compare what the collection contains
+    /// rather than the spelling of the overrides.
+    NamedCollection::Keys overridden_keys;
+    for (const auto & key : collection->getKeys(-1, KafkaConfigLoader::CONFIG_KAFKA_TAG))
+    {
+        if (stored->has(key) && stored->get<String>(key) == collection->get<String>(key))
+            continue;
+        overridden_keys.insert(key);
+        if (const auto property_key = namedCollectionPropertyKey(key); !property_key.empty())
+            checkOverriddenKafkaProperty(toKafkaPropertyName(String(property_key)));
+    }
+    return {std::move(collection), std::move(overridden_keys)};
+}
+
+void loadNamedCollectionConfig(KafkaProperties & properties, const EffectiveNamedCollection & effective, const String & config_prefix)
+{
+    const auto & collection = *effective.collection;
+    const auto keys = collection.getKeys(-1, config_prefix);
+
+    /// The overrides go last: the collection can store the same property under another name (`acks` and `request_required_acks`).
+    for (const bool load_overridden : {false, true})
+    {
+        for (const auto & key : keys)
+        {
+            if (effective.overridden_keys.contains(key) != load_overridden)
+                continue;
+            const auto property_key = namedCollectionPropertyKey(key);
+            if (property_key.empty() || key.size() != config_prefix.size() + 1 + property_key.size())
+                continue; /// Subsections are loaded separately.
+            const String param_name(property_key);
+            const auto value = collection.get<String>(key);
+            /// The check when the table is created or loaded is not sufficient: the collection is read again here,
+            /// and `ALTER NAMED COLLECTION` can add a property while the table exists.
+            setKafkaConfigValue(properties, param_name, value, effective.isSetFromSQL(key));
+        }
     }
 }
 
-void loadLegacyTopicConfig(
-    KafkaProperties & properties,
-    const Poco::Util::AbstractConfiguration & config,
-    const String & collection_name,
-    const String & config_prefix,
-    const ContextPtr & context)
+void loadLegacyTopicConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params, const String & config_prefix)
 {
-    if (!collection_name.empty())
+    if (!params.collection_name.empty())
     {
-        const auto collection = NamedCollectionFactory::instance().get(collection_name, context);
+        const auto effective = getEffectiveNamedCollection(params.collection_name, params.collection_overrides, params.context);
         /// For a topic called `topic`, the legacy section is also called `kafka_topic`.
         /// If it has a `name`, the topic selector must be matched by `loadFromConfig`.
-        if (config_prefix == "kafka.kafka_topic" && collection->has(config_prefix + ".name"))
+        if (config_prefix == "kafka.kafka_topic" && effective.collection->has(config_prefix + ".name"))
             return;
-        loadNamedCollectionConfig(properties, *collection, config_prefix);
+        loadNamedCollectionConfig(properties, effective, config_prefix);
         return;
     }
 
     Poco::Util::AbstractConfiguration::Keys tags;
-    config.keys(config_prefix, tags);
+    params.config.keys(config_prefix, tags);
 
     for (const auto & tag : tags)
-        loadConfigProperty(properties, config, config_prefix, tag);
+        loadConfigProperty(properties, params.config, config_prefix, tag);
 }
 
 /// Read a matching per-topic section of the server configuration.
@@ -979,15 +1050,16 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
 {
     if (!params.collection_name.empty())
     {
-        const auto collection = NamedCollectionFactory::instance().get(params.collection_name, params.context);
-        loadNamedCollectionConfig(properties, *collection, config_prefix);
+        const auto effective = getEffectiveNamedCollection(params.collection_name, params.collection_overrides, params.context);
+        const auto & collection = effective.collection;
+        loadNamedCollectionConfig(properties, effective, config_prefix);
         for (const auto & key : collection->getKeys(0, config_prefix))
         {
             if (key.size() <= config_prefix.size() || !isNamedTopicSection(std::string_view(key).substr(config_prefix.size() + 1)))
                 continue;
             const String name_key = key + "." + KafkaConfigLoader::CONFIG_NAME_TAG;
             if (collection->has(name_key) && std::ranges::contains(params.topics, collection->get<String>(name_key)))
-                loadNamedCollectionConfig(properties, *collection, key);
+                loadNamedCollectionConfig(properties, effective, key);
         }
         return;
     }
@@ -1046,24 +1118,19 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
     }
 }
 
-void loadLegacyConfigSyntax(
-    KafkaProperties & properties,
-    const Poco::Util::AbstractConfiguration & config,
-    const String & collection_name,
-    const Names & topics,
-    const ContextPtr & context)
+void loadLegacyConfigSyntax(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params)
 {
-    for (const auto & topic : topics)
+    for (const auto & topic : params.topics)
     {
         const String kafka_topic_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_TAG + "_" + topic;
-        loadLegacyTopicConfig(properties, config, collection_name, kafka_topic_path, context);
+        loadLegacyTopicConfig(properties, params, kafka_topic_path);
     }
 }
 
 void loadConsumerConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params)
 {
     const String consumer_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_CONSUMER_TAG;
-    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics, params.context);
+    loadLegacyConfigSyntax(properties, params);
     // A new syntax has higher priority
     loadFromConfig(properties, params, consumer_path);
 }
@@ -1071,7 +1138,7 @@ void loadConsumerConfig(KafkaProperties & properties, const KafkaConfigLoader::L
 void loadProducerConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params)
 {
     const String producer_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_PRODUCER_TAG;
-    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics, params.context);
+    loadLegacyConfigSyntax(properties, params);
     // A new syntax has higher priority
     loadFromConfig(properties, params, producer_path);
 }
@@ -1935,13 +2002,25 @@ KafkaConfigLoader::getProducerConfiguration<StorageKafka>(StorageKafka & storage
 template KafkaConfigLoader::ProducerConfiguration
 KafkaConfigLoader::getProducerConfiguration<StorageKafka2>(StorageKafka2 & storage, const ProducerConfigParams & params);
 
-void KafkaConfigLoader::checkNamedCollection(const NamedCollection & collection)
+KafkaConfigLoader::NamedCollectionOverrides KafkaConfigLoader::getNamedCollectionOverrides(const NamedCollection & collection)
 {
-    if (collection.getSourceId() == NamedCollection::SourceId::CONFIG)
-        return;
+    NamedCollectionOverrides overrides;
+    for (const auto & key : collection.getKeys())
+        if (collection.isQueryOverridden(key) && normalizeNamedCollectionKey(key).starts_with(CONFIG_KAFKA_TAG + "."))
+            overrides.emplace(key, collection.get<String>(key));
+    return overrides;
+}
+
+void KafkaConfigLoader::checkNamedCollection(
+    const String & collection_name, const NamedCollectionOverrides & overrides, const ContextPtr & context)
+{
+    const auto effective = getEffectiveNamedCollection(collection_name, overrides, context);
+    const auto & collection = *effective.collection;
 
     for (const auto & key : collection.getKeys(-1, CONFIG_KAFKA_TAG))
     {
+        if (!effective.isSetFromSQL(key))
+            continue;
         checkKafkaPropertyName(key);
         const auto property_key = namedCollectionPropertyKey(key);
         if (!property_key.empty())

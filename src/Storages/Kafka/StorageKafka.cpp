@@ -176,7 +176,8 @@ StorageKafka::StorageKafka(
     const ColumnsDescription & columns_,
     const String & comment,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_)
+    const String & collection_name_,
+    KafkaConfigLoader::NamedCollectionOverrides collection_overrides_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , kafka_settings(std::move(kafka_settings_))
@@ -198,6 +199,7 @@ StorageKafka::StorageKafka(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
+    , collection_overrides(std::move(collection_overrides_))
 {
     kafka_settings->sanityCheck(getContext());
 
@@ -575,7 +577,7 @@ KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
 KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, collection_overrides, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,
@@ -588,7 +590,7 @@ KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(
 KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration()
 {
     KafkaConfigLoader::ProducerConfigParams params{
-        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, collection_overrides, topics, log, getContext()},
         brokers,
         client_id};
     return KafkaConfigLoader::getProducerConfiguration(*this, params);

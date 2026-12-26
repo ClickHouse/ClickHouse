@@ -1,0 +1,40 @@
+--- Effective properties
+Producer set property batch.num.messages:402
+Producer set property fetch.min.bytes:2
+Producer set property fetch.wait.max.ms:103
+Producer set property heartbeat.interval.ms:502
+Producer set property max.poll.interval.ms:60001
+Producer set property metadata.broker.list:127.0.0.1:1
+Producer set property reconnect.backoff.ms:301
+Producer set property request.required.acks:0
+Producer set property retry.backoff.ms:202
+Consumer set property fetch.min.bytes:2
+Consumer set property fetch.wait.max.ms:103
+Consumer set property heartbeat.interval.ms:502
+Consumer set property max.poll.interval.ms:60001
+Consumer set property metadata.broker.list:127.0.0.1:1
+Consumer set property reconnect.backoff.ms:301
+Consumer set property request.required.acks:0
+Consumer set property retry.backoff.ms:202
+Consumer set property session.timeout.ms:7000
+--- Effective properties, the collection is defined in the server configuration file
+Consumer set property fetch.min.bytes:5
+Consumer set property metadata.broker.list:127.0.0.1:1
+--- A secret is hidden
+`kafka.consumer.sasl_password` = '[HIDDEN]'
+--- The brokers, the group and the client id have table settings
+kafka.bootstrap_servers: Kafka property `bootstrap.servers` cannot override a named collection in the definition of a table, use `kafka_broker_list` instead. (BAD_ARGUMENTS)
+kafka.consumer.metadata.broker.list: Kafka property `metadata.broker.list` cannot override a named collection in the definition of a table, use `kafka_broker_list` instead. (BAD_ARGUMENTS)
+kafka.consumer[0]bootstrap_servers: Kafka property `bootstrap.servers` cannot override a named collection in the definition of a table, use `kafka_broker_list` instead. (BAD_ARGUMENTS)
+kafka.kafka_topic.group_id: Kafka property `group.id` cannot override a named collection in the definition of a table, use `kafka_group_name` instead. (BAD_ARGUMENTS)
+kafka.client_id: Kafka property `client.id` cannot override a named collection in the definition of a table, use `kafka_client_id` instead. (BAD_ARGUMENTS)
+--- The files of the server
+kafka.ssl_key_location: Kafka property `ssl.key.location` can only be specified in a named collection defined in the server configuration file. Pass the contents of the file in the property `ssl.key.pem` instead. (BAD_ARGUMENTS)
+kafka.ssl_key_location: Kafka property `ssl.key.location` can only be specified in a named collection defined in the server configuration file. Pass the contents of the file in the property `ssl.key.pem` instead. (BAD_ARGUMENTS)
+kafka[0].consumer.ssl_ca_location: Kafka property `ssl.ca.location` can only be specified in a named collection defined in the server configuration file. Pass the contents of the file in the property `ssl.ca.pem` instead. (BAD_ARGUMENTS)
+--- NOT OVERRIDABLE
+kafka.sasl_mechanisms: Override not allowed for 'kafka_sasl_mechanism'
+kafka.consumer.kafka_topic[0].sasl_mechanism: Override not allowed for 'kafka_sasl_mechanism'
+kafka.producer.topic.compression.type: Override not allowed for 'kafka_compression_codec'
+--- An override of a stored property needs SHOW NAMED COLLECTIONS SECRETS
+kafka.fetch_min_bytes: ACCESS_DENIED
