@@ -60,6 +60,7 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
+    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool restore_replace_external_engines_to_null;
 }
 
@@ -377,6 +378,15 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                             AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
                 }
             }
+            /// The dictionary is loaded with the global context, so the grants on the files in `user_files` that it reads
+            /// and writes are required here, as for `CREATE`. A source replaced by `Null` reads nothing. Only a value in the
+            /// query reaches the hosts of `ON CLUSTER`: a host may drop a session value.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
+                required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(
+                    create,
+                    context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]
+                        && (mode != Mode::CHECK_ACCESS_ONLY
+                            || restore_settings.core_settings.tryGet("restore_replace_external_dictionary_source_to_null") != nullptr)));
 
             if (is_temporary)
             {
