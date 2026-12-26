@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Storages/Kafka/Clients/PartitionStatistics.h>
+
 /// A member of a Kafka consumer group: subscribes to topics, takes part in the eager
 /// (classic) rebalance protocol - `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup` -
 /// and fetches from the partitions the group assigned to it.
@@ -161,24 +163,6 @@ public:
     std::vector<TopicPartitionOffset> getPositions() const;
     /// Thread-safe. Empty when the consumer is not a member of the group.
     String getMemberID() const;
-
-    struct PartitionStatistics
-    {
-        TopicPartition partition;
-        /// See `getPositions`.
-        Int64 position = -1;
-        /// The next offset to request from the broker; -1 while it is not resolved.
-        Int64 fetch_offset = -1;
-        /// The last offset committed through this consumer; -1 when there was none.
-        Int64 committed_offset = -1;
-        Int64 high_watermark = -1;
-        Int64 last_stable_offset = -1;
-        Int64 log_start_offset = -1;
-        Int32 leader = -1;
-        UInt64 records_consumed = 0;
-        UInt64 bytes_consumed = 0;
-        size_t records_buffered = 0;
-    };
 
     struct Statistics
     {

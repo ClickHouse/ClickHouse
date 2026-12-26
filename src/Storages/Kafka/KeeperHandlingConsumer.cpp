@@ -994,9 +994,7 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
         .exceptions_buffer = std::move(consumer_stat.exceptions_buffer),
         .in_use = in_use.load(),
         .last_used_usec = last_used_usec.load(),
-        /// No statistics JSON for `Kafka2` (it never had them: with librdkafka they were turned off
-        /// with `statistics.interval.ms = 0`).
-        .rdkafka_stat = "",
+        .rdkafka_stat = std::move(consumer_stat.statistics_json),
     };
 }
 
