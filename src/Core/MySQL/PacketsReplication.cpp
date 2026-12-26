@@ -27,13 +27,13 @@ size_t RegisterSlave::getPayloadSize() const
 void RegisterSlave::writePayloadImpl(WriteBuffer & buffer) const
 {
     buffer.write(Generic::COM_REGISTER_SLAVE);
-    buffer.write(reinterpret_cast<const char *>(&server_id), 4);
+    writeBinaryLittleEndian(server_id, buffer);
     writeLengthEncodedString(slaves_hostname, buffer);
     writeLengthEncodedString(slaves_users, buffer);
     writeLengthEncodedString(slaves_password, buffer);
-    buffer.write(reinterpret_cast<const char *>(&slaves_mysql_port), 2);
-    buffer.write(reinterpret_cast<const char *>(&replication_rank), 4);
-    buffer.write(reinterpret_cast<const char *>(&master_id), 4);
+    writeBinaryLittleEndian(static_cast<UInt16>(slaves_mysql_port), buffer);
+    writeBinaryLittleEndian(replication_rank, buffer);
+    writeBinaryLittleEndian(master_id, buffer);
 }
 
 BinlogDumpGTID::BinlogDumpGTID(UInt32 server_id_, String gtid_datas_)
@@ -46,19 +46,19 @@ size_t BinlogDumpGTID::getPayloadSize() const { return 1 + 2 + 4 + 4 + 0 + 8 + 4
 void BinlogDumpGTID::writePayloadImpl(WriteBuffer & buffer) const
 {
     buffer.write(Generic::COM_BINLOG_DUMP_GTID);
-    buffer.write(reinterpret_cast<const char *>(&flags), 2);
-    buffer.write(reinterpret_cast<const char *>(&server_id), 4);
+    writeBinaryLittleEndian(flags, buffer);
+    writeBinaryLittleEndian(server_id, buffer);
 
     // Binlog file.
     UInt32 file_size = 0;
-    buffer.write(reinterpret_cast<const char *>(&file_size), 4);
+    writeBinaryLittleEndian(file_size, buffer);
     buffer.write("", 0);
 
     const UInt64 position = 4;
-    buffer.write(reinterpret_cast<const char *>(&position), 8);
+    writeBinaryLittleEndian(position, buffer);
 
     UInt32 gtid_size = static_cast<UInt32>(gtid_datas.size());
-    buffer.write(reinterpret_cast<const char *>(&gtid_size), 4);
+    writeBinaryLittleEndian(gtid_size, buffer);
     buffer.write(gtid_datas.data(), gtid_datas.size());
 }
 

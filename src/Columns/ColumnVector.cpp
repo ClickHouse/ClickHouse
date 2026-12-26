@@ -74,7 +74,11 @@ void ColumnVector<T>::deserializeAndInsertFromArena(ReadBuffer & in, const IColu
 template <typename T>
 void ColumnVector<T>::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    hash.update(data[n]);
+    /// `IPv6` already contains the network-order bytes on every platform.
+    if constexpr (std::is_same_v<T, IPv6>)
+        hash.update(reinterpret_cast<const char *>(&data[n]), sizeof(T));
+    else
+        hash.update(data[n]);
 }
 
 template <typename T>

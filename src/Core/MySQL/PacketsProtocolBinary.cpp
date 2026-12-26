@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -159,52 +160,52 @@ void ResultSetRow::writePayloadImpl(WriteBuffer & buffer) const
         {
             case TypeIndex::Int8: {
                 Int8 value = assert_cast<const ColumnVector<Int8> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 1);
+                writeBinary(value, buffer);
                 break;
             }
             case TypeIndex::UInt8: {
                 UInt8 value = assert_cast<const ColumnVector<UInt8> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 1);
+                writeBinary(value, buffer);
                 break;
             }
             case TypeIndex::Int16: {
                 Int16 value = assert_cast<const ColumnVector<Int16> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 2);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::UInt16: {
                 UInt16 value = assert_cast<const ColumnVector<UInt16> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 2);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::Int32: {
                 Int32 value = assert_cast<const ColumnVector<Int32> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 4);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::UInt32: {
                 UInt32 value = assert_cast<const ColumnVector<UInt32> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 4);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::Float32: {
                 Float32 value = assert_cast<const ColumnVector<Float32> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 4);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::Int64: {
                 Int64 value = assert_cast<const ColumnVector<Int64> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 8);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::UInt64: {
                 UInt64 value = assert_cast<const ColumnVector<UInt64> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 8);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::Float64: {
                 Float64 value = assert_cast<const ColumnVector<Float64> &>(*col).getData()[row_num];
-                buffer.write(reinterpret_cast<char *>(&value), 8);
+                writeBinaryLittleEndian(value, buffer);
                 break;
             }
             case TypeIndex::Date: {
@@ -214,9 +215,9 @@ void ResultSetRow::writePayloadImpl(WriteBuffer & buffer) const
                 UInt16 year = ld.year();
                 UInt8 month = ld.month();
                 UInt8 day = ld.day();
-                buffer.write(reinterpret_cast<const char *>(&year), 2);
-                buffer.write(reinterpret_cast<const char *>(&month), 1);
-                buffer.write(reinterpret_cast<const char *>(&day), 1);
+                writeBinaryLittleEndian(year, buffer);
+                writeBinary(month, buffer);
+                writeBinary(day, buffer);
                 break;
             }
             case TypeIndex::Date32: {
@@ -226,9 +227,9 @@ void ResultSetRow::writePayloadImpl(WriteBuffer & buffer) const
                 UInt16 year = ld.year();
                 UInt8 month = ld.month();
                 UInt8 day = ld.day();
-                buffer.write(reinterpret_cast<const char *>(&year), 2);
-                buffer.write(reinterpret_cast<const char *>(&month), 1);
-                buffer.write(reinterpret_cast<const char *>(&day), 1);
+                writeBinaryLittleEndian(year, buffer);
+                writeBinary(month, buffer);
+                writeBinary(day, buffer);
                 break;
             }
             case TypeIndex::DateTime: {
@@ -242,16 +243,16 @@ void ResultSetRow::writePayloadImpl(WriteBuffer & buffer) const
                 UInt8 minute = ldt.minute();
                 UInt8 second = ldt.second();
                 bool has_time = !(hour == 0 && minute == 0 && second == 0);
-                size_t bytes_following = has_time ? 7 : 4;
-                buffer.write(reinterpret_cast<const char *>(&bytes_following), 1);
-                buffer.write(reinterpret_cast<const char *>(&year), 2);
-                buffer.write(reinterpret_cast<const char *>(&month), 1);
-                buffer.write(reinterpret_cast<const char *>(&day), 1);
+                UInt8 bytes_following = has_time ? 7 : 4;
+                writeBinary(bytes_following, buffer);
+                writeBinaryLittleEndian(year, buffer);
+                writeBinary(month, buffer);
+                writeBinary(day, buffer);
                 if (has_time)
                 {
-                    buffer.write(reinterpret_cast<const char *>(&hour), 1);
-                    buffer.write(reinterpret_cast<const char *>(&minute), 1);
-                    buffer.write(reinterpret_cast<const char *>(&second), 1);
+                    writeBinary(hour, buffer);
+                    writeBinary(minute, buffer);
+                    writeBinary(second, buffer);
                 }
                 break;
             }
@@ -272,30 +273,30 @@ void ResultSetRow::writePayloadImpl(WriteBuffer & buffer) const
                 if (has_microseconds)
                 {
                     buffer.write(static_cast<char>(11)); // bytes_following
-                    buffer.write(reinterpret_cast<const char *>(&year), 2);
-                    buffer.write(reinterpret_cast<const char *>(&month), 1);
-                    buffer.write(reinterpret_cast<const char *>(&day), 1);
-                    buffer.write(reinterpret_cast<const char *>(&hour), 1);
-                    buffer.write(reinterpret_cast<const char *>(&minute), 1);
-                    buffer.write(reinterpret_cast<const char *>(&second), 1);
-                    buffer.write(reinterpret_cast<const char *>(&components.fractional), 4);
+                    writeBinaryLittleEndian(year, buffer);
+                    writeBinary(month, buffer);
+                    writeBinary(day, buffer);
+                    writeBinary(hour, buffer);
+                    writeBinary(minute, buffer);
+                    writeBinary(second, buffer);
+                    writeBinaryLittleEndian(static_cast<UInt32>(components.fractional), buffer);
                 }
                 else if (has_time)
                 {
                     buffer.write(static_cast<char>(7)); // bytes_following
-                    buffer.write(reinterpret_cast<const char *>(&year), 2);
-                    buffer.write(reinterpret_cast<const char *>(&month), 1);
-                    buffer.write(reinterpret_cast<const char *>(&day), 1);
-                    buffer.write(reinterpret_cast<const char *>(&hour), 1);
-                    buffer.write(reinterpret_cast<const char *>(&minute), 1);
-                    buffer.write(reinterpret_cast<const char *>(&second), 1);
+                    writeBinaryLittleEndian(year, buffer);
+                    writeBinary(month, buffer);
+                    writeBinary(day, buffer);
+                    writeBinary(hour, buffer);
+                    writeBinary(minute, buffer);
+                    writeBinary(second, buffer);
                 }
                 else
                 {
                     buffer.write(static_cast<char>(4)); // bytes_following
-                    buffer.write(reinterpret_cast<const char *>(&year), 2);
-                    buffer.write(reinterpret_cast<const char *>(&month), 1);
-                    buffer.write(reinterpret_cast<const char *>(&day), 1);
+                    writeBinaryLittleEndian(year, buffer);
+                    writeBinary(month, buffer);
+                    writeBinary(day, buffer);
                 }
                 break;
             }
