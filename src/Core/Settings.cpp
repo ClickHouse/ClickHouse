@@ -2934,6 +2934,26 @@ Enable the bulk filtering algorithm for indices. It is expected to be always bet
 )", 0, secondary_indices_enable_bulk_filtering, \
         {"26.10", true, true, "Added an alias for setting `secondary_indices_enable_bulk_filtering`."}, \
         {"25.5", false, true, "A new algorithm for filtering by data skipping indices"}) \
+    DECLARE(Bool, use_minmax_index_bulk_filtering, true, R"(
+Evaluate `minmax` skip indexes in batches. This speeds up index analysis for parts with many granules.
+
+This requires [secondary_indexes_enable_bulk_filtering](#secondary_indexes_enable_bulk_filtering). Unsupported conditions are evaluated one granule at a time.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to evaluate minmax skip indexes in vectorized chunks. Enabled by default."}) \
+    DECLARE(UInt64, minmax_index_bulk_filtering_min_granules, 1024, R"(
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
+)", 0, \
+        {"27.1", 0, 1024, "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}) \
     DECLARE(Float, max_streams_to_max_threads_ratio, 1, R"(
 Allows you to use more sources than the number of threads - to more evenly distribute work across threads. It is assumed that this is a temporary solution since it will be possible in the future to make the number of sources equal to the number of threads, but for each source to dynamically select available work for itself.
 )", 0) \
@@ -3466,7 +3486,7 @@ Write exception in output format to produce valid output. Works with JSON and XM
     DECLARE(UInt64, http_response_buffer_size, 0, R"(
 The number of bytes to buffer in the server memory before sending a HTTP response to the client or flushing to disk (when http_wait_end_of_query is enabled).
 )", 0) \
-    DECLARE(String, framing_output_format, "None", R"(
+    DECLARE(FramingOutputFormat, framing_output_format, FramingOutputFormat::None, R"(
 Allows to multiplex different parts of the query response in a single stream: chunks of data, totals and extremes, progress packets, profile events (metrics), and server logs - everything that the native protocol supports.
 
 Framing formats are independent of output formats: they encapsulate bytes produced by any output format, by separating and potentially encoding these chunks of bytes. The concatenation of the payloads of all `data`, `totals` and `extremes` packets is exactly what the output format would have produced without framing. Auxiliary packets (progress, logs, profile events, exceptions) are represented as JSON.
@@ -3508,6 +3528,7 @@ Result:
 {"packet":"progress","progress":{"read_rows":"3","read_bytes":"24","total_rows_to_read":"3","result_rows":"3","result_bytes":"24","elapsed_ns":"1265958"}}
 ```
 )", BETA, \
+        {"27.1", "None", "None", "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}, \
         {"26.8", "None", "None", "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}) \
     \
     DECLARE(Bool, fsync_metadata, true, R"(
@@ -6625,7 +6646,7 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
-Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
+Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the `Parquet` format read by the table functions/engines `file`, `url`, `s3`, `azureBlobStorage` and `hdfs` (not to data lakes or files inside archives) and to the `Vortex` format read by the table function/engine `file`, for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
 
 Possible values:
 
