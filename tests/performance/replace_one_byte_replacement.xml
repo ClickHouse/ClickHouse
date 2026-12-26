@@ -1,0 +1,23 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceOne(materialize('a:b:c:d'), ':', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceRegexpOne(materialize('a:b:c:d'), ':', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceOne(materialize('prefix::suffix'), '::', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceAll(materialize('a::b::c::d'), '::', '_'))</query>
+
+    <!-- Empty, multi-byte replacement and long-row controls. -->
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceOne(materialize(''), ':', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceOne(materialize('a:b:c:d'), ':', '__'))</query>
+    <query>WITH concat(repeat('a', 150), ':', repeat('b', 150)) AS s SELECT count() FROM numbers(1000000) WHERE NOT ignore(replaceOne(materialize(s), ':', '_'))</query>
+    <query>WITH concat('aaaa:', repeat('a', 145)) AS s SELECT count() FROM numbers(1000000) WHERE NOT ignore(replaceOne(materialize(s), ':', '_'))</query>
+    <query>WITH concat(repeat('a', 149), ':') AS s SELECT count() FROM numbers(1000000) WHERE NOT ignore(replaceOne(materialize(s), ':', '_'))</query>
+    <query>WITH repeat('a', 150) AS s SELECT count() FROM numbers(1000000) WHERE NOT ignore(replaceOne(materialize(s), ':', '_'))</query>
+
+    <!-- Minimal strings and dense matches. -->
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceOne(materialize(':'), ':', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceRegexpOne(materialize(':'), ':', '_'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(replaceAll(materialize('::::::::'), '::', '_'))</query>
+</test>
