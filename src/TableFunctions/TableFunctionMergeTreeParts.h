@@ -60,6 +60,11 @@ private:
     /// disk starts it (a local disk creates its directory right away), so a query must not be able to
     /// do that before it is authorized, nor grow the global disk map by varying the disk description.
     ASTPtr disk_function_ast;
+
+    /// The disk of the server that `disk('name')` names, instead of a description. It is used as it is, so
+    /// nothing is created or started for the query, and `disk_function_ast` is empty.
+    DiskPtr named_disk;
+
     std::optional<AccessTypeObjects::Source> source_access;
     String function_uri;
 };

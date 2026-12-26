@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-object-storage, no-replicated-database, no-shared-merge-tree, no-random-merge-tree-settings
+# Tags: no-fasttest, no-object-storage, no-replicated-database, no-shared-merge-tree, no-random-merge-tree-settings, no-random-settings
 # no-fasttest: an S3 disk
+# no-random-settings: the test compares numbers of requests to S3, and the settings of reading and of the caches
+# change them (with the page cache for object storage the later queries of the test read nothing from S3)
 # no-shared-merge-tree: custom disk
 # no-random-merge-tree-settings: the table function is given the granularity of the source table explicitly
 
@@ -53,6 +55,7 @@ function read_part()
             table_settings(index_granularity_bytes = ${INDEX_GRANULARITY_BYTES}, index_granularity = 64))
         $3
         SETTINGS max_threads = 1, optimize_functions_to_subcolumns = 0,
+            use_page_cache_for_object_storage = 0, use_uncompressed_cache = 0,
             merge_tree_min_read_task_size = 8, merge_tree_use_const_size_tasks_for_remote_reading = 1,
             merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 0, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0, $4"
 }
