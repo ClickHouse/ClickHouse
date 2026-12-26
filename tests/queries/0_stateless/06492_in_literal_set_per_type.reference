@@ -1,0 +1,12 @@
+scalar	0	1
+scalar reversed	1	0
+nullable	0	1
+array	0	1
+array reversed	1	0
+tuple	0	1
+two keys	0	1
+map	0	1
+where	1
+time zone	1	1
+time zone 64	1	1
+nullable point	1
