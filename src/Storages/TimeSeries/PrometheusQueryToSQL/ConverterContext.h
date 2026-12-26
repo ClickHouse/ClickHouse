@@ -14,6 +14,8 @@ class ColumnsDescription;
 namespace DB::PrometheusQueryToSQL
 {
 
+class SubtreeReuse;
+
 /// Contains information which is used to convert a prometheus query to SQL.
 struct ConverterContext
 {
@@ -30,6 +32,9 @@ struct ConverterContext
     const ResultType result_type;
     const NodeEvaluationRangeGetter node_range_getter;
     SQLSubqueries subqueries;
+
+    /// Subtrees that occur more than once and are converted once, set by Converter::getSQL().
+    SubtreeReuse * subtree_reuse = nullptr;
 
     /// Data types of the result columns `value`, `histogram` and `histograms`, see getResultColumns.
     /// Null if the result doesn't have the column.
