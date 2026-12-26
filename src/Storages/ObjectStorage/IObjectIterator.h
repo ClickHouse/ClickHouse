@@ -66,7 +66,7 @@ struct ObjectInfo
     /// It is only an estimate used to report the progress of a query, not to compute any result.
     [[nodiscard]] virtual std::optional<size_t> getNumRowsHint() const
     {
-        if (data_lake_metadata)
+        if (data_lake_metadata && !data_lake_metadata->num_rows_counted_in_scan_totals)
             return data_lake_metadata->num_rows;
         return std::nullopt;
     }

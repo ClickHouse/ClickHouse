@@ -463,7 +463,8 @@ public:
             if (scan_totals_requested.load(std::memory_order_relaxed))
             {
                 /// The rows and the size of the file are in the totals of the scan, see `requestScanTotals`.
-                object->data_lake_metadata->num_rows.reset();
+                /// Keep the exact number of rows: a query that reads nothing from the file takes it from here.
+                object->data_lake_metadata->num_rows_counted_in_scan_totals = true;
             }
             else if (callback)
             {
