@@ -16,6 +16,8 @@ SET join_runtime_filter_exact_values_limit = 10000, join_runtime_bloom_filter_by
 -- No filter is switched off for passing all the rows, so every filter checks every row.
 SET join_runtime_filter_pass_ratio_threshold_for_disabling = 1;
 SET enable_join_runtime_filters_index_analysis = 0;
+-- In the `auto` mode, the hash table statistics of an earlier run can leave the per-key bloom filters to the join.
+SET join_runtime_bloom_filter_built_by_join = 'off';
 
 DROP TABLE IF EXISTS fact;
 DROP TABLE IF EXISTS dim;
