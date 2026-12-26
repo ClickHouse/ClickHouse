@@ -1,0 +1,32 @@
+-- A dimension table that only filters the result
+SELECT\n    min(__table1.v) AS `min(v)`,\n    max(__table1.v) AS `max(v)`\nFROM default.fact AS __table1\nWHERE in(__table1.dim_id, (\n    SELECT __table2.id AS key\n    FROM default.dim AS __table2\n    WHERE equals(__table2.name, \'1\')\n))
+1	984
+1	984
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+-- Several dimension tables
+SELECT max(__table1.v) AS `max(v)`\nFROM default.fact AS __table1\nWHERE and(in(__table1.dim_id, (\n    SELECT __table2.id AS key\n    FROM default.dim AS __table2\n    WHERE equals(__table2.name, \'2\')\n)), in(__table1.dim2_id, (\n    SELECT __table3.id AS key\n    FROM default.dim2 AS __table3\n    WHERE equals(__table3.kind, \'a\')\n)))
+985
+985
+-- A chain: only the last table is replaced
+984
+984
+-- Not replaced: a different type, a float, two conditions, or a column of the table in the result
+SELECT max(__table1.v) AS `max(v)`\nFROM default.fact AS __table1\nALL INNER JOIN default.dim AS __table2 ON equals(__table1.dim_id, __table2.wide_id)
+997
+SELECT max(__table1.v) AS `max(v)`\nFROM default.fact AS __table1\nALL INNER JOIN default.dim AS __table2 ON and(equals(__table1.dim_id, __table2.id), equals(__table1.dim2_id, __table2.id))
+984
+duplicate
+642
+-- NULL keys do not match
+428
+428
+428

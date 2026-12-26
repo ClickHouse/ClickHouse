@@ -25,6 +25,7 @@
 #include <Analyzer/Passes/ConvertEmptyStringComparisonToFunctionPass.h>
 #include <Analyzer/Passes/ConvertOrLikeChainPass.h>
 #include <Analyzer/Passes/ConvertQueryToCNFPass.h>
+#include <Analyzer/Passes/CrossJoinToExistsPass.h>
 #include <Analyzer/Passes/CrossToInnerJoinPass.h>
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
@@ -377,6 +378,8 @@ void addQueryTreePasses(
     /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
     manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
 
+    /// Before `CrossToInnerJoinPass`: the tables that this pass removes from the `CROSS JOIN` do not need to be joined at all.
+    manager.addPass(std::make_unique<CrossJoinToExistsPass>());
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
 
