@@ -695,7 +695,8 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
         }
     };
 
-    part->info.mutation = 0;
+    /// Merges and mutations read the version of a patch part from its name, readers from its index.
+    part->info.mutation = part->info.isPatch() ? part->getPatchPartIndex().getMaxDataVersion() : 0;
     part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
     std::vector<DeduplicationHash> deduplication_hashes;
     if (deduplicate && deduplicate_part)

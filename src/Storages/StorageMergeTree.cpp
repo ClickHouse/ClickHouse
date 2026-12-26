@@ -6166,7 +6166,8 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::fillNewPartNameAnd
 
     part->info.min_block = block_holder->block.number;
     part->info.max_block = block_holder->block.number;
-    part->info.mutation = 0;
+    /// Merges and mutations read the version of a patch part from its name, readers from its index.
+    part->info.mutation = part->info.isPatch() ? part->getPatchPartIndex().getMaxDataVersion() : 0;
 
     /// A part adopted from detached/ may have been merged under other semantics, so a non-zero
     /// level would wrongly mark its ORDER BY keys as collapsed and let FINAL skip collapsing them.
