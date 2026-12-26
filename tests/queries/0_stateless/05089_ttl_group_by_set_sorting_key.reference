@@ -30,3 +30,19 @@ a	2100-06-10 10:00:00	not expired
 2
 0
 0
+-- Wide part, the reference row in the previous block: `n.b` is taken from it together with `n.a`, `x.c` is not
+1	[600,601]	[6,6]	[21]	5
+1	[600,601]	[6,6]	[23]	7
+1	[600,601]	[6,6]	[24]	8
+-- The order is broken in `k`, no Nested column is set
+5	[1,1]	[11,11]	5
+5	[1,1]	[11,11]	6
+-- MATERIALIZE TTL
+1	[600,601]	[6,6]	5
+1	[600,601]	[6,6]	7
+-- Compact part
+1	[600,601]	[6,6]	5
+1	[600,601]	[6,6]	7
+-- Without share_nested_offsets the arrays are independent: only `n.a` is replaced
+1	[600,601]	[6,6]	5
+1	[600,601]	[13]	7

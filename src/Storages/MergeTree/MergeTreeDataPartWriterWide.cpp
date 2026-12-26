@@ -1,10 +1,14 @@
 #include <algorithm>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MarkCache.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
@@ -23,6 +27,11 @@
 #include <Common/FailPoint.h>
 #include <IO/NullWriteBuffer.h>
 
+namespace CurrentMetrics
+{
+    extern const Metric TemporaryFilesForSerializationSpills;
+}
+
 namespace DB
 {
 
@@ -31,6 +40,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_FILE_NAME;
     extern const int FAULT_INJECTED;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace FailPoints
@@ -160,6 +170,7 @@ MergeTreeDataPartWriterWide::MergeTreeDataPartWriterWide(
             indices_to_recalc_, marks_file_extension_,
             default_codec_, settings_, std::move(index_granularity_),
             written_offset_substreams_)
+    , get_temporary_data_scope([this](const TemporaryDataScopeRequest & request) { return getTemporaryDataScope(request); })
 {
     if (settings.save_marks_in_cache)
     {
@@ -175,6 +186,7 @@ ISerialization::EnumerateStreamsSettings MergeTreeDataPartWriterWide::getEnumera
     enumerate_settings.object_shared_data_serialization_version = settings_.object_shared_data_serialization_version;
     enumerate_settings.object_shared_data_buckets = settings_.object_shared_data_buckets;
     enumerate_settings.object_shared_data_target_chunk_rows = settings_.object_shared_data_target_chunk_rows;
+    enumerate_settings.object_typed_shared_data_serialization_version = settings_.object_typed_shared_data_serialization_version;
     enumerate_settings.max_buckets_in_map = settings_.max_buckets_in_map;
     enumerate_settings.map_buckets_strategy = settings_.map_buckets_strategy;
     enumerate_settings.map_buckets_coefficient = settings_.map_buckets_coefficient;
@@ -241,6 +253,8 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
     column_max_compress_block_size = std::min<UInt64>(column_max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
     const UInt64 table_max_compress_block_size = std::min<UInt64>(settings.max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
 
+    NameSet column_stream_names;
+
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
         chassert(!substream_path.empty());
@@ -250,6 +264,13 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
             return;
 
         auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+
+        /// Types that are known only from the data, like the variants of `Dynamic`, are not checked for collisions
+        /// at `CREATE`, and two streams of one column with the same file name would be written into one file.
+        if (!column_stream_names.insert(full_stream_name).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Column '{} {}' has two streams with collision in file name {}",
+                name_and_type.name, name_and_type.type->getName(), full_stream_name);
 
         String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, *storage_settings, data_part_storage.get());
 
@@ -343,14 +364,35 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
     serialization->enumerateStreams(enumerate_settings, callback, data);
 }
 
+MergeTreeDataPartWriterWide::ColumnStreamNames & MergeTreeDataPartWriterWide::getColumnStreamNames(const NameAndTypePair & column) const
+{
+    const auto [it, inserted] = stream_names_by_column.try_emplace(column.name);
+    if (inserted)
+    {
+        it->second.column_name = &it->first;
+        it->second.settings = ISerialization::StreamFileNameSettings(*storage_settings);
+        it->second.prefix = ISerialization::getStreamFileNamePrefix(column.getNameInStorage(), it->second.settings);
+    }
+    return it->second;
+}
+
 const MergeTreeDataPartWriterWide::ResolvedStream * MergeTreeDataPartWriterWide::resolveStream(
-    const NameAndTypePair & column,
+    ColumnStreamNames & stream_names,
     const ISerialization::SubstreamPath & substream_path) const
 {
-    const auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+    const bool is_regular = substream_path.size() == 1 && substream_path[0].type == ISerialization::Substream::Regular;
+    if (is_regular && stream_names.regular_stream)
+        return stream_names.regular_stream;
+
+    auto & full_stream_name = full_stream_name_buffer;
+    ISerialization::getFileNameForStream(stream_names.prefix, substream_path, stream_names.settings, full_stream_name);
 
     if (const auto it = resolved_streams_by_full_name.find(full_stream_name); it != resolved_streams_by_full_name.end())
+    {
+        if (is_regular)
+            stream_names.regular_stream = &it->second;
         return &it->second;
+    }
 
     if (written_before_full_names.contains(full_stream_name))
         return nullptr;
@@ -370,13 +412,19 @@ const MergeTreeDataPartWriterWide::ResolvedStreams & MergeTreeDataPartWriterWide
 ISerialization::OutputStreamGetter MergeTreeDataPartWriterWide::createStreamGetter(const NameAndTypePair & column,
     const WrittenOffsetSubstreams & offset_substreams) const
 {
-    return [&, this] (const ISerialization::SubstreamPath & substream_path) -> WriteBuffer *
+    return createStreamGetter(getColumnStreamNames(column), offset_substreams);
+}
+
+ISerialization::OutputStreamGetter MergeTreeDataPartWriterWide::createStreamGetter(ColumnStreamNames & stream_names,
+    const WrittenOffsetSubstreams & offset_substreams) const
+{
+    return [&stream_names, &offset_substreams, this] (const ISerialization::SubstreamPath & substream_path) -> WriteBuffer *
     {
         /// Skip ephemeral subcolumns that don't store any real data.
         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
             return nullptr;
 
-        const auto * resolved_stream = resolveStream(column, substream_path);
+        const auto * resolved_stream = resolveStream(stream_names, substream_path);
         if (!resolved_stream)
             return nullptr;
 
@@ -416,6 +464,24 @@ void MergeTreeDataPartWriterWide::shiftCurrentMark(const Granules & granules_wri
         setCurrentMark(getCurrentMark() + granules_written.size());
         rows_written_in_last_mark = 0;
     }
+}
+
+namespace
+{
+
+/// Every row holds the default of its type, so any permutation of the rows gives the same column.
+/// For Nullable, the values under the NULLs must be defaults too.
+bool isColumnOfTypeDefaults(const IColumn & column)
+{
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnLowCardinality *>(&column) || typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
+}
+
 }
 
 void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermutation * permutation, Block * permuted_columns_cache)
@@ -482,8 +548,19 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
     {
         auto & column = block_to_write.getByName(it->name);
 
-        if (!ISerialization::hasKind(getSerialization(it->name)->getKindStack(), ISerialization::Kind::SPARSE))
+        const auto kind_stack = getSerialization(it->name)->getKindStack();
+        if (!ISerialization::hasKind(kind_stack, ISerialization::Kind::SPARSE))
             column.column = recursiveRemoveSparse(column.column);
+
+        const bool sparse = kind_stack.back() == ISerialization::Kind::SPARSE;
+        const bool only_type_defaults = (permutation || sparse) && isColumnOfTypeDefaults(*column.column);
+        if (only_type_defaults && sparse)
+        {
+            /// Sparse serialization writes no value for this column: do not search every granule for one.
+            auto all_defaults = ColumnSparse::create(column.column->cloneEmpty());
+            all_defaults->insertManyDefaults(column.column->size());
+            column.column = std::move(all_defaults);
+        }
 
         if (permutation)
         {
@@ -496,6 +573,10 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
             {
                 const auto & index_column = *skip_indexes_block.getByName(it->name).column;
                 writeColumn(*it, index_column, offset_substreams, granules_to_write);
+            }
+            else if (only_type_defaults)
+            {
+                writeColumn(*it, *column.column, offset_substreams, granules_to_write);
             }
             else
             {
@@ -530,9 +611,9 @@ void MergeTreeDataPartWriterWide::writeSingleMark(const NameAndTypePair & name_a
         flushMarkToFile(mark, number_of_rows);
 }
 
-void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamNameAndMark & stream_with_mark, size_t rows_in_mark)
+void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamAndMark & stream_with_mark, size_t rows_in_mark)
 {
-    auto & stream = *column_streams.at(stream_with_mark.stream_name);
+    auto & stream = *stream_with_mark.stream;
     WriteBuffer & marks_out = stream.compress_marks ? stream.marks_compressed_hashing : stream.marks_hashing;
 
     writeBinaryLittleEndian(stream_with_mark.mark.offset_in_compressed_file, marks_out);
@@ -541,15 +622,19 @@ void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamNameAndMark & stre
     if (settings.can_use_adaptive_granularity)
         writeBinaryLittleEndian(rows_in_mark, marks_out);
 
-    if (auto it = cached_marks.find(stream_with_mark.stream_name); it != cached_marks.end())
+    if (auto it = cached_marks.find(stream.escaped_column_name); it != cached_marks.end())
         it->second->push_back(stream_with_mark.mark);
 }
 
 StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const NameAndTypePair & name_and_type,
     const WrittenOffsetSubstreams & offset_substreams)
 {
-    const auto & resolved_streams = getResolvedStreams(name_and_type.name);
+    return getCurrentMarksForColumn(getResolvedStreams(name_and_type.name), offset_substreams);
+}
 
+StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const ResolvedStreams & resolved_streams,
+    const WrittenOffsetSubstreams & offset_substreams)
+{
     StreamsWithMarks result;
     result.reserve(resolved_streams.size());
 
@@ -565,8 +650,8 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const Nam
         if (stream.compressed_hashing.offset() >= resolved_stream.min_compress_block_size)
             stream.compressed_hashing.next();
 
-        StreamNameAndMark stream_with_mark;
-        stream_with_mark.stream_name = stream.escaped_column_name;
+        StreamAndMark stream_with_mark;
+        stream_with_mark.stream = &stream;
         stream_with_mark.mark.offset_in_compressed_file = stream.plain_hashing.count();
         stream_with_mark.mark.offset_in_decompressed_block = stream.compressed_hashing.offset();
 
@@ -577,20 +662,19 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const Nam
 }
 
 void MergeTreeDataPartWriterWide::writeSingleGranule(
-    const NameAndTypePair & name_and_type,
+    const ISerialization & serialization,
+    const ResolvedStreams & resolved_streams,
     const IColumn & column,
     const WrittenOffsetSubstreams & offset_substreams,
     ISerialization::SerializeBinaryBulkStatePtr & serialization_state,
     ISerialization::SerializeBinaryBulkSettings & serialize_settings,
     const Granule & granule)
 {
-    const auto & serialization = getSerialization(name_and_type.name);
-
     serialize_settings.granule_is_complete = granule.is_complete;
-    serialization->serializeBinaryBulkWithMultipleStreams(column, granule.start_row, granule.rows_to_write, serialize_settings, serialization_state);
+    serialization.serializeBinaryBulkWithMultipleStreams(column, granule.start_row, granule.rows_to_write, serialize_settings, serialization_state);
 
     /// So that instead of the marks pointing to the end of the compressed block, there were marks pointing to the beginning of the next one.
-    for (const auto & resolved_stream : getResolvedStreams(name_and_type.name))
+    for (const auto & resolved_stream : resolved_streams)
     {
         /// Don't write offsets more than one time for Nested type.
         if (resolved_stream.is_offsets && offset_substreams.contains(resolved_stream.stream->escaped_column_name))
@@ -610,7 +694,16 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.object_shared_data_serialization_version = settings.object_shared_data_serialization_version;
     serialize_settings.object_shared_data_buckets = settings.object_shared_data_buckets;
     serialize_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
+    serialize_settings.object_shared_data_max_paths_in_statistics = settings.object_shared_data_max_paths_in_statistics;
     serialize_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    serialize_settings.serialization_spill_max_bytes_to_buffer = settings.serialization_spill_max_bytes_to_buffer;
+    serialize_settings.serialization_spill_buffered_bytes = serialization_spill_buffered_bytes;
+    serialize_settings.serialization_spill_max_temporary_data_size = settings.serialization_spill_max_temporary_data_size;
+    serialize_settings.serialization_spill_to_part_disk_only = settings.serialization_spill_to_part_disk_only;
+    serialize_settings.serialization_spill_error_mode = settings.serialization_spill_error_mode;
+    /// For the typed shared data nested in values, which is laid out like in Compact parts.
+    serialize_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings.max_shared_typed_paths_to_store_separately_in_compact_parts;
     serialize_settings.max_buckets_in_map = settings.max_buckets_in_map;
     serialize_settings.map_buckets_strategy = settings.map_buckets_strategy;
     serialize_settings.map_buckets_coefficient = settings.map_buckets_coefficient;
@@ -619,20 +712,77 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.low_cardinality_use_single_dictionary_for_part = settings.low_cardinality_use_single_dictionary_for_part;
     serialize_settings.write_statistics = ISerialization::SerializeBinaryBulkSettings::StatisticsMode::SUFFIX;
     serialize_settings.min_compress_block_size = settings.min_compress_block_size;
+    serialize_settings.get_temporary_data_scope = get_temporary_data_scope;
     return serialize_settings;
+}
+
+TemporaryDataOnDiskScopePtr MergeTreeDataPartWriterWide::getTemporaryDataScope(const TemporaryDataScopeRequest & request)
+{
+    auto [it, inserted] = temporary_data_scopes.try_emplace({request.placement, request.tag});
+    auto & tagged = it->second;
+    if (!inserted)
+    {
+        if (tagged.max_size != request.max_size || tagged.allowed_backends != request.allowed_backends
+            || tagged.bytes_compressed != request.bytes_compressed || tagged.bytes_uncompressed != request.bytes_uncompressed)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The scope of temporary data with tag {} is requested with different limits", request.tag);
+        if (auto scope = tagged.scope.lock())
+            return scope;
+    }
+
+    auto scope = createTemporaryDataScope(request);
+    tagged = {
+        .scope = scope,
+        .max_size = request.max_size,
+        .allowed_backends = request.allowed_backends,
+        .bytes_compressed = request.bytes_compressed,
+        .bytes_uncompressed = request.bytes_uncompressed};
+    return scope;
+}
+
+TemporaryDataOnDiskScopePtr MergeTreeDataPartWriterWide::createTemporaryDataScope(const TemporaryDataScopeRequest & request) const
+{
+    TemporaryDataMetrics metrics;
+    metrics.current_metric = CurrentMetrics::TemporaryFilesForSerializationSpills;
+    metrics.bytes_compressed = request.bytes_compressed;
+    metrics.bytes_uncompressed = request.bytes_uncompressed;
+
+    if (request.placement == TemporaryDataPlacement::PartDisk)
+    {
+        if (!settings.create_part_disk_temporary_data_scope)
+            return nullptr;
+
+        TemporaryDataOnDiskSettings scope_settings;
+        scope_settings.max_size_on_disk = request.max_size;
+        scope_settings.metrics = metrics;
+        return settings.create_part_disk_temporary_data_scope(scope_settings);
+    }
+
+    if (!settings.temporary_data_scope
+        || !request.allowed_backends.test(static_cast<size_t>(settings.temporary_data_scope->getBackend())))
+        return nullptr;
+
+    /// Built with the constructor, not `childScope`, which would copy the parent's limit.
+    auto scope_settings = settings.temporary_data_scope->getSettings();
+    scope_settings.max_size_on_disk = request.max_size;
+    scope_settings.metrics = metrics;
+    return std::make_shared<TemporaryDataOnDiskScope>(settings.temporary_data_scope, std::move(scope_settings));
 }
 
 ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSerializationSettingsForColumn(
     const NameAndTypePair & name_and_type, const WrittenOffsetSubstreams & offset_substreams) const
 {
+    auto & stream_names = getColumnStreamNames(name_and_type);
+    if (!stream_names.min_compress_block_size)
+        stream_names.min_compress_block_size = getEffectiveMinCompressBlockSize(name_and_type);
+
     auto serialize_settings = getSerializationSettings();
-    serialize_settings.getter = createStreamGetter(name_and_type, offset_substreams);
-    serialize_settings.min_compress_block_size = getEffectiveMinCompressBlockSize(name_and_type);
-    serialize_settings.stream_mark_getter = [this, name_and_type](const ISerialization::SubstreamPath & substream_path) -> MarkInCompressedFile
+    serialize_settings.getter = createStreamGetter(stream_names, offset_substreams);
+    serialize_settings.min_compress_block_size = *stream_names.min_compress_block_size;
+    serialize_settings.stream_mark_getter = [this, &stream_names](const ISerialization::SubstreamPath & substream_path) -> MarkInCompressedFile
     {
-        const auto * resolved_stream = resolveStream(name_and_type, substream_path);
+        const auto * resolved_stream = resolveStream(stream_names, substream_path);
         if (!resolved_stream)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Mark requested for an offsets stream of column {} written before this writer", name_and_type.name);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Mark requested for an offsets stream of column {} written before this writer", *stream_names.column_name);
 
         return {resolved_stream->stream->plain_hashing.count(), resolved_stream->stream->compressed_hashing.offset()};
     };
@@ -651,7 +801,9 @@ void MergeTreeDataPartWriterWide::completeGranuleWithoutRows()
         const auto & column = *block_sample.getByName(name_and_type.name).column;
         granule.start_row = column.size();
         auto serialize_settings = getSerializationSettingsForColumn(name_and_type, offset_substreams);
-        writeSingleGranule(name_and_type, column, offset_substreams, serialization_states.at(name_and_type.name), serialize_settings, granule);
+        writeSingleGranule(
+            *getSerialization(name_and_type.name), getResolvedStreams(name_and_type.name),
+            column, offset_substreams, serialization_states.at(name_and_type.name), serialize_settings, granule);
     }
 }
 
@@ -714,11 +866,12 @@ void MergeTreeDataPartWriterWide::writeColumn(
                                 "We have to add new mark for column, but already have non written mark. "
                                 "Current mark {}, total marks {}, offset {}",
                                 getCurrentMark(), index_granularity->getMarksCount(), rows_written_in_last_mark);
-            last_non_written_marks[name] = getCurrentMarksForColumn(name_and_type, offset_substreams);
+            last_non_written_marks[name] = getCurrentMarksForColumn(resolved_streams, offset_substreams);
         }
 
         writeSingleGranule(
-            name_and_type,
+            *serialization,
+            resolved_streams,
             column,
             offset_substreams,
             it->second,
@@ -954,6 +1107,7 @@ void MergeTreeDataPartWriterWide::finishDataSerialization(bool sync)
     }
 
     resolved_streams_by_column.clear();
+    stream_names_by_column.clear();
     resolved_streams_by_full_name.clear();
     written_before_full_names.clear();
     column_streams.clear();
@@ -1006,6 +1160,7 @@ void MergeTreeDataPartWriterWide::cancel() noexcept
             stream.second->cancel();
 
     resolved_streams_by_column.clear();
+    stream_names_by_column.clear();
     resolved_streams_by_full_name.clear();
     written_before_full_names.clear();
     column_streams.clear();

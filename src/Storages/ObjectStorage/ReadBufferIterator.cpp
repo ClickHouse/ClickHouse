@@ -142,14 +142,19 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
 void ReadBufferIterator::setNumRowsToLastFile(size_t num_rows)
 {
     /// Same as `StorageObjectStorageSource::addNumRowsToCache`: the key does not include the compression method.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
+    /// A file of `sftp` is read only up to its size at the listing, see `ObjectInfo::read_bounded_by_listed_size`.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
+        && object_storage->getType() != ObjectStorageType::SFTP)
         schema_cache.addNumRows(getKeyForSchemaCache(*current_object_info, *format), num_rows);
 }
 
 void ReadBufferIterator::setSchemaToLastFile(const ColumnsDescription & columns)
 {
-    /// See `tryGetColumnsFromCache`.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
+    /// See `tryGetColumnsFromCache`. As for row counts, a file of `sftp` is read only up to its size at the listing:
+    /// if it grew in the meantime, the schema was inferred from a prefix, and an entry registered after the append
+    /// would still be considered valid against the file's modification time.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
+        && object_storage->getType() != ObjectStorageType::SFTP)
         schema_cache.addColumns(getKeyForSchemaCache(*current_object_info, *format), columns);
 }
 
@@ -172,12 +177,20 @@ std::unique_ptr<ReadBuffer> ReadBufferIterator::recreateLastReadBuffer()
     const auto & path = current_object_info->isArchive() ? current_object_info->getPathToArchive() : current_object_info->getPath();
     std::unique_ptr<ReadBuffer> impl;
     using ObjectInfoInArchive = StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive;
+    CompressionMethod compression_method = {};
     if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(current_object_info.get()))
+    {
         impl = object_info_in_archive->readFile();
+        compression_method = chooseCompressionMethod(current_object_info->getFileName(), configuration->compression_method);
+    }
     else
+    {
         impl = createReadBuffer(current_object_info->relative_path_with_metadata, object_storage, context, getLogger("ReadBufferIterator"));
+        compression_method = chooseCompressionMethodForRead(
+            current_object_info->relative_path_with_metadata, *object_storage, impl, current_object_info->getFileName(),
+            configuration->compression_method);
+    }
 
-    const auto compression_method = chooseCompressionMethod(current_object_info->getFileName(), configuration->compression_method);
     const auto & settings_ref = context->getSettingsRef();
     const auto zstd_window = static_cast<int>(settings_ref[Setting::zstd_window_log_max]);
 
@@ -300,9 +313,11 @@ ReadBufferIterator::Data ReadBufferIterator::next()
         }
         else
         {
-            compression_method = chooseCompressionMethod(filename, configuration->compression_method);
             read_buf = createReadBuffer(
                 current_object_info->relative_path_with_metadata, object_storage, getContext(), getLogger("ReadBufferIterator"));
+            /// After `createReadBuffer`, which may fetch the metadata of the object.
+            compression_method = chooseCompressionMethodForRead(
+                current_object_info->relative_path_with_metadata, *object_storage, read_buf, filename, configuration->compression_method);
         }
 
         if (!query_settings.skip_empty_files || !read_buf->eof())

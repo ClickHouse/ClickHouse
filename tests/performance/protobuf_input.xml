@@ -1,0 +1,17 @@
+<test>
+    <!-- Protobuf input where every field of a message occurs exactly once: the usual case, with no repeated
+         occurrences of a singular field and no conversion errors. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <input_format_parallel_parsing>0</input_format_parallel_parsing>
+        <format_schema_source>string</format_schema_source>
+        <format_schema_message_name>M</format_schema_message_name>
+    </settings>
+
+    <!-- 8 uint32 fields, one-byte values -->
+    <query>SELECT sum(x1), sum(x2), sum(x3), sum(x4), sum(x5), sum(x6), sum(x7), sum(x8) FROM format(Protobuf, 'x1 UInt32, x2 UInt32, x3 UInt32, x4 UInt32, x5 UInt32, x6 UInt32, x7 UInt32, x8 UInt32', repeat(unhex('1008011001180120012801300138014001'), 1000000)) SETTINGS format_schema = 'syntax = "proto3"; message M {{ uint32 x1 = 1; uint32 x2 = 2; uint32 x3 = 3; uint32 x4 = 4; uint32 x5 = 5; uint32 x6 = 6; uint32 x7 = 7; uint32 x8 = 8; }}' FORMAT Null</query>
+    <!-- 8 uint32 fields, three-byte values -->
+    <query>SELECT sum(x1), sum(x2), sum(x3), sum(x4), sum(x5), sum(x6), sum(x7), sum(x8) FROM format(Protobuf, 'x1 UInt32, x2 UInt32, x3 UInt32, x4 UInt32, x5 UInt32, x6 UInt32, x7 UInt32, x8 UInt32', repeat(unhex('200880800110808001188080012080800128808001308080013880800140808001'), 1000000)) SETTINGS format_schema = 'syntax = "proto3"; message M {{ uint32 x1 = 1; uint32 x2 = 2; uint32 x3 = 3; uint32 x4 = 4; uint32 x5 = 5; uint32 x6 = 6; uint32 x7 = 7; uint32 x8 = 8; }}' FORMAT Null</query>
+    <!-- 1 uint32 field, one-byte values -->
+    <query>SELECT sum(x1) FROM format(Protobuf, 'x1 UInt32', repeat(repeat(unhex('020801'), 4), 1000000)) SETTINGS format_schema = 'syntax = "proto3"; message M {{ uint32 x1 = 1; }}' FORMAT Null</query>
+</test>

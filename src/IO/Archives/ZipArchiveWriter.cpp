@@ -562,17 +562,9 @@ void ZipArchiveWriter::checkCompressionMethodIsEnabled(int compression_method_)
         case METHOD_DEFLATE: [[fallthrough]];
         case METHOD_LZMA: [[fallthrough]];
         case METHOD_ZSTD: [[fallthrough]];
-        case METHOD_XZ:
-            return;
-
+        case METHOD_XZ: [[fallthrough]];
         case METHOD_BZIP2:
-        {
-#if USE_BZIP2
             return;
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "bzip2 compression method is disabled");
-#endif
-        }
 
         default:
             throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Unknown compression method specified for a zip archive: {}", compression_method_);

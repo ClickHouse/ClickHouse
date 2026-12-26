@@ -21,8 +21,8 @@
 #include <Poco/UUIDGenerator.h>
 #include <base/insertAtEnd.h>
 
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
+#include <algorithm>
 #include <Core/UUID.h>
 
 
@@ -432,7 +432,7 @@ AccessRights AccessRestorerFromBackup::getRequiredAccess() const
                 AccessFlags flags = AccessType::CREATE_ROW_POLICY;
                 if (replace)
                     flags |= AccessType::DROP_ROW_POLICY;
-                res.grant(flags, policy.getDatabase(), policy.getTableName());
+                res.grant(AccessRightsElement{flags, policy.getDatabase(), policy.getTableName()});
                 break;
             }
 
@@ -662,10 +662,10 @@ void restoreAccessEntitiesFromBackup(
     {
         std::vector<UUID> ids_to_update;
         ids_to_update.reserve(restored_ids.size());
-        boost::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
+        std::ranges::copy(restored_ids, std::inserter(ids_to_update, ids_to_update.end()));
 
         std::unordered_set<UUID> new_ids;
-        boost::copy(new_to_existing_ids | boost::adaptors::map_keys, std::inserter(new_ids, new_ids.end()));
+        std::ranges::copy(new_to_existing_ids | std::views::keys, std::inserter(new_ids, new_ids.end()));
 
         /// If new entities restored from backup have dependencies on other entities from backup which were not restored because they existed,
         /// then we should correct those dependencies.

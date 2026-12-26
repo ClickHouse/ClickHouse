@@ -13,7 +13,6 @@
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <sstream>
 #include <unordered_set>
 
 
@@ -518,11 +517,7 @@ String LDAPAccessStorage::getStorageParamsJSON() const
     }
     params_json.set("role_mappings", role_mappings_json);
 
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(params_json, oss);
-
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(params_json);
 }
 
 

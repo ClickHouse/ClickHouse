@@ -48,6 +48,8 @@ public:
 
     using EscapingRule = FormatSettings::EscapingRule;
 
+    void setDataTypes(const DataTypes & types) override;
+
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
     void skipField(size_t /*file_column*/) override { skipField(); }
@@ -107,6 +109,7 @@ private:
     bool ignore_spaces;
     size_t columns = 0;
     const char default_csv_delimiter;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class CustomSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
@@ -122,6 +125,8 @@ private:
     std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> readRowAndGetFieldsAndDataTypes() override;
 
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     CustomSeparatedFormatReader reader;

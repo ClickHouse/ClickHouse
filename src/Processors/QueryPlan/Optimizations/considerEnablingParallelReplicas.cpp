@@ -30,6 +30,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -104,6 +105,26 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
     Stack stack;
     traverseQueryPlan(stack, root, [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
     return found;
+}
+
+/// Gives the statistics the decision stood on to the coordinators of the replicas plan. The query sent to each replica
+/// carries them, so that the replica decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
+void passStatisticsToCoordinators(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
+{
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](const auto & frame_node)
+        {
+            ParallelReplicasReadingCoordinatorPtr coordinator;
+            if (const auto * query_based = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(frame_node.step.get()))
+                coordinator = query_based->getCoordinator();
+            else if (const auto * plan_based = typeid_cast<const ReadFromParallelReplicasStep *>(frame_node.step.get()))
+                coordinator = plan_based->getCoordinator();
+            if (coordinator)
+                coordinator->setDataflowStatistics(statistics);
+        });
 }
 
 /// Steps that can sit between the `Union` and the node the two plans have in common without changing
@@ -1142,11 +1163,16 @@ void considerEnablingParallelReplicas(
     /// matched them left the latter's key under the single-replica plan's root, so no replicas plan has to be
     /// built to find it again. Mode 2 recollects, so it always matches against a fresh replicas plan, and with
     /// `automatic_parallel_replicas_remember_boundary` off every query does.
-    const auto nopr_node_hashes = calculateHashTableCacheKeys(root);
+    ///
+    /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
+    /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
+    /// can only decline: a plan that goes parallel is matched again below, on the values.
+    const auto statistics_keys = calculateHashTableCacheKeys(
+        root, /*for_autopr_plan_matching=*/false, optimization_settings.query_folded_constants.get());
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
-    const auto root_key = sipHash64Of(nopr_node_hashes.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
+    const auto root_key = sipHash64Of(statistics_keys.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
     QueryPlan::Node * single_replica_plan_boundary = nullptr;
     size_t single_replica_plan_boundary_hash = 0;
     ReadFromMergeTree * remembered_coordinated_read = nullptr;
@@ -1162,10 +1188,10 @@ void considerEnablingParallelReplicas(
         if (const auto remembered = stats_cache.getBoundary(root_key))
         {
             std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, nopr_node_hashes);
+                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, statistics_keys);
             if (single_replica_plan_boundary)
                 remembered_coordinated_read
-                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, nopr_node_hashes);
+                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, statistics_keys);
         }
     }
 
@@ -1281,12 +1307,13 @@ void considerEnablingParallelReplicas(
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
     /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
-    /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
-    /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
-    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
+    /// values. The statistics keys above leave out a large constant, which can differ between the plans, and they hash a
+    /// folded `now()` as its expression, which does not tell its values apart. So the plans are matched on keys that hash
+    /// a constant by its value, and identify a large one by the column holding it: the plans share that column for the
     /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
-    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
-    /// only decline.
+    /// analysis of the replicas plan folds `now()` to what the analysis of this plan did (see `QueryFoldedConstantsCache`),
+    /// so the two agree on it. The statistics keys stay what the statistics and the boundary are stored under: the
+    /// boundary remembered from them can only decline.
     const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
     const auto pr_node_hashes
         = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
@@ -1306,7 +1333,7 @@ void considerEnablingParallelReplicas(
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
-    single_replica_plan_boundary_hash = nopr_node_hashes.at(single_replica_plan_boundary);
+    single_replica_plan_boundary_hash = statistics_keys.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
@@ -1343,7 +1370,7 @@ void considerEnablingParallelReplicas(
         stats_cache.setBoundary(
             root_key,
             {.boundary_hash = single_replica_plan_boundary_hash,
-             .coordinated_read_hash = nopr_node_hashes.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
+             .coordinated_read_hash = statistics_keys.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
 
     /// The replicas plan exists now, so the decision cannot ask for it again.
     [[maybe_unused]] const bool needs_replicas_plan = decideAtBoundary(
@@ -1639,6 +1666,8 @@ static bool decideAtBoundary(
                         "Skipping optimization");
                     return false;
                 }
+                passStatisticsToCoordinators(
+                    *replicas->plan->getRootNode(), {.key = single_replica_plan_boundary_hash, .statistics = *stats});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
                     "Replacing the plan with the parallel replicas one for hash {}",
@@ -1703,12 +1732,11 @@ static bool decideAtBoundary(
         /// sort it.
         ///
         /// The decision is read off the step that will actually run on the replicas rather than
-        /// reconstructed from the settings, because the two parallel-replicas implementations turn bucket
-        /// order on under different conditions: the query-based one via the `Planner` (`WithMergeableState`
-        /// plus either `distributed_aggregation_memory_efficient` or
-        /// `enable_memory_bound_merging_of_aggregation_results`), the plan-based one in
-        /// `applyParallelReplicas` (`distributed_aggregation_memory_efficient` alone). Only the replica's
-        /// own step knows which of the two built it.
+        /// reconstructed from the settings: the two parallel-replicas implementations turn bucket order on
+        /// in different places, the query-based one in the `Planner` (`WithMergeableState` plus either
+        /// `distributed_aggregation_memory_efficient` or `enable_memory_bound_merging_of_aggregation_results`)
+        /// and the plan-based one in `applyParallelReplicas`, with the same settings, and only the step knows
+        /// the result.
         const auto * replicas_aggregating = typeid_cast<const AggregatingStep *>(replicas_plan_boundary->step.get());
         const auto * local_aggregating
             = typeid_cast<const AggregatingStep *>(single_replica_plan_boundary->step.get());

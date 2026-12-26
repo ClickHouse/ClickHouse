@@ -708,7 +708,11 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
     {
         Float64 max_merge_elapsed = 0;
         for (const auto & merge : getContext()->getMergeList().get())
-            max_merge_elapsed = std::max(merge.elapsed, max_merge_elapsed);
+        {
+            /// A merge that still waits for a free slot of the background pool to start is listed, but is not running.
+            if (merge.is_execution_started)
+                max_merge_elapsed = std::max(merge.elapsed, max_merge_elapsed);
+        }
         new_values["LongestRunningMerge"]
             = {max_merge_elapsed, "Elapsed time in seconds of the longest currently running background merge."};
     }
@@ -752,13 +756,9 @@ void ServerAsynchronousMetrics::updateMutationAndDetachedPartsStats()
             {
                 for (const auto & detached_part: table_merge_tree->getDetachedParts())
                 {
-                    if (!detached_part.valid_name)
-                        continue;
-
-                    if (detached_part.prefix.empty())
-                        ++current_values.detached_by_user;
-
                     ++current_values.count;
+                    if (detached_part.valid_name && detached_part.prefix.empty())
+                        ++current_values.detached_by_user;
                 }
 
                 // mutation status
@@ -1133,7 +1133,7 @@ void ServerAsynchronousMetrics::updateHeavyMetricsIfNeeded(TimePoint current_tim
 
     new_values["AsynchronousHeavyMetricsUpdateInterval"] = { heavy_update_interval, "Heavy (tables related) metrics update interval" };
 
-    new_values["NumberOfDetachedParts"] = { detached_parts_stats.count, "The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. The server does not care about detached parts and they can be removed." };
+    new_values["NumberOfDetachedParts"] = { detached_parts_stats.count, "The total number of parts detached from MergeTree tables. A part can be detached by a user with the `ALTER TABLE DETACH` query or by the server itself it the part is broken, unexpected or unneeded. Every entry in the `detached` directories is counted, including entries whose names cannot be parsed as part names (for example, parts detached by a newer server version after a downgrade). The server does not care about detached parts and they can be removed." };
     new_values["NumberOfDetachedByUserParts"] = { detached_parts_stats.detached_by_user, "The total number of parts detached from MergeTree tables by users with the `ALTER TABLE DETACH` query (as opposed to unexpected, broken or ignored parts). The server does not care about detached parts and they can be removed." };
     new_values["NumberOfPendingMutations"] = { mutation_stats.pending_mutations, "The total number of mutations that are in left to be mutated." };
     new_values["NumberOfPendingMutationsOverExecutionTime"] = { mutation_stats.pending_mutations_over_execution_time, "The total number of mutations which have data part left to be mutated over the specified max_pending_mutations_execution_time_to_warn setting." };

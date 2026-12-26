@@ -8,6 +8,7 @@
 
 #include <base/StringViewHash.h>
 #include <base/defines.h>
+#include <base/simd.h>
 
 /// The two words of a value. Without a hash they are 4-byte aligned, so that a row can hold the value at any multiple
 /// of 4 bytes. `PackedStringRef` keeps the 8-byte alignment of its hash table cells.
@@ -462,7 +463,7 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
         const char * rhs_ptr = reinterpret_cast<const char *>(rhs.high & PackedStringRef::POINTER_MASK);
         chassert(lhs_ptr && rhs_ptr);
         const size_t size = (lhs_tag & PackedStringRef::LARGE_TAG_BYTE) ? lhs.low : (lhs.low >> 32);
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
         return memequalWide(lhs_ptr, rhs_ptr, size);
 #else
         return memcmp(lhs_ptr, rhs_ptr, size) == 0;
@@ -472,7 +473,7 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
     {
         if (lhs.isMedium() && rhs.isMedium()) [[likely]]
         {
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
             return memequalWide(lhs.getMediumPtr(), rhs.getMediumPtr(), lhs.getMediumSize());
 #else
             return memcmp(lhs.getMediumPtr(), rhs.getMediumPtr(), lhs.getMediumSize()) == 0;
@@ -481,7 +482,7 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
 
         if (lhs.isLarge() && rhs.isLarge()) [[unlikely]]
         {
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
             return memequalWide(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize());
 #else
             return memcmp(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize()) == 0;
@@ -502,7 +503,7 @@ inline ALWAYS_INLINE bool operator==(UnhashedPackedStringRef lhs, UnhashedPacked
     if (!lhs.isLarge() || !rhs.isLarge() || lhs.getLargeSize() != rhs.getLargeSize())
         return false;
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
     return memequalWide(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize());
 #else
     return memcmp(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize()) == 0;
