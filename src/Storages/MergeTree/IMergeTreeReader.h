@@ -124,6 +124,17 @@ public:
         columns_cache_reads_possible = false;
     }
 
+    /// Returns true if the column at position @pos in columns_to_read was dropped
+    /// by a pending mutation that hasn't been applied to this part yet.
+    /// Such columns should not be read from the part; defaults should be used instead.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// The same for the column of the part named @name_in_part.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(const String & name_in_part) const;
+
+    /// Returns true if the column at position @pos in columns_to_read is filled from the frozen default the part records.
+    [[nodiscard]] bool isColumnFrozen(size_t pos) const;
+
     [[nodiscard]] size_t getFirstMarkToRead() const { return all_mark_ranges.front().begin; }
 
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read;
@@ -273,14 +284,6 @@ protected:
 
     /// Alter conversions, which must be applied on fly if required
     AlterConversionsPtr alter_conversions;
-
-    /// Returns true if the column at position @pos in columns_to_read was dropped
-    /// by a pending mutation that hasn't been applied to this part yet.
-    /// Such columns should not be read from the part; defaults should be used instead.
-    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
-
-    /// The same for the column of the part named @name_in_part.
-    [[nodiscard]] bool isColumnDroppedByPendingMutation(const String & name_in_part) const;
 
     /// The names of the columns of `columns_to_read` that are missing from the part only because a pending mutation
     /// drops their column. Its files are still in the part, and they must not be read for them.
