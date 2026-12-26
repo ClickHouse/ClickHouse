@@ -15,6 +15,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/MemoryAccessStorage.h>
 #include <Access/Role.h>
 #include <Access/User.h>
 #include <Functions/IFunction.h>
@@ -31,6 +32,8 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <IO/WriteBufferFromString.h>
 #include <algorithm>
+#include <optional>
+#include <unordered_set>
 
 namespace DB
 {
@@ -47,6 +50,15 @@ bool isGranteeName(const ActionsDAG::Node * node)
 bool isStringConstant(const ActionsDAG::Node * node)
 {
     return node->type == ActionsDAG::ActionType::COLUMN && node->column && isString(removeNullable(node->result_type));
+}
+
+FutureSetPtr getGranteeSet(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
+{
+    if (!isGranteeName(lhs) || rhs->type != ActionsDAG::ActionType::COLUMN || !rhs->column)
+        return {};
+
+    const auto * column_set = checkAndGetColumn<ColumnSet>(&rhs->column->getDataColumn());
+    return column_set ? column_set->getData() : nullptr;
 }
 
 /// Evaluating arbitrary expressions on entities with no grants could throw even though they produce no rows.
@@ -69,16 +81,9 @@ bool canFilterGrantees(const ActionsDAG::Node * predicate, size_t num_grantees)
         return (isGranteeName(lhs) && isStringConstant(rhs)) || (isGranteeName(rhs) && isStringConstant(lhs));
     if (name == "in")
     {
-        if (!isGranteeName(lhs) || rhs->type != ActionsDAG::ActionType::COLUMN || !rhs->column)
-            return false;
-
-        const auto * column_set = checkAndGetColumn<ColumnSet>(&rhs->column->getDataColumn());
-        if (!column_set)
-            return false;
-
         /// A concurrent insert into a `Set` table can change the final predicate after this
         /// prefilter has discarded an entity.
-        const auto future_set = column_set->getData();
+        const auto future_set = getGranteeSet(lhs, rhs);
         if (!future_set || future_set->isMutableDuringQuery())
             return false;
 
@@ -93,6 +98,34 @@ bool canFilterGrantees(const ActionsDAG::Node * predicate, size_t num_grantees)
         return key_types.size() == 1 && isString(removeNullable(key_types.front()));
     }
     return false;
+}
+
+const AccessRights * getDirectGrants(const IAccessEntity * entity)
+{
+    if (const auto * user = typeid_cast<const User *>(entity))
+        return &user->access;
+    if (const auto * role = typeid_cast<const Role *>(entity))
+        return &role->access;
+    return nullptr;
+}
+
+std::optional<std::pair<String, AccessEntityType>> tryGetGranteeName(const AccessControl & access_control, const UUID & id)
+{
+    const auto storage = access_control.findStorage(id);
+    if (!storage)
+        return {};
+
+    /// `MemoryAccessStorage` already reads the entity to get its name. Skip entities
+    /// with no direct grants before copying their names into the filter block.
+    /// Other storages may be able to read just the name without loading the entity.
+    if (!typeid_cast<const MemoryAccessStorage *>(storage.get()))
+        return storage->tryReadNameWithType(id);
+
+    const auto entity = storage->tryRead(id);
+    const auto * grants = getDirectGrants(entity.get());
+    if (!grants || grants->isEmpty())
+        return {};
+    return std::make_pair(entity->getName(), entity->getType());
 }
 
 std::vector<UUID> getGranteeIDs(const AccessControl & access_control, const ActionsDAG * predicate, const ContextPtr & context)
@@ -129,6 +162,50 @@ std::vector<UUID> getGranteeIDs(const AccessControl & access_control, const Acti
         return matches;
     }
 
+    /// Only inspect literal lists. A subquery must stay under the control of `CreatingSetsStep`,
+    /// and a storage-backed set may change before the final filter runs.
+    for (const auto * atom : atoms)
+    {
+        const auto * node = skipAliases(atom);
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->function_base->getName() != "in" || node->children.size() != 2)
+            continue;
+
+        const auto * column = skipAliases(node->children[0]);
+        const auto future_set = getGranteeSet(column, skipAliases(node->children[1]));
+        const auto * tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+
+        /// Bound the original list, including duplicates, before materializing its distinct keys.
+        constexpr size_t max_literal_names = 1000;
+        if (!tuple || tuple->getInputRowCount() > max_literal_names)
+            continue;
+
+        const auto set = tuple->get();
+        const auto & types = set->getDataTypes();
+        /// A nullable key can match the other grantee type when `transform_null_in` is enabled.
+        if (types.size() != 1 || !isString(types.front()) || set->isTruncated())
+            continue;
+
+        const auto keys = tuple->getKeyColumns();
+        if (keys.size() != 1 || keys.front()->size() != set->getTotalRowCount())
+            continue;
+
+        const auto type = column->result_name == "user_name" ? AccessEntityType::USER : AccessEntityType::ROLE;
+        std::vector<UUID> matches;
+        for (const auto & storage : access_control.getStorages())
+        {
+            /// A role and its legacy spelling may resolve to the same ID within one storage.
+            /// Keep matches from different storages separate, as in the equality lookup.
+            std::unordered_set<UUID> seen;
+            for (size_t i = 0; i < keys.front()->size(); ++i)
+            {
+                auto id = storage->find(type, String(keys.front()->getDataAt(i)));
+                if (id && seen.insert(*id).second)
+                    matches.push_back(*id);
+            }
+        }
+        return matches;
+    }
+
     std::vector<UUID> ids = access_control.findAll<User>();
     ids.append_range(access_control.findAll<Role>());
 
@@ -142,7 +219,7 @@ std::vector<UUID> getGranteeIDs(const AccessControl & access_control, const Acti
         auto entity_ids = ColumnUUID::create();
         for (const auto & id : ids)
         {
-            const auto grantee = access_control.tryReadNameWithType(id);
+            const auto grantee = tryGetGranteeName(access_control, id);
             if (!grantee)
                 continue;
 
@@ -401,15 +478,8 @@ Chunk GrantsSource::generate()
     for (const auto & id : ids)
     {
         auto entity = access_control.tryRead(id);
-        if (!entity)
-            continue;
-
-        const AccessRights * access = nullptr;
-        if (auto role = typeid_cast<RolePtr>(entity))
-            access = &role->access;
-        else if (auto user = typeid_cast<UserPtr>(entity))
-            access = &user->access;
-        else
+        const auto * access = getDirectGrants(entity.get());
+        if (!access)
             continue;
 
         const String & grantee_name = entity->getName();
