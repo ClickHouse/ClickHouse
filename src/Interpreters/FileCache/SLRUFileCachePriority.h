@@ -126,6 +126,17 @@ public:
     /// For tests which put entries into a chosen sub-queue with `addForRestore`.
     CachePriorityGuard & getPriorityGuardForTests() { return getPriorityGuard(); }
 
+    void applyAllPendingPriorityIncreases() override
+    {
+        protected_queue.applyAllPendingPriorityIncreases();
+        probationary_queue.applyAllPendingPriorityIncreases();
+    }
+
+    size_t getPendingPriorityIncreasesApprox() const override
+    {
+        return protected_queue.getPendingPriorityIncreasesApprox() + probationary_queue.getPendingPriorityIncreasesApprox();
+    }
+
 protected:
     void setMaintenance(const Maintenance & maintenance_) override
     {

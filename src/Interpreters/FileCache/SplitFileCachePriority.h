@@ -129,6 +129,18 @@ public:
         IFileCachePriority::setOnEvictCallback(std::move(callback));
     }
 
+    void applyAllPendingPriorityIncreases() override
+    {
+        getPriority(SegmentType::Data).applyAllPendingPriorityIncreases();
+        getPriority(SegmentType::System).applyAllPendingPriorityIncreases();
+    }
+
+    size_t getPendingPriorityIncreasesApprox() const override
+    {
+        return getPriority(SegmentType::Data).getPendingPriorityIncreasesApprox()
+            + getPriority(SegmentType::System).getPendingPriorityIncreasesApprox();
+    }
+
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
