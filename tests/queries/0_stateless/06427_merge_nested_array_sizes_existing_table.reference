@@ -1,0 +1,6 @@
+share_nested_offsets = 1
+Elements 'n.a' and 'n.b' of Nested data structure 'n'
+share_nested_offsets = 0
+SIZES_OF_ARRAYS_DONT_MATCH
+1	[1]	[10]
+1	[2]	[20]
