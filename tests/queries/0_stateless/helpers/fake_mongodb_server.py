@@ -488,6 +488,32 @@ def exact_number(value):
     return None
 
 
+def bson_type(value):
+    """The `$type` name of a value of a document."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int" if -(2**31) <= value < 2**31 else "long"
+    for kind, name in (
+        (float, "double"),
+        (str, "string"),
+        (dict, "object"),
+        (list, "array"),
+        (Int64, "long"),
+        (Decimal128, "decimal"),
+        (ObjectId, "objectId"),
+        (Binary, "binData"),
+        (DateTime, "date"),
+        (Timestamp, "timestamp"),
+        (Regex, "regex"),
+    ):
+        if isinstance(value, kind):
+            return name
+    raise BadValue(f"$type is not known for {type(value).__name__}")
+
+
 def same_value(left, right):
     """The equality of a filter: numbers of different types are equal, and a boolean is not a number."""
     numbers = exact_number(left), exact_number(right)
@@ -498,8 +524,8 @@ def same_value(left, right):
 
 def matches(document, query_filter):
     """Whether a document satisfies a filter of `find`. It knows what the dictionary source sends: the equality,
-    `$in`, `$and` and `$or`, and what the filters of a `Decimal` column need: `$eq`, `$lt`, `$gt` and `$not`.
-    `$lt` and `$gt` with a number match only numbers, which are compared exactly.
+    `$in`, `$and` and `$or`, what the filters of a `Decimal` column need: `$eq`, `$lt`, `$gt` and `$not`, and the
+    `$lte`, `$gte`, `$type` and `$exists` of the filters of an integer column. The comparisons with a number match only numbers, which are compared exactly.
     Every part of the filter is looked at, so that another operator is always noticed."""
     results = [matches_condition(document, name, condition) for name, condition in query_filter.items()]
     return all(results)
@@ -523,13 +549,24 @@ def matches_condition(document, name, condition):
             results.append(any(same_value(value, filter_value(item)) for item in operand))
         elif operator == "$eq":
             results.append(same_value(value, filter_value(operand)))
+        elif operator == "$type":
+            names = operand if isinstance(operand, list) else [operand]
+            results.append(name in document and bson_type(value) in names)
+        elif operator == "$exists":
+            results.append((name in document) == bool(operand))
         elif operator == "$not":
             results.append(not matches_condition(document, name, operand))
-        elif operator in ("$lt", "$gt"):
+        elif operator in ("$lt", "$gt", "$lte", "$gte"):
             left, right = exact_number(value), exact_number(filter_value(operand))
             if right is None:
                 raise BadValue(f"{operator} is known only for numbers")
-            results.append(left is not None and (left < right if operator == "$lt" else left > right))
+            compare = {
+                "$lt": lambda a, b: a < b,
+                "$gt": lambda a, b: a > b,
+                "$lte": lambda a, b: a <= b,
+                "$gte": lambda a, b: a >= b,
+            }[operator]
+            results.append(left is not None and compare(left, right))
         else:
             raise BadValue(f"unknown operator: {operator}")
     return all(results)
