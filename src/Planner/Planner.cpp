@@ -1247,9 +1247,10 @@ void Planner::buildPlanForQueryNode()
 
             LOG_DEBUG(log, "JOINs are not supported with parallel replicas. Query will be executed without using them.");
 
-            disableCustomKeyParallelReplicas(query_tree, query_context);
-
             auto & mutable_context = planner_context->getMutableQueryContext();
+            /// A view in this query can enable parallel replicas again: it must not inherit the mode without the key.
+            if (mutable_context->canUseParallelReplicasCustomKey())
+                mutable_context->setSetting("parallel_replicas_mode", String{"read_tasks"});
             mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
             mutable_context->setSetting("parallel_replicas_custom_key", String{""});
         }

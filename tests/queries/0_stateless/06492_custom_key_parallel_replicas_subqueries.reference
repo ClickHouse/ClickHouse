@@ -18,6 +18,7 @@ view whose query enables parallel replicas
 999
 999
 999
+999
 nested query without parallel replicas, the key comes from the query around it
 999
 999
@@ -26,6 +27,8 @@ nested query without parallel replicas, the key comes from the query around it
 2
 999
 999
+subquery in FROM is still split under ARRAY JOIN
+1
 CTE in FROM of such a query is still split
 1
 subquery that reads by tasks is still parallel

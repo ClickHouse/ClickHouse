@@ -45,6 +45,7 @@ SELECT 'view whose query enables parallel replicas';
 SELECT number FROM numbers(1000) WHERE number IN (SELECT m FROM vm);
 SELECT number FROM numbers(1000) WHERE number IN (SELECT * FROM view(SELECT max(v) FROM x SETTINGS enable_parallel_replicas = 1));
 SELECT number FROM numbers(1000) JOIN vm ON number = m;
+SELECT m FROM vm ARRAY JOIN [1];
 SELECT (SELECT m FROM vm);
 SELECT number FROM numbers(1000) WHERE number IN (SELECT * FROM view(
     SELECT max(v) FROM x SETTINGS enable_parallel_replicas = 1, parallel_replicas_mode = 'custom_key_sampling')); -- { serverError BAD_ARGUMENTS }
@@ -62,6 +63,9 @@ WITH c AS (SELECT k FROM y)
 SELECT * FROM (SELECT count() FROM numbers(10) AS n WHERE EXISTS (SELECT 1 FROM c WHERE c.k = n.number) SETTINGS enable_parallel_replicas = 0);
 SELECT * FROM (SELECT number FROM numbers(1000) WHERE number IN vm SETTINGS enable_parallel_replicas = 0);
 SELECT * FROM (SELECT (SELECT m FROM vm) SETTINGS enable_parallel_replicas = 0);
+
+SELECT 'subquery in FROM is still split under ARRAY JOIN';
+SELECT count() > 0 FROM (EXPLAIN SELECT k FROM (SELECT k FROM x) ARRAY JOIN [1]) WHERE explain ILIKE '%ReadFromRemote%';
 
 SELECT 'CTE in FROM of such a query is still split';
 SELECT count() > 0 FROM (EXPLAIN WITH c AS (SELECT k FROM x) SELECT * FROM (SELECT k FROM c SETTINGS enable_parallel_replicas = 0))
