@@ -107,9 +107,9 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
     return found;
 }
 
-/// The coordinators of the replicas plan send the statistics the decision stood on to the replicas, so that each of
-/// them decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
-void sendStatisticsToReplicas(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
+/// Gives the statistics the decision stood on to the coordinators of the replicas plan. The query sent to each replica
+/// carries them, so that the replica decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
+void passStatisticsToCoordinators(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
 {
     Stack stack;
     traverseQueryPlan(
@@ -1652,7 +1652,7 @@ static bool decideAtBoundary(
                         "Skipping optimization");
                     return false;
                 }
-                sendStatisticsToReplicas(
+                passStatisticsToCoordinators(
                     *replicas->plan->getRootNode(), {.key = single_replica_plan_boundary_hash, .statistics = *stats});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
