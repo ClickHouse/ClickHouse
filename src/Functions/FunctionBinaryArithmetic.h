@@ -19,6 +19,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
@@ -953,7 +954,30 @@ private:
         else
             size = a.size();
 
-        if constexpr (is_plus_minus_compare)
+        if constexpr (is_compare && check_overflow)
+        {
+            if (scale_a != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_a);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        bounds);
+                return;
+            }
+            if (scale_b != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_b);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        bounds);
+                return;
+            }
+        }
+        else if constexpr (is_plus_minus_compare)
         {
             if (scale_a != 1)
             {
@@ -1132,6 +1156,20 @@ private:
         }
         else
             return Op::template apply<NativeResultType>(a, b);
+    }
+
+    /// `least` and `greatest` of `value * bounds.multiplier` and `other`.
+    /// A product that does not fit is beyond every value of the other argument, so its sign decides.
+    static NativeResultType compareScaled(NativeResultType value, NativeResultType other, const DecimalScaleBounds<NativeResultType> & bounds)
+    {
+        NativeResultType scaled;
+        if (bounds.mulOverflow(value, scaled))
+        {
+            if (IsOperation<Operation>::greatest == (value > 0))
+                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+            return other;
+        }
+        return Op::template apply<NativeResultType>(scaled, other);
     }
 
     template <bool scale_left, bool may_check_overflow = true>
