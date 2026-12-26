@@ -3129,7 +3129,7 @@ void TCPHandler::receiveDataflowStatistics(QueryState & state)
     statistics.deserialize(*in);
     state.at_packet_boundary = true;
 
-    if (!state.skipping_data && getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
+    if (getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
         ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
