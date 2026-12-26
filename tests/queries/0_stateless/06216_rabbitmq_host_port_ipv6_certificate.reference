@@ -2,3 +2,5 @@ rabbitmq_address
 invalid frame end octet
 rabbitmq_host_port
 invalid frame end octet
+rabbitmq_address with an interface scope
+invalid frame end octet
