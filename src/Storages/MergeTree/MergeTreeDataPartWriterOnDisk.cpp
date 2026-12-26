@@ -12,8 +12,6 @@
 #include <Storages/SubcolumnCodecs.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Jemalloc.h>
@@ -24,7 +22,6 @@
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
-#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
@@ -786,25 +783,6 @@ void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
     }
 }
 
-/// `LZ4` and `ZSTD` are applicable to every data type, so `FirstApplicable` selects the same alternative after the replacement.
-static ASTPtr replaceZSTDTailWithLZ4(const ASTPtr & element)
-{
-    const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
-    if (equalsCaseInsensitive(name, "ZSTD"))
-        return make_intrusive<ASTIdentifier>("LZ4");
-
-    const bool is_first_applicable = CompressionCodecFirstApplicable::isFirstApplicable(element);
-    const bool is_chain = name == "CODEC" || equalsCaseInsensitive(name, "Multiple");
-    if (!arguments || arguments->children.empty() || !(is_first_applicable || is_chain))
-        return element;
-
-    auto result = element->clone();
-    auto & codecs = result->as<ASTFunction &>().arguments->children;
-    for (size_t i = is_chain ? codecs.size() - 1 : 0; i < codecs.size(); ++i)
-        codecs[i] = replaceZSTDTailWithLZ4(codecs[i]);
-    return result;
-}
-
 CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
 {
@@ -816,8 +794,6 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column name: {}", column_name);
 
     ASTPtr declared_codec_desc = getSubstreamCodecDescription(substream_path, *column_desc);
-    if (declared_codec_desc && settings.write_declared_zstd_tail_as_lz4)
-        declared_codec_desc = replaceZSTDTailWithLZ4(declared_codec_desc);
     /// No declaration, or an explicit lone `CODEC(Default)`.
     const bool use_default_codec = CompressionCodecFactory::isDefaultCodec(declared_codec_desc);
     /// `default_codec` comes from `MergeTreeData::getCompressionCodecForPart` and already accounts for

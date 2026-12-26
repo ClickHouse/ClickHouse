@@ -74,7 +74,6 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///  17 - The inner "samples" and "recent samples" tables have the setting `min_bytes_for_declared_zstd_tail`, 1 GiB by default.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -154,14 +153,11 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
-    /// The first version with `min_bytes_for_declared_zstd_tail` in the inner "samples" and "recent samples" tables.
-    constexpr UInt64 MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS = 17;
-
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 17;
+    constexpr UInt64 LATEST = 16;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -180,7 +176,6 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
-    static_assert(MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS <= LATEST);
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));
