@@ -2062,7 +2062,8 @@ Chunk StorageObjectStorageSource::generate()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
             && !reader.getObjectInfo()->file_bucket_info
-            && !reader.getObjectInfo()->read_bounded_by_listed_size)
+            && !reader.getObjectInfo()->read_bounded_by_listed_size
+            && !reader.getInputFormat()->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         /// This marks the end of a reader, not of a distributed task: a task skipped before a reader is
