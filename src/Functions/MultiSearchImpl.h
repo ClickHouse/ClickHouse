@@ -3,8 +3,6 @@
 #include <vector>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -15,16 +13,6 @@ namespace ErrorCodes
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
 }
 
-/// The Volnitsky multi-searcher used for a constant array of needles stores
-/// the matched needle index in a single byte, so it cannot handle more than 255 needles.
-inline void checkMultiSearchNeedlesLimit(std::string_view function_name, size_t needles_count)
-{
-    if (needles_count > std::numeric_limits<UInt8>::max())
-        throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
-            "Number of arguments for function {} doesn't match: passed {}, should be at most {}",
-            function_name, needles_count, std::to_string(std::numeric_limits<UInt8>::max()));
-}
-
 template <typename Name, typename Impl>
 struct MultiSearchImpl
 {
@@ -32,14 +20,13 @@ struct MultiSearchImpl
     /// Variable for understanding, if we used offsets for the output, most
     /// likely to determine whether the function returns ColumnVector of ColumnArray.
     static constexpr bool is_column_array = false;
-    static constexpr bool is_boolean_valued = true;
     static constexpr auto name = Name::name;
 
-    static auto getReturnType() { return make_intrusive<DataTypeNumber<ResultType>>(); }
+    static auto getReturnType() { return std::make_shared<DataTypeNumber<ResultType>>(); }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<UInt8> & res,
         PaddedPODArray<UInt64> & /*offsets*/,
@@ -50,9 +37,12 @@ struct MultiSearchImpl
         size_t input_rows_count)
     {
         // For performance of Volnitsky search, it is crucial to save only one byte for pattern number.
-        checkMultiSearchNeedlesLimit(name, needles_arr.size());
+        if (needles_arr.size() > std::numeric_limits<UInt8>::max())
+            throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
+                "Number of arguments for function {} doesn't match: passed {}, should be at most {}",
+                name, needles_arr.size(), std::to_string(std::numeric_limits<UInt8>::max()));
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
         needles.reserve(needles_arr.size());
         for (const auto & needle : needles_arr)
             needles.emplace_back(needle.safeGet<String>());
@@ -80,10 +70,10 @@ struct MultiSearchImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & /*offsets*/,
         bool /*allow_hyperscan*/,
@@ -99,7 +89,7 @@ struct MultiSearchImpl
 
         const ColumnString & needles_data_string = checkAndGetColumn<ColumnString>(needles_data);
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {

@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemBackgroundSchedulePool.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeUUID.h>
@@ -15,17 +14,17 @@ ColumnsDescription StorageSystemBackgroundSchedulePool::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"pool", make_intrusive<DataTypeString>(), "Pool name. Possible values: `schedule` (general purpose schedule pool), `buffer_flush` (pool for flushing Buffer table data), `distributed` (pool for distributed table operations), `message_broker` (pool for message broker operations), `streaming` (pool for streaming queries background jobs), `iceberg` (pool for Iceberg table metadata refresh)."},
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"table_uuid", make_intrusive<DataTypeUUID>(), "Table UUID."},
-        {"query_id", make_intrusive<DataTypeString>(), "Query ID (if executing now). Note: this is not a real query, but a randomly generated ID for matching logs in `system.text_log`."},
-        {"elapsed_ms", make_intrusive<DataTypeUInt64>(), "Task execution time (if executing now)."},
-        {"log_name", make_intrusive<DataTypeString>(), "Log name for the task."},
-        {"deactivated", make_intrusive<DataTypeUInt8>(), "Whether the task is deactivated (always false, since deactivated tasks are removed from the pool)."},
-        {"scheduled", make_intrusive<DataTypeUInt8>(), "Whether the task is scheduled for execution."},
-        {"delayed", make_intrusive<DataTypeUInt8>(), "Whether the task is scheduled with delay."},
-        {"executing", make_intrusive<DataTypeUInt8>(), "Whether the task is currently executing."},
+        {"pool", std::make_shared<DataTypeString>(), "Pool name."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"table_uuid", std::make_shared<DataTypeUUID>(), "Table UUID."},
+        {"query_id", std::make_shared<DataTypeString>(), "Query ID (if executing now)."},
+        {"elapsed_ms", std::make_shared<DataTypeUInt64>(), "Task execution time (if executing now)."},
+        {"log_name", std::make_shared<DataTypeString>(), "Log name for the task."},
+        {"deactivated", std::make_shared<DataTypeUInt8>(), "Whether the task is deactivated (always false, since deactivated tasks removed from the pool)."},
+        {"scheduled", std::make_shared<DataTypeUInt8>(), "Whether the task is scheduled for execution."},
+        {"delayed", std::make_shared<DataTypeUInt8>(), "Whether the task is scheduled with delay."},
+        {"executing", std::make_shared<DataTypeUInt8>(), "Whether the task is currently executing."},
     };
 }
 
@@ -51,24 +50,10 @@ void StorageSystemBackgroundSchedulePool::fillData(MutableColumns & res_columns,
         }
     };
 
-    /// Report only pools that already exist. The schedule pools are created lazily, and reading
-    /// this table must not create one as a side effect (a read-only SELECT should have no effect
-    /// on server state).
-    auto fill_if_exists = [&](const BackgroundSchedulePoolPtr & pool, const String & pool_name)
-    {
-        if (pool)
-            fill_from_pool(*pool, pool_name);
-    };
-
-    fill_if_exists(context->getSchedulePoolIfExists(), "schedule");
-    fill_if_exists(context->getBufferFlushSchedulePoolIfExists(), "buffer_flush");
-    fill_if_exists(context->getDistributedSchedulePoolIfExists(), "distributed");
-    fill_if_exists(context->getMessageBrokerSchedulePoolIfExists(), "message_broker");
-    fill_if_exists(context->getStreamingSchedulePoolIfExists(), "streaming");
-    fill_if_exists(context->getIcebergSchedulePoolIfExists(), "iceberg");
+    fill_from_pool(context->getSchedulePool(), "schedule");
+    fill_from_pool(context->getBufferFlushSchedulePool(), "buffer_flush");
+    fill_from_pool(context->getDistributedSchedulePool(), "distributed");
+    fill_from_pool(context->getMessageBrokerSchedulePool(), "message_broker");
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemBackgroundSchedulePool) }

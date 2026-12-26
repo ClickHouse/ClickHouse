@@ -5,10 +5,6 @@
 #    include <Formats/ProtobufSchemas.h>
 #    include <google/protobuf/compiler/importer.h>
 #    include <Common/Exception.h>
-#    include <Common/checkStackSize.h>
-
-#    include <exception>
-#    include <utility>
 
 
 namespace DB
@@ -31,12 +27,11 @@ void ProtobufSchemas::clear()
     importers.clear();
 }
 
-class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector,
-                                                public google::protobuf::compiler::SourceTree
+class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector
 {
 public:
     explicit ImporterWithSourceTree(const String & schema_directory, const String & google_protos_path, WithEnvelope with_envelope_)
-        : importer(this, this), with_envelope(with_envelope_)
+        : importer(&disk_source_tree, this), with_envelope(with_envelope_)
     {
         disk_source_tree.MapPath("", schema_directory);
         disk_source_tree.MapPath("", google_protos_path);
@@ -46,14 +41,7 @@ public:
 
     const google::protobuf::Descriptor * import(const String & schema_path, const String & message_name)
     {
-        open_exception = nullptr;
         const auto * file_descriptor = importer.Import(schema_path);
-        if (open_exception)
-        {
-            error.reset();
-            std::rethrow_exception(std::exchange(open_exception, nullptr));
-        }
-
         if (error)
         {
             auto info = error.value();
@@ -106,25 +94,6 @@ private:
         };
     }
 
-    // Overrides google::protobuf::compiler::SourceTree:
-    /// The importer recurses once per file of a chain of imports and opens each of them here.
-    google::protobuf::io::ZeroCopyInputStream * Open(absl::string_view filename) override
-    {
-        try
-        {
-            checkStackSize();
-        }
-        catch (...)
-        {
-            /// Rethrown by `import`, protobuf library code is not exception safe.
-            open_exception = std::current_exception();
-            return nullptr;
-        }
-        return disk_source_tree.Open(filename);
-    }
-
-    std::string GetLastErrorMessage() override { return disk_source_tree.GetLastErrorMessage(); }
-
     google::protobuf::compiler::DiskSourceTree disk_source_tree;
     google::protobuf::compiler::Importer importer;
     const WithEnvelope with_envelope;
@@ -138,7 +107,6 @@ private:
     };
 
     std::optional<ErrorInfo> error;
-    std::exception_ptr open_exception;
 };
 
 

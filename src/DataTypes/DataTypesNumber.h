@@ -21,24 +21,26 @@ class DataTypeNumber final : public DataTypeNumberBase<T>
 public:
     DataTypeNumber() = default;
 
-    [[nodiscard]] bool equals(const IDataType & rhs) const override { return typeidEquals(typeid(rhs), typeid(*this)); }
+    bool equals(const IDataType & rhs) const override { return typeid(rhs) == typeid(*this); }
 
-    [[nodiscard]] bool canBeUsedAsVersion() const override { return true; }
-    [[nodiscard]] bool isSummable() const override { return true; }
-    [[nodiscard]] bool canBeUsedInBitOperations() const override { return true; }
-    [[nodiscard]] bool canBeUsedInBooleanContext() const override { return WhichDataType(TypeToTypeIndex<T>).isNativeNumber(); }
-    [[nodiscard]] bool canBeInsideNullable() const override { return true; }
+    bool canBeUsedAsVersion() const override { return true; }
+    /// Custom data types with numeric representations are not necessarily summable.
+    /// For example, the `Bool` type isn't.
+    bool isSummable() const override { return !this->hasCustomName(); }
+    bool canBeUsedInBitOperations() const override { return true; }
+    bool canBeUsedInBooleanContext() const override { return WhichDataType(TypeToTypeIndex<T>).isNativeNumber(); }
+    bool canBeInsideNullable() const override { return true; }
 
-    [[nodiscard]] bool canBePromoted() const override { return true; }
-    [[nodiscard]] DataTypePtr promoteNumericType() const override
+    bool canBePromoted() const override { return true; }
+    DataTypePtr promoteNumericType() const override
     {
         using PromotedType = DataTypeNumber<NearestFieldType<T>>;
-        return make_intrusive<PromotedType>();
+        return std::make_shared<PromotedType>();
     }
 
-    [[nodiscard]] SerializationPtr doGetSerialization(const SerializationInfoSettings &) const override
+    SerializationPtr doGetSerialization(const SerializationInfoSettings &) const override
     {
-        return SerializationNumber<T>::create();
+        return std::make_shared<SerializationNumber<T>>();
     }
 
     /// Special constructor for unsigned integers that can also fit into signed integer.
@@ -50,7 +52,7 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "DataTypeNumber constructor with bool argument should not be used with signed integers");
     }
 
-    [[nodiscard]] bool canUnsignedBeSigned() const { return unsigned_can_be_signed; }
+    bool canUnsignedBeSigned() const { return unsigned_can_be_signed; }
 
 private:
     bool unsigned_can_be_signed = false;
@@ -72,8 +74,6 @@ extern template class DataTypeNumber<UInt128>;
 extern template class DataTypeNumber<Int128>;
 extern template class DataTypeNumber<UInt256>;
 extern template class DataTypeNumber<Int256>;
-extern template class DataTypeNumber<UInt512>;
-extern template class DataTypeNumber<Int512>;
 
 using DataTypeUInt8 = DataTypeNumber<UInt8>;
 using DataTypeUInt16 = DataTypeNumber<UInt16>;
@@ -91,9 +91,6 @@ using DataTypeUInt128 = DataTypeNumber<UInt128>;
 using DataTypeInt128 = DataTypeNumber<Int128>;
 using DataTypeUInt256 = DataTypeNumber<UInt256>;
 using DataTypeInt256 = DataTypeNumber<Int256>;
-
-using DataTypeUInt512 = DataTypeNumber<UInt512>;
-using DataTypeInt512 = DataTypeNumber<Int512>;
 
 bool isUInt64ThatCanBeInt64(const DataTypePtr & type);
 

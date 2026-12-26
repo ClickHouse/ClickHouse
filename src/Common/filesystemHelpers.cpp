@@ -1,15 +1,9 @@
 #include <Common/filesystemHelpers.h>
-#include <base/pathToString.h>
-#include <limits>
-#if defined(OS_WINDOWS)
-#include <Poco/UnWindows.h>
-#endif
 
 #if defined(OS_LINUX)
 #    include <mntent.h>
 #    include <sys/sysmacros.h>
 #endif
-#include <algorithm>
 #include <cerrno>
 #include <Poco/Timestamp.h>
 #include <filesystem>
@@ -17,15 +11,13 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <IO/PlatformFileIO.h>
+#include <utime.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
-#include <Common/logger_useful.h>
 #include <Disks/IDisk.h>
 
 namespace fs = std::filesystem;
@@ -53,47 +45,7 @@ namespace ErrorCodes
 
 struct statvfs getStatVFS(String path)
 {
-    struct statvfs fs{};
-#if defined(OS_WINDOWS)
-    while (true)
-    {
-        ULARGE_INTEGER available_to_caller{};
-        ULARGE_INTEGER total{};
-        ULARGE_INTEGER free_total{};
-        if (GetDiskFreeSpaceExW(pathFromString(path).c_str(), &available_to_caller, &total, &free_total))
-        {
-            /// Report in bytes: `GetDiskFreeSpaceEx` gives byte counts, so a fragment is one byte
-            /// and the free-space arithmetic elsewhere (`f_bavail * f_frsize`) comes out right.
-            fs.f_bsize = 1;
-            fs.f_frsize = 1;
-            fs.f_blocks = total.QuadPart;
-            fs.f_bavail = available_to_caller.QuadPart;
-            /// NTFS has no fixed inode table, so there is no limit to report and no way to run
-            /// out. `max` is the truthful answer here, where 0 would read as "no inodes left".
-            fs.f_files = std::numeric_limits<unsigned long long>::max();
-            fs.f_favail = std::numeric_limits<unsigned long long>::max();
-            return fs;
-        }
-
-        /// Same as below: we sometimes ask about a directory that is yet to be created.
-        /// The parent of a volume root such as `X:/` is the root itself, so stop there
-        /// instead of retrying the same failing call forever when the volume is unavailable.
-        auto fs_path = pathFromString(path);
-        const auto error = GetLastError();
-        if ((error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND) && fs_path.has_parent_path()
-            && fs_path.parent_path() != fs_path)
-        {
-            path = pathToString(fs_path.parent_path());
-            continue;
-        }
-
-        throw Exception(
-            ErrorCodes::CANNOT_STATVFS,
-            "Could not calculate available disk space for {} (GetDiskFreeSpaceEx), error code: {}",
-            path,
-            error);
-    }
-#else
+    struct statvfs fs;
     while (statvfs(path.c_str(), &fs) != 0)
     {
         if (errno == EINTR)
@@ -101,24 +53,22 @@ struct statvfs getStatVFS(String path)
 
         /// Sometimes we create directories lazily, so we can request free space in a directory that yet to be created.
         auto fs_path = std::filesystem::path(path);
-        if (errno == ENOENT && fs_path.has_parent_path() && fs_path.parent_path() != fs_path)
+        if (errno == ENOENT && fs_path.has_parent_path())
         {
             path = fs_path.parent_path();
             continue;
         }
 
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STATVFS, path, "Could not get disk stat (statvfs)");
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STATVFS, path, "Could not calculate available disk space (statvfs)");
     }
     return fs;
-#endif
 }
 
 bool enoughSpaceInDirectory(const std::string & path, size_t data_size)
 {
-    fs::path filepath = pathFromString(path);
+    fs::path filepath(path);
     /// `path` may point to nonexisting file, then we can't check it directly, move to parent directory
-    /// Stop at the root (its parent is itself), which may be missing if it is an unavailable volume.
-    while (filepath.has_parent_path() && filepath.parent_path() != filepath && !fs::exists(filepath))
+    while (filepath.has_parent_path() && !fs::exists(filepath))
         filepath = filepath.parent_path();
     auto free_space = fs::space(filepath).free;
     return data_size <= free_space;
@@ -127,7 +77,7 @@ bool enoughSpaceInDirectory(const std::string & path, size_t data_size)
 std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & folder_path)
 {
     ProfileEvents::increment(ProfileEvents::ExternalProcessingFilesTotal);
-    fs::create_directories(pathFromString(folder_path));
+    fs::create_directories(folder_path);
     return std::make_unique<Poco::TemporaryFile>(folder_path);
 }
 
@@ -137,7 +87,7 @@ std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & fol
 String getBlockDeviceId([[maybe_unused]] const String & path)
 {
 #if defined(OS_LINUX)
-    struct stat sb{};
+    struct stat sb;
     if (lstat(path.c_str(), &sb))
         DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_STAT, path, "Cannot lstat {}", path);
     WriteBufferFromOwnString ss;
@@ -152,7 +102,7 @@ String getBlockDeviceId([[maybe_unused]] const String & path)
 std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
 {
 #if defined(OS_LINUX)
-    struct stat sb{};
+    struct stat sb;
     if (lstat(path.c_str(), &sb))
         return {};
     WriteBufferFromOwnString ss;
@@ -176,7 +126,7 @@ BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
         if (!std::filesystem::exists(path))
             return BlockDeviceType::UNKNOWN;
         ReadBufferFromFile in(path);
-        int rotational = 0;
+        int rotational;
         readText(rotational, in);
         return rotational ? BlockDeviceType::ROT : BlockDeviceType::NONROT;
     }
@@ -199,7 +149,7 @@ UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id)
     {
         const auto path{std::filesystem::path("/sys/dev/block/") / device_id / "queue/read_ahead_kb"};
         ReadBufferFromFile in(path);
-        int read_ahead_kb = 0;
+        int read_ahead_kb;
         readText(read_ahead_kb, in);
         return read_ahead_kb * 1024;
     }
@@ -222,19 +172,10 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path)
 
     const auto get_device_id = [](const std::filesystem::path & p)
     {
-#if defined(OS_WINDOWS)
-        /// `path::c_str()` is a `const wchar_t *` here, so the wide variant is the matching one -
-        /// and the only one that can name a path outside the active code page.
-        struct _stat64 st{};
-        if (_wstat64(p.c_str(), &st))
-            DB::ErrnoException::throwFromPath(DB::ErrorCodes::SYSTEM_ERROR, pathToString(p), "Cannot stat {}", pathToString(p));
-        return st.st_dev;
-#else
-        struct stat st{};
+        struct stat st;
         if (stat(p.c_str(), &st))   /// NOTE: man stat does not list EINTR as possible error
             DB::ErrnoException::throwFromPath(DB::ErrorCodes::SYSTEM_ERROR, p.string(), "Cannot stat {}", p.string());
         return st.st_dev;
-#endif
     };
 
     /// If /some/path/to/dir/ and /some/path/to/ have different device id,
@@ -262,7 +203,7 @@ String getFilesystemName([[maybe_unused]] const String & mount_point)
     FILE * mounted_filesystems = setmntent("/etc/mtab", "r");
     if (!mounted_filesystems)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot open /etc/mtab to get name of filesystem");
-    mntent fs_info{};
+    mntent fs_info;
     constexpr size_t buf_size = 4096;     /// The same as buffer used for getmntent in glibc. It can happen that it's not enough
     std::vector<char> buf(buf_size);
     while (getmntent_r(mounted_filesystems, &fs_info, buf.data(), buf_size) && fs_info.mnt_dir != mount_point)
@@ -306,7 +247,7 @@ bool pathStartsWith(const std::filesystem::path & path, const std::filesystem::p
     return true;
 }
 
-bool fileOrSymlinkPathStartsWith(const std::filesystem::path & path, const std::filesystem::path & prefix_path)
+static bool fileOrSymlinkPathStartsWith(const std::filesystem::path & path, const std::filesystem::path & prefix_path)
 {
     /// Differs from pathStartsWith in how `path` is normalized before comparison.
     /// Make `path` absolute if it was relative and put it into normalized form: remove
@@ -331,69 +272,25 @@ bool fileOrSymlinkPathStartsWith(const std::filesystem::path & path, const std::
     return true;
 }
 
-/// The `String` overloads take UTF-8 and enter `std::filesystem` through `pathFromString`: the narrow
-/// `std::filesystem::path` constructor decodes through the active code page on Windows, which would
-/// make a non-ASCII path compare against a different prefix than the one it names.
 bool pathStartsWith(const String & path, const String & prefix_path)
 {
-    return pathStartsWith(pathFromString(path), pathFromString(prefix_path));
+    auto filesystem_path = std::filesystem::path(path);
+    auto filesystem_prefix_path = std::filesystem::path(prefix_path);
+
+    return pathStartsWith(filesystem_path, filesystem_prefix_path);
 }
 
 bool fileOrSymlinkPathStartsWith(const String & path, const String & prefix_path)
 {
-    return fileOrSymlinkPathStartsWith(pathFromString(path), pathFromString(prefix_path));
-}
+    auto filesystem_path = std::filesystem::path(path);
+    auto filesystem_prefix_path = std::filesystem::path(prefix_path);
 
-std::filesystem::path resolveDotDotForContainmentCheck(const std::filesystem::path & path, std::error_code & ec)
-{
-    fs::path head;
-    fs::path tail;
-    for (const auto & component : path)
-    {
-        tail /= component;
-        if (component == "..")
-        {
-            head /= tail;
-            tail.clear();
-        }
-    }
-
-    if (head.empty())
-        return path;
-
-    head = fs::weakly_canonical(head, ec);
-    if (ec)
-        return {};
-    return tail.empty() ? head : head / tail;
-}
-
-bool fileOrSymlinkPathStartsWithResolvingDotDot(const String & path, const String & prefix_path, std::error_code & ec)
-{
-    /// Resolving probes the filesystem, which would see a path truncated at an embedded NUL byte.
-    if (path.contains('\0') || prefix_path.contains('\0'))
-        return false;
-
-    const fs::path filesystem_path = pathFromString(path);
-    const fs::path filesystem_prefix_path = pathFromString(prefix_path);
-    if (std::none_of(filesystem_path.begin(), filesystem_path.end(), [](const fs::path & component) { return component == ".."; }))
-        return fileOrSymlinkPathStartsWith(filesystem_path, filesystem_prefix_path);
-
-    const fs::path resolved_path = resolveDotDotForContainmentCheck(filesystem_path, ec);
-    if (ec)
-        return false;
-
-    /// The resolved head is canonical, so the prefix must be too: a symlink in `prefix_path` itself
-    /// (e.g. `user_files_path` on another mount) must not put the paths through it outside.
-    const fs::path canonical_prefix_path = fs::weakly_canonical(filesystem_prefix_path, ec);
-    if (ec)
-        return false;
-
-    return fileOrSymlinkPathStartsWith(resolved_path, canonical_prefix_path);
+    return fileOrSymlinkPathStartsWith(filesystem_path, filesystem_prefix_path);
 }
 
 size_t getSizeFromFileDescriptor(int fd, const String & file_name)
 {
-    struct stat buf{};
+    struct stat buf;
     int res = fstat(fd, &buf);
     if (-1 == res)
     {
@@ -405,29 +302,12 @@ size_t getSizeFromFileDescriptor(int fd, const String & file_name)
 
 Int64 getINodeNumberFromPath(const String & path)
 {
-    struct stat file_stat{};
+    struct stat file_stat;
     if (stat(path.data(), &file_stat))
     {
         DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_STAT, path, "Cannot execute stat for file {}", path);
     }
     return file_stat.st_ino;
-}
-
-String computeFileCacheVersionToken(const PlatformFileVersion & version)
-{
-    return fmt::format(
-        "{}.{:09}_{}_{}_{}",
-        version.mtime_sec,
-        version.mtime_nsec,
-        version.device_id,
-        version.file_id,
-        version.size);
-}
-
-bool isFileCacheVersionTokenSettled(Int64 mtime_sec)
-{
-    static constexpr Int64 file_version_settle_seconds = 3;
-    return mtime_sec + file_version_settle_seconds <= static_cast<Int64>(time(nullptr));
 }
 
 std::optional<size_t> tryGetSizeFromFilePath(const String & path)
@@ -455,7 +335,7 @@ namespace FS
 
 bool createFile(const std::string & path)
 {
-    int n = DB::platformOpenFile(path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    int n = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
     if (n != -1)
     {
         close(n);
@@ -464,93 +344,45 @@ bool createFile(const std::string & path)
     DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_CREATE_FILE, path, "Cannot create file: {}", path);
 }
 
-#if defined(OS_WINDOWS)
-/// mingw-w64 does not define the `access` mode bits; the CRT's own spellings are these values.
-#ifndef F_OK
-#define F_OK 0
-#endif
-#ifndef W_OK
-#define W_OK 2
-#endif
-#ifndef R_OK
-#define R_OK 4
-#endif
-#ifndef X_OK
-#define X_OK 1
-#endif
-#endif
-
-/// `access(2)` against the current directory, which is what the `AT_FDCWD` below asks for.
-///
-/// Windows has no `faccessat`, and `_waccess` differs in two ways worth knowing. Its mode bits
-/// happen to match F_OK/W_OK/R_OK above but it has no execute bit at all - Windows decides
-/// whether a file can be executed from its contents, not from a permission - so an `X_OK` query
-/// degrades to asking whether the file exists. And it reports only the read-only attribute and
-/// ACL-based denial, not the calling user's effective permissions the way `AT_EACCESS` does.
-static int checkAccess(const std::string & path, int mode)
-{
-#if defined(OS_WINDOWS)
-    const int windows_mode = (mode == X_OK) ? F_OK : mode;
-    return ::_waccess(pathFromString(path).c_str(), windows_mode);
-#else
-    return faccessat(AT_FDCWD, path.c_str(), mode, AT_EACCESS);
-#endif
-}
-
 bool exists(const std::string & path)
 {
-    return checkAccess(path, F_OK) == 0;
+    return faccessat(AT_FDCWD, path.c_str(), F_OK, AT_EACCESS) == 0;
 }
 
-bool canRead(const std::string & path, bool allow_throw)
+bool canRead(const std::string & path)
 {
-    int err = checkAccess(path, R_OK);
+    int err = faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS);
     if (err == 0)
         return true;
-
     if (errno == EACCES)
         return false;
-
-    if (!allow_throw)
-        return false;
-
     DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot check read access to file: {}", path);
 }
 
-bool canWrite(const std::string & path, bool allow_throw)
+bool canWrite(const std::string & path)
 {
-    int err = checkAccess(path, W_OK);
+    int err = faccessat(AT_FDCWD, path.c_str(), W_OK, AT_EACCESS);
     if (err == 0)
         return true;
-
     if (errno == EACCES)
         return false;
-
-    if (!allow_throw)
-        return false;
-
     DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot check write access to file: {}", path);
 }
 
-bool canExecute(const std::string & path, bool allow_throw)
+bool canExecute(const std::string & path)
 {
-    int err = checkAccess(path, X_OK);
+    int err = faccessat(AT_FDCWD, path.c_str(), X_OK, AT_EACCESS);
     if (err == 0)
         return true;
-
     if (errno == EACCES)
         return false;
-
-    if (!allow_throw)
-        return false;
-
     DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot check execute access to file: {}", path);
 }
 
 time_t getModificationTime(const std::string & path)
 {
-    struct stat st{};
-    if (DB::platformStat(path, st) == 0)
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0)
         return st.st_mtime;
     std::error_code m_ec(errno, std::generic_category());
     throw fs::filesystem_error("Cannot check modification time for file", path, m_ec);
@@ -558,8 +390,8 @@ time_t getModificationTime(const std::string & path)
 
 time_t getChangeTime(const std::string & path)
 {
-    struct stat st{};
-    if (DB::platformStat(path, st) == 0)
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0)
         return st.st_ctime;
     std::error_code m_ec(errno, std::generic_category());
     throw fs::filesystem_error("Cannot check change time for file", path, m_ec);
@@ -572,7 +404,10 @@ Poco::Timestamp getModificationTimestamp(const std::string & path)
 
 void setModificationTime(const std::string & path, time_t time)
 {
-    if (DB::platformSetFileTimes(path, time, time) != 0)
+    struct utimbuf tb;
+    tb.actime  = time;
+    tb.modtime = time;
+    if (utime(path.c_str(), &tb) != 0)
         DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot set modification time to file: {}", path);
 }
 
@@ -601,15 +436,6 @@ fs::path readSymlink(const fs::path & path)
     if (path.filename().empty())
         return fs::read_symlink(path.parent_path());        /// STYLE_CHECK_ALLOW_STD_FS_SYMLINK
     return fs::read_symlink(path);      /// STYLE_CHECK_ALLOW_STD_FS_SYMLINK
-}
-
-bool tryDelete(const fs::path & path, LoggerPtr log)
-{
-    std::error_code ec;
-    bool removed = fs::remove(path, ec);
-    if (ec)
-        LOG_WARNING(log, "Cannot remove {}: {}", path.string(), ec.message());
-    return removed;
 }
 
 }

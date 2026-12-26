@@ -2,15 +2,12 @@
 
 #include <Core/ColumnWithTypeAndName.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn_fwd.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -20,11 +17,9 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Storages/IndicesDescription.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
-#include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
-
-#include <algorithm>
+#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/TreeRewriter.h>
 
 namespace DB
 {
@@ -40,8 +35,25 @@ namespace
 constexpr char preprocessor_lambda_arg[] = "__text_index_x";
 constexpr char preprocessor_column_name[] = "__text_index_column";
 
-/// A null `index_expression` reads the index column through a placeholder identifier.
-ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & expression_ast, const ASTPtr & index_expression)
+/// Replaces subtrees in the AST whose canonical name matches `expression_name` with an identifier named `identifier_name`.
+/// Unlike RenameColumnVisitor which only handles plain identifiers, this also handles
+/// function expressions (e.g., replacing the `lower(val)` subtree with a lambda variable).
+void replaceExpressionToIdentifier(ASTPtr & ast, const String & expression_name, const String & identifier_name)
+{
+    if (!ast)
+        return;
+
+    if ((ast->as<ASTIdentifier>() || ast->as<ASTFunction>()) && ast->getColumnName() == expression_name)
+    {
+        ast = make_intrusive<ASTIdentifier>(identifier_name);
+        return;
+    }
+
+    for (auto & child : ast->children)
+        replaceExpressionToIdentifier(child, expression_name, identifier_name);
+}
+
+ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & expression_ast, bool replace_index_column)
 {
     chassert(index.column_names.size() == 1);
     chassert(index.data_types.size() == 1);
@@ -57,21 +69,23 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
     {
         /// Firstly replace the index expression with lambda argument.
         ASTPtr new_expression = expression_ast->clone();
-        replaceExpressionToIdentifier(new_expression, getIndexExpressionNames(index), preprocessor_lambda_arg);
+        replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_lambda_arg);
 
         /// Create the array argument of arrayMap function.
-        ASTPtr array_map_arg = index_expression ? index_expression : make_intrusive<ASTIdentifier>(preprocessor_column_name);
+        auto array_map_arg = replace_index_column
+            ? make_intrusive<ASTIdentifier>(preprocessor_column_name)
+            : index.expression_list_ast->children.front();
 
         /// Pack preprocessor expression into lambda.
-        return makeASTFunction("arrayMap",
-            makeASTLambda({preprocessor_lambda_arg}, std::move(new_expression)),
-            array_map_arg);
+        auto lambda_arg = makeASTFunction("tuple", make_intrusive<ASTIdentifier>(preprocessor_lambda_arg));
+        auto lambda_ast = makeASTFunction("lambda", lambda_arg, new_expression);
+        return makeASTFunction("arrayMap", lambda_ast, array_map_arg);
     }
 
-    if (!index_expression)
+    if (replace_index_column)
     {
         ASTPtr new_expression = expression_ast->clone();
-        replaceExpressionToIdentifier(new_expression, getIndexExpressionNames(index), preprocessor_column_name);
+        replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_column_name);
         return new_expression;
     }
 
@@ -87,7 +101,7 @@ ASTPtr convertASTForConstant(const IndexDescription & index, const ASTPtr & expr
         return nullptr;
 
     ASTPtr body = expression_ast->clone();
-    replaceExpressionToIdentifier(body, getIndexExpressionNames(index), preprocessor_column_name);
+    replaceExpressionToIdentifier(body, index.column_names.front(), preprocessor_column_name);
     return body;
 }
 
@@ -102,15 +116,23 @@ ActionsDAG createActionsDAGForPreprocessor(
         return ActionsDAG();
 
     auto context = Context::getGlobalContextInstance();
-    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, source_columns, context);
+    auto syntax_result = TreeRewriter(context).analyze(expression_ast, source_columns);
+    auto actions_dag = ExpressionAnalyzer(expression_ast, syntax_result, context).getActionsDAG(false, true);
 
     auto expression_name = expression_ast->getColumnName();
     actions_dag.project({{expression_name, expression_name}});
     actions_dag.removeUnusedActions();
 
-    validateTransformActionsDAG(actions_dag, "preprocessor", source_name);
-
     const ActionsDAG::NodeRawConstPtrs & outputs = actions_dag.getOutputs();
+    if (outputs.size() != 1)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor expression must return a single column. Got {} output columns", outputs.size());
+
+    if (outputs.front()->type != ActionsDAG::ActionType::FUNCTION)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor expression must be a function. Got '{}' action type", outputs.front()->type);
+
+    if (outputs.front()->result_name == source_name)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor must have at least one expression on top of the source column. Got '{}'", outputs.front()->result_name);
+
     auto output_type = outputs.front()->result_type;
     auto nested_type = MergeTreeIndexText::getNestedDataType(output_type);
     WhichDataType which_data_type(nested_type);
@@ -128,6 +150,12 @@ ActionsDAG createActionsDAGForPreprocessor(
     if (get_array_dimensions(source_type) != get_array_dimensions(output_type))
         throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor expression must not change the array dimensions of the source column. Source type: '{}', preprocessor result type: '{}'", source_type->getName(), output_type->getName());
 
+    if (actions_dag.hasNonDeterministic())
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor expression must not contain non-deterministic functions");
+
+    if (actions_dag.hasArrayJoin())
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The preprocessor expression must not contain arrayJoin");
+
     return actions_dag;
 }
 
@@ -135,46 +163,25 @@ ActionsDAG createActionsDAGForPreprocessor(
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
     : index_column_type(index_description.data_types.front())
-    , expression_ast_for_index_column(convertASTForIndexColumn(index_description, expression_ast, nullptr))
-    , index_expression_ast(index_description.expression_list_ast->children.front()->clone())
     /// Use source index columns to execute index and preprocessor expressions.
     , original_actions(createActionsDAGForPreprocessor(
         index_description.expression->getRequiredColumnsWithTypes(),
         index_description.column_names.front(),
         index_column_type,
-        convertASTForIndexColumn(index_description, expression_ast, index_expression_ast)))
+        convertASTForIndexColumn(index_description, expression_ast, false)))
     /// Assume that index expression is already executed and use a placeholder column to execute preprocessor expression.
     , actions_for_index_column(createActionsDAGForPreprocessor(
         {{preprocessor_column_name, index_column_type}},
         preprocessor_column_name,
         index_column_type,
-        convertASTForIndexColumn(index_description, expression_ast, nullptr)))
+        convertASTForIndexColumn(index_description, expression_ast, true)))
     /// Take constant string and execute preprocessor expression.
     , actions_for_constant(createActionsDAGForPreprocessor(
-        {{preprocessor_column_name, make_intrusive<DataTypeString>()}},
+        {{preprocessor_column_name, std::make_shared<DataTypeString>()}},
         preprocessor_column_name,
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         convertASTForConstant(index_description, expression_ast)))
 {
-    if (expression_ast)
-    {
-        /// Only ASCII lower/upper applied directly to the index column maps 1:1 by byte, so a token contains
-        /// the same substrings as the original string and an ILIKE served from the dictionary agrees with
-        /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
-        /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
-        /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
-        const auto * func = expression_ast->as<ASTFunction>();
-        if (func && func->arguments && func->arguments->children.size() == 1)
-        {
-            const auto & name = getFunctionCanonicalNameIfAny(func->name);
-            if (name == "lower" || name == "upper")
-            {
-                const auto & arg = func->arguments->children.front();
-                const auto index_expression_names = getIndexExpressionNames(index_description);
-                is_ascii_lower_or_upper = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
-            }
-        }
-    }
 }
 
 std::pair<ColumnPtr, size_t> MergeTreeIndexTextPreprocessor::processColumn(const ColumnWithTypeAndName & column, size_t start_row, size_t n_rows) const
@@ -190,22 +197,9 @@ std::pair<ColumnPtr, size_t> MergeTreeIndexTextPreprocessor::processColumn(const
     if (start_row != 0 || n_rows != index_column->size())
         index_column = index_column->cut(start_row, n_rows);
 
-    return {executeUnaryExpressionActions(actions_for_index_column, index_column, index_column_type, preprocessor_column_name, n_rows), 0};
-}
-
-ASTPtr MergeTreeIndexTextPreprocessor::getExpressionAST(const String & col_name) const
-{
-    if (!expression_ast_for_index_column)
-        return nullptr;
-
-    ASTPtr result = expression_ast_for_index_column->clone();
-    replaceExpressionToIdentifier(result, preprocessor_column_name, col_name);
-    return result;
-}
-
-ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const
-{
-    return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
+    Block block({ColumnWithTypeAndName(index_column, index_column_type, preprocessor_column_name)});
+    actions_for_index_column.execute(block, n_rows);
+    return {block.safeGetByPosition(0).column, 0};
 }
 
 String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
@@ -213,10 +207,13 @@ String MergeTreeIndexTextPreprocessor::processConstant(const String & input) con
     if (actions_for_constant.getActions().empty())
         return input;
 
-    auto input_type = make_intrusive<DataTypeString>();
-    ColumnPtr input_column = input_type->createColumnConst(1, Field(input));
-    ColumnPtr output_column = executeUnaryExpressionActions(actions_for_constant, input_column, input_type, preprocessor_column_name, 1);
-    return String{output_column->getDataAt(0)};
+    auto input_type = std::make_shared<DataTypeString>();
+    auto input_column = input_type->createColumnConst(1, Field(input));
+    Block block{{ColumnWithTypeAndName(input_column, input_type, preprocessor_column_name)}};
+
+    size_t n_rows = 1;
+    actions_for_constant.execute(block, n_rows);
+    return String{block.safeGetByPosition(0).column->getDataAt(0)};
 }
 
 }

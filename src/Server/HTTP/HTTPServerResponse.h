@@ -204,7 +204,7 @@ protected:
             return;
 
         auto data_size = offset();
-        chassert(data_size <= buf_size);
+        assert(data_size <= buf_size);
 
         memory.resize(buf_size);
         set(memory.data(), memory.size(), data_size);
@@ -234,10 +234,10 @@ public:
     /// or redirect() has been called.
     std::shared_ptr<WriteBuffer> send();
 
-    /// Write the status line and the header fields, the latter with the empty line that ends the header.
-    /// `WriteBufferFromHTTPServerResponse` calls them apart, because it sends its own header fields in between.
-    void writeStatus(WriteBuffer & out);
-    void writeHeaders(WriteBuffer & out);
+    void writeStatus(std::ostream & ostr);
+    void writeHeaders(std::ostream & ostr);
+
+    void writeStatusAndHeaders(std::ostream & ostr);
 
     /// Sends the response header to the client, followed
     /// by the contents of the given buffer.
@@ -280,9 +280,6 @@ public:
     void allowKeepAliveIFFRequestIsFullyRead();
 
 private:
-    /// Sends the status line and the header fields to the client.
-    void sendStatusAndHeaders();
-
     /// The semantic is changed dramaticly, hide this function to avoid wrong usage
     /// Even more, HTTPResponse::beginWrite is not a virtual
     using HTTPResponse::write;

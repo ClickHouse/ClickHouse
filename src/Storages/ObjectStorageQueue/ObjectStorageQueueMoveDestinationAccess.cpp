@@ -6,7 +6,6 @@
 #include <Common/RemoteHostFilter.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <IO/S3/URI.h>
-#include <IO/parseURI.h>
 
 #include <Poco/URI.h>
 
@@ -117,7 +116,10 @@ void checkObjectStorageQueueAzureMoveDestinationHost(
     {
         AzureBlobStorage::ConnectionParams connection_params;
         AzureBlobStorage::processURL(move_connection_string, move_container, connection_params.endpoint, connection_params.auth_method);
-        filter.checkURL(parseURI(connection_params.getConnectionURLWithoutQuery()));
+        /// Without the query: a connection string can carry a SAS, which the message of `checkURL` must not show.
+        String url = connection_params.getConnectionURL();
+        url = url.substr(0, url.find_first_of("?#"));
+        filter.checkURL(Poco::URI(url));
     }
 #endif
 }
