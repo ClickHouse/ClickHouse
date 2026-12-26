@@ -945,6 +945,10 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::getConstantResultForNonConstArgum
     if constexpr (!Impl::isSaturable())
         return nullptr;
 
+    /// A lambda over an empty array can have result type Nothing, which cannot hold a constant.
+    if (isNothing(result_type))
+        return nullptr;
+
     bool has_true_constant = false;
     bool has_false_constant = false;
 
