@@ -80,3 +80,33 @@ SELECT [tuple([0], [tuple(1, range(400)), tuple(2, range(600))])], range(1000), 
 SELECT sum(arraySum(t -> arraySum(u -> arraySum(v -> length(substring(s, v % 256 + 1, 1)), u.2), t.2), a))
 FROM aj_tuple_paths ARRAY JOIN r AS item
 SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- range(n) is evaluated after the join, so no input array describes the lambda's fan-out.
+CREATE TEMPORARY TABLE aj_generated (r Array(UInt64), n UInt64, s String);
+INSERT INTO aj_generated SELECT range(1000), 1000, repeat('a', 256);
+SELECT sum(length(arrayMap(v -> substring(s, v + 1, 1), range(n))))
+FROM aj_generated ARRAY JOIN r AS item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- Check capture and argument alignment across empty rows and within a large array.
+INSERT INTO aj_generated VALUES ([], 0, 'discarded');
+INSERT INTO aj_generated SELECT [0, 1, 2], 40000, repeat('b', 256);
+SELECT item, arrayCount((x, y) -> substring(s, x % 256 + 1, 1) = 'b' AND x + y = 39999,
+                        range(n * (item = 1)), arrayReverse(range(n * (item = 1))))
+FROM aj_generated ARRAY JOIN r AS item WHERE n = 40000 ORDER BY item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- A batch boundary inside one array must not split the sort.
+SELECT arraySort(v -> (substring(s, v % 256 + 1, 1), -toInt64(v)), range(n))[1]
+FROM aj_generated ARRAY JOIN r AS item WHERE n = 40000 AND item = 1
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- The empty join must discard the zero divisor before evaluating the generated array.
+SELECT sum(length(arrayMap(v -> substring(s, v + 1, 1), range(intDiv(1000, n)))))
+FROM aj_generated ARRAY JOIN r AS item
+SETTINGS max_threads = 1;
+
+-- A selected element in the last batch must still throw.
+SELECT arraySum(v -> intDiv(length(substring(s, v % 256 + 1, 1)), n - v - 1), range(n))
+FROM aj_generated ARRAY JOIN r AS item WHERE n = 40000 AND item = 1
+SETTINGS max_threads = 1; -- { serverError ILLEGAL_DIVISION }

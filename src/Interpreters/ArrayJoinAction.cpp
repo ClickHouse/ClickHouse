@@ -5,13 +5,10 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNothing.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
@@ -325,18 +322,10 @@ namespace
 std::vector<const ColumnWithTypeAndName *> getWindowColumns(
     const Block & block, const NameSet & joined, std::vector<const ColumnWithTypeAndName *> columns = {})
 {
-    /// Even eagerly replicated scalars can be captured once per array element.
-    const bool may_have_array = std::any_of(block.begin(), block.end(), [&](const auto & column)
-    {
-        if (joined.contains(column.name))
-            return false;
-        const WhichDataType type(removeNullable(*column.type));
-        return type.isArray() || type.isMap() || type.isTuple();
-    });
     for (const auto & column : block)
     {
         if (!joined.contains(column.name)
-            && ((may_have_array && !column.column->isConst()) || column.column->isReplicated() || isLazyReplicationUseful(column.column))
+            && (column.column->isReplicated() || isLazyReplicationUseful(column.column))
             && std::ranges::find(columns, &column) == columns.end())
             columns.push_back(&column);
     }
@@ -395,61 +384,6 @@ struct ArrayJoinWindow
     size_t next_offset;
 };
 
-struct ColumnRange
-{
-    const IColumn * values;
-    size_t begin;
-    size_t end;
-};
-
-/// FunctionArrayMapped replicates captures by the offsets at each lambda level.
-/// Project the row's half-open range through successive offsets. An intermediate
-/// level can be wider than its children when some of its arrays are empty.
-/// Tuple fields share their parent's range. Keep pending siblings off the call
-/// stack and allocate nothing for a direct chain of arrays. A missing result
-/// distinguishes scalar tuples from containers with zero elements in this row.
-std::optional<size_t> getMaxArrayElements(const IColumn & column, size_t row, std::vector<ColumnRange> & pending)
-{
-    ColumnRange current{&column, row, row + 1};
-    std::optional<size_t> max_elements;
-    while (true)
-    {
-        auto & [values, begin, end] = current;
-        if (const auto * array = typeid_cast<const ColumnArray *>(values))
-        {
-            const auto & offsets = array->getOffsets();
-            begin = offsets[static_cast<ssize_t>(begin) - 1];
-            end = offsets[end - 1];
-            max_elements = std::max(max_elements.value_or(0), end - begin);
-            if (begin < end)
-            {
-                values = &array->getData();
-                continue;
-            }
-        }
-        else if (const auto * tuple = typeid_cast<const ColumnTuple *>(values))
-        {
-            for (const auto & field : tuple->getColumns())
-                pending.push_back({field.get(), begin, end});
-        }
-        else if (const auto * map = typeid_cast<const ColumnMap *>(values))
-        {
-            values = &map->getNestedColumn();
-            continue;
-        }
-        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(values))
-        {
-            values = &nullable->getNestedColumn();
-            continue;
-        }
-
-        if (pending.empty())
-            return max_elements;
-        current = pending.back();
-        pending.pop_back();
-    }
-}
-
 ArrayJoinWindow getArrayJoinWindow(
     IColumn::OffsetsView offsets,
     size_t current_row,
@@ -461,7 +395,6 @@ ArrayJoinWindow getArrayJoinWindow(
     /// Limit eager broadcast even when one row alone exceeds the budget. Keep
     /// evaluation after `ARRAY JOIN` so empty rows and guarded branches stay safe.
     constexpr size_t broadcast_budget = 8 * 1024 * 1024;
-    std::vector<ColumnRange> pending;
     size_t remaining = broadcast_budget;
     size_t next_row = current_row;
     size_t slice_size = 0;
@@ -476,26 +409,8 @@ ArrayJoinWindow getArrayJoinWindow(
             continue;
 
         size_t width = 0;
-        size_t capture_bytes = 0;
-        size_t max_length = 1;
         for (const auto * column : broadcast_columns)
-        {
-            const size_t bytes = column->column->byteSizeAt(next_row);
-            const auto * replicated = typeid_cast<const ColumnReplicated *>(column->column.get());
-            const auto & values = replicated ? replicated->getNestedColumn() : column->column;
-            const size_t row = replicated ? replicated->getIndexes().getIndexAt(next_row) : next_row;
-            const auto elements = getMaxArrayElements(*values, row, pending);
-            auto & charge = elements ? width : capture_bytes;
-            charge += std::min(bytes, broadcast_budget + 1 - charge);
-            if (elements)
-                max_length = std::max(max_length, *elements);
-        }
-        /// A downstream array lambda can replicate captured scalars once per
-        /// element. Count the array itself only once per output row.
-        if (capture_bytes && max_length > (broadcast_budget + 1 - width) / capture_bytes)
-            width = broadcast_budget + 1;
-        else
-            width += capture_bytes * max_length;
+            width += std::min(column->column->byteSizeAt(next_row), broadcast_budget + 1 - width);
 
         if (element_offset || (width && count > remaining / width))
         {

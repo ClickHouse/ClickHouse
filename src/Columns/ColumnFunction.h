@@ -64,6 +64,10 @@ public:
     size_t allocatedBytes() const override;
 
     void appendArguments(const ColumnsWithTypeAndName & columns);
+
+    /// Apply the lambda to flattened array data, bounding temporary capture replication.
+    ColumnWithTypeAndName reduceArrayMapped(OffsetsView offsets, const ColumnsWithTypeAndName & arguments, bool dry_run) const;
+
     ColumnWithTypeAndName reduce(bool dry_run = false) const;
 
     Field operator[](size_t n) const override;

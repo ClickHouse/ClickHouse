@@ -15,6 +15,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
+#include <algorithm>
+
 
 namespace ProfileEvents
 {
@@ -565,6 +567,89 @@ struct ColumnFunction::ReplacedColumns
 {
     UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> columns;
 };
+
+ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
+    OffsetsView offsets, const ColumnsWithTypeAndName & arguments, bool dry_run) const
+{
+    auto evaluate = [dry_run](const ColumnFunction & lambda, OffsetsView batch_offsets, const ColumnsWithTypeAndName & data)
+    {
+        auto replicated = IColumn::mutate(lambda.replicate(batch_offsets));
+        auto & mapped = assert_cast<ColumnFunction &>(*replicated);
+        mapped.appendArguments(data);
+        return mapped.reduce(dry_run);
+    };
+
+    /// A mixed call inside the lambda can materialize even lazy captures. Only
+    /// here do we know the actual fan-out, including generated and nested arrays.
+    if (dry_run || offsets.size() != size() || offsets.empty() || !offsets.back()
+        || std::ranges::all_of(captured_columns, [](const auto & arg) { return arg.column->isConst(); }))
+        return evaluate(*this, offsets, arguments);
+
+    constexpr size_t budget = 8 * 1024 * 1024;
+    MutableColumnPtr result;
+    Offsets local_offsets;
+    size_t row = 0;
+    size_t begin = 0;
+    while (begin < offsets.back())
+    {
+        const size_t first_row = row;
+        size_t rows = 0;
+        size_t end = begin;
+        size_t remaining = budget;
+        while (row < offsets.size())
+        {
+            const size_t count = offsets[row] - end;
+            if (count)
+            {
+                size_t width = 0;
+                for (const auto & arg : captured_columns)
+                    if (!arg.column->isConst())
+                        width += std::min(arg.column->byteSizeAt(row), budget + 1 - width);
+
+                if (width && count > remaining / width)
+                {
+                    /// A single array can span several batches. Only split the
+                    /// element-wise evaluation, never the sort or reduction.
+                    if (end == begin)
+                    {
+                        end += std::max<size_t>(1, budget / width);
+                        ++rows;
+                    }
+                    break;
+                }
+                remaining -= count * width;
+                end = offsets[row];
+            }
+            ++row;
+            ++rows;
+        }
+
+        /// Check the lambda body only if we actually need a second batch.
+        /// Preserve a single invocation for functions that can observe batching.
+        if (!begin)
+        {
+            if (end == offsets.back() || !function->isDeterministic() || !function->isDeterministicInScopeOfQuery()
+                || function->isStateful() || function->hasObservableSideEffects())
+                return evaluate(*this, offsets, arguments);
+        }
+
+        local_offsets.resize(rows);
+        for (size_t i = 0; i < rows; ++i)
+            local_offsets[i] = std::min<size_t>(offsets[first_row + i], end) - begin;
+
+        auto captures = cut(first_row, rows);
+        auto data = arguments;
+        for (auto & arg : data)
+            arg.column = arg.column->cut(begin, end - begin);
+
+        auto part = evaluate(assert_cast<const ColumnFunction &>(*captures), local_offsets, data);
+        if (!result)
+            result = part.type->createColumn();
+        result->insertRangeFrom(*part.column->convertToFullColumnIfConst(), 0, end - begin);
+        begin = end;
+    }
+    return {std::move(result), function->getResultType(), {}};
+}
 
 ColumnWithTypeAndName ColumnFunction::reduce(bool dry_run) const
 {
