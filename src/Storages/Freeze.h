@@ -37,10 +37,9 @@ public:
     BlockIO systemUnfreeze(const String & backup_name);
 private:
     ContextPtr local_context;
-    zkutil::ZooKeeperPtr zookeeper;
     LoggerPtr log = getLogger("Unfreezer");
     static constexpr std::string_view backup_directory_prefix = "shadow";
-    static bool removeFrozenPart(DiskPtr disk, const String & path, const String & part_name, ContextPtr local_context, zkutil::ZooKeeperPtr zookeeper);
+    static bool removeFrozenPart(DiskPtr disk, const String & path, const String & part_name, ContextPtr local_context);
 };
 
 }

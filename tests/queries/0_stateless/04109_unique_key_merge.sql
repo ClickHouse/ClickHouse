@@ -3,7 +3,7 @@
 --   1. dead rows: the merge skips exactly the rows a DELETE killed; a second merge skips those of a DELETE on its result
 --   2. background: a scheduler-picked merge goes through
 --   3. insert cap: a merge ignores `unique_key_max_encoded_size`
---   4. DEDUPLICATE: OPTIMIZE ... DEDUPLICATE and its DRY RUN form are rejected
+--   4. DEDUPLICATE: OPTIMIZE ... DEDUPLICATE and its DRY RUN form are rejected; a plain DRY RUN over an overwritten key succeeds
 --   5. merged index: an overwrite after the merge kills the key's own row when a source had dead rows
 --      (interleaved sources; no sorting key with a source whose every row is dead)
 --   6. storage: the insert, the merge and a mutation write Full parts under Packed storage settings
@@ -101,9 +101,11 @@ SETTINGS min_bytes_for_wide_part = 0;
 
 SYSTEM STOP MERGES uk_merge_dedup;
 INSERT INTO uk_merge_dedup VALUES (1000, 'x');
-INSERT INTO uk_merge_dedup VALUES (1001, 'y');
+INSERT INTO uk_merge_dedup VALUES (1000, 'y'), (1001, 'y');
 OPTIMIZE TABLE uk_merge_dedup FINAL DEDUPLICATE; -- { serverError SUPPORT_IS_DISABLED }
 OPTIMIZE TABLE uk_merge_dedup DRY RUN PARTS 'all_1_1_0', 'all_2_2_0' DEDUPLICATE; -- { serverError SUPPORT_IS_DISABLED }
+-- Red if a dry run reads a source without the kills of the part that overwrote its key.
+OPTIMIZE TABLE uk_merge_dedup DRY RUN PARTS 'all_1_1_0', 'all_2_2_0';
 
 DROP TABLE uk_merge_dedup;
 
@@ -161,7 +163,7 @@ SELECT 'storage insert', name, part_storage_type FROM system.parts
 WHERE database = currentDatabase() AND table = 'uk_merge_storage' AND active ORDER BY name;
 
 SYSTEM START MERGES uk_merge_storage;
-OPTIMIZE TABLE uk_merge_storage FINAL;
+OPTIMIZE TABLE uk_merge_storage FINAL SETTINGS optimize_skip_merged_partitions = 1;
 SELECT 'storage merge', name, part_storage_type FROM system.parts
 WHERE database = currentDatabase() AND table = 'uk_merge_storage' AND active ORDER BY name;
 

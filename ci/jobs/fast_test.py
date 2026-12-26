@@ -40,7 +40,6 @@ def clone_submodules():
         "contrib/magic_enum",
         "contrib/abseil-cpp",
         "contrib/boost",
-        "contrib/libxml2",
         "contrib/fmtlib",
         "contrib/cctz",
         "contrib/libdivide",
@@ -48,8 +47,6 @@ def clone_submodules():
         "contrib/llvm-project",
         "contrib/lz4",
         "contrib/zstd",
-        # The Kafka protocol client (src/Storages/Kafka/Clients) links it unconditionally.
-        "contrib/crc32c",
         "contrib/zxc",
         "contrib/gdeflate",
         "contrib/re2",
@@ -59,7 +56,6 @@ def clone_submodules():
         "contrib/fast_float",
         "contrib/NuRaft",
         "contrib/jemalloc",
-        "contrib/wyhash",
         "contrib/c-ares",
         "contrib/morton-nd",
         "contrib/xxHash",
@@ -79,13 +75,12 @@ def clone_submodules():
         # builds with it as every other build does.
         "contrib/openssl",
         # Parquet: the native reader and writer need the Thrift-generated structures from Arrow's
-        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy (with crc32c,
-        # which it requires) is the default compression of Parquet files written by other tools.
+        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy is the default
+        # compression of Parquet files written by other tools.
         "contrib/arrow",
         "contrib/thrift",
         "contrib/flatbuffers",
         "contrib/snappy",
-        "contrib/crc32c",
     ]
 
     res = Shell.check("git submodule sync", verbose=True, strict=True)
@@ -321,7 +316,7 @@ def main():
                 -DENABLE_LEXER_TEST=1 \
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
-                -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
+                -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_SILK=0 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
                 -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,
