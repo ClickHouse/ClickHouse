@@ -12,7 +12,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 
-#include <algorithm>
+#include <optional>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -50,37 +50,48 @@ bool hasIncomparableKeys(const JoinStepLogical & join)
 {
     const bool allow_dynamic = join.getJoinSettings().allow_dynamic_type_in_join_keys;
 
-    const auto is_incomparable = [&](const JoinActionRef & condition)
+    /// No value if none of the conditions is a key.
+    const auto has_incomparable = [&](const VectorWithMemoryTracking<JoinActionRef> & conditions) -> std::optional<bool>
     {
-        const auto [op, lhs, rhs] = condition.asBinaryPredicate();
-        if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
-            return false;
-        if (!(lhs.fromLeft() && rhs.fromRight()) && !(lhs.fromRight() && rhs.fromLeft()))
-            return false;
+        std::optional<bool> result;
+        for (const auto & condition : conditions)
+        {
+            const auto [op, lhs, rhs] = condition.asBinaryPredicate();
+            if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+                continue;
+            if (!(lhs.fromLeft() && rhs.fromRight()) && !(lhs.fromRight() && rhs.fromLeft()))
+                continue;
 
-        const auto lhs_type = lhs.getType();
-        const auto rhs_type = rhs.getType();
-        if (!allow_dynamic && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
-            return true;
-        if (lhs_type->equals(*rhs_type) || tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}))
-            return false;
-        return op == JoinConditionOperator::NullSafeEquals || !JoinCommon::tryGetCommonSubtypeForJoinKeys(lhs_type, rhs_type);
+            const auto lhs_type = lhs.getType();
+            const auto rhs_type = rhs.getType();
+            if (!allow_dynamic && (hasDynamicType(lhs_type) || hasDynamicType(rhs_type)))
+                return true;
+            if (!lhs_type->equals(*rhs_type) && !tryGetLeastSupertype(DataTypes{lhs_type, rhs_type})
+                && (op == JoinConditionOperator::NullSafeEquals || !JoinCommon::tryGetCommonSubtypeForJoinKeys(lhs_type, rhs_type)))
+                return true;
+            result = false;
+        }
+        return result;
     };
 
     const auto & conditions = join.getJoinOperator().expression;
-    if (std::ranges::any_of(conditions, is_incomparable))
-        return true;
+    if (const auto incomparable = has_incomparable(conditions))
+        return *incomparable;
 
-    /// Each disjunct has keys of its own.
     if (conditions.size() != 1 || !conditions.front().isFunction(JoinConditionOperator::Or))
         return false;
 
-    return std::ranges::any_of(conditions.front().getArguments(), [&](const JoinActionRef & disjunct)
+    /// Each disjunct has keys of its own. If one has none, the join is not executed by keys.
+    for (const auto & disjunct : conditions.front().getArguments())
     {
-        return disjunct.isFunction(JoinConditionOperator::And)
-            ? std::ranges::any_of(disjunct.getArguments(), is_incomparable)
-            : is_incomparable(disjunct);
-    });
+        const auto incomparable = has_incomparable(
+            disjunct.isFunction(JoinConditionOperator::And) ? disjunct.getArguments() : VectorWithMemoryTracking<JoinActionRef>{disjunct});
+        if (!incomparable)
+            return false;
+        if (*incomparable)
+            return true;
+    }
+    return false;
 }
 
 }

@@ -33,5 +33,9 @@ SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k <=> t1
 SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x = t1.x OR t0.k = t1.i) WHERE explain LIKE '%Join (%';
 SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.k = t1.d SETTINGS allow_dynamic_type_in_join_keys = 1) WHERE explain LIKE '%Join (%';
 
+-- A disjunct without a key: the join is not executed by keys, so the types in the other disjuncts are not checked.
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x > t1.x OR t0.k = t1.d) WHERE explain LIKE '%BlockNestedLoopJoin%';
+SELECT count() FROM (EXPLAIN SELECT t0.k FROM t0 LEFT ANY JOIN t1 ON t0.x > t1.x OR t0.k = t1.d) WHERE explain LIKE '%BlockNestedLoopJoin%' SETTINGS query_plan_remove_unused_joins = 0;
+
 DROP TABLE t0;
 DROP TABLE t1;
