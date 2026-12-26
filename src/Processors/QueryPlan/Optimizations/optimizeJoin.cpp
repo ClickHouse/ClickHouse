@@ -30,6 +30,7 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -670,6 +671,7 @@ static size_t addChildQueryGraph(
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
         stats.source = RowEstimateSource::HashTableCache;
+        stats.estimate_assumes_unique_key = false;
     }
 
     if (!label.empty())
@@ -1232,7 +1234,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .estimated_rows = rel.estimated_rows,
             .source = rel.source,
             .imprecise_estimate = rel.imprecise_estimate,
-            .composite = rel.composite};
+            .composite = rel.composite,
+            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key};
 
         if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
@@ -1255,6 +1258,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
     const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
+
+    std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
+    if (!join_swap_table && query_graph.relation_stats.size() == 2
+        && std::ranges::any_of(query_graph.relation_stats, [](const RelationStats & relation) { return relation.estimate_assumes_unique_key; }))
+        join_swap_table = false;
+    query_graph.join_swap_table = join_swap_table;
 
     auto optimized = optimizeJoinOrder(std::move(query_graph), optimization_settings);
     auto sequence = getJoinTreePostOrderSequence(optimized);
@@ -1385,8 +1394,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             auto lhs_estimation = entry->left->estimated_rows;
             auto rhs_estimation = entry->right->estimated_rows;
 
-            bool swap_on_sizes = optimization_settings.join_swap_table.has_value()
-                ? optimization_settings.join_swap_table.value()
+            bool swap_on_sizes = join_swap_table.has_value()
+                ? join_swap_table.value()
                 : entry->join_method == JoinMethod::Hash && lhs_estimation && rhs_estimation
                     && lhs_estimation.value() < rhs_estimation.value();
 
@@ -1419,6 +1428,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 std::swap(left_child_node, right_child_node);
                 join_operator.kind = reverseJoinKind(join_operator.kind);
             }
+
+            const bool estimate_assumes_unique_key = joinEstimateAssumesUniqueKey(
+                entry->selectivity_assumes_unique_key, join_operator.kind, join_operator.strictness,
+                relation_infos[left_rels].estimate_assumes_unique_key, relation_infos[right_rels].estimate_assumes_unique_key);
 
             auto left_header_ptr = left_child_node->step->getOutputHeader();
             auto right_header_ptr = right_child_node->step->getOutputHeader();
@@ -1592,9 +1605,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 .name = join_step->getReadableRelationName(),
                 .estimated_rows = entry->estimated_rows,
                 .imprecise_estimate = imprecise_estimate,
-                .composite = true};
+                .composite = true,
+                .estimate_assumes_unique_key = estimate_assumes_unique_key};
 
-            join_step->setOptimized(entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id);
+            join_step->setOptimized(
+                entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
+                estimate_assumes_unique_key);
 
             auto & new_node = nodes.emplace_back();
 

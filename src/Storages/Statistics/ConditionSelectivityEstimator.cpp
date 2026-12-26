@@ -238,8 +238,10 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
             continue;
 
-        UInt64 cardinality = std::min(result.rows, estimator.estimateCardinality());
-        result.column_stats.emplace(column_name, makeColumnStats(cardinality, estimator.stats));
+        const UInt64 estimated_cardinality = estimator.estimateCardinality();
+        auto column_stats = makeColumnStats(std::min(result.rows, estimated_cardinality), estimator.stats);
+        column_stats.ndv_capped_at_estimated_rows = result.rows < estimated_cardinality;
+        result.column_stats.emplace(column_name, std::move(column_stats));
     }
     return result;
 }
