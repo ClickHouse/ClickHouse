@@ -678,8 +678,10 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         add((*aggregations)[i].front(), argument, argument_type, aggregate.function->getResultType(), aggregate.column_name);
     }
 
-    if (values.empty())
-        GPU_AGGREGATION_REFUSE("an aggregation of no column");
+    /// Of only `count`s, the device reads the keys, and a `count` counts the rows of the first of them; without keys too, it
+    /// would read no column.
+    if (values.empty() && keys.empty())
+        GPU_AGGREGATION_REFUSE("an aggregation of no column and no key");
 
     DataTypes key_types;
     for (const auto & key : keys)
