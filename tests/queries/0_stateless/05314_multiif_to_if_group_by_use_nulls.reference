@@ -14,6 +14,7 @@ group by all	0	1
 group by all	1	1
 group by all	2	1
 group by all	\N	3
+group by all	\N	3
 having	1	1
 having	2	1
 having	\N	3
