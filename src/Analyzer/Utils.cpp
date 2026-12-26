@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -2283,6 +2284,50 @@ bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataT
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
+}
+
+ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type)
+{
+    if (!constantNeedsExactLiteralSerialization(*column, *type))
+        return makeCastToTypeNameAST(
+            make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, /*date_time_as_numbers=*/ true)), type->getName());
+
+    const bool carrier_unusable = hasDateOrTimeOutOfRange(*column, *type) || anyInTypeTree(*type, [](const IDataType & nested)
+    {
+        WhichDataType which(nested);
+        return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit()
+            || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested.getCustomName());
+    });
+
+    if (!carrier_unusable)
+    {
+        auto carrier_type = rewriteTypeTree(type, [](const DataTypePtr & node) -> DataTypePtr
+        {
+            if (auto scale = tryGetDecimalScale(*node))
+                return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), *scale);
+            return node;
+        }, CustomizationPolicy::Keep);
+        auto value = column->cut(row, 1);
+        auto carrier = castColumn({value, type, ""}, carrier_type);
+
+        /// `String -> Decimal(76, S)` rejects a value of more than 76 digits.
+        const auto bound = DecimalUtils::scaleMultiplier<Int256>(DecimalUtils::max_precision<Decimal256>);
+        bool fits = true;
+        auto check_fits = [&](const IColumn & subcolumn)
+        {
+            if (const auto * decimals = typeid_cast<const ColumnDecimal<Decimal256> *>(&subcolumn))
+                fits = fits && std::ranges::none_of(decimals->getData(), [&](const Decimal256 & x) { return x.value <= -bound || x.value >= bound; });
+        };
+        check_fits(*carrier);
+        carrier->forEachSubcolumnRecursively(check_fits);
+
+        /// The cast to `DateTime64` or `Time64` saturates past the range of the type.
+        if (fits && castColumn({carrier, carrier_type, ""}, type)->compareAt(0, 0, *value, /*nan_direction_hint=*/ 1) == 0)
+            return makeCastToTypeNameAST(
+                makeCastToTypeNameAST(make_intrusive<ASTLiteral>((*carrier)[0]), carrier_type->getName()), type->getName());
+    }
+
+    return makeCastToTypeNameAST(columnConstantToExactLiteralAST(column, row, type, /*date_time_as_numbers=*/ true), type->getName());
 }
 
 namespace
