@@ -130,14 +130,13 @@ public:
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }
 
-    /// For appending to existing data: writes neither the prefix nor the byte order mark.
+    /// For appending to existing data.
     void doNotWritePrefix()
     {
         need_write_prefix = false;
         need_write_bom = false;
     }
 
-    /// Write the UTF-8 byte order mark before everything else (see `output_format_write_utf8_bom`).
     void setWriteBOM() { need_write_bom = true; }
 
     void resetFormatter()
