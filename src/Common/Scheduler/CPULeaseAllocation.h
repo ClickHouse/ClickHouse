@@ -149,7 +149,6 @@ private:
 
         CPULeaseAllocation * lease = nullptr;
         ResourceCost max_consumed = 0; /// Maximum consumption value for this request before it should be finished
-        bool is_noncompeting = false; /// Noncompeting slot has `ResourceLink::queue == nullptr` and is granted immediately w/o scheduling
     };
 
 public:
@@ -252,8 +251,7 @@ private:
     void finishConsumedRequests(std::unique_lock<std::mutex> & lock);
 
     /// Enqueue a resource request to the scheduler if necessary.
-    /// Returns true if request is enqueued, false if it is noncompeting and should be granted immediately.
-    bool schedule(std::unique_lock<std::mutex> & lock);
+    void schedule(std::unique_lock<std::mutex> & lock);
 
     /// Thread stops and completely releases its lease.
     void release(Lease & lease);
@@ -261,8 +259,6 @@ private:
     /// Configuration
     const SlotCount max_threads; /// Max number of threads (and allocated slots)
     const CPULeaseSettings settings;
-    /// Parking requires a scheduled resource: a noncompeting link has nothing to give back
-    const bool parking_supported;
     LoggerPtr log;
 
     /// Protects all the fields below
@@ -382,7 +378,7 @@ private:
         /// the remaining requests take the earliest ones
         void finishKeepingEarliest(size_t consuming);
         void granted();
-        bool enqueue(ResourceCost cost, ResourceCost max_consumed_);
+        void enqueue(ResourceCost cost, ResourceCost max_consumed_);
         /// Returns true if the pending request was removed before the scheduler processed it
         bool cancel(std::unique_lock<std::mutex> & lock);
         void scheduled();

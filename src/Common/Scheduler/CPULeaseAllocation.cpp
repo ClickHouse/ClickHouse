@@ -118,7 +118,7 @@ void CPULeaseAllocation::Lease::unpark()
 
 bool CPULeaseAllocation::Lease::isParkingEnabled() const
 {
-    return parent ? (parent->settings.parking_enabled && parent->parking_supported) : false;
+    return parent && parent->settings.parking_enabled;
 }
 
 void CPULeaseAllocation::Lease::reset()
@@ -178,7 +178,7 @@ void CPULeaseAllocation::RequestChain::granted()
         head = requests.begin();
 }
 
-bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost max_consumed_)
+void CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost max_consumed_)
 {
     chassert(!enqueued);
 
@@ -188,24 +188,15 @@ bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost m
     // `ResourceLink::enqueue` stamps the scheduling pointers (cleared by `reset()` on renewal) and uses
     // `enqueueRequest` — not the budget-aware variant, which would redistribute resource between requests
     // from different queries; we budget per query independently for better fairness.
-    if (link.enqueue(&*head))
-    {
-        head->is_noncompeting = false;
-        enqueued = true;
-        return true; // Request is enqueued to the scheduler queue, we will wait for it to be granted
-    }
-    else // noncompeting slot - provide immediately for free
-    {
-        head->is_noncompeting = true;
-        return false; // No need to enqueue, we will grant it immediately
-    }
+    if (!link.enqueue(&*head))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "CPU lease is created with a resource link without a queue");
+    enqueued = true;
 }
 
 bool CPULeaseAllocation::RequestChain::cancel(std::unique_lock<std::mutex> & lock)
 {
     if (enqueued)
     {
-        chassert(link.queue);
         bool canceled = link.queue->cancelRequest(&*head);
         if (!canceled) // Request is currently processed by the scheduler thread, we have to wait
         {
@@ -233,7 +224,6 @@ void CPULeaseAllocation::RequestChain::scheduled()
 CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink link_, CPULeaseSettings settings_, SlotCount initial_max_slots_)
     : max_threads(max_threads_)
     , settings(std::move(settings_))
-    , parking_supported(static_cast<bool>(link_))
     , log(getLogger("CPULeaseAllocation"))
     , threads(max_threads)
     , requests(this, max_threads, link_)
@@ -257,8 +247,7 @@ CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink link
         wait_counters = &wait_thread_group->performance_counters;
 
     std::unique_lock lock{mutex};
-    if (!schedule(lock))
-        grantImpl(lock);
+    schedule(lock);
 }
 
 CPULeaseAllocation::~CPULeaseAllocation()
@@ -453,7 +442,7 @@ bool CPULeaseAllocation::parkLease(Lease & lease)
     if (shutdown)
         return false;
 
-    if (!settings.parking_enabled || !parking_supported)
+    if (!settings.parking_enabled)
         return false;
 
     const size_t thread_num = lease.slot_id;
@@ -523,8 +512,7 @@ void CPULeaseAllocation::unparkLease(Lease & lease)
     {
         try
         {
-            if (!schedule(lock))
-                grantImpl(lock);
+            schedule(lock);
         }
         catch (...)
         {
@@ -584,23 +572,20 @@ void CPULeaseAllocation::grant()
     }
     catch (...)
     {
-        // The next request's queue may be purged by another resource's scheduler thread; fail the allocation instead of throwing
+        // Enqueueing the next request may throw; fail the allocation instead of throwing into the scheduler thread
         failImpl(lock, std::current_exception());
     }
 }
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 {
-    // Cycle is required to deal with noncompeting requests, so the main case is a single iteration here
-    do
-    {
-        ++allocated;
-        ++granted;
-        if (granted > 0 && !shutdown)
-            acquirable.store(true, std::memory_order_relaxed);
-        LOG_EVENT(G);
-        requests.granted();
-    } while (!schedule(lock));
+    ++allocated;
+    ++granted;
+    if (granted > 0 && !shutdown)
+        acquirable.store(true, std::memory_order_relaxed);
+    LOG_EVENT(G);
+    requests.granted();
+    schedule(lock);
 
     resumePreempted();
 
@@ -628,10 +613,7 @@ void CPULeaseAllocation::setMax(SlotCount new_max)
     // Shrinking does not reclaim already-granted slots — it simply caps future grants
     // because the next `schedule()` will see `allocated >= current_max_slots` and bail out.
     if (growing && !shutdown && allocated < effectiveMaxSlots() && !requests.hasEnqueued())
-    {
-        if (!schedule(lock))
-            grantImpl(lock); // Non-competing path: grant immediately and chain.
-    }
+        schedule(lock);
 }
 
 bool CPULeaseAllocation::renew(Lease & lease)
@@ -786,10 +768,7 @@ void CPULeaseAllocation::consume(std::unique_lock<std::mutex> & lock, ResourceCo
         requests.finish();
         LOG_EVENT(C);
         if (!requests.hasEnqueued()) // In case if we renew the last slot, otherwise the next request is already scheduled
-        {
-            if (!schedule(lock))
-                grantImpl(lock);
-        }
+            schedule(lock);
         // NOTE: we do not finish more than one request per one report to avoid stalling the pipeline for reports larger than quantum
     }
 }
@@ -812,30 +791,23 @@ void CPULeaseAllocation::finishConsumedRequests(std::unique_lock<std::mutex> & l
 
     // Ask for a slot to resume a preempted thread
     if (!requests.hasEnqueued())
-    {
-        if (!schedule(lock))
-            grantImpl(lock);
-    }
+        schedule(lock);
 }
 
-bool CPULeaseAllocation::schedule(std::unique_lock<std::mutex> &)
+void CPULeaseAllocation::schedule(std::unique_lock<std::mutex> &)
 {
     if (allocated >= effectiveMaxSlots() || shutdown)
-        return true;
+        return;
 
     // The new slot expires one quantum after the latest held one, and costs only what the budget does not cover yet
     const ResourceCost newest_max_consumed = allocated > 0 ? requests.getNewestMaxConsumed() : 0;
     const ResourceCost max_consumed = std::max(consumed_ns, newest_max_consumed) + settings.quantum_ns;
     const ResourceCost cost = std::max<ResourceCost>(1, max_consumed - requested_ns);
     requested_ns += cost;
-    if (requests.enqueue(cost, max_consumed))
-    {
-        scheduled_increment.add();
-        wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
-        LOG_EVENT(E);
-        return true;
-    }
-    return false; // Request is noncompeting and should be granted immediately
+    requests.enqueue(cost, max_consumed);
+    scheduled_increment.add();
+    wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
+    LOG_EVENT(E);
 }
 
 void CPULeaseAllocation::release(Lease & lease)

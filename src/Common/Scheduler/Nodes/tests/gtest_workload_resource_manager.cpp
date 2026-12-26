@@ -1333,7 +1333,7 @@ struct TestQuery {
     }
 
     // If a park was requested, park this worker's lease (freeing its CPU slot), block until the
-    // park is released, then unpark. Master thread (0) is noncompeting and never parks here.
+    // park is released, then unpark. The master thread (0) never parks here.
     void maybePark(ISlotLease * cpu_lease, size_t thread_num)
     {
         if (thread_num == 0)
