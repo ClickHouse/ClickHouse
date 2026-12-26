@@ -12,7 +12,9 @@ doc_type: 'reference'
 
 Avec `PREWHERE`, ClickHouse lit d&#39;abord uniquement les colonnes nécessaires à l&#39;évaluation de la condition. Il lit ensuite les autres colonnes requises par la requête uniquement pour les blocs contenant au moins une ligne correspondante. Cela peut réduire la quantité de données lues lorsque la condition utilise moins de colonnes que le reste de la requête et élimine de nombreux blocs.
 
-## Contrôler manuellement `PREWHERE` {#controlling-prewhere-manually}
+<div id="controlling-prewhere-manually">
+  ## Contrôler manuellement `PREWHERE`
+</div>
 
 Spécifiez manuellement `PREWHERE` lorsqu&#39;une condition porte sur un petit nombre de colonnes et élimine de nombreuses lignes. Cela peut réduire la quantité de données lues pour les colonnes restantes.
 
@@ -26,7 +28,9 @@ Pour les requêtes utilisant le modificateur [`FINAL`](/fr/reference/statements/
   Par défaut, `PREWHERE` est évalué avant `FINAL` ; les requêtes `FROM ... FINAL` peuvent donc produire des résultats inattendus lorsque `PREWHERE` porte sur des colonnes ne faisant pas partie de la clé `ORDER BY` de la table.
 </Note>
 
-## `PREWHERE` avec `JOIN` {#prewhere-with-join}
+<div id="prewhere-with-join">
+  ## `PREWHERE` avec `JOIN`
+</div>
 
 Dans une requête contenant un [`JOIN`](/fr/reference/statements/select/join), une condition `PREWHERE` ne peut référencer directement les colonnes que d&#39;une seule table au plus. ClickHouse applique la condition aux lignes de cette table avant qu&#39;elles ne soient jointes.
 
@@ -96,13 +100,15 @@ ORDER BY table_1.id;
    └────┴───────┴───────────────┘
 ```
 
-## Limitations {#limitations}
+<div id="limitations">
+  ## Limitations
+</div>
 
 `PREWHERE` n’est pris en charge que par les tables de la famille [*MergeTree](/fr/reference/engines/table-engines/mergetree-family/index).
 
-Il peut également être utilisé avec une vue : la table lue par la vue exécute alors la condition comme son propre `PREWHERE`. La requête échoue si la condition ne peut pas être reportée dans son intégralité sur la lecture de cette table, par exemple pour une vue comportant une agrégation, une jointure, `ORDER BY`, `LIMIT`, `FINAL` ou `arrayJoin`, ou pour une vue définie sur une table `Distributed`.
-
-## Exemple {#example}
+<div id="example">
+  ## Exemple
+</div>
 
 ```sql
 CREATE TABLE mydata

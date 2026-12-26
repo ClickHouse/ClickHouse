@@ -67,7 +67,6 @@ public:
         size_t num_streams) override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert) override;
-    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -177,7 +176,7 @@ private:
             : file_checker_tasks(std::move(file_checker_tasks_)), lock(std::move(lock_))
         {}
 
-        [[nodiscard]] size_t size() const override { return file_checker_tasks->size(); }
+        size_t size() const override { return file_checker_tasks->size(); }
 
         FileChecker::DataValidationTasksPtr file_checker_tasks;
         /// Lock to prevent table modification while checking
@@ -206,9 +205,9 @@ public:
     ReadFromStorageLogStep(const ReadFromStorageLogStep &) = default;
     ReadFromStorageLogStep(ReadFromStorageLogStep &&) = default;
 
-    [[nodiscard]] String getName() const override { return "ReadFromStorageLog"; }
+    String getName() const override { return "ReadFromStorageLog"; }
 
-    [[nodiscard]] QueryPlanStepPtr clone() const override
+    QueryPlanStepPtr clone() const override
     {
         return std::make_unique<ReadFromStorageLogStep>(*this);
     }

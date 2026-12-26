@@ -401,11 +401,13 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         in >> "\ncolumns_str_size:\n";
         size_t columns_size = 0;
         in >> columns_size >> "\n";
-        readStringGrowing(columns_str, columns_size, in);
+        columns_str.resize(columns_size);
+        in.readStrict(columns_str.data(), columns_size);
         in >> "\nmetadata_str_size:\n";
         size_t metadata_size = 0;
         in >> metadata_size >> "\n";
-        readStringGrowing(metadata_str, metadata_size, in);
+        metadata_str.resize(metadata_size);
+        in.readStrict(metadata_str.data(), metadata_size);
     }
     else if (type_str == "sync_pinned_part_uuids")
     {
@@ -416,10 +418,6 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         type = CLONE_PART_FROM_SHARD;
         in >> new_part_name;
         in >> "\nsource_shard: " >> source_shard;
-    }
-    else
-    {
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown ReplicatedMergeTreeLogEntry type: '{}'", type_str);
     }
 
     if (!trailing_newline_found)

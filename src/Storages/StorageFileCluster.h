@@ -3,7 +3,6 @@
 #include <Client/Connection.h>
 #include <Interpreters/Cluster.h>
 #include <Storages/IStorageCluster.h>
-#include <Storages/StorageFile.h>
 #include <Storages/StorageURL.h>
 
 #include <memory>
@@ -46,7 +45,6 @@ private:
     void updateBeforeRead(const ContextPtr & context) override;
 
     Strings paths;
-    std::optional<StorageFile::ArchiveInfo> archive_info;
     String filename;
     String format_name;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;

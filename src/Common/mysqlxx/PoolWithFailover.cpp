@@ -21,7 +21,7 @@ using namespace mysqlxx;
 
 static auto connectionReestablisher(std::weak_ptr<Pool> pool, bool shareable)
 {
-    return [weak_pool = std::move(pool), shareable](UInt64 interval_milliseconds)
+    return [weak_pool = pool, shareable](UInt64 interval_milliseconds)
     {
         auto shared_pool = weak_pool.lock();
         if (!shared_pool)
@@ -162,6 +162,7 @@ PoolWithFailover::PoolWithFailover(
             rw_timeout_,
             default_connections_,
             max_connections_,
+            MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
             MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
             enable_compression_));
         if (bg_reconnect)
