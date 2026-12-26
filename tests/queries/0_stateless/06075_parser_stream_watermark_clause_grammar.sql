@@ -1,9 +1,8 @@
--- The `STREAM` grammar documented in src/Parsers/ASTStreamSettings.h is
+-- The `STREAM` grammar is
 --   FROM t STREAM [BOUNDED] [UNORDERED] [CURSOR '{...}']
 --                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT <interval>]]
 -- This test checks that every element the WATERMARK clause makes mandatory is
--- really required, element by element, which `parseWatermarkClause` in
--- src/Parsers/ParserStreamSettings.cpp decides. `formatQueryOrNull` runs the
+-- really required, element by element. `formatQueryOrNull` runs the
 -- parser of the server and returns NULL for a statement that does not parse,
 -- so each row states whether a shape is accepted without reading the exception.
 -- An idle timeout above the range of Int64 milliseconds is left out on purpose:
@@ -26,8 +25,7 @@ SELECT 'AS without an expression', formatQueryOrNull('SELECT * FROM t STREAM WAT
 -- the number of units is an unsigned integer ...
 SELECT 'negative number of interval units', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL -1 SECOND') IS NULL;
 
--- ... and the unit is one of the kinds of `parseIntervalKind`
--- (src/Parsers/parseIntervalKind.cpp).
+-- ... and the unit is an interval kind.
 SELECT 'unknown interval kind', formatQueryOrNull('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 1 PARSEC') IS NULL;
 
 -- The documented shape is accepted, with an expression over the time attribute.
@@ -35,8 +33,6 @@ SELECT 'unknown interval kind', formatQueryOrNull('SELECT * FROM t STREAM WATERM
 -- is how the expression formats back.
 SELECT formatQuerySingleLine('SELECT * FROM t STREAM WATERMARK FOR ts AS ts - INTERVAL 5 SECOND');
 
--- With the idle timeout. `WatermarkSettings::idle_timeout` is a
--- `std::chrono::milliseconds` (src/Core/Streaming/Settings.h), and
--- `formatWatermark` in src/Parsers/ASTStreamSettings.cpp prints that number of
--- milliseconds, so `INTERVAL 1 SECOND` formats back as `INTERVAL 1000 MILLISECOND`.
+-- With the idle timeout. It is kept in milliseconds, so `INTERVAL 1 SECOND` formats
+-- back as `INTERVAL 1000 MILLISECOND`.
 SELECT formatQuerySingleLine('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 1 SECOND');

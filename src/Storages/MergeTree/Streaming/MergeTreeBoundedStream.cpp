@@ -56,7 +56,7 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , query_snapshot_participant(std::move(query_snapshot_participant_))
     , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))
-    , read_state(stream_settings)
+    , read_state(stream_settings, clock)
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, read_budget)
 {
@@ -155,7 +155,7 @@ void MergeTreeBoundedStream::work()
     if (!is_subscription_updated)
         return;
 
-    const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto partitions = classifyPartitions(read_state, safe_block_numbers);
     read_state.updatePartitionSet(partitions);
 
     round = read_manager.buildReadRound(read_state, partitions, safe_block_numbers);

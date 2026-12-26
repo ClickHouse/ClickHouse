@@ -1,12 +1,13 @@
 #pragma once
 
+#include <Core/Streaming/Time/TimeUnits.h>
+
 #include <base/defines.h>
 #include <base/types.h>
 
 namespace DB
 {
 
-class Field;
 class IDataType;
 struct WindowSettings;
 
@@ -29,14 +30,5 @@ public:
 
 /// The start of the pane that holds value.
 ALWAYS_INLINE Int64 paneStart(const PaneGrid & grid, Int64 value);
-
-/// value + delta.
-ALWAYS_INLINE Int64 addTimeUnits(Int64 value, Int64 delta);
-
-/// Convert time attribute into the time unit.
-ALWAYS_INLINE Int64 toTimeUnits(const Field & value, const IDataType & time_attribute_type);
-
-/// The reverse of toTimeUnits.
-ALWAYS_INLINE Field fromTimeUnits(Int64 units, const IDataType & time_attribute_type);
 
 }
