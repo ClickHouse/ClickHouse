@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Interpreters/Context_fwd.h>
@@ -197,7 +198,8 @@ public:
     RPNElements && extractRPN() &&;
 
 private:
-    void traverseTree(const RPNBuilderTreeNode & node);
+    using ExpandedNodes = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
+    void traverseTree(const RPNBuilderTreeNode & node, ExpandedNodes & expanded);
     bool extractLogicalOperatorFromTree(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out);
     const ExtractAtomFromTreeFunction & extract_atom_from_tree_function;
     RPNElements rpn_elements;
