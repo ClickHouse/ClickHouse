@@ -654,7 +654,7 @@ bool IcebergMetadata::optimize(
 #if CLICKHOUSE_CLOUD
     if (!compaction_enabled)
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_experimental_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
 
     if (!iceberg_compaction_metadata_generator)
         throw Exception(
@@ -692,7 +692,7 @@ bool IcebergMetadata::optimize(
     else
     {
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable 'allow_experimental_iceberg_compaction' setting to call optimize for iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
     }
 #endif
 }
@@ -732,7 +732,7 @@ bool IcebergMetadata::optimizeManifestFiles(
     else
     {
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable 'allow_experimental_iceberg_compaction' setting to call OPTIMIZE TABLE ... MANIFEST for iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE TABLE ... MANIFEST for Iceberg tables.");
     }
 }
 
@@ -1110,9 +1110,8 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_use_version_hint",
             "iceberg_recent_metadata_file_by_last_updated_ms_field",
             "iceberg_metadata_async_prefetch_period_ms",
-            "allow_experimental_iceberg_compaction",
+            "allow_iceberg_compaction",
             "enable_cleanup_old_data_files_compaction",
-            "allow_experimental_cleanup_old_data_files_compaction", /// The alias of `enable_cleanup_old_data_files_compaction`.
             "iceberg_compaction_lock_lease_seconds",
             "iceberg_compaction_delay_bias",
             "iceberg_compaction_data_cleanup",
@@ -1141,7 +1140,7 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
                     setting_name);
             }
 
-            if (!std::ranges::contains(modifiable_settings, setting_name))
+            if (!std::ranges::contains(modifiable_settings, DataLakeStorageSettings::resolveName(setting_name)))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Setting '{}' cannot be modified for Iceberg storage. Modifiable settings: {}",

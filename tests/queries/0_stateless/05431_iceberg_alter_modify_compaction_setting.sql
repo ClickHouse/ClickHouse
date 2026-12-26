@@ -30,7 +30,8 @@ ALTER TABLE t MODIFY SETTING iceberg_compaction_delay_bias = 600, iceberg_data_f
 SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = currentDatabase() AND name = 't';
 SELECT id FROM t ORDER BY id;
 
-ALTER TABLE t MODIFY SETTING allow_experimental_iceberg_compaction = 1;
+-- The canonical name and the old name replace the same entry in the table definition.
+ALTER TABLE t MODIFY SETTING allow_iceberg_compaction = 1;
 SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = currentDatabase() AND name = 't';
 ALTER TABLE t MODIFY SETTING allow_experimental_iceberg_compaction = 0;
 

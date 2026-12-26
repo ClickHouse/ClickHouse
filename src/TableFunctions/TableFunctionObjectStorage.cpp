@@ -2411,7 +2411,7 @@ ClickHouse supports compaction iceberg table. Currently, it can merge position d
 How to use it:
 
 ```sql
-SET allow_experimental_iceberg_compaction = 1
+SET allow_iceberg_compaction = 1
 
 OPTIMIZE TABLE iceberg_writes_example;
 

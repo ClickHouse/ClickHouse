@@ -1945,7 +1945,7 @@ def test_optimize_manifest_parent_summary_missing_totals(
 def test_optimize_manifest_files_experimental_gate(started_cluster_iceberg_with_spark, storage_type):
     """
     `OPTIMIZE TABLE ... MANIFEST` is gated behind the experimental
-    `allow_experimental_iceberg_compaction` setting. Running it without the setting must throw
+    `allow_iceberg_compaction` setting. Running it without the setting must throw
     rather than silently rewrite Iceberg metadata.
     """
     instance = started_cluster_iceberg_with_spark.instances["node1"]
@@ -1968,7 +1968,7 @@ def test_optimize_manifest_files_experimental_gate(started_cluster_iceberg_with_
     create_iceberg_table(storage_type, instance, TABLE_NAME, started_cluster_iceberg_with_spark)
 
     error_message = instance.query_and_get_error(f"OPTIMIZE TABLE {TABLE_NAME} MANIFEST")
-    assert "allow_experimental_iceberg_compaction" in error_message, (
+    assert "allow_iceberg_compaction" in error_message, (
         f"Expected the experimental-gate exception, got: {error_message}"
     )
 
