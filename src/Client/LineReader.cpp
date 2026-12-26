@@ -355,13 +355,11 @@ void convertHistoryFile(const std::string & path, DB::LineEditor::Editor & line_
     if (first_line.empty() || (first_line.starts_with("### ") && first_line.size() == timestamp_pattern.size()))
         return;
 
-    /// Only the lines that end with a line feed: the rest of the file after the last line feed is not a line of the history.
+    /// The file is overwritten below, so the last line must be kept even if it does not end with a line feed.
     std::vector<std::string> lines;
-    for (size_t line_begin = 0;;)
+    for (size_t line_begin = 0; line_begin < content.size();)
     {
-        const size_t line_end = content.find('\n', line_begin);
-        if (line_end == std::string::npos)
-            break;
+        const size_t line_end = std::min(content.find('\n', line_begin), content.size());
         size_t line_size = line_end - line_begin;
         if (line_size && content[line_end - 1] == '\r')
             --line_size;
