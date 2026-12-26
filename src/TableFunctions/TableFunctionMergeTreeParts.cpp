@@ -21,6 +21,8 @@
 #include <IO/WriteHelpers.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/IDisk.h>
+#include <Disks/ReadOnlyDiskWrapper.h>
+#include <Storages/ObjectStorage/Utils.h>
 
 #include <fmt/ranges.h>
 
@@ -153,7 +155,15 @@ StoragePtr TableFunctionMergeTreeParts::executeImpl(
     /// `StorageMergeTreeParts::read` does not touch the disk when there are no marks to read, and creating
     /// the disk is not free of side effects (a local disk creates its directory), so a query that reads
     /// nothing only validates the disk description.
-    if (std::ranges::none_of(info.parts, [](const auto & part) { return part.ranges.getNumberOfMarks() > 0; }))
+    const bool has_marks_to_read = std::ranges::any_of(info.parts, [](const auto & part) { return part.ranges.getNumberOfMarks() > 0; });
+    if (named_disk)
+    {
+        /// A disk of the server is used as it is: nothing is created or started for the query. The table function
+        /// only reads, and the wrapper makes sure that nothing can be written through the storage.
+        if (has_marks_to_read)
+            info.disk = std::make_shared<ReadOnlyDiskWrapper>(named_disk);
+    }
+    else if (!has_marks_to_read)
     {
         DiskFromAST::validateTransientDisk(disk_function_ast, context);
     }
@@ -184,7 +194,9 @@ ColumnsDescription TableFunctionMergeTreeParts::getActualTableStructure(ContextP
 {
     /// `DESCRIBE` stops here and never creates the disk, so the restrictions on the disk description that
     /// are known before the disk exists (the local paths, the S3 credentials) are checked here, so that `DESCRIBE` accepts only what a read would accept.
-    DiskFromAST::validateTransientDisk(disk_function_ast, context);
+    /// A disk given by its name was checked when the arguments were parsed.
+    if (!named_disk)
+        DiskFromAST::validateTransientDisk(disk_function_ast, context);
     return parseColumnsListFromString(structure, context);
 }
 
@@ -490,6 +502,28 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
     if (!disk_function)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument `disk` is required, but was not found.\n{}", help_message);
 
+    /// `disk('name')` names a disk of the server instead of describing one. The rule is the one of a table engine that
+    /// names a disk: the administrator has listed the disk in `allowed_disks_for_table_engines`. It is checked before
+    /// the disk is looked up, so that a query learns nothing about a disk that it may not use. Such a disk reads with
+    /// what the server has configured for it, and it has more than the parts that the query names, so the query needs
+    /// the grant for the source of the disk without a filter.
+    if (const ASTs disk_args = get_function_args(disk_arg_num, disk_function, {"disk"});
+        disk_args.size() == 1 && disk_args.front()->as<ASTLiteral>()
+        && disk_args.front()->as<ASTLiteral>()->value.getType() == Field::Types::String)
+    {
+        const auto disk_name = disk_args.front()->as<ASTLiteral>()->value.safeGet<String>();
+        auto disk = getDiskForDataLake(disk_name, context, /* is_replayed_definition */ false);
+
+        source_access = getSourceForDataSource(disk->getDataSourceDescription());
+        if (!source_access)
+            throw_bad_argument(disk_arg_num, fmt::format(
+                "table function `{}` cannot read from the disk `{}` ({})",
+                getName(), disk_name, disk->getDataSourceDescription().toString()));
+
+        named_disk = std::move(disk);
+        return;
+    }
+
     /// Prepare the description of the disk. The disk itself is created in `executeImpl`: creating a
     /// disk starts it (a local disk creates its directory right away), which must not happen before
     /// the access and readonly checks have passed.
@@ -702,7 +736,7 @@ mergeTreeParts(structure(...), parts(...), disk(...), table_settings(...))
 |------------------|------------------------------------------------------------------------------------|
 | `structure`      | Column names and types to read, as a single string: `structure('x Int8, y String')`. |
 | `parts`          | The list of data parts to read, see below.                                           |
-| `disk`           | The disk holding the parts, configured the same way as in `SETTINGS disk = disk(...)` of a table definition. The disk is created read-only. |
+| `disk`           | The disk holding the parts: `disk(...)` with a description, configured the same way as in `SETTINGS disk = disk(...)` of a table definition, or `disk('name')` with the name of a disk of the server. A described disk is created for the query, read-only. A disk of the server is used as it is. |
 | `table_settings` | The settings of the table the parts belong to that the reader cannot infer, see below. |
 
 Every part in `parts` is described by a function named after the part type, `Wide` or `Compact`, whose
@@ -764,6 +798,14 @@ the unfiltered grant too: its metadata files name the objects to read, and those
 `metadata_type`, `endpoint`, `storage_account_url`, ...) can be given only once. `persistent_removal_log`
 is not allowed: a query must not replay the queue of removed objects of the disk. The disk is local to
 the query and is not registered on the server.
+
+A disk of the server can be given by its name instead, as `disk('name')`. Nothing is created for the query
+then: the disk is used as the server has it, with its metadata loaded and with its caches, which saves the
+time of creating a disk in every query. The administrator allows it by listing the disk in the server
+setting `allowed_disks_for_table_engines`, and the query needs the `READ` grant on the source of the disk
+without a filter, because the disk reads with what the server has configured for it, and more than the
+parts that the query names.
+
 `SELECT` and `DESCRIBE` need the `READ` grant on the source. `CREATE TABLE ... AS mergeTreeParts(...)`
 follows the rule of every table function that creates a persistent table over a source, such as `s3`
 or `file`: it needs both `READ` and `WRITE` on the source.
@@ -780,6 +822,20 @@ FROM mergeTreeParts(
                has_lightweight_delete = 0)),
     disk(type = s3, metadata_type = plain, endpoint = 'https://mybucket.s3.amazonaws.com/data/',
          access_key_id = '...', secret_access_key = '...'),
+    table_settings(index_granularity_bytes = 10485760))
+```
+
+The same with a disk that is configured on the server as `shared_parts`:
+
+```sql
+SELECT count()
+FROM mergeTreeParts(
+    structure('dt Date, id Int64, data String'),
+    parts(Wide(path = 'store/707/70794cd7-9505-4011-9400-fde425bb25d1/20000101_1_1_0/',
+               marks_count = 1954,
+               ranges = [(0, 1953)],
+               has_lightweight_delete = 0)),
+    disk('shared_parts'),
     table_settings(index_granularity_bytes = 10485760))
 ```
 )DOCS_MD",
