@@ -9,11 +9,14 @@ text_length="f_text_length_${CLICKHOUSE_DATABASE}"
 branch="f_branch_${CLICKHOUSE_DATABASE}"
 alias_leaf="f_alias_leaf_${CLICKHOUSE_DATABASE}"
 alias_outer="f_alias_outer_${CLICKHOUSE_DATABASE}"
+shadow_leaf="f_shadow_leaf_${CLICKHOUSE_DATABASE}"
+shadow_outer="f_shadow_outer_${CLICKHOUSE_DATABASE}"
 attach_column="f_attach_column_${CLICKHOUSE_DATABASE}"
 chain="f_chain_${CLICKHOUSE_DATABASE}_"
 
 drop_functions="DROP FUNCTION IF EXISTS $text_length; DROP FUNCTION IF EXISTS $branch; DROP FUNCTION IF EXISTS $alias_leaf;
-DROP FUNCTION IF EXISTS $alias_outer; DROP FUNCTION IF EXISTS $attach_column;"
+DROP FUNCTION IF EXISTS $alias_outer; DROP FUNCTION IF EXISTS $shadow_leaf; DROP FUNCTION IF EXISTS $shadow_outer;
+DROP FUNCTION IF EXISTS $attach_column;"
 for i in {0..20}; do drop_functions+=" DROP FUNCTION IF EXISTS ${chain}$i;"; done
 trap '$CLICKHOUSE_CLIENT -m -q "$drop_functions"' EXIT
 
@@ -41,6 +44,13 @@ SELECT 'parameter alias expected', count() FROM t_parameter_alias WHERE cityHash
 SETTINGS enable_named_columns_in_function_tuple = 1, use_primary_key = 0;
 SELECT 'parameter alias', count() FROM t_parameter_alias SAMPLE 0.5 SETTINGS enable_named_columns_in_function_tuple = 1;
 
+-- The inner lambda binds its own string parameter, even when the outer SQL UDF receives a number.
+CREATE FUNCTION $shadow_leaf AS x -> arrayMap(x -> splitByChar(',', x), ['a,b']);
+CREATE FUNCTION $shadow_outer AS unused -> $shadow_leaf(1);
+CREATE TABLE t_shadow (n UInt64) ENGINE = MergeTree ORDER BY cityHash64(n, arrayMap($shadow_outer, [n]));
+INSERT INTO t_shadow VALUES (1);
+SELECT 'shadowed parameter', n FROM t_shadow;
+
 -- A column with the name of a UDF in a call folded into a constant does not build the body of the UDF.
 CREATE TABLE t_column_named_as_udf (n UInt64, $attach_column UInt64) ENGINE = MergeTree ORDER BY cityHash64(n, toTypeName($attach_column));
 INSERT INTO t_column_named_as_udf VALUES (42, 0);
@@ -51,6 +61,7 @@ SELECT 'column named as udf', n FROM t_column_named_as_udf;
 
 DROP TABLE t_udf_in_branch;
 DROP TABLE t_parameter_alias;
+DROP TABLE t_shadow;
 DROP TABLE t_column_named_as_udf;
 "
 

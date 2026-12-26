@@ -202,10 +202,22 @@ void collectResultSettings(
         if (parameters.size() != arguments.size())
             return nullptr;
         ASTPtr body = lambda.arguments->children[1]->clone();
+        VectorWithMemoryTracking<String> nested_parameters;
         auto substitute = [&](this auto & substitute_self, ASTPtr & node) -> void
         {
+            /// A nested lambda binds its own parameters. Substitute only free references in its body.
+            if (auto * nested = node->as<ASTFunction>(); nested && isASTLambdaFunction(*nested))
+            {
+                const auto names = parameters_of(*nested);
+                nested_parameters.insert(nested_parameters.end(), names.begin(), names.end());
+                substitute_self(nested->arguments->children[1]);
+                nested_parameters.resize(nested_parameters.size() - names.size());
+                return;
+            }
             if (const auto * node_identifier = node->as<ASTIdentifier>())
             {
+                if (std::ranges::contains(nested_parameters, node_identifier->name()))
+                    return;
                 if (auto it = std::ranges::find(parameters, node_identifier->name()); it != parameters.end())
                 {
                     /// An alias names the element, e.g. `x AS one` in `tuple(x AS one)`.
