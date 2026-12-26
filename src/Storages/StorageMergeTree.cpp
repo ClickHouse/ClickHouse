@@ -1443,6 +1443,26 @@ void StorageMergeTree::alter(
         }
 
         {
+            MutationCommands column_alter_commands;
+            for (const auto & command : maybe_mutation_commands)
+                if (AlterConversions::isSupportedMetadataMutation(command.type) && !command.clear)
+                    column_alter_commands.push_back(command);
+
+            /// A part committed with the old columns between the allocation of the mutation version and the publishing
+            /// of the metadata would get a higher block number, and the mutation would never be applied to it.
+            std::unique_lock column_alter_lock(column_alter_mutex, std::defer_lock);
+            if (!column_alter_commands.empty())
+                column_alter_lock.lock();
+
+            /// Forget the commands if the new metadata was not published, whatever the reason.
+            SCOPE_EXIT({
+                if (!column_alter_commands.empty())
+                {
+                    const auto published_metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ true);
+                    column_alters.erase(column_alters.upper_bound(published_metadata->getMetadataAlterVersion()), column_alters.end());
+                }
+            });
+
             /// Settings, the rename `mutation_*.txt`, and the durable metadata commit are
             /// done in one try so that any pre-commit throw restores the old settings.
             /// `prepareMutationEntry` writes the file but leaves `is_registered == false`,
@@ -1462,6 +1482,12 @@ void StorageMergeTree::alter(
 
                 if (!maybe_mutation_commands.empty())
                     prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
+
+                if (!column_alter_commands.empty())
+                {
+                    column_alters.emplace(prepared->version, column_alter_commands);
+                    new_metadata.setMetadataAlterVersion(prepared->version);
+                }
 
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
@@ -6220,6 +6246,15 @@ void StorageMergeTree::waitForCommittingInsertsAndMutations(Int64 max_block_numb
 
     if (!res)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to wait ({} ms) for inserts and mutations to commit up to block number {}", timeout_ms, max_block_number);
+}
+
+MutationCommands StorageMergeTree::getColumnAlters(UInt64 after_version, UInt64 up_to_version) const
+{
+    MutationCommands result;
+    auto end = column_alters.upper_bound(up_to_version);
+    for (auto it = column_alters.upper_bound(after_version); it != end; ++it)
+        result.insert(result.end(), it->second.begin(), it->second.end());
+    return result;
 }
 
 CommittingBlocksSet StorageMergeTree::getCommittingBlocks() const

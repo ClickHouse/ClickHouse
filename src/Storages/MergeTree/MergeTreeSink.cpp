@@ -4,11 +4,16 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
+#include <DataTypes/NestedUtils.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Interpreters/addMissingDefaults.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/PartLog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
+#include <Common/SharedMutex.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
@@ -19,6 +24,7 @@
 
 #include <exception>
 #include <memory>
+#include <shared_mutex>
 
 namespace ProfileEvents
 {
@@ -47,11 +53,56 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace FailPoints
 {
     extern const char merge_tree_sink_on_start_random_sleep[];
+    extern const char mt_insert_pause_before_commit[];
+}
+
+/// Converts a block written with `old_metadata` to `new_metadata`, `column_alters` are the renames and drops between them.
+static Block applyColumnAlters(
+    const Block & old_block,
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    const MutationCommands & column_alters,
+    bool share_nested_offsets,
+    const ContextPtr & context)
+{
+    /// The writer leaves the columns it calculated for the sorting key and indices in the block, skip them.
+    Block block;
+    for (const auto & column : old_metadata.getColumns().getAllPhysical())
+        block.insert(old_block.getByName(column.name));
+
+    /// One by one, because a name can be reused by the next `ALTER`.
+    for (const auto & command : column_alters)
+    {
+        if (command.type == MutationCommand::RENAME_COLUMN)
+        {
+            if (const auto * renamed = block.findByName(command.column_name))
+            {
+                ColumnWithTypeAndName column(renamed->column, renamed->type, command.rename_to);
+                block.erase(command.column_name);
+                block.insert(std::move(column));
+            }
+            continue;
+        }
+
+        for (const auto & name : block.getNames())
+            if (name == command.column_name || (share_nested_offsets && Nested::extractTableName(name) == command.column_name))
+                block.erase(name);
+    }
+
+    const auto & columns = new_metadata.getColumns();
+    const auto physical_columns = columns.getAllPhysical();
+    performRequiredConversions(block, physical_columns, context, columns);
+
+    auto actions = addMissingDefaults(
+        block, physical_columns, columns, context, /*null_as_default=*/ false, share_nested_offsets);
+    ExpressionActions(std::move(actions), ExpressionActionsSettings(context)).execute(block);
+    return block;
 }
 
 MergeTreeSink::~MergeTreeSink()
@@ -323,17 +374,50 @@ void MergeTreeSink::finishDelayedChunk()
         Stopwatch watch;
         auto profile_events_scope = std::make_unique<ProfileEventsScope>(&partition.part_counters);
 
+        /// The metadata `temp_part` is written with.
+        StorageMetadataPtr part_metadata = metadata_snapshot;
+
         auto retry_times = 0;
         while (true)
         {
             partition.temp_part->finalize();
             partition.temp_part->part->getDataPartStorage().commitTransaction();
 
+            FailPointInjection::pauseFailPoint(FailPoints::mt_insert_pause_before_commit);
+
+            /// The block number of the part is allocated at commit, so the mutations of the `ALTER` queries that have
+            /// finished since the `INSERT` started will not be applied to it. Write it again with the current columns.
+            std::shared_lock column_alter_lock(storage.column_alter_mutex);
+            const auto current_metadata = storage.getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ true);
+            if (current_metadata->getMetadataAlterVersion() > part_metadata->getMetadataAlterVersion())
+            {
+                auto column_alters = storage.getColumnAlters(
+                    part_metadata->getMetadataAlterVersion(), current_metadata->getMetadataAlterVersion());
+                column_alter_lock.unlock();
+
+                LOG_DEBUG(storage.log, "Columns were renamed or dropped during the INSERT, writing part {} again", partition.temp_part->part->name);
+
+                auto & block = partition.block_with_partition;
+                block.block = std::make_shared<Block>(applyColumnAlters(
+                    *block.block, *part_metadata, *current_metadata, column_alters,
+                    (*storage.getSettings())[MergeTreeSetting::share_nested_offsets], context));
+                block.partition = MergeTreePartition(partition.temp_part->part->partition.value);
+                part_metadata = current_metadata;
+                partition.temp_part = storage.writer.writeTempPart(
+                    block, part_metadata, context, /*may_have_leftover=*/ true, defer_fsync, partition.uk_txn.getTransaction());
+
+                if (!partition.temp_part->part)
+                    break;
+
+                continue;
+            }
+
             auto & part = partition.temp_part->part;
             auto deduplication_hashes = partition.deduplication_info->getDeduplicationHashes(part->info.getPartitionId(), deduplicate);
             auto outcome = metadata_snapshot->hasUniqueKey()
-                ? commitUniqueKeyPart(partition, deduplication_hashes)
+                ? commitUniqueKeyPart(partition, part_metadata, deduplication_hashes)
                 : UniqueKeyInsertOutcome{.conflicting_blocks = commitPart(part, deduplication_hashes)};
+            column_alter_lock.unlock();
 
             /// Every row conflicted under IGNORE: nothing published, no retry.
             if (outcome.part_discarded)
@@ -421,6 +505,7 @@ void MergeTreeSink::finishDelayedChunk()
             /// The conflict rolled the UNIQUE KEY transaction back.
             if (metadata_snapshot->hasUniqueKey())
                 partition.uk_txn = beginUniqueKeyTransaction(context, "INSERT");
+            part_metadata = metadata_snapshot;
             partition.temp_part = writeNewTempPart(partition.block_with_partition, partition.uk_txn.getTransaction());
 
             /// If optimize_on_insert setting is true, the rewritten partition.block_with_partition
@@ -445,11 +530,13 @@ MergeTreeTemporaryPartPtr MergeTreeSink::writeNewTempPart(BlockWithPartition & b
 }
 
 UniqueKeyInsertOutcome MergeTreeSink::commitUniqueKeyPart(
-    MergeTreeDelayedChunk::Partition & partition, const std::vector<DeduplicationHash> & deduplication_hashes)
+    MergeTreeDelayedChunk::Partition & partition,
+    const StorageMetadataPtr & part_metadata,
+    const std::vector<DeduplicationHash> & deduplication_hashes)
 {
     return UniqueKeyTxnCommit::insert(
         {.storage = storage,
-         .metadata_snapshot = metadata_snapshot,
+         .metadata_snapshot = part_metadata,
          .context = context,
          .temp_part = *partition.temp_part,
          .block = partition.block_with_partition.block,

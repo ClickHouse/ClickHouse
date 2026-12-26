@@ -89,6 +89,10 @@ struct StorageInMemoryMetadata
     /// (zero-initialization is important)
     int32_t metadata_version = 0;
 
+    /// Version of the last mutation that renamed or dropped a column of a plain `MergeTree` table, as of this snapshot.
+    /// Not persisted. An `INSERT` compares it at commit to find out that its columns are outdated.
+    UInt64 metadata_alter_version = 0;
+
     ///  Current state of a datalake table.
     std::optional<DataLakeTableStateSnapshot> datalake_table_state;
 
@@ -343,6 +347,9 @@ struct StorageInMemoryMetadata
 
     /// Get version of metadata
     int32_t getMetadataVersion() const { return metadata_version; }
+
+    UInt64 getMetadataAlterVersion() const { return metadata_alter_version; }
+    void setMetadataAlterVersion(UInt64 version) { metadata_alter_version = version; }
 
     /// Check that all the requested names are in the table and have the correct types.
     void check(const NamesAndTypesList & columns) const;

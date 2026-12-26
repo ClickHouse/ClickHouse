@@ -88,7 +88,9 @@ protected:
 
 private:
     UniqueKeyInsertOutcome commitUniqueKeyPart(
-        MergeTreeDelayedChunk::Partition & partition, const std::vector<DeduplicationHash> & deduplication_hashes);
+        MergeTreeDelayedChunk::Partition & partition,
+        const StorageMetadataPtr & part_metadata,
+        const std::vector<DeduplicationHash> & deduplication_hashes);
 };
 
 }
