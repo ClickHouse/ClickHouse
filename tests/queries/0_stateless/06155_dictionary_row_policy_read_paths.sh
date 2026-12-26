@@ -40,7 +40,8 @@ CREATE DICTIONARY d_plain (id UInt64, tenant String, secret String) PRIMARY KEY 
 
 CREATE TABLE t_custom (id UInt64, tenant String, secret String) ENGINE = Dictionary(d);
 CREATE TABLE t_alias (id UInt64, tenant String ALIAS 'A', secret String) ENGINE = Dictionary(d);
-CREATE TABLE t_as AS dictionary('$CLICKHOUSE_DATABASE.d');
+-- With a column list, the table keeps the table function.
+CREATE TABLE t_as (id UInt64, tenant String, secret String) AS dictionary('$CLICKHOUSE_DATABASE.d');
 CREATE DATABASE $dicts_db ENGINE = Dictionary;
 GRANT SELECT ON $CLICKHOUSE_DATABASE.t_custom TO $user_name;
 GRANT SELECT ON $CLICKHOUSE_DATABASE.t_alias TO $user_name;

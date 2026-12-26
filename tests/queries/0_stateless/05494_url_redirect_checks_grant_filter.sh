@@ -36,7 +36,7 @@ CREATE TABLE t_redirect (s String) ENGINE = URL('$redirector', 'LineAsString');
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_redirect TO $user_filtered;
 GRANT CREATE TABLE, DROP TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user_engine;
 GRANT TABLE ENGINE ON URL TO $user_engine;
-CREATE TABLE t_redirect_as_function AS url('$redirector', 'LineAsString', 's String');
+CREATE TABLE t_redirect_as_function (s String) AS url('$redirector', 'LineAsString', 's String');
 CREATE TABLE t_redirect_as_function_lazy (line String) AS url('$redirector', 'LineAsString');
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_redirect_as_function TO $user_table;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_redirect_as_function_lazy TO $user_table;
