@@ -4,6 +4,8 @@
 #include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -30,11 +32,14 @@ public:
 
     [[nodiscard]] size_t getNumberOfReplacedParameters() const { return num_replaced_parameters; }
 
+    /// The value of a parameter as `{name:String}` reads it, or `nullopt` if it is not set.
+    static std::optional<String> tryGetStringParameter(const NameToNameMap & parameters, const String & name);
+
 private:
     const NameToNameMap & query_parameters;
     size_t num_replaced_parameters = 0;
 
-    const String & getParamValue(const String & name);
+    String getParamValue(const String & name);
     void resolveParameterizedAlias(ASTPtr & ast);
     void visitIdentifier(ASTPtr & ast);
     void visitQueryParameter(ASTPtr & ast);

@@ -5,6 +5,7 @@
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <fmt/ranges.h>
 #include <Poco/JSON/JSON.h>
@@ -142,9 +143,8 @@ RelationStats parseTableStatsHint(const String & stats_hint_json, const String &
 
 RelationStats parseTableStatsHint(ContextPtr context, const String & table_name)
 {
-    const auto & query_params = context->getQueryParameters();
-    if (auto it = query_params.find(CascadesParams::STAT_HINTS); it != query_params.end())
-        return parseTableStatsHint(it->second, table_name);
+    if (auto hint = ReplaceQueryParameterVisitor::tryGetStringParameter(context->getQueryParameters(), CascadesParams::STAT_HINTS))
+        return parseTableStatsHint(*hint, table_name);
     return {};
 }
 

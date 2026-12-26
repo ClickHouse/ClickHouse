@@ -1,0 +1,18 @@
+610A62	610962	615C62	615C6E62	5C4E	0
+610A62
+1	1	NULL	0
+None	1	1
+1	NULL.foo	0
+['x',NULL]	610A62	[1,2]
+610A62
+610A62
+SET param_a = \'a\\nb\', param_b = NULL, param_c = \'NULL\', param_d = [\'it\\\'s\'], param_e = \'1\'
+['it\'s']	{'k':'O\'Brien'}	610062	('it\'s',[1,NULL],-0)
+SET param_d = [\'it\\\'s\'], param_m = {\'k\':\'O\\\'Brien\'}, param_z = [\'a\\0b\']	1
+615C620A63
+1
+SET param_d = [\'it\\\'s\'], param__request_body = \'a\\\\b\'
+SET param_d = [[[\'it\\\'s\']]]
+615C62
+635C64
+1

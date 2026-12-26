@@ -18,7 +18,7 @@ SELECT hex(toString(v)), variantType(v) FROM format(TSV, 'v Variant(Int64, Strin
 SELECT hex(toString(v)) FROM format(CustomSeparated, 'v Variant(Int64, String)', 'C:\\\\temp\n');
 
 -- A query parameter.
-SET param_p = 'C:\\\\temp';
+SET param_p = 'C:\\temp';
 SELECT hex({p:String}), hex(toString({p:Variant(Int64, String)}));
 
 -- Schema inference that infers a Variant (inference settings pinned against randomization).
