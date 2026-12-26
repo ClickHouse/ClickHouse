@@ -3,6 +3,9 @@
 #if USE_PARQUET
 
 #include <Common/CurrentThread.h>
+#include <Common/assert_cast.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
@@ -22,6 +25,47 @@ namespace ErrorCodes
 }
 
 using namespace Parquet;
+
+static size_t allocatedBytesOfFullColumn(const IColumn & column)
+{
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        /// Value 0 is the default one, which fills the rows without an offset.
+        const auto & values = sparse->getValuesColumn();
+        return values.allocatedBytes() + sparse->getNumberOfDefaultRows() * values.byteSizeAt(0);
+    }
+    if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
+    {
+        size_t res = 0;
+        for (const auto & element : tuple->getColumns())
+            res += allocatedBytesOfFullColumn(*element);
+        return res;
+    }
+    return column.allocatedBytes();
+}
+
+/// Keeps sparse columns (shrunk) while they are smaller than full ones, and converts the other special columns, whose compact size does not tell the full one.
+static void prepareChunkForStaging(Chunk & chunk)
+{
+    size_t num_rows = chunk.getNumRows();
+    auto columns = chunk.detachColumns();
+    for (auto & column : columns)
+    {
+        column = column->convertToFullColumnIfDetached()->convertToFullColumnIfReplicated();
+        const auto * sparse = typeid_cast<const ColumnSparse *>(column.get());
+        if (sparse && sparse->allocatedBytes() > 2 * sparse->byteSize())
+        {
+            auto mutable_column = IColumn::mutate(std::move(column));
+            auto & mutable_sparse = assert_cast<ColumnSparse &>(*mutable_column);
+            mutable_sparse.getValuesColumn().shrinkToFit();
+            mutable_sparse.getOffsetsColumn().shrinkToFit();
+            column = std::move(mutable_column);
+        }
+        if (column->allocatedBytes() > allocatedBytesOfFullColumn(*column))
+            column = recursiveRemoveSparse(column);
+    }
+    chunk.setColumns(std::move(columns), num_rows);
+}
 
 ParquetBlockOutputFormat::ParquetBlockOutputFormat(
     WriteBuffer & out_,
@@ -146,8 +190,10 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
     /// convenient to do the squashing here. It's also parallelized here.
     if (chunk.getNumRows() != 0)
     {
+        prepareChunkForStaging(chunk);
         staging_rows += chunk.getNumRows();
-        staging_bytes += chunk.allocatedBytes();
+        for (const auto & column : chunk.getColumns())
+            staging_bytes += allocatedBytesOfFullColumn(*column);
         staging_chunks.push_back(std::move(chunk));
     }
 
@@ -322,7 +368,9 @@ void ParquetBlockOutputFormat::writeRowGroup(Chunks chunks)
     }
     else
     {
-        writeRowGroupInOneThread(concatenateChunks(std::move(chunks)));
+        Chunk concatenated = concatenateChunks(std::move(chunks));
+        convertToFullIfSparse(concatenated);
+        writeRowGroupInOneThread(std::move(concatenated));
     }
 }
 
@@ -382,7 +430,7 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
         for (size_t j = 0; j < chunks.size(); ++j)
         {
             auto & col = columnses[j][i];
-            bytes += col->allocatedBytes();
+            bytes += allocatedBytesOfFullColumn(*col);
             const size_t num_rows = col->size();
             t.column_pieces.emplace_back(Columns{std::move(col)}, num_rows);
         }
@@ -467,7 +515,7 @@ void ParquetBlockOutputFormat::runTask(Task task, std::unique_lock<std::mutex> &
     {
         lock.unlock();
 
-        ColumnPtr concatenated = std::move(concatenateChunks(std::move(task.column_pieces)).detachColumns()[0]);
+        ColumnPtr concatenated = recursiveRemoveSparse(concatenateChunks(std::move(task.column_pieces)).detachColumns()[0]);
         task.column_pieces.clear();
 
         VectorWithMemoryTracking<ColumnChunkWriteState> subcolumns;
@@ -482,7 +530,8 @@ void ParquetBlockOutputFormat::runTask(Task task, std::unique_lock<std::mutex> &
             task.row_group->column_chunks[task.column_idx].emplace_back(this);
             task.row_group->tasks_in_flight += 1;
 
-            auto & t = task_queue.emplace_back(task.row_group, task.column_idx, this);
+            /// Encode a prepared column before preparing more: each one holds its full data until encoded.
+            auto & t = task_queue.emplace_front(task.row_group, task.column_idx, this);
             t.subcolumn_idx = i;
             t.state = std::move(subcolumns[i]);
             t.mem.set(t.state.allocatedBytes());
