@@ -2047,6 +2047,8 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         auto format_settings = getFormatSettings(query_context);
         format_settings.bool_true_representation = "t";
         format_settings.bool_false_representation = "f";
+        /// The client parses every message as a row, so the byte order mark would become a part of the first value.
+        format_settings.write_utf8_bom = false;
         auto format_ptr = FormatFactory::instance().getOutputFormat(
             getFormatName(*copy_query), output_buffer, output_header, query_context, format_settings);
         auto executor = std::make_unique<PullingPipelineExecutor>(io.pipeline);

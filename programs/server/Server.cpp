@@ -414,6 +414,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_server_memory_usage;
     extern const ServerSettingsDouble max_server_memory_usage_to_ram_ratio;
     extern const ServerSettingsUInt64 max_table_num_to_warn;
+    extern const ServerSettingsUInt64 max_replicated_table_num_to_warn;
     extern const ServerSettingsUInt64 max_table_size_to_drop;
     extern const ServerSettingsUInt64 max_temporary_data_on_disk_size;
     extern const ServerSettingsUInt64 max_temporary_data_on_disk_size_for_serialization_spills;
@@ -1131,8 +1132,8 @@ void loadStartupScripts(const Poco::Util::AbstractConfiguration & config, const 
 }
 
 void initializeAzureSDKLogger(
-    [[ maybe_unused ]] const ServerSettings & server_settings,
-    [[ maybe_unused ]] int server_logs_level)
+    const ServerSettings & server_settings,
+    int server_logs_level)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!server_settings[ServerSetting::enable_azure_sdk_logging])
@@ -1166,6 +1167,8 @@ void initializeAzureSDKLogger(
         auto [poco_level, db_level] = azure_to_server_mapping.at(level);
         LOG_IMPL(azure_sdk_logger, db_level, poco_level, fmt::runtime(message));
     });
+#else
+    UNUSED(server_settings, server_logs_level);
 #endif
 }
 
@@ -3043,6 +3046,7 @@ try
             global_context->setMaxPartitionSizeToDrop(new_server_settings[ServerSetting::max_partition_size_to_drop]);
             global_context->setMaxNamedCollectionNumToWarn(new_server_settings[ServerSetting::max_named_collection_num_to_warn]);
             global_context->setMaxTableNumToWarn(new_server_settings[ServerSetting::max_table_num_to_warn]);
+            global_context->setMaxReplicatedTableNumToWarn(new_server_settings[ServerSetting::max_replicated_table_num_to_warn]);
             global_context->setMaxViewNumToWarn(new_server_settings[ServerSetting::max_view_num_to_warn]);
             global_context->setMaxDictionaryNumToWarn(new_server_settings[ServerSetting::max_dictionary_num_to_warn]);
             global_context->setMaxDatabaseNumToWarn(new_server_settings[ServerSetting::max_database_num_to_warn]);

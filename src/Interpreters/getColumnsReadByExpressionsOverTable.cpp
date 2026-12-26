@@ -3,10 +3,10 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Core/QualifiedTableName.h>
+#include <Interpreters/Aliases.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
-#include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/misc.h>
@@ -51,6 +51,19 @@ String withoutTableQualifier(const Strings & parts, const StorageID & table_id)
     if (!qualifier_size)
         return {};
     return fmt::format("{}", fmt::join(parts.begin() + qualifier_size, parts.end(), "."));
+}
+
+/// Collects the aliases of `ast`, except those inside subqueries. A name may repeat: every lambda is a scope of its own.
+void collectAliases(const ASTPtr & ast, Aliases & aliases)
+{
+    if (const String alias = ast->tryGetAlias(); !alias.empty())
+        aliases.emplace(alias, ast);
+
+    if (ast->as<ASTSubquery>())
+        return;
+
+    for (const auto & child : ast->children)
+        collectAliases(child, aliases);
 }
 
 /// Collects from `ast` as written: the dotted identifiers, which may be column references, and the identifiers on the
@@ -134,7 +147,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         /// The right side of `IN` and the names in `dictGet` / `joinGet` are tables, unless they are aliases of the expression,
         /// for the two visitors below. The operands of `IN` are collected whether marked or not.
         Aliases aliases;
-        QueryAliasesNoSubqueriesVisitor(aliases).visit(copy);
+        collectAliases(copy, aliases);
         MarkTableIdentifiersVisitor::Data mark_tables_data{aliases};
         MarkTableIdentifiersVisitor(mark_tables_data).visit(copy);
 

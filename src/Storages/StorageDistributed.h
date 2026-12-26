@@ -41,6 +41,9 @@ using ConnectionPoolWithFailoverPtr = std::shared_ptr<ConnectionPoolWithFailover
 
 class IStorageCluster;
 
+/// `parallel_distributed_insert_select = 2`: the shards read from and insert into the underlying tables.
+inline constexpr UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
+
 /** A distributed table that resides on multiple servers.
   * Uses data from the specified database and tables on each server.
   *

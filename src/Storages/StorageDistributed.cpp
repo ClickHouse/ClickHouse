@@ -148,8 +148,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -1325,7 +1323,7 @@ void StorageDistributed::read(
             /// At `FetchColumns` the planner builds the empty source from the table columns itself.
             if (processed_stage != QueryProcessingStage::FetchColumns)
             {
-                auto read_nothing = std::make_unique<ReadNothingStep>(header);
+                auto read_nothing = ReadNothingStep::create(header);
                 read_nothing->setStepDescription("Read from NullSource (Distributed)");
                 query_plan.addStep(std::move(read_nothing));
             }
@@ -1846,6 +1844,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case
@@ -2807,6 +2810,8 @@ void registerStorageDistributed(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3247,6 +3252,7 @@ void registerStorageRemote(StorageFactory & factory)
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(

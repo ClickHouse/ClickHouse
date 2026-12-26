@@ -68,9 +68,10 @@ public:
         return registry;
     }
 
-    ErrorPairHolder & operator[]([[maybe_unused]] ErrorCode error_code)
+    ErrorPairHolder & operator[](ErrorCode error_code)
     {
 #if defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+        UNUSED(error_code);
         /** A standalone build of the parser needs the names of error codes only, and never counts errors,
           * so it does not pay for the counters of the whole table.
           */

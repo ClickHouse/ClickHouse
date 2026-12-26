@@ -681,7 +681,7 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
         if (!records)
             continue;
 
-        spilled_bytes += writer.append(partition, AdaptiveSpillStreams::BlockKind::StagedRecords, partitions, partition);
+        spilled_bytes += writer.appendStagedRecords(partition, partitions);
         partitions.releasePartition(partition);
         spilled_records += records;
     }
