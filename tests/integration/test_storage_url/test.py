@@ -1827,7 +1827,7 @@ def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
     table_name = "url_wildcard_reload"
     definition = f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(f"CREATE TABLE {table_name} {definition}", settings={"allow_url_wildcard_from_index_pages": 1})
+    node1.query(f"CREATE TABLE {table_name} {definition}")
     try:
         reset_index_page_server_stats()
         assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
@@ -1839,9 +1839,7 @@ def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
             assert authorization_requests() == 0
             # A header that is not forbidden is still sent.
             assert node1.query(
-                with_url_wildcard_setting(
-                    "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64', headers('X-Allowed'='1'))"
-                )
+                "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64', headers('X-Allowed'='1'))"
             ) == "12\n"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -1870,7 +1868,7 @@ def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
     try:
         for name, definition in tables.items():
             node1.query(f"DROP TABLE IF EXISTS {name}")
-            node1.query(f"CREATE TABLE {name} {definition}", settings={"allow_url_wildcard_from_index_pages": 1})
+            node1.query(f"CREATE TABLE {name} {definition}")
         # Relative to the database disk, which is remote in the `db disk` configuration.
         metadata_paths = {
             name: node1.query(
@@ -1917,8 +1915,7 @@ def test_stored_url_wildcard_table_restart_with_userinfo_in_later_failover_optio
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
     node1.query(
         f"CREATE TABLE {table_name} (x UInt64) "
-        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/2025/part*')",
-        settings={"allow_url_wildcard_from_index_pages": 1},
+        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/2025/part*')"
     )
     try:
         metadata_path = node1.query(
