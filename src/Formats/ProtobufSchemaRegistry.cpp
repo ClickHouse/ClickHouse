@@ -11,6 +11,9 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Formats/SchemaRegistryRequest.h>
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -24,6 +27,11 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPCredentials.h>
 #include <Poco/URI.h>
+
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <optional>
 
 #include <google/protobuf/any.pb.h>
 #include <google/protobuf/api.pb.h>
@@ -52,8 +60,15 @@ namespace
 constexpr size_t max_schema_bytes = 4 * 1024 * 1024;
 constexpr size_t max_files = 128;
 
+/// Publish a per-key lock before doing network I/O so a waiting query can observe its own deadline.
+struct RegistryEntry
+{
+    std::timed_mutex mutex;
+    std::optional<ProtobufSchemas::FileDescriptorHolder> schema;
+};
+
 /// Registry URLs include the authentication identity. Keep credentials out of the cache keys and diagnostics.
-using RegistryCache = CacheBase<UInt128, ProtobufSchemas::FileDescriptorHolder, UInt128TrivialHash>;
+using RegistryCache = CacheBase<UInt128, RegistryEntry, UInt128TrivialHash>;
 
 RegistryCache & registryCache()
 {
@@ -117,10 +132,62 @@ ProtobufSchemas::FileDescriptorHolder buildSchema(protobuf::FileDescriptorProto 
     return {std::move(schema), descriptor};
 }
 
+/// Confluent can serialize `map<string, uint32> counts` with a synthetic `countsEntry`.
+/// The C++ descriptor pool requires protoc's `CountsEntry`. Rename only the synthetic
+/// type and its field reference, keeping the message indexes in their original order.
+void normalizeMapEntries(protobuf::DescriptorProto & message, const String & parent)
+{
+    const String scope = parent + "." + String(message.name());
+    UnorderedMapWithMemoryTracking<String, protobuf::DescriptorProto *> entries;
+    for (auto & nested : *message.mutable_nested_type())
+    {
+        if (nested.options().map_entry())
+            entries.emplace(nested.name(), &nested);
+        else
+            normalizeMapEntries(nested, scope);
+    }
+
+    if (entries.empty())
+        return;
+
+    for (auto & field : *message.mutable_field())
+    {
+        /// Confluent can leave the type unset for a generated entry and supply just its relative name.
+        if (field.label() != protobuf::FieldDescriptorProto::LABEL_REPEATED || !field.has_type_name()
+            || (field.has_type() && field.type() != protobuf::FieldDescriptorProto::TYPE_MESSAGE))
+            continue;
+        const String type_name(field.type_name());
+        const auto dot = type_name.find_last_of('.');
+        if (dot != String::npos && type_name.substr(0, dot) != scope)
+            continue;
+        const size_t prefix_size = dot == String::npos ? 0 : dot + 1;
+        auto it = entries.find(type_name.substr(prefix_size));
+        if (it == entries.end())
+            continue;
+
+        String name;
+        bool capitalize = true;
+        for (char c : field.name())
+        {
+            if (c == '_')
+                capitalize = true;
+            else
+            {
+                name += capitalize ? toUpperASCII(c) : c;
+                capitalize = false;
+            }
+        }
+        name += "Entry";
+        it->second->set_name(name);
+        field.set_type_name(type_name.substr(0, prefix_size) + name);
+    }
+}
+
 class RegistryClient
 {
 public:
-    explicit RegistryClient(const String & url) : base_uri(url)
+    RegistryClient(const String & url, const FormatSettings::SchemaRegistryTimeouts & timeouts_)
+        : base_uri(url), timeouts(getSchemaRegistryTimeouts(timeouts_))
     {
         if ((base_uri.getScheme() != "http" && base_uri.getScheme() != "https") || base_uri.getHost().empty()
             || !base_uri.getRawQuery().empty() || !base_uri.getFragment().empty())
@@ -151,6 +218,12 @@ public:
         base_path = base_uri.getPathAndQuery();
         while (!base_path.empty() && base_path.back() == '/')
             base_path.pop_back();
+    }
+
+    void checkTimeLimit() const
+    {
+        if (check_time_limit)
+            check_time_limit();
     }
 
     [[nodiscard]] ProtobufSchemas::FileDescriptorHolder getSchema(UInt32 id) const
@@ -199,6 +272,8 @@ public:
             protobuf::FileDescriptorProto descriptor;
             if (!descriptor.ParseFromString(base64Decode(response->getValue<String>("schema"))))
                 throw Exception(ErrorCodes::CANNOT_PARSE_PROTOBUF_SCHEMA, "Schema registry did not return a serialized Protobuf file descriptor");
+            for (auto & message : *descriptor.mutable_message_type())
+                normalizeMapEntries(message, descriptor.package().empty() ? String{} : "." + String(descriptor.package()));
             descriptor.set_name(name);
             return descriptor;
         };
@@ -225,11 +300,12 @@ private:
         if (!credentials.getUsername().empty())
             credentials.authenticate(request);
 
-        auto timeouts = ConnectionTimeouts().withConnectionTimeout(1).withSendTimeout(1).withReceiveTimeout(1);
+        checkTimeLimit();
         auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, base_uri, timeouts);
         sendHTTPRequest(*session, request)->finalize();
         Poco::Net::HTTPResponse response;
         auto body = receiveHTTPResponse(*session, response);
+        body->setBeforeReadCallback(check_time_limit);
         /// Registry errors can reflect authentication headers or arbitrarily large response bodies.
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             throw Exception(
@@ -242,29 +318,37 @@ private:
             {.read_no_more = remaining_bytes, .expect_eof = true, .excetion_hint = "Protobuf schema registry response"});
         String json;
         readStringUntilEOF(json, limited_body);
+        checkTimeLimit();
         remaining_bytes -= json.size();
         Poco::JSON::Parser parser;
         return parser.parse(json).extract<Poco::JSON::Object::Ptr>();
     }
 
     Poco::URI base_uri;
+    const ConnectionTimeouts timeouts;
+    const std::function<void()> check_time_limit = makeSchemaRegistryTimeLimitCheck();
     String base_path;
     Poco::Net::HTTPBasicCredentials credentials;
 };
 }
 
-ProtobufSchemas::FileDescriptorHolder getProtobufSchemaFromRegistry(const String & registry_url, UInt32 id)
+ProtobufSchemas::FileDescriptorHolder getProtobufSchemaFromRegistry(
+    const String & registry_url, UInt32 id, const FormatSettings::SchemaRegistryTimeouts & timeouts)
 {
     /// Apply the host and credential checks even when the descriptor is already cached.
-    RegistryClient client(registry_url);
+    RegistryClient client(registry_url, timeouts);
     SipHash hash;
     hash.update(registry_url.size());
     hash.update(registry_url);
     hash.update(id);
-    return *registryCache().getOrSet(hash.get128(), [&]
-    {
-        return std::make_shared<ProtobufSchemas::FileDescriptorHolder>(client.getSchema(id));
-    }).first;
+    auto entry = registryCache().getOrSet(hash.get128(), [] { return std::make_shared<RegistryEntry>(); }).first;
+    std::unique_lock lock(entry->mutex, std::defer_lock);
+    while (!lock.try_lock_for(std::chrono::milliseconds(100)))
+        client.checkTimeLimit();
+    client.checkTimeLimit();
+    if (!entry->schema)
+        entry->schema = client.getSchema(id);
+    return *entry->schema;
 }
 
 void clearProtobufSchemaRegistryCache()

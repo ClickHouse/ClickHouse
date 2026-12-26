@@ -1034,6 +1034,18 @@ Write data types in binary format instead of type names in RowBinaryWithNamesAnd
 Confluent-compatible Schema Registry URL for `ProtobufConfluent` input and for `Protobuf` or `ProtobufSingle` input with `format_schema_source = 'schema_registry'`.
 )", 0, \
         {"27.1", "", "", "Add the Schema Registry URL for Protobuf input formats."}) \
+    DECLARE(NonZeroUInt64, format_protobuf_schema_registry_connection_timeout, 1, R"(
+The connection timeout in seconds for Protobuf Schema Registry requests. Values above 599 are reduced to 599.
+)", 0, \
+        {"27.1", 1, 1, "Add a connection timeout for Protobuf Schema Registry requests."}) \
+    DECLARE(NonZeroUInt64, format_protobuf_schema_registry_send_timeout, 1, R"(
+The send timeout in seconds for Protobuf Schema Registry requests. Values above 599 are reduced to 599.
+)", 0, \
+        {"27.1", 1, 1, "Add a send timeout for Protobuf Schema Registry requests."}) \
+    DECLARE(NonZeroUInt64, format_protobuf_schema_registry_receive_timeout, 1, R"(
+The receive timeout in seconds for Protobuf Schema Registry requests. Values above 599 are reduced to 599.
+)", 0, \
+        {"27.1", 1, 1, "Add a receive timeout for Protobuf Schema Registry requests."}) \
     DECLARE(URI, format_avro_schema_registry_url, "", R"(
 For AvroConfluent format: Confluent Schema Registry URL.
 )", 0) \

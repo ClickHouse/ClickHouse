@@ -102,6 +102,7 @@ public:
     ProtobufConfluentRowInputFormat(ReadBuffer & buf, SharedHeader header, const Params & params, const FormatSettings & settings)
         : IRowInputFormat(std::move(header), buf, params)
         , registry_url(settings.protobuf.schema_registry_url)
+        , registry_timeouts(settings.protobuf.schema_registry_timeouts)
         , flatten_google_wrappers(settings.protobuf.input_flatten_google_wrappers)
         , oneof_presence(settings.protobuf.oneof_presence)
         , reader(buf)
@@ -138,7 +139,7 @@ private:
         const auto key = readMessageKey(*in);
         auto decoder = decoders.getOrSet(key, [&]
         {
-            const auto schema = getProtobufSchemaFromRegistry(registry_url, key.id);
+            const auto schema = getProtobufSchemaFromRegistry(registry_url, key.id, registry_timeouts);
             auto result = std::make_shared<Decoder>(schema.messageByIndexes({key.indexes.data(), key.indexes.size()}));
             result->serializer = ProtobufSerializer::create(
                 getPort().getHeader().getNames(),
@@ -162,6 +163,7 @@ private:
     }
 
     const String registry_url;
+    const FormatSettings::SchemaRegistryTimeouts registry_timeouts;
     const bool flatten_google_wrappers;
     const bool oneof_presence;
     ProtobufReader reader;
@@ -202,7 +204,7 @@ SETTINGS kafka_broker_list = 'kafka:9092',
 
 ## Format settings {#format-settings}
 
-Set `format_protobuf_schema_registry_url` to the registry URL. For HTTP Basic authentication, include URL-encoded credentials in the URL's userinfo.
+Set `format_protobuf_schema_registry_url` to the registry URL. For HTTP Basic authentication, include URL-encoded credentials in the URL's userinfo. Set `format_protobuf_schema_registry_connection_timeout`, `format_protobuf_schema_registry_send_timeout` and `format_protobuf_schema_registry_receive_timeout` in seconds for registry requests. Each defaults to one second.
 
 Only the Google well-known types shipped with libprotobuf, such as `google/protobuf/wrappers.proto`, can be resolved without registry references. Register other imports as references, including `google/type/date.proto` and `confluent/type/decimal.proto` when used.
 )DOCS_MD"});

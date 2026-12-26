@@ -61,8 +61,10 @@ def test_kafka_consume_protobuf_confluent(kafka_cluster):
         message Event { uint64 id = 1; string name = 2; google.protobuf.UInt64Value sequence = 5; }
         message Wrapper {
             map<string, uint32> counts = 1;
+            repeated .Other.countsEntry other = 2;
             message Nested { uint64 id = 1; Detail detail = 3; }
-        }""",
+        }
+        message Other { message countsEntry { uint64 value = 1; } }""",
         [{"name": "detail.proto", "subject": detail_subject, "version": 1}],
     )
     second_id = register(
@@ -120,7 +122,7 @@ def test_kafka_consume_protobuf_confluent(kafka_cluster):
     """)
     assert raw_result == "6\tF\n7\tG\n"
 
-    invalid_index = frame(first_id, b"\x02\x04", b"").hex()
+    invalid_index = frame(first_id, b"\x02\x06", b"").hex()
     error = instance.query_and_get_error(f"""
         SELECT * FROM format(ProtobufConfluent, 'id UInt64', unhex('{invalid_index}'))
         SETTINGS format_protobuf_schema_registry_url = '{sr_url}'

@@ -32,7 +32,7 @@ public:
     /// Fetch a schema by ID (GET /schemas/ids/{id}). Results are cached.
     avro::ValidSchema getSchema(
         uint32_t id,
-        const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+        const FormatSettings::SchemaRegistryTimeouts & timeouts,
         const FormatSettings::AvroSchemaRegistryRetryConfig & retry);
 
     /// Register a schema under a subject (POST /subjects/{subject}/versions).
@@ -41,13 +41,13 @@ public:
     uint32_t registerSchema(
         const std::string & subject,
         const avro::ValidSchema & schema,
-        const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+        const FormatSettings::SchemaRegistryTimeouts & timeouts,
         const FormatSettings::AvroSchemaRegistryRetryConfig & retry);
 
 private:
     avro::ValidSchema fetchSchema(
         uint32_t id,
-        const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+        const FormatSettings::SchemaRegistryTimeouts & timeouts,
         const FormatSettings::AvroSchemaRegistryRetryConfig & retry);
 
     /// Apply HTTP Basic Auth credentials extracted from the base URL.

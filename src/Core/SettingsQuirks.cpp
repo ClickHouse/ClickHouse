@@ -57,6 +57,9 @@ namespace Setting
     extern const SettingsBool compile_expressions;
     extern const SettingsBool query_plan_direct_read_from_text_index;
     extern const SettingsBool use_concurrency_control;
+    extern const SettingsNonZeroUInt64 format_protobuf_schema_registry_connection_timeout;
+    extern const SettingsNonZeroUInt64 format_protobuf_schema_registry_send_timeout;
+    extern const SettingsNonZeroUInt64 format_protobuf_schema_registry_receive_timeout;
     extern const SettingsNonZeroUInt64 format_avro_schema_registry_connection_timeout;
     extern const SettingsNonZeroUInt64 format_avro_schema_registry_receive_timeout;
     extern const SettingsNonZeroUInt64 format_avro_schema_registry_retry_initial_backoff_ms;
@@ -274,6 +277,9 @@ void doSettingsSanityCheckClamp(Settings & current_settings, LoggerPtr log)
         current_settings[Setting::SETTING_VALUE] = (MAX_VALUE); \
     }
 
+    CHECK_SETTING_MAX_VALUE(format_protobuf_schema_registry_connection_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)
+    CHECK_SETTING_MAX_VALUE(format_protobuf_schema_registry_send_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)
+    CHECK_SETTING_MAX_VALUE(format_protobuf_schema_registry_receive_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)
     CHECK_SETTING_MAX_VALUE(format_avro_schema_registry_connection_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)
     CHECK_SETTING_MAX_VALUE(format_avro_schema_registry_send_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)
     CHECK_SETTING_MAX_VALUE(format_avro_schema_registry_receive_timeout, MAX_SCHEMA_REGISTRY_TIMEOUT_SECONDS)

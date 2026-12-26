@@ -33,7 +33,7 @@ ProtobufSchemas::DescriptorHolder getRegistryMessage(const FormatSettings & sett
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`format_schema` must be a numeric schema ID for `format_schema_source = 'schema_registry'`");
     if (registry_url.empty() || message_name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Registry schemas require `format_protobuf_schema_registry_url` and `format_schema_message_name`");
-    return getProtobufSchemaFromRegistry(registry_url, schema_id).messageByName(message_name);
+    return getProtobufSchemaFromRegistry(registry_url, schema_id, settings.protobuf.schema_registry_timeouts).messageByName(message_name);
 }
 }
 
