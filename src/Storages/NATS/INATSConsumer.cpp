@@ -90,6 +90,11 @@ void INATSConsumer::discardUnreadCoreMessages()
 {
     DequeWithMemoryTracking<MessageData> kept;
     size_t num_discarded = 0;
+    if (put_back && !(needsAck() && !put_back->reply.empty()))
+    {
+        put_back.reset();
+        ++num_discarded;
+    }
     for (auto & message : buffered)
     {
         if (needsAck() && !message.reply.empty())
@@ -313,7 +318,7 @@ void INATSConsumer::disconnect()
 
 bool INATSConsumer::receive(UInt64 timeout_ms)
 {
-    if (!buffered.empty())
+    if (put_back || !buffered.empty())
         return true;
     if (!subscribed || connection.hasFailed())
         return false;
@@ -367,14 +372,30 @@ ReadBufferPtr INATSConsumer::consume(std::optional<UInt64> timeout_ms)
         }
     }
 
-    current = std::move(buffered.front());
-    buffered.pop_front();
-    buffered_bytes -= current.bytes();
+    if (put_back)
+    {
+        current = std::move(*put_back);
+        put_back.reset();
+    }
+    else
+    {
+        current = std::move(buffered.front());
+        buffered.pop_front();
+        buffered_bytes -= current.bytes();
+    }
 
     if (needsAck())
         consumed_messages.push_back(current.reply);
 
     return std::make_shared<ReadBufferFromMemory>(current.message);
+}
+
+void INATSConsumer::putBackLastConsumed()
+{
+    put_back = std::move(current);
+    /// `consume` recorded its reply subject last.
+    if (needsAck())
+        consumed_messages.pop_back();
 }
 
 void INATSConsumer::respond(std::vector<String> & messages, std::string_view payload, bool throw_if_refused)
@@ -440,6 +461,11 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
     std::vector<String> unprocessed;
     std::vector<String> unprocessed_empty;
     DequeWithMemoryTracking<MessageData> kept;
+    if (put_back && needsAck() && !put_back->reply.empty())
+    {
+        unprocessed.push_back(std::move(put_back->reply));
+        put_back.reset();
+    }
     for (auto & message : buffered)
     {
         /// A core NATS message can have a reply subject too, of its publisher: that is not an acknowledgement subject.

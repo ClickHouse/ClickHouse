@@ -10,7 +10,8 @@ async def publish_messages(cluster_inst, stream, subject, messages=(), bytes=Non
     logging.debug("NATS connection status: " + str(nc.is_connected))
 
     for message in messages:
-        await nc.jetstream().publish(subject, message.encode(), stream=stream)
+        payload = message.encode() if isinstance(message, str) else message
+        await nc.jetstream().publish(subject, payload, stream=stream)
     if bytes is not None:
         await nc.jetstream().publish(subject, bytes, stream=stream)
     await nc.flush()

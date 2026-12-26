@@ -161,6 +161,33 @@ void FileLogConsumer::readNewRecords(FileLogConsumer::Records & new_records, siz
     }
 }
 
+void FileLogConsumer::readAgainFromLastRecord()
+{
+    chassert(current != records.begin());
+    --current;
+
+    auto & file_infos = storage.getFileInfos();
+    for (auto it = current; it != records.end(); ++it)
+    {
+        auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, it->file_name);
+        auto & file_meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
+        /// The records of a file are polled in the order of their offsets: only the first one moves the position.
+        if (it->offset >= file_meta.last_writen_position)
+            continue;
+
+        auto & reader = file_ctx.reader.value();
+        reader.clear();
+        reader.seekg(it->offset);
+        StorageFileLog::assertStreamGood(reader);
+        file_meta.last_writen_position = it->offset;
+        if (file_ctx.status == StorageFileLog::FileStatus::NO_CHANGE)
+            file_ctx.status = StorageFileLog::FileStatus::UPDATED;
+    }
+
+    records.erase(current, records.end());
+    current = records.end();
+}
+
 ReadBufferPtr FileLogConsumer::getNextRecord()
 {
     if (!hasMorePolledRecords())
