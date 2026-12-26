@@ -1984,7 +1984,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
         /// not count.
-        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
 
@@ -1995,17 +1994,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
-                for (const auto & column : projection_columns)
-                {
-                    if (!it->second->tryGetColumnForTable(column.name, parent_table_columns)
-                        && (part->tryGetColumnForTable(column.name, parent_table_columns)
-                            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)))
-                    {
-                        projection_part_misses_column = true;
-                        break;
-                    }
-                }
-
+                projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))
@@ -2395,6 +2384,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         size_t starting_offset = global_ctx->rows_written;
         global_ctx->rows_written += block.rows();
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
+
+        /// All arrays of an aggregate projection are in its sorting key, so its merges cannot change their sizes.
+        if (!global_ctx->parent_part)
+            global_ctx->merging_params.checkNestedArraySizes(block, global_ctx->merging_columns, *global_ctx->data_settings);
+
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
         if (global_ctx->rows_reduction != RowsReduction::None)
@@ -4367,10 +4361,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         auto pipeline_settings = BuildQueryPipelineSettings(global_ctx->context);
         pipeline_settings.temporary_file_lookup = ctx->merged_rows_sources ? ctx->merged_rows_sources : ctx->rows_sources_temporary_file;
         auto builder = merge_parts_query_plan.buildQueryPipeline(optimization_settings, pipeline_settings);
-
-        // Merges are not using concurrency control now. Queries and merges running together could lead to CPU overcommit.
-        // TODO(serxa): Enable concurrency control for merges. This should be done after CPU scheduler introduction.
-        builder->setConcurrencyControl(false);
 
         global_ctx->merged_pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     }

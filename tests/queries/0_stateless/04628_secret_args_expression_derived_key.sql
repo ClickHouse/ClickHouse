@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: encrypt requires the OpenSSL-based functions, absent in the fast test build.
-
 -- A secret argument of encrypt/decrypt is not always a bare literal: it can be built by an expression
 -- (e.g. leftPad('...', 16, '*')). When secrets are not displayed, every constant used to derive the
 -- key must be hidden, not just a direct literal, so no fragment of the key leaks. The mask is a
