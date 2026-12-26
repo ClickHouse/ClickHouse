@@ -2807,6 +2807,10 @@ void RefreshTask::CoordinationZnode::parse(const String & data, bool running_zno
 
     optional_field("last_success_end_time_ns", last_success_end_time);
 
+    /// Older versions stored 0 after a manual refresh of a view with a very long REFRESH EVERY period.
+    if (last_completed_timeslot == std::chrono::sys_seconds{})
+        last_completed_timeslot = last_success_time;
+
     /// The timeslot is widened to microseconds; attempt_number and last_success_end_time grow by one per refresh.
     const Int64 timeslot = last_completed_timeslot.time_since_epoch().count();
     const Int64 end_time_ns = last_success_end_time.time_since_epoch().count();

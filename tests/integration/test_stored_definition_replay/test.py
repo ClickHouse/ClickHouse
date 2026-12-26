@@ -150,7 +150,7 @@ def test_new_replica_loads_refreshable_view_whose_target_was_replaced():
         settings={"distributed_ddl_output_mode": "none"},
     )
     node.query(
-        f"CREATE MATERIALIZED VIEW {database}.view REFRESH EVERY 100 YEAR TO {database}.target (id Int64) "
+        f"CREATE MATERIALIZED VIEW {database}.view REFRESH EVERY 100 YEAR TO {database}.target (id Int64) EMPTY "
         f"AS SELECT id FROM {database}.target_data",
         settings={"distributed_ddl_output_mode": "none"},
     )

@@ -1,0 +1,27 @@
+-- status, refreshed, failed
+after_year	Scheduled	1	0
+every_offset	Scheduled	1	0
+every_offset_empty	Scheduled	0	0
+every_second	Scheduled	1	0
+every_second_empty	Scheduled	0	0
+every_year	Scheduled	1	0
+every_year_empty	Scheduled	0	0
+every_year_fails	Scheduled	0	1
+-- number of refreshes
+after_year	1
+every_year	1
+every_offset	1
+every_second	1
+-- the first refresh, successful or not, does not skip the next timeslot
+every_offset	2	1
+every_second	2	1
+every_year	3	1
+-- a manual refresh is not followed by another one
+Scheduled
+2
+-- the same if the manual refresh is the first one, here of a view that waits for a missing dependency
+Scheduled
+1
+-- a dependent view waits for the first refresh of its dependency
+Scheduled
+1
