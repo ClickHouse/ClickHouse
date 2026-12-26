@@ -20,6 +20,8 @@ namespace DB
 {
 
 struct StorageID;
+struct StorageSnapshot;
+using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -38,6 +40,10 @@ using NamesAndTypes = VectorWithMemoryTracking<NameAndTypePair>;
 
 /// Returns true if node part of root tree, false otherwise
 bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root);
+
+/// Return the storage or snapshot for a `TableNode` or a resolved `TableFunctionNode`, otherwise nullptr.
+StoragePtr getStorageForColumnSource(const QueryTreeNodePtr & column_source);
+StorageSnapshotPtr getStorageSnapshotForColumnSource(const QueryTreeNodePtr & column_source);
 
 /// Returns true if storage is used in tree, false otherwise
 bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root);

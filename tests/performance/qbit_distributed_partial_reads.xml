@@ -1,0 +1,33 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <prefer_localhost_replica>0</prefer_localhost_replica>
+    </settings>
+
+    <!-- Compare a partial read with full precision, where all bit planes are needed. -->
+    <substitutions>
+        <substitution>
+            <name>precision</name>
+            <values>
+                <value>4</value>
+                <value>32</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>DROP TABLE IF EXISTS qbit_distributed_vectors</create_query>
+    <create_query>CREATE TABLE qbit_distributed_vectors (id UInt32, vec Nullable(QBit(Float32, 1536))) ENGINE = ReplacingMergeTree ORDER BY id</create_query>
+    <fill_query>
+        INSERT INTO qbit_distributed_vectors
+        SELECT number, if(number % 10, arrayMap(i -> toFloat32(sin(number + i)), range(1536)), NULL)
+        FROM numbers(10000)
+    </fill_query>
+
+    <query>
+        WITH arrayMap(i -> toFloat32(cos(i)), range(1536)) AS ref
+        SELECT id FROM remote('127.0.0.1', currentDatabase(), qbit_distributed_vectors) FINAL
+        ORDER BY L2DistanceTransposed(vec, ref, {precision}), id LIMIT 10
+    </query>
+
+    <drop_query>DROP TABLE qbit_distributed_vectors</drop_query>
+</test>
