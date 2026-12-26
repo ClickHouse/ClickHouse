@@ -1,9 +1,15 @@
+#include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
+#include <Columns/MaskOperations.h>
 
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -17,6 +23,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -33,7 +41,10 @@ namespace
 void markNonDefaultRows(const IColumn & column, PaddedPODArray<UInt8> & non_default)
 {
     /// `ColumnAggregateFunction` lacks `getIndicesOfNonDefaultRows` and has no default rows.
-    if (column.getNumberOfDefaultRows() == 0)
+    const auto defaults = column.getNumberOfDefaultRows();
+    if (defaults == column.size())
+        return;
+    if (defaults == 0)
     {
         std::fill(non_default.begin(), non_default.end(), 1);
         return;
@@ -56,14 +67,14 @@ void markNonDefaultEnumRows(const IColumn & column, const EnumType & type, Padde
 /// The default of an `Enum` is its first value, not 0; elsewhere `isDefaultAt` decides, as for a whole column.
 void markNonDefaultRows(const IColumn & column, const IDataType & type, PaddedPODArray<UInt8> & non_default)
 {
-    if (type.isDefaultInsertTrivial())
-        markNonDefaultRows(column, non_default);
-    else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
     {
         const auto & tuple_column = assert_cast<const ColumnTuple &>(column);
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
             markNonDefaultRows(tuple_column.getColumn(i), *tuple_type->getElement(i), non_default);
     }
+    else if (type.isDefaultInsertTrivial())
+        markNonDefaultRows(column, non_default);
     else if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
     {
         const auto & object_column = assert_cast<const ColumnObject &>(column);
@@ -93,6 +104,159 @@ ColumnPtr getDefaultRowsProbe(const ColumnWithTypeAndName & argument)
     return probe;
 }
 
+/// For numbers, fill the result while building the mask for the next argument.
+/// The rows still unresolved at the end form the null map of a `Nullable` result.
+template <typename T>
+ColumnPtr executeLazyNumbers(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows)
+{
+    /// Only a column with both default and non-default rows needs a mask.
+    size_t first = 0;
+    for (; first < arguments.size(); ++first)
+    {
+        auto & argument = arguments[first];
+        executeColumnIfNeeded(argument);
+        const auto defaults = argument.column->getNumberOfDefaultRows();
+        if (defaults == 0)
+            return castColumn(argument, result_type);
+        if (defaults != rows)
+            break;
+    }
+    if (first == arguments.size())
+    {
+        auto defaults = result_type->createColumn();
+        defaults->insertManyDefaults(rows);
+        return defaults;
+    }
+
+    const auto number_type = removeNullable(result_type);
+    auto result = number_type->createColumn();
+    result->insertManyDefaults(rows);
+    auto unresolved = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+    auto & data = assert_cast<ColumnVectorOrDecimal<T> &>(*result).getData();
+    auto & mask = unresolved->getData();
+    for (size_t i = first; i < arguments.size(); ++i)
+    {
+        auto & argument = arguments[i];
+        if (i != first)
+            maskedExecute(argument, mask);
+
+        /// Numeric widening preserves zero. The common decimal scale is the maximum input scale,
+        /// so conversion never truncates a nonzero value. Keep the original nullability because
+        /// zero is a value for `Nullable` arguments.
+        const auto column = castColumn(argument, argument.type->isNullable() ? result_type : number_type)->convertToFullIfWrapped();
+        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+        const auto & values = assert_cast<const ColumnVectorOrDecimal<T> &>(nullable ? nullable->getNestedColumn() : *column);
+        size_t remaining = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const bool is_default = nullable ? nullable->isNullAt(row) : values.isDefaultAt(row);
+            if (mask[row] && !is_default)
+                data[row] = values.getData()[row];
+            mask[row] &= is_default;
+            remaining += mask[row];
+        }
+        if (remaining == 0)
+            break;
+    }
+
+    if (result_type->isNullable())
+        return ColumnNullable::create(std::move(result), std::move(unresolved));
+    return result;
+}
+
+void selectRows(IColumn & result, const IColumn & first, const IColumn & second, const IColumn::Filter & use_second)
+{
+    /// All tuple elements use the same mask, so each can use its column's bulk insertion.
+    if (auto * tuple = typeid_cast<ColumnTuple *>(&result))
+    {
+        const auto & left = assert_cast<const ColumnTuple &>(first);
+        const auto & right = assert_cast<const ColumnTuple &>(second);
+        for (size_t i = 0; i < tuple->tupleSize(); ++i)
+            selectRows(tuple->getColumn(i), left.getColumn(i), right.getColumn(i), use_second);
+        tuple->addSize(use_second.size());
+    }
+    else
+        result.insertFromEither(second, false, first, false, use_second);
+}
+
+struct LazyRows
+{
+    IColumn::Filter use_second;
+    /// At most 1024 arguments. The argument count denotes the result type's default.
+    PaddedPODArray<UInt16> source;
+};
+
+LazyRows executeLazyArguments(ColumnsWithTypeAndName & arguments, const IDataType & result_type, size_t rows)
+{
+    LazyRows selected;
+    IColumn::Filter unresolved;
+    IColumn::Filter non_default;
+    const size_t count = arguments.size();
+    /// If the last argument has the result type, even its default is the correct result.
+    const bool take_last = arguments.back().type->equals(result_type);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto & argument = arguments[i];
+        if (unresolved.empty())
+            executeColumnIfNeeded(argument);
+        else
+            maskedExecute(argument, unresolved);
+
+        if (take_last && i + 1 == count)
+        {
+            if (unresolved.empty())
+                arguments = {argument};
+            else if (count == 2)
+                selected.use_second = std::move(unresolved);
+            break;
+        }
+
+        non_default.resize(rows);
+        std::fill(non_default.begin(), non_default.end(), 0);
+        const auto column = argument.type->isDefaultInsertTrivial() && !isTuple(*argument.type)
+            ? argument.column : argument.column->convertToFullIfWrapped();
+        markNonDefaultRows(*column, *argument.type, non_default);
+
+        if (unresolved.empty())
+        {
+            const size_t num_non_default = countBytesInFilter(non_default);
+            if (num_non_default == 0)
+                continue;
+            if (num_non_default == rows)
+            {
+                arguments = {argument};
+                break;
+            }
+            if (count == 2 && take_last)
+            {
+                unresolved.swap(non_default);
+                for (auto & value : unresolved)
+                    value = !value;
+                continue;
+            }
+
+            unresolved.resize_fill(rows, 1);
+            selected.source.resize_fill(rows, static_cast<UInt16>(take_last ? count - 1 : count));
+        }
+
+        /// Record the winning argument while computing the mask for the next one.
+        size_t remaining = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            if (unresolved[row] && non_default[row])
+                selected.source[row] = static_cast<UInt16>(i);
+            unresolved[row] &= !non_default[row];
+            remaining += unresolved[row];
+        }
+        if (remaining == 0)
+        {
+            arguments.resize(i + 1);
+            break;
+        }
+    }
+    return selected;
+}
+
 /// Implements the function which takes a set of arguments and
 /// returns the value of the leftmost non-falsey argument.
 /// If all arguments are falsey, returns the default value for the result type.
@@ -116,6 +280,14 @@ public:
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+
+    bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override
+    {
+        settings.arguments_with_disabled_lazy_execution.insert(0);
+        /// The masks are nested, so a subexpression shared by several deferred arguments can also be evaluated lazily.
+        settings.enable_lazy_execution_for_common_descendants_of_arguments = number_of_arguments > 2;
+        return number_of_arguments > 1;
+    }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t number_of_arguments) const override
     {
@@ -144,10 +316,41 @@ public:
         return IFunction::getReturnTypeImpl(arguments);
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & input_arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        const auto last_lazy_argument = checkShortCircuitArguments(input_arguments);
+        ColumnsWithTypeAndName evaluated;
+        LazyRows selected;
+        if (last_lazy_argument >= 0)
+        {
+            if (input_rows_count == 0)
+                return result_type->createColumn();
+
+            evaluated = input_arguments;
+            const auto & nested_type = removeNullable(*result_type);
+            const auto is_number_or_null = [](const ColumnWithTypeAndName & arg)
+            {
+                return isNumber(removeNullable(*arg.type)) || arg.type->onlyNull();
+            };
+            if (isNumber(nested_type) && std::ranges::all_of(evaluated, is_number_or_null))
+            {
+                ColumnPtr result;
+                auto execute_numeric = [&]<typename T>(TypePair<void, T>)
+                {
+                    result = executeLazyNumbers<T>(evaluated, result_type, input_rows_count);
+                    return true;
+                };
+                if (!callOnBasicType<void, true, true, true, false>(nested_type.getTypeId(), execute_numeric))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected number type {}", nested_type.getName());
+                return result;
+            }
+
+            selected = executeLazyArguments(evaluated, *result_type, input_rows_count);
+        }
+
+        const auto & arguments = last_lazy_argument >= 0 ? evaluated : input_arguments;
         if (arguments.size() == 1)
-            return arguments[0].column;
+            return last_lazy_argument >= 0 ? castColumn(arguments[0], result_type) : arguments[0].column;
 
         size_t num_columns = arguments.size();
 
@@ -176,6 +379,33 @@ public:
         if (input_rows_count == 0)
             return result_col;
 
+        if (!selected.use_second.empty())
+        {
+            selectRows(*result_col, *casted_columns[0], *casted_columns[1], selected.use_second);
+            return result_col;
+        }
+
+        const bool trivial_result_default = result_type->isDefaultInsertTrivial();
+        if (last_lazy_argument >= 0)
+        {
+            if (selected.source.empty())
+            {
+                result_type->insertManyDefaultsInto(*result_col, input_rows_count);
+                return result_col;
+            }
+            result_col->reserve(input_rows_count);
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                if (selected.source[row] < num_columns)
+                    result_col->insertFrom(*casted_columns[selected.source[row]], row);
+                else if (trivial_result_default)
+                    result_col->insertDefault();
+                else
+                    result_type->insertDefaultInto(*result_col);
+            }
+            return result_col;
+        }
+
         /// A value is "falsey" if it is the default of the ORIGINAL argument's type (NULL for Nullable).
         VectorWithMemoryTracking<ColumnPtr> default_probes(num_columns);
         auto get_default_probe = [&](size_t arg_idx) -> const IColumn &
@@ -195,7 +425,6 @@ public:
                 break;
         }
 
-        const bool trivial_result_default = result_type->isDefaultInsertTrivial();
         if (first == num_columns)
         {
             if (trivial_result_default)
