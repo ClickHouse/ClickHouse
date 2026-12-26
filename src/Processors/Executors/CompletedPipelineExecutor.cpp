@@ -4,6 +4,7 @@
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Poco/Event.h>
 #include <Common/setThreadName.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/ThreadPool.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/CurrentThread.h>
@@ -90,6 +91,9 @@ void CompletedPipelineExecutor::execute()
         };
 
         data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::COMPLETED_PIPELINE_EXECUTOR, std::move(func)));
+
+        /// The pipeline takes CPU slots of its own, so this thread gives its slot back while it waits.
+        CPULeaseParkGuard cpu_park;
 
         while (!data->is_finished)
         {
