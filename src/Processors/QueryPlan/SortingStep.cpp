@@ -133,7 +133,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-static size_t getMaxBytesInQueryBeforeExternalSort(double max_bytes_ratio_before_external_sort)
+size_t SortingStep::Settings::maxBytesInQueryBeforeExternalSort(double max_bytes_ratio_before_external_sort)
 {
     return getMaxBytesBeforeExternalProcessing(0, max_bytes_ratio_before_external_sort, "max_bytes_ratio_before_external_sort");
 }
@@ -147,7 +147,7 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
 
     max_bytes_ratio_before_external_sort = settings[Setting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
-    max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
+    max_bytes_in_query_before_external_sort = maxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
     min_bytes_in_block_before_external_sort = settings[Setting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[Setting::max_external_merge_fan_in];
@@ -174,7 +174,7 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
 
     max_bytes_ratio_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_before_external_sort];
-    max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort]);
+    max_bytes_in_query_before_external_sort = maxBytesInQueryBeforeExternalSort(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort]);
     min_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
