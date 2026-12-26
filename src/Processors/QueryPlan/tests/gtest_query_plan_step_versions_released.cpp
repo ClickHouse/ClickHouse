@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 
 #include <limits>

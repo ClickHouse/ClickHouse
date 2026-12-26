@@ -58,7 +58,7 @@
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslFlatHashSet.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -969,7 +969,7 @@ static const ActionsDAG::Node & addCastImpl(
     ActionsDAG::NodeRawConstPtrs children = {&node_to_cast, cast_type_constant_node};
     auto func_base_cast = createInternalCast(ColumnWithTypeAndName{node_to_cast.result_type, node_to_cast.result_name}, cast_type, cast_kind, {}, context);
 
-    return dag.addFunction(func_base_cast, std::move(children), result_name);
+    return dag.addFunction(func_base_cast, std::move(children), std::move(result_name));
 }
 
 const ActionsDAG::Node & ActionsDAG::addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context)
@@ -2155,7 +2155,7 @@ Block ActionsDAG::updateHeader(const Block & header) const
     size_t num_input_positions = 0;
 
     {
-        using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+        using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
         AbslFlatHashMap<std::string_view, inline_vector> input_positions;
         input_positions.reserve(inputs.size());
 
@@ -2210,7 +2210,7 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
 {
     MatchedInputPositions result;
 
-    using inline_vector = absl::InlinedVector<size_t, 7>;
+    using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>;
     AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
@@ -2883,12 +2883,14 @@ bool ActionsDAG::hasUnsafeHiddenLambdaBody(const Node & node, const std::functio
     return false;
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const Node & root, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
-    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers);
+    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers, runtime_filters_read_value);
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
     /// A lambda body reads the call's arguments too: the ones it does not capture arrive as formal parameters.
     static constexpr auto is_representation_read = [](const IFunctionBase & function) { return !function.isDeterministic(); };
@@ -2914,7 +2916,11 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsRe
         auto [node, reads_representation] = to_visit.back();
         to_visit.pop_back();
 
-        if (!reads_representation && (!node->isDeterministic() || call_reads_representation(node)))
+        /// The lookup itself reads the value of the key; the functions that compute the key are checked as usual.
+        const bool is_runtime_filter_reading_value = runtime_filters_read_value
+            && node->type == ActionType::FUNCTION && node->function_base->getName() == "__applyFilter";
+
+        if (!reads_representation && ((!node->isDeterministic() && !is_runtime_filter_reading_value) || call_reads_representation(node)))
         {
             reads_representation = true;
             if (outermost_readers && readers_seen.insert(node).second)
@@ -3463,7 +3469,7 @@ void ActionsDAG::unite(ActionsDAG && second)
     outputs.append_range(second.outputs);
 }
 
-ActionsDAG::SplitResult ActionsDAG::split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
+ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping, bool avoid_duplicate_inputs) const
 {
     /// Split DAG into two parts.
     /// (first_nodes, first_outputs) is a part which will have split_nodes in result.
@@ -4339,7 +4345,10 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         auto reads_replaced_input_representation = [&](const Node * conjunct)
         {
-            for (const auto * input : getInputsReadByRepresentation(*conjunct))
+            /// A runtime filter is applied to the cast of the opposite side's key, which has the type and the values of the
+            /// key the filter was built for, so its copy passes every row that can match. Being not deterministic, it must
+            /// not be taken for a function that tells the cast from the key (`isConstant`, `toColumnTypeName`).
+            for (const auto * input : getInputsReadByRepresentation(*conjunct, nullptr, /*runtime_filters_read_value=*/ true))
                 if (cross_type_allowed_nodes.contains(input))
                     return true;
             return false;

@@ -9,6 +9,7 @@
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
@@ -114,10 +115,20 @@ namespace ErrorCodes
     extern const int QUERY_IS_PROHIBITED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int INCORRECT_QUERY;
+    extern const int INFINITE_LOOP;
 }
 
 namespace
 {
+
+/// An entry of the DDL log of a `Replicated` database was accepted by its initiator, which can be an older
+/// version, so its types are read like those of a stored definition (see `AlterCommand::parse`): refusing
+/// the entry would stop the replay of the log on this replica.
+bool isReplayedDatabaseReplicatedQuery(const ContextPtr & context)
+{
+    const auto metadata_transaction = context->getZooKeeperMetadataTransaction();
+    return metadata_transaction && !metadata_transaction->isInitialQuery();
+}
 
 /// A `Replicated`-database host, or an `ON CLUSTER` host that does not run as the initiating user, applies
 /// the statement without the submitting user, so the checks that
@@ -241,7 +252,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
         const auto * command_ast = child->as<ASTAlterCommand>();
         std::optional<AlterCommand> command;
         if (command_ast->type != ASTAlterCommand::EXECUTE_COMMAND)
-            command = AlterCommand::parse(command_ast);
+            command = AlterCommand::parse(command_ast, isReplayedDatabaseReplicatedQuery(context));
 
         if (command)
         {
@@ -395,6 +406,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
 {
     SegmentsHolder segments_holder;
     const auto & settings = context->getSettingsRef();
+    const bool is_replayed = isReplayedDatabaseReplicatedQuery(context);
 
     for (const auto & child : alter.command_list->children)
     {
@@ -403,7 +415,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         {
             segments_holder.take<ExecuteCommands>().push_back(command_ast);
         }
-        else if (auto alter_command = AlterCommand::parse(command_ast))
+        else if (auto alter_command = AlterCommand::parse(command_ast, is_replayed))
         {
             auto reset_command = alter_command->extractSettingsResets();
             auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
@@ -690,22 +702,33 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             if (mutation_commands->hasNonEmptyMutationCommands())
             {
                 auto share_lock = table->lockForShare(context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
-                /// Before the snapshot: on a lazily loaded table this loads the nested storage, and only
-                /// then does the snapshot carry the sorting key, partition key and projections that
-                /// `MutationsInterpreter` validates against, instead of the stand-in's columns-only metadata.
-                table->checkMutationIsPossible(*mutation_commands, settings);
+                /// Checked, validated and run on the storage that a view, an `Alias` or a proxy hands the mutation to, share-locked like `table`.
+                /// Before the snapshot: the walk loads a lazily loaded table, and only then does the snapshot carry the sorting
+                /// key, partition key and projections that `MutationsInterpreter` validates against.
+                VectorWithMemoryTracking<StoragePtr> mutation_chain{table};
+                VectorWithMemoryTracking<TableLockHolder> mutation_chain_locks;
+                while (auto next = mutation_chain.back()->getStorageForMutations(context))
+                {
+                    if (std::ranges::contains(mutation_chain, next))
+                        throw Exception(ErrorCodes::INFINITE_LOOP, "The mutation of {} is handed on in a cycle that reaches {} again",
+                            table->getStorageID().getNameForLogs(), next->getStorageID().getNameForLogs());
+                    mutation_chain_locks.push_back(next->lockForShare(context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]));
+                    mutation_chain.push_back(std::move(next));
+                }
+                const StoragePtr & mutated_table = mutation_chain.back();
+                mutated_table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
-                auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
+                auto metadata_snapshot = mutated_table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a
                 /// nondeterministic mutation is reported as such even when the predicate also
                 /// fails to analyze.
-                MutationsInterpreter::validateNonDeterministicMutationsForStorage(table, *mutation_commands, context);
+                MutationsInterpreter::validateNonDeterministicMutationsForStorage(mutated_table, *mutation_commands, context);
                 MutationsInterpreter::Settings mutation_settings(false);
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
-                MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                MutationsInterpreter(mutated_table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
                 context->onQueryExecutionStarted();
-                table->mutate(*mutation_commands, context);
+                mutated_table->mutate(*mutation_commands, context);
             }
         }
         else if (auto * partition_commands = std::get_if<PartitionCommands>(&segment))
@@ -1372,10 +1395,24 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+            if (mayReadAnyColumn(expressions, getContext()))
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 
-        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
-            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after
+        /// `DROP COLUMN`. A `RENAME COLUMN` to an added name is not covered.
+        /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
+        {
+            const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;
+            const String first_part = name.substr(0, name.find('.'));
+            const bool is_new = !metadata->isVirtualColumn(first_part) && std::ranges::none_of(metadata->getColumns(), [&](const auto & column)
+            {
+                return column.name == first_part || column.name.starts_with(first_part + ".");
+            });
+            if (is_new)
+                columns_added_by_statement.insert(name);
+        }
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))

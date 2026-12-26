@@ -22,6 +22,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
@@ -52,9 +53,6 @@
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTConstraintDeclaration.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Formats/FormatFactory.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -126,6 +124,7 @@ namespace Setting
     extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
+    extern const SettingsBool log_query_settings;
     extern const SettingsBool log_query_views;
     extern const SettingsBool log_queries;
     extern const SettingsUInt64 log_queries_cut_to_length;
@@ -139,7 +138,6 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
@@ -153,6 +151,10 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_DEEP_RECURSION;
 }
+
+/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
+/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
+static constexpr size_t max_insert_forwarding_depth = 16;
 
 namespace
 {
@@ -200,6 +202,27 @@ StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
         return table_id;
     return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
 }
+
+/// The table that an `Alias` finally writes to decides: its nested INSERT checks the sizes again.
+bool sharesNestedOffsets(const StoragePtr & storage, size_t depth = 0)
+{
+    if (depth > max_insert_forwarding_depth)
+        return true;
+
+    if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+    {
+        auto target = alias->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+    if (auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load))
+    {
+        auto target = materialized_view->tryGetTargetTable();
+        return !target || sharesNestedOffsets(target, depth + 1);
+    }
+
+    auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+    return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+}
 }
 
 
@@ -217,7 +240,7 @@ class ViewErrorsRegistry
             if (is_set.test_and_set())
                 return false;
 
-            value = value_;
+            value = std::move(value_);
             return true;
         }
         [[nodiscard]] bool isSet() const
@@ -515,37 +538,6 @@ private:
 };
 
 
-static DB::ConstraintsDescription buildConstraints(StorageMetadataPtr metadata, StoragePtr storage)
-{
-    auto constraints = metadata->getConstraints();
-
-    auto storage_merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-    if (storage_merge_tree
-        && (storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::Collapsing
-            || storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::VersionedCollapsing)
-        && (*storage_merge_tree->getSettings())[MergeTreeSetting::add_implicit_sign_column_constraint_for_collapsing_engine])
-    {
-        auto sign_column_check_constraint = make_intrusive<ASTConstraintDeclaration>();
-        sign_column_check_constraint->name = "_implicit_sign_column_constraint";
-        sign_column_check_constraint->type = ASTConstraintDeclaration::Type::CHECK;
-
-        Array valid_values_array;
-        valid_values_array.emplace_back(-1);
-        valid_values_array.emplace_back(1);
-
-        auto valid_values_ast = make_intrusive<ASTLiteral>(std::move(valid_values_array));
-        auto sign_column_ast = make_intrusive<ASTIdentifier>(storage_merge_tree->merging_params.sign_column);
-        sign_column_check_constraint->set(sign_column_check_constraint->expr, makeASTOperator("in", std::move(sign_column_ast), std::move(valid_values_ast)));
-
-        auto constraints_ast = constraints.getConstraints();
-        constraints_ast.push_back(std::move(sign_column_check_constraint));
-        constraints = ConstraintsDescription(constraints_ast);
-    }
-
-    return constraints;
-}
-
-
 /// Returns the names from `supplied` that `target` stores. The other ones are dropped silently by the conversion in
 /// front of the target (see `allow_materialized_view_with_bad_select`), and an ALIAS column has no storage.
 static Names columnsStoredBy(const ColumnsDescription & target, const Names & supplied)
@@ -573,15 +565,15 @@ public:
         ContextMutablePtr query_context_,
         bool async_insert_,
         bool deduplicate_blocks_in_view_)
-        : ExceptionKeepingTransform(input_header, output_header)
+        : ExceptionKeepingTransform(std::move(input_header), std::move(output_header))
         , select_query(select_query_)
-        , source_id(source_id_)
+        , source_id(std::move(source_id_))
         , source_metadata(source_metadata_)
         , source_storage(source_storage_)
-        , view_id(view_id_)
+        , view_id(std::move(view_id_))
         , view_metadata(view_metadata_)
         , view_storage(view_storage_)
-        , inner_id(inner_id_)
+        , inner_id(std::move(inner_id_))
         , inner_metadata(inner_metadata_)
         , inner_storage(inner_storage_)
         , context(context_)
@@ -736,17 +728,14 @@ private:
                 ActionsDAG::MatchColumnsMode::Name,
                 local_context);
 
-            bool inner_share_nested_offsets = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-                inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
             auto adding_missing_defaults_dag = addMissingDefaults(
                 Block(to_convert),
                 result_metadata->getSampleBlock().getNamesAndTypesList(),
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                sharesNestedOffsets(inner_storage),
+                /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -803,10 +792,6 @@ private:
     std::optional<State> state;
 };
 
-
-/// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
-/// below are willing to follow. A longer chain (or a cycle of aliases) fails closed.
-static constexpr size_t max_insert_forwarding_depth = 16;
 
 bool InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(const StoragePtr & storage, size_t depth)
 {
@@ -1175,7 +1160,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
 
     /// An `Alias` reports only its target's `supportsParallelInsert`, but each of its sinks runs a separate
     /// nested `INSERT` that also writes the target's dependent views, so check the destinations hidden there.
-    auto all_sinks_support_parallel_insert = std::ranges::all_of(storages, [&] (auto storage)
+    auto all_sinks_support_parallel_insert = std::ranges::all_of(storages, [&] (const auto & storage)
     {
         return isView(storage.first)
             || (storage.second->supportsParallelInsert()
@@ -1324,6 +1309,11 @@ private:
     QuerySnapshotStorePtr query_snapshot_store;
 };
 
+}
+
+bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
+{
+    return sharesNestedOffsets(storages.at(inner_tables.at(root_view)));
 }
 
 StorageWriteSessionPtr InsertDependenciesBuilder::getWriteSession(const StorageIDMaybeEmpty & view_id) const
@@ -1621,7 +1611,7 @@ String InsertDependenciesBuilder::debugTree() const
     WriteBufferFromOwnString output_buffer;
 
     DependencyPath path;
-    std::function<void(StorageIDMaybeEmpty)> visit = [&](StorageIDMaybeEmpty id)
+    std::function<void(StorageIDMaybeEmpty)> visit = [&](const StorageIDMaybeEmpty & id)
     {
         path.pushBack(id);
         SCOPE_EXIT({
@@ -1902,7 +1892,7 @@ void InsertDependenciesBuilder::collectAllDependencies()
 {
     DependencyPath path;
 
-    std::function<void(StorageIDMaybeEmpty)> expand = [&] (StorageIDMaybeEmpty id)
+    std::function<void(StorageIDMaybeEmpty)> expand = [&] (const StorageIDMaybeEmpty & id)
     {
         path.pushBack(id);
         SCOPE_EXIT({
@@ -1966,7 +1956,7 @@ void InsertDependenciesBuilder::collectAllDependencies()
 }
 
 
-Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSelect(const StorageIDMaybeEmpty & view_id) const
 {
     chassert(view_id != init_table_id);
 
@@ -2041,7 +2031,7 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
 }
 
 
-Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_id) const
 {
     chassert(!skip_destination_table);
     chassert(view_id == root_view);
@@ -2052,10 +2042,6 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     auto inner_metadata = metadata_snapshots.at(inner_table_id);
     auto output_header = output_headers.at(view_id);
     auto insert_context = insert_contexts.at(view_id);
-
-    bool inner_share_nested_offsets = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(storages.at(inner_table_id), DeferredTable::Load).get())
-        inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     /// Widen Enum columns to their target type before adding defaults, so the valid Enum-widening
     /// conversion is applied here rather than tripping the structure-equality check when this chain
@@ -2081,7 +2067,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
         auto type = description->type;
         if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
         {
-            type = makeNullableOrLowCardinalityNullableSafe(type);
+            /// `SimpleAggregateFunction` cannot be inside `Nullable`, so the NULL-carrying type uses its storage type.
+            type = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(type, column.type));
             nulls_from_source_only[i] = true;
         }
         column = ColumnWithTypeAndName(type, column.name);
@@ -2116,7 +2103,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        sharesNestedOffsets(storages.at(inner_table_id)),
+        /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
@@ -2149,7 +2137,7 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
 }
 
 
-Chain InsertDependenciesBuilder::createSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id) const
 {
     /// view_id is empty for a direct INSERT into the table, non-empty when the table is a materialized
     /// view target. In the latter case the plain storage error names only the target, so add the view.
@@ -2169,7 +2157,7 @@ Chain InsertDependenciesBuilder::createSink(StorageIDMaybeEmpty view_id) const
 }
 
 
-Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view_id) const
 {
     const auto & inner_table_id = inner_tables.at(view_id);
     const auto & inner_storage = storages.at(inner_table_id);
@@ -2188,18 +2176,13 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     /// We have to make this assertion before writing to table, because storage engine may assume that they have equal sizes.
     /// NOTE It'd better to do this check in serialization of nested structures (in place when this assumption is required),
     /// but currently we don't have methods for serialization of nested structures "as a whole".
-    {
-        bool skip_nested_validation = false;
-        if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
-            skip_nested_validation = !(*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-        if (!skip_nested_validation)
-            result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
-    }
+    if (sharesNestedOffsets(inner_storage))
+        result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
 
     if (!inner_storage->supportsSparseSerialization())
         result.addSink(std::make_shared<RemovingSparseTransform>(header));
 
-    auto constraints = buildConstraints(inner_metadata, inner_storage);
+    auto constraints = inner_metadata->getConstraints();
     if (!constraints.empty())
         result.addSink(std::make_shared<CheckConstraintsTransform>(inner_table_id, header, constraints, insert_context));
 
@@ -2231,7 +2214,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
 }
 
 
-Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createPostSink(const StorageIDMaybeEmpty & view_id) const
 {
     const auto & dependent_views_ids = dependent_views.at(view_id);
     if (dependent_views_ids.empty())
@@ -2294,7 +2277,7 @@ Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) con
 }
 
 
-static String getCleanQueryAst(const ASTPtr q, ContextPtr context)
+static String getCleanQueryAst(const ASTPtr & q, ContextPtr context)
 {
     if (!q)
         return {};
@@ -2312,7 +2295,7 @@ static String getCleanQueryAst(const ASTPtr q, ContextPtr context)
 
 /// A half-built view can reach the log with its query stored but not its context. The context
 /// only supplies the log cut-off, so the init one stands in for a missing one.
-String InsertDependenciesBuilder::getViewQueryForLog(StorageID view_id) const
+String InsertDependenciesBuilder::getViewQueryForLog(const StorageID & view_id) const
 {
     auto query_it = select_queries.find(view_id);
     if (query_it == select_queries.end())
@@ -2382,7 +2365,13 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             element.written_bytes = profile_counters[ProfileEvents::InsertedBytes];
 
             if (settings[Setting::log_profile_events] != 0)
-                element.profile_counters = std::move(profile_counters);
+                element.profile_counters.emplace(profile_counters);
+
+            if (settings[Setting::log_query_settings])
+            {
+                if (auto it = insert_contexts.find(view_id); it != insert_contexts.end())
+                    element.view_settings = it->second->getSettingsRef().changedToPackedString();
+            }
 
             element.status = event_status;
             element.exception_code = 0;
@@ -2426,7 +2415,7 @@ String InsertDependenciesBuilder::DependencyPath::debugInfo() const
 }
 
 
-QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(std::exception_ptr exception, bool before_start)
+QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(const std::exception_ptr & exception, bool before_start)
 {
     if (before_start)
         return QueryViewsLogElement::ViewStatus::EXCEPTION_BEFORE_START;
@@ -2465,7 +2454,7 @@ StorageIDMaybeEmpty InsertDependenciesBuilder::DependencyPath::parent(size_t inh
 }
 
 
-bool InsertDependenciesBuilder::isView(StorageIDMaybeEmpty id) const
+bool InsertDependenciesBuilder::isView(const StorageIDMaybeEmpty & id) const
 {
     return inner_tables.contains(id);
 }
