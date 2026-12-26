@@ -405,3 +405,164 @@ spark.stop()
 
 The resulting `/tmp/iceberg_warehouse/default/eq_deletes_null_key_table` directory is copied here
 as is, except for the `.*.crc` files.
+
+## How are `eq_deletes_global_table`, `eq_deletes_global_void_table` and `eq_deletes_dropped_source_table` generated?
+
+The three tables have three optional columns `id INT, p INT, name STRING` and start partitioned by `identity(p)`.
+
+`eq_deletes_global_table` has format version 2:
+
+1. a data file in `p = 1` with Koala (1) and Teddy (2), and one in `p = 2` with Grizzly (2) and Polar (3);
+2. an equality delete on `id` with the spec `identity(p)` in `p = 1`, deleting `id = 2`: Teddy only;
+3. the partition field `p` is removed, so the new default spec has no field;
+4. an equality delete on `id` with this spec, deleting `id = 3`: Polar, a row of the first spec;
+5. a data file of the first spec in `p = 1` with Kodiak (3), added after the delete, which keeps it.
+
+`eq_deletes_global_void_table` starts with format version 1: a data file in `p = 1` with Koala (1) and Teddy (2), then
+the partition field is removed, which keeps it in version 1 as a field with the `void` transform. The table is upgraded to
+version 2, and an equality delete with this spec deletes `id = 1`.
+
+`eq_deletes_dropped_source_table` has format version 2: a data file in `p = 1` with Koala (1) and Teddy (2), and one in
+`p = 2` with Grizzly (3) and Polar (4). The partition field `p` is removed and the column `p` is dropped. An equality
+delete on `id` deleting `id = 3` is then written with the first spec. Its manifest has no `p` in its schema and writes the
+partition value as `NULL`. The spec is still partitioned, so the delete is not global and matches no data file.
+
+The Iceberg Java reader returns Grizzly, Kodiak and Koala for the first table, Teddy for the second, and Koala, Teddy,
+Grizzly and Polar for the third.
+
+Generated with the Iceberg Java API (`iceberg-spark-runtime-4.1_2.13-1.11.0`, with the jars of Spark 4.1.2 on the class
+path), as `java GlobalEqualityDeletes.java`:
+
+``` java
+import java.util.HashMap;
+import java.util.Map;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.FileFormat;
+import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.StructLike;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.data.GenericAppenderFactory;
+import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.IcebergGenerics;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.deletes.EqualityDeleteWriter;
+import org.apache.iceberg.encryption.EncryptedFiles;
+import org.apache.iceberg.encryption.EncryptedOutputFile;
+import org.apache.iceberg.hadoop.HadoopCatalog;
+import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.DataWriter;
+import org.apache.iceberg.types.Types;
+
+public class GlobalEqualityDeletes {
+  static final String WAREHOUSE = "/tmp/iceberg_warehouse";
+  static final HadoopCatalog CATALOG = new HadoopCatalog(new Configuration(), WAREHOUSE);
+  static final Schema SCHEMA =
+      new Schema(
+          Types.NestedField.optional(1, "id", Types.IntegerType.get()),
+          Types.NestedField.optional(2, "p", Types.IntegerType.get()),
+          Types.NestedField.optional(3, "name", Types.StringType.get()));
+
+  static Table create(String name, int formatVersion) {
+    Map<String, String> props = new HashMap<>();
+    props.put("format-version", String.valueOf(formatVersion));
+    return CATALOG.createTable(
+        TableIdentifier.of("default", name), SCHEMA, PartitionSpec.builderFor(SCHEMA).identity("p").build(), props);
+  }
+
+  static EncryptedOutputFile out(Table table, String fileName) {
+    return EncryptedFiles.plainAsEncryptedOutput(table.io().newOutputFile(table.locationProvider().newDataLocation(fileName)));
+  }
+
+  static StructLike partition(PartitionSpec spec, Integer value) {
+    if (spec.fields().isEmpty()) {
+      return null;
+    }
+    GenericRecord record = GenericRecord.create(spec.partitionType());
+    record.set(0, value);
+    return record;
+  }
+
+  static void append(Table table, PartitionSpec spec, Integer p, String fileName, Object[][] rows) throws Exception {
+    DataWriter<Record> writer =
+        new GenericAppenderFactory(table.schema(), spec).newDataWriter(out(table, fileName), FileFormat.PARQUET, partition(spec, p));
+    for (Object[] row : rows) {
+      GenericRecord record = GenericRecord.create(table.schema());
+      record.setField("id", row[0]);
+      record.setField("p", row[1]);
+      record.setField("name", row[2]);
+      writer.write(record);
+    }
+    writer.close();
+    table.newAppend().appendFile(writer.toDataFile()).commit();
+  }
+
+  static void deleteIds(Table table, PartitionSpec spec, Integer p, String fileName, int... ids) throws Exception {
+    Schema deleteSchema = table.schema().select("id");
+    int[] equalityIds = {table.schema().findField("id").fieldId()};
+    EqualityDeleteWriter<Record> writer =
+        new GenericAppenderFactory(table.schema(), spec, equalityIds, deleteSchema, null)
+            .newEqDeleteWriter(out(table, fileName), FileFormat.PARQUET, partition(spec, p));
+    for (int id : ids) {
+      GenericRecord record = GenericRecord.create(deleteSchema);
+      record.setField("id", id);
+      writer.write(record);
+    }
+    writer.close();
+    table.newRowDelta().addDeletes(writer.toDeleteFile()).commit();
+  }
+
+  static void print(String name, String... columns) throws Exception {
+    try (CloseableIterable<Record> rows = IcebergGenerics.read(CATALOG.loadTable(TableIdentifier.of("default", name))).build()) {
+      for (Record row : rows) {
+        StringBuilder line = new StringBuilder(name);
+        for (String column : columns) {
+          line.append("\t").append(row.getField(column));
+        }
+        System.out.println(line);
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    // A v2 table loses its partition field: the new spec has no field, so an equality delete written with it is global.
+    Table table = create("eq_deletes_global_table", 2);
+    PartitionSpec byP = table.spec();
+    append(table, byP, 1, "data-p1.parquet", new Object[][] {{1, 1, "Koala"}, {2, 1, "Teddy"}});
+    append(table, byP, 2, "data-p2.parquet", new Object[][] {{2, 2, "Grizzly"}, {3, 2, "Polar"}});
+    deleteIds(table, byP, 1, "eq-delete-p1.parquet", 2);
+    table.updateSpec().removeField("p").commit();
+    deleteIds(table, table.spec(), null, "eq-delete-global.parquet", 3);
+    append(table, byP, 1, "data-p1-after-delete.parquet", new Object[][] {{3, 1, "Kodiak"}});
+
+    // A v1 table keeps a removed partition field with the `void` transform: Iceberg calls such a spec unpartitioned too.
+    Table voidTable = create("eq_deletes_global_void_table", 1);
+    append(voidTable, voidTable.spec(), 1, "data-p1.parquet", new Object[][] {{1, 1, "Koala"}, {2, 1, "Teddy"}});
+    voidTable.updateSpec().removeField("p").commit();
+    voidTable.updateProperties().set("format-version", "2").commit();
+    deleteIds(voidTable, voidTable.spec(), null, "eq-delete-global.parquet", 1);
+
+    // A v2 table drops the source column of its partition field. An equality delete written afterwards with the first spec
+    // has no `p` in the schema of its manifest, but its spec is still partitioned: it is not a global delete.
+    Table droppedTable = create("eq_deletes_dropped_source_table", 2);
+    PartitionSpec firstSpec = droppedTable.spec();
+    append(droppedTable, firstSpec, 1, "data-p1.parquet", new Object[][] {{1, 1, "Koala"}, {2, 1, "Teddy"}});
+    append(droppedTable, firstSpec, 2, "data-p2.parquet", new Object[][] {{3, 2, "Grizzly"}, {4, 2, "Polar"}});
+    droppedTable.updateSpec().removeField("p").commit();
+    droppedTable.updateSchema().deleteColumn("p").commit();
+    droppedTable.refresh();
+    deleteIds(droppedTable, droppedTable.specs().get(firstSpec.specId()), 2, "eq-delete-p2.parquet", 3);
+
+    // The rows the Iceberg Java reader returns after applying the deletes (the test reference).
+    print("eq_deletes_global_table", "id", "p", "name");
+    print("eq_deletes_global_void_table", "id", "p", "name");
+    print("eq_deletes_dropped_source_table", "id", "name");
+  }
+}
+```
+
+The resulting `/tmp/iceberg_warehouse/default/eq_deletes_global_table`,
+`/tmp/iceberg_warehouse/default/eq_deletes_global_void_table` and
+`/tmp/iceberg_warehouse/default/eq_deletes_dropped_source_table` directories are copied here as is, except for the
+`.*.crc` files.

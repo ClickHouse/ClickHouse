@@ -403,8 +403,9 @@ void IcebergIterator::ensureDeletesReady()
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergIteratorInitializationMicroseconds);
             /// Sort objects by common_partition_specification, partition_key_value and added_sequence_number.
             /// This is needed to efficiently match delete and data manifests in defineDeletesSpan().
-            LOG_DEBUG(logger, "Taken {} position deletes file and {} equality deletes files in iceberg iterator", position_deletes_files.size(), equality_deletes_files.size());
+            LOG_DEBUG(logger, "Taken {} position deletes file and {} equality deletes files in iceberg iterator", position_deletes_files.size(), equality_deletes_files.size() + global_equality_deletes_files.size());
             std::sort(equality_deletes_files.begin(), equality_deletes_files.end());
+            std::ranges::sort(global_equality_deletes_files, {}, &Iceberg::ProcessedManifestFileEntry::sequence_number);
             std::sort(position_deletes_files.begin(), position_deletes_files.end());
             const auto & path_resolver = persistent_components.path_resolver;
             position_deletes_by_data_file = Iceberg::groupPositionDeletesByDataFile(position_deletes_files, path_resolver);
@@ -458,12 +459,14 @@ void IcebergIterator::ensureDeletesReady()
         lock.unlock();
 
         std::vector<Iceberg::ProcessedManifestFileEntryPtr> delete_files;
+        bool has_unpartitioned_spec = false;
         std::exception_ptr error;
         try
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergIteratorInitializationMicroseconds);
             auto manifest_file_iterator = createManifestIterator(fetch->key(), fetch->get());
             fetch.reset();
+            has_unpartitioned_spec = manifest_file_iterator->hasUnpartitionedSpec();
             while (auto entry = manifest_file_iterator->next())
                 delete_files.push_back(std::move(entry));
         }
@@ -479,10 +482,11 @@ void IcebergIterator::ensureDeletesReady()
         {
             try
             {
+                auto & equality_deletes = has_unpartitioned_spec ? global_equality_deletes_files : equality_deletes_files;
                 for (auto & delete_file : delete_files)
                 {
                     if (delete_file->parsed_entry->equality_ids.has_value())
-                        equality_deletes_files.emplace_back(std::move(delete_file));
+                        equality_deletes.emplace_back(std::move(delete_file));
                     else
                         position_deletes_files.emplace_back(std::move(delete_file));
                 }
@@ -911,12 +915,16 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 object_info->info.data_object_file_path_key);
         }
 
-        for (const auto & equality_delete :
-             defineDeletesSpan(manifest_file_entry, equality_deletes_files, /* is_equality_delete */ true, logger))
+        auto apply_equality_delete = [&](const Iceberg::ProcessedManifestFileEntryPtr & equality_delete)
         {
             object_info->addEqualityDeleteObject(
                 equality_delete, persistent_components.path_resolver.resolve(equality_delete->parsed_entry->file_path_key));
-        }
+        };
+        for (const auto & equality_delete :
+             defineDeletesSpan(manifest_file_entry, equality_deletes_files, /* is_equality_delete */ true, logger))
+            apply_equality_delete(equality_delete);
+        for (const auto & equality_delete : defineGlobalEqualityDeletesSpan(manifest_file_entry, global_equality_deletes_files))
+            apply_equality_delete(equality_delete);
 
         if (!object_info->info.equality_deletes_objects.empty())
         {
