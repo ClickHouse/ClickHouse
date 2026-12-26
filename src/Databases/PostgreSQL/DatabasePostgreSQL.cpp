@@ -170,8 +170,12 @@ DatabaseTablesIteratorPtr DatabasePostgreSQL::getTablesIterator(ContextPtr local
     /// It must not fail on case of some postgres error.
     try
     {
-        auto connection_holder = pool->get();
-        auto table_names = fetchPostgreSQLTablesList(connection_holder->get(), configuration.schema);
+        std::set<std::string> table_names;
+        {
+            /// Release the connection before `fetchTable` takes its own, or a pool of size one times out.
+            auto connection_holder = pool->get();
+            table_names = fetchPostgreSQLTablesList(connection_holder->get(), configuration.schema);
+        }
 
         /// Apply the filter before `fetchTable`: it queries the remote structure of one table, so
         /// a query that names the tables it wants must not pay for the whole schema.
