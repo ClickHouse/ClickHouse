@@ -10,10 +10,6 @@
 -- Expected behaviour: docs/reference/functions/table-functions/numbers.mdx -- `numbers(N, M)`
 -- returns the integers `N` .. `N + M - 1`, and a WHERE condition selects those of them that
 -- satisfy it.
--- One case is left out on purpose: when two equal left bounds differ in inclusion, the union
--- keeps the excluding one and loses that value, so `number > max OR number >= max` returns no
--- row. That is a known defect, see https://github.com/ClickHouse/ClickHouse/issues/141037 ;
--- add the case here once it is fixed.
 
 -- (-inf, 0] and (-inf, 0) share the right bound and only the first one includes it, so the
 -- union is (-inf, 0] and keeps the row 0; the excluding bound would return no row at all.
@@ -44,3 +40,29 @@ WHERE number > 18446744073709551615 OR number >= 18446744073709551614
 ORDER BY number;
 SELECT number, number > 18446744073709551615 OR number >= 18446744073709551614
 FROM numbers(18446744073709551613, 3) ORDER BY number;
+
+-- (18446744073709551615, +inf) and [18446744073709551615, +inf) share the left bound and only the
+-- second one includes it. An excluded bound at the maximum of the type stays excluded, because it
+-- has no next value to be closed on. The union includes the bound.
+SELECT 'shared left bound, included by the right operand';
+SELECT number FROM numbers(18446744073709551613, 3)
+WHERE number > 18446744073709551615 OR number >= 18446744073709551615
+ORDER BY number;
+SELECT number, number > 18446744073709551615 OR number >= 18446744073709551615
+FROM numbers(18446744073709551613, 3) ORDER BY number;
+
+-- The same two ranges in the other order.
+SELECT 'shared left bound, included by the left operand';
+SELECT number FROM numbers(18446744073709551613, 3)
+WHERE number >= 18446744073709551615 OR number > 18446744073709551615
+ORDER BY number;
+SELECT number, number >= 18446744073709551615 OR number > 18446744073709551615
+FROM numbers(18446744073709551613, 3) ORDER BY number;
+
+-- The maximum of Int64 has no next value in its own type either, although UInt64 continues above it.
+SELECT 'shared left bound at the maximum of Int64';
+SELECT number FROM numbers(9223372036854775806, 3)
+WHERE number > toInt64(9223372036854775807) OR number >= toInt64(9223372036854775807)
+ORDER BY number;
+SELECT number, number > toInt64(9223372036854775807) OR number >= toInt64(9223372036854775807)
+FROM numbers(9223372036854775806, 3) ORDER BY number;
