@@ -81,7 +81,6 @@ public:
             function_.insertResultInto(place.data(), result, arena.get());
     }
 
-    /// Appends `rows` copies of the last value of `result`.
     ALWAYS_INLINE void repeatLastResult(IColumn & result, Int64 rows)
     {
         if (rows <= 0)
