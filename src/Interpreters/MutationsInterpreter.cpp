@@ -1133,6 +1133,7 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// first command scan so their MATERIALIZED closure can be seeded into dependency analysis
     /// below, before the per-command stage loop runs.
     NameSet clear_column_names;
+    NameSet materialize_column_names;
     bool materialize_ttl_recalculate_only = settings.merge_tree_settings
         ? (*settings.merge_tree_settings)[MergeTreeSetting::materialize_ttl_recalculate_only]
         : source.materializeTTLRecalculateOnly();
@@ -1156,6 +1157,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             has_clear_column = true;
             clear_column_names.insert(command.column_name);
         }
+
+        if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+            materialize_column_names.insert(command.column_name);
 
         /// The _row_exists mask is handled by APPLY_DELETED_MASK, not as a data column.
         if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch
@@ -1390,13 +1394,47 @@ void MutationsInterpreter::prepare(bool dry_run)
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
 
+    /// An index over a subcolumn (`m.x`) is built from its storage column, which `MATERIALIZE COLUMN m` writes.
+    auto name_in_storage = [&](const String & name)
+    {
+        auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return column ? column->getNameInStorage() : name;
+    };
+
     columns_changed_by_commands = updated_columns;
     columns_changed_by_commands.insert(patch_updated_columns.begin(), patch_updated_columns.end());
     columns_changed_by_commands.insert(clear_column_names.begin(), clear_column_names.end());
     columns_changed_by_commands.insert(all_affected_materialized.begin(), all_affected_materialized.end());
 
     if (settings.recalculate_dependencies_of_updated_columns)
+    {
         dependencies = getAllColumnDependencies(metadata_snapshot, columns_changed_by_commands, has_dependency);
+
+        /// `MATERIALIZE COLUMN` rebuilds only the skip indices and projections over the column. Running the TTL
+        /// rules over it would apply them with the TTL infos of the source part, which describe the old values.
+        if (!materialize_column_names.empty())
+        {
+            for (const auto & index : metadata_snapshot->getSecondaryIndices())
+            {
+                const auto index_columns = index.expression->getRequiredColumns();
+                bool depends_on_materialized = std::ranges::any_of(
+                    index_columns, [&](const String & name) { return materialize_column_names.contains(name_in_storage(name)); });
+                if (!depends_on_materialized || !has_dependency(index.name, ColumnDependency::SKIP_INDEX))
+                    continue;
+
+                for (const auto & name : index_columns)
+                    dependencies.emplace(name, ColumnDependency::SKIP_INDEX);
+            }
+
+            for (const auto & dependency : metadata_snapshot->getColumnDependencies(materialize_column_names, false, has_dependency))
+                if (dependency.kind == ColumnDependency::PROJECTION)
+                    dependencies.insert(dependency);
+        }
+    }
+
+    /// The default expression may have changed since the stored artifacts were built, e.g. after `MODIFY COLUMN`.
+    /// Added after the dependencies are collected, which would take the TTL rules over these columns.
+    all_affected_materialized.insert(materialize_column_names.begin(), materialize_column_names.end());
 
     bool need_rebuild_indexes = false;
     bool need_rebuild_indexes_for_update_delete = false;
@@ -2160,7 +2198,16 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         for (const auto & dependency : dependencies)
         {
-            if (dependency.isReadOnly())
+            /// Resolve the inputs of skip indices and projections after collecting all commands, whichever command
+            /// added them. Otherwise a simultaneous `MATERIALIZE INDEX` or `MATERIALIZE PROJECTION` can read the old
+            /// `m.x` alongside the rewritten `m`, and the index is built from the old value.
+            if ((dependency.kind == ColumnDependency::SKIP_INDEX || dependency.kind == ColumnDependency::PROJECTION)
+                && !materialize_column_names.empty())
+            {
+                auto storage_name = name_in_storage(dependency.column_name);
+                unchanged_columns.insert(materialize_column_names.contains(storage_name) ? storage_name : dependency.column_name);
+            }
+            else if (dependency.isReadOnly())
                 unchanged_columns.insert(dependency.column_name);
             else
                 changed_columns.insert(dependency.column_name);
@@ -2245,7 +2292,8 @@ void MutationsInterpreter::prepare(bool dry_run)
             [&](const auto & col)
             {
                 return updated_columns.contains(col) || changed_columns.contains(col)
-                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col);
+                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col)
+                    || materialize_column_names.contains(name_in_storage(col));
             });
 
         if (changed)
