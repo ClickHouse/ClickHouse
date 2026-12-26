@@ -40,22 +40,23 @@ public:
         return states.back();
     }
 
-    void pushChunk(const WindowArguments & arguments, Int64 rows_begin, Int64 rows_end)
+    ALWAYS_INLINE void pushChunk(const IAggregateFunction & function_, const WindowArguments & arguments, Int64 rows_begin, Int64 rows_end)
     {
+        chassert(&function_ == function.get());
         if (!arena)
             arena = std::make_unique<Arena>();
 
-        AggregateDataPtr new_state = arena->alignedAlloc(std::max<size_t>(function->sizeOfData(), 1), function->alignOfData());
-        function->create(new_state);
+        AggregateDataPtr new_state = arena->alignedAlloc(std::max<size_t>(function_.sizeOfData(), 1), function_.alignOfData());
+        function_.create(new_state);
         while (rows_begin < rows_end)
         {
             const ArgumentsSegment segment = arguments.segment(rows_begin, rows_end);
-            function->addBatchSinglePlace(segment.row_begin, segment.row_end, new_state, const_cast<const IColumn **>(segment.columns.data()), nullptr);
+            function_.addBatchSinglePlace(segment.row_begin, segment.row_end, new_state, const_cast<const IColumn **>(segment.columns.data()), nullptr);
             rows_begin += segment.row_end - segment.row_begin;
         }
 
         if (!states.empty())
-            function->merge(new_state, states.back(), nullptr);
+            function_.merge(new_state, states.back(), nullptr);
 
         states.push_back(new_state);
     }
@@ -116,13 +117,13 @@ public:
         end = 0;
     }
 
-    void pushRowsUntil(const WindowArguments & arguments, Int64 row)
+    ALWAYS_INLINE void pushRowsUntil(const IAggregateFunction & function, const WindowArguments & arguments, Int64 row)
     {
-        right_state.add(arguments, end, row);
+        right_state.add(function, arguments, end, row);
         end = row;
     }
 
-    void popRowsUntil(const WindowArguments & arguments, Int64 row)
+    ALWAYS_INLINE void popRowsUntil(const IAggregateFunction & function, const WindowArguments & arguments, Int64 row)
     {
         end = std::max(end, row);
         if (midpoint < row)
@@ -131,11 +132,11 @@ public:
             begin = end;
             while (begin - rows_in_chunk >= row)
             {
-                left_stack.pushChunk(arguments, begin - rows_in_chunk, begin);
+                left_stack.pushChunk(function, arguments, begin - rows_in_chunk, begin);
                 begin -= rows_in_chunk;
             }
 
-            right_state.recreate();
+            right_state.recreate(function);
             midpoint = end;
         }
 
@@ -146,12 +147,12 @@ public:
         }
     }
 
-    void mergeTotalStateInto(AggregationState & state) const
+    ALWAYS_INLINE void mergeTotalStateInto(const IAggregateFunction & function, AggregationState & state) const
     {
         if (begin < midpoint)
-            state.merge(left_stack.getTotalState());
+            state.merge(function, left_stack.getTotalState());
 
-        state.merge(right_state.getData());
+        state.merge(function, right_state.getData());
     }
 
 private:
@@ -183,6 +184,7 @@ public:
 
     Int64 evaluate(const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) override
     {
+        const IAggregateFunction & function = state.getFunction();
         for (Int64 from = 0; from < bounds.rows;)
         {
             const Int64 to = findNextFrameChange(bounds, from, /*account_start=*/ true, /*account_end=*/ true);
@@ -190,26 +192,26 @@ public:
             const Int64 frame_end = bounds.frame_end[from];
             if (frame_start != covered_start)
             {
-                state.recreate();
+                state.recreate(function);
                 covered_start = frame_start;
                 covered_end = frame_start;
                 if (frame_end - frame_start >= min_frame_rows)
                 {
-                    aggregation.popRowsUntil(arguments, frame_start);
-                    aggregation.pushRowsUntil(arguments, frame_end);
-                    state.add(arguments, frame_start, aggregation.getCoveredBegin());
-                    aggregation.mergeTotalStateInto(state);
+                    aggregation.popRowsUntil(function, arguments, frame_start);
+                    aggregation.pushRowsUntil(function, arguments, frame_end);
+                    state.add(function, arguments, frame_start, aggregation.getCoveredBegin());
+                    aggregation.mergeTotalStateInto(function, state);
                     covered_end = aggregation.getCoveredEnd();
                 }
             }
 
             if (covered_end < frame_end)
             {
-                state.add(arguments, covered_end, frame_end);
+                state.add(function, arguments, covered_end, frame_end);
                 covered_end = frame_end;
             }
 
-            state.insertResultInto(result);
+            state.insertResultInto(function, result);
             for (Int64 row = from + 1; row < to; ++row)
                 result.insertRangeFrom(result, result.size() - 1, 1);
             from = to;

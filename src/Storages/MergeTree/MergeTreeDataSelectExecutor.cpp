@@ -53,6 +53,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Common/SipHash.h>
+#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -105,6 +106,8 @@ extern const Event IndexGenericExclusionSearchStepLimitReached;
 extern const Event TextIndexGenericExclusionSearchAlgorithm;
 extern const Event TextIndexGenericExclusionSearchStepLimitReached;
 extern const Event FilterPartsByVirtualColumnsMicroseconds;
+extern const Event IndexBulkFilteringEvaluatedGranules;
+extern const Event IndexBulkFilteringBatches;
 extern const Event QueryConditionCacheHits;
 extern const Event QueryConditionCacheMisses;
 }
@@ -390,7 +393,8 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     const ConditionTemplate<KeyCondition>::Ptr & key_condition,
     size_t limit,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    PrimaryKeyProbeCache * probe_cache)
 {
     if (limit == 0)
         return false;
@@ -400,6 +404,8 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
 
     if (!metadata_snapshot->hasPrimaryKey() || !key_condition || key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
         return false;
+
+    const size_t key_condition_transformations = probe_cache ? key_condition->getNumTransformations() : 0;
 
     std::vector<std::optional<size_t>> pk_to_minmax_slot;
     if (settings[Setting::use_partition_minmax_for_primary_key_pruning] && !parts.empty())
@@ -417,9 +423,33 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
 
     auto probe_part = [&](const RangesInDataPart & part) -> size_t
     {
-        return markRangesFromPKRange(
-            part, metadata_snapshot, key_condition->generateForPart(part.data_part), nullptr, nullptr,
-            /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, probe_settings, log).getNumberOfMarks();
+        std::optional<size_t> part_marks;
+        String cache_key;
+        if (probe_cache)
+        {
+            cache_key = SkipIndexOrderCache::makeKey(*part.data_part);
+            std::lock_guard lock(probe_cache->mutex);
+            auto it = probe_cache->marks.find(cache_key);
+            if (it != probe_cache->marks.end() && it->second.key_condition_transformations == key_condition_transformations
+                && std::ranges::equal(it->second.ranges, part.ranges))
+                part_marks = it->second.marks;
+        }
+
+        if (!part_marks)
+        {
+            part_marks = markRangesFromPKRange(
+                part, metadata_snapshot, key_condition->generateForPart(part.data_part), nullptr, nullptr,
+                /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, probe_settings, log).getNumberOfMarks();
+
+            if (probe_cache)
+            {
+                std::lock_guard lock(probe_cache->mutex);
+                probe_cache->marks.insert_or_assign(
+                    cache_key, PrimaryKeyProbeCache::Entry{part.ranges, key_condition_transformations, *part_marks});
+            }
+        }
+
+        return *part_marks;
     };
 
     size_t num_threads = std::min<size_t>(parts.size(), settings[Setting::max_threads]);
@@ -529,7 +559,6 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
 
 MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     const SelectQueryInfo & select_query_info,
-    NamesAndTypesList available_real_columns,
     const RangesInDataParts & parts,
     ConditionTemplate<KeyCondition>::Ptr & key_condition,
     const MergeTreeData & data,
@@ -774,7 +803,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 sampling.filter_function->children.push_back(sampling.filter_function->arguments);
             }
 
-            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, context));
+            sampling.filter_expression = std::make_shared<const ActionsDAG>(
+                analyzeExpressionToActionsDAG(sampling.filter_function, metadata_snapshot->getColumns().getAllPhysical(), context));
         }
     }
 
@@ -887,7 +917,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     const MergeTreeData & data,
     const RangesInDataParts & parts,
     const ActionsDAG::Node * predicate,
-    ContextPtr context)
+    ContextPtr context,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
     if (!predicate)
         return {};
@@ -935,7 +966,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     if (!virtual_columns_block.has("_part"))
         return {};
 
-    VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*dag), context), virtual_columns_block);
+    VirtualColumnUtils::filterBlockWithExpression(
+        VirtualColumnUtils::buildFilterExpression(std::move(*dag), context, keep_set_elements_within_limits), virtual_columns_block);
     auto result = VirtualColumnUtils::extractSingleValueFromBlock<String>(virtual_columns_block, "_part");
 
     auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time).count();
@@ -1157,7 +1189,9 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const ContextPtr & context,
     LoggerPtr log,
     ReadFromMergeTree::IndexStats & index_stats,
-    RangesInDataParts * deferred_parts)
+    RangesInDataParts * deferred_parts,
+    NameSet * deferred_statistics_columns,
+    PrimaryKeyProbeCache * probe_cache)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -1231,7 +1265,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            auto part_column = part.data_part->tryGetColumn(column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
@@ -1274,7 +1309,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         min_marks_per_part_to_load_statistics, parts_to_load_statistics.size());
 
     const bool load_statistics = !hasFewerMarksToReadThan(
-        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, settings, log);
+        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, settings, log, probe_cache);
 
     if (!load_statistics)
         LOG_TRACE(log, "Not pruning {} parts without statistics in memory, because fewer than {} marks are left to read in them by the primary key",
@@ -1282,6 +1317,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
 
     if (!load_statistics && deferred_parts)
         *deferred_parts = parts_to_load_statistics;
+    if (!load_statistics && deferred_statistics_columns)
+        *deferred_statistics_columns = required_columns;
 
     /// A part needs its statistics loaded only if it is not decided yet and the read is large enough to load them.
     auto needs_loading = [&](size_t part_index) { return load_statistics && !decided_without_loading[part_index]; };
@@ -1595,7 +1632,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             /// drops the deleted candidates in the same way. A pending `ALTER DELETE` is applied regardless.
             const bool has_deleted_rows = (params.query_hides_lightweight_deleted_rows
                     && (part.hasLightweightDelete() || alter_conversions->hasLightweightDelete()))
-                || alter_conversions->hasDeleteMutation();
+                || alter_conversions->hasDeleteMutation()
+                /// TODO(unique-key): check the part's delete bitmap, not the table.
+                || metadata_snapshot->hasUniqueKey();
             if (index->isVectorSimilarityIndex() && has_deleted_rows)
             {
                 return std::unexpected(PreformattedMessage::create(
@@ -1613,14 +1652,13 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         PartialDisjunctionResult partial_eval_results;
         if (rpn_template_for_part)
-            partial_eval_results.resize(
-                part.getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+            partial_eval_results.init(
+                /*first_mark=*/ 0,
+                part.getIndexGranularity().getMarksCountWithoutFinal(),
+                rpn_template_for_part->getRPN().size());
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
-        /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`, and the bits they changed to false.
-        std::vector<size_t> indexes_in_disjunction;
-        std::vector<PartialDisjunctionResult> false_partial_results_in_disjunction;
         size_t total_granules = ranges.ranges.getNumberOfMarks();
 
         for (size_t idx = 0; idx < num_indexes; ++idx)
@@ -1646,14 +1684,6 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
             if (!is_index_supported_on_data_read(index_and_condition.index))
             {
-                const bool takes_part_in_disjunction = rpn_template_for_part
-                    && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName());
-
-                /// The bits that this index changes to false, kept to find the granules it helps to exclude in the merge below.
-                PartialDisjunctionResult false_partial_results;
-                if (takes_part_in_disjunction)
-                    false_partial_results = partial_eval_results;
-
                 std::tie(ranges.ranges, ranges.read_hints) = filterMarksUsingIndex(
                     index_and_condition.index,
                     index_and_condition.condition_template->generateForPart(part),
@@ -1673,20 +1703,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
-                else if (takes_part_in_disjunction)
+                else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName()))
                     indexes_without_own_drops.push_back(index_idx);
-                if (takes_part_in_disjunction)
-                {
-                    false_partial_results -= partial_eval_results;
-                    indexes_in_disjunction.push_back(index_idx);
-                    false_partial_results_in_disjunction.push_back(std::move(false_partial_results));
-                }
-
-                auto & applied = stats.applied_skip_indexes[index_idx];
-                applied.total_parts.fetch_add(1, std::memory_order_relaxed);
-                applied.total_granules.fetch_add(total_granules, std::memory_order_relaxed);
-                applied.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
-                applied.elapsed_us.fetch_add(watch.elapsed(), std::memory_order_relaxed);
             }
 
             stat.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -1699,7 +1717,6 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         if (rpn_template_for_part)
         {
-            const MarkRanges ranges_before_merge = ranges.ranges;
             ranges.ranges = mergePartialResultsForDisjunctions(*part_for_skip_indexes,
                                 ranges.ranges, *rpn_template_for_part,
                                 partial_eval_results, reader_settings, log);
@@ -1708,13 +1725,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                 for (size_t index_idx : indexes_without_own_drops)
                     stats.used_skip_indexes[index_idx] = true;
 
-            /// A granule that the indexes exclude together counts for each index that found its part of the condition false in it.
-            const auto excluded_together = countGranulesExcludedTogether(
-                ranges_before_merge, ranges.ranges, partial_eval_results, false_partial_results_in_disjunction, rpn_template_for_part->getRPN().size());
-            for (auto [index_idx, excluded] : std::views::zip(indexes_in_disjunction, excluded_together))
-                stats.applied_skip_indexes[index_idx].granules_dropped.fetch_add(excluded, std::memory_order_relaxed);
-
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
+            if (!ranges.ranges.empty())
+                stats.parts_after_disjunctions.fetch_add(1, std::memory_order_relaxed);
         }
 
     }
@@ -1815,8 +1828,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     /// Perform top-K optimization during index analysis itself? Not with sampling: its filter runs after the read and
     /// can discard every row of the granules selected here.
-    const bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
+    bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
         && !top_k_filter_info->where_clause && !result.sampling.use_sampling;
+    /// TODO(unique-key): support top-k filtering by skip index.
+    perform_top_k_optimization &= !metadata_snapshot->hasUniqueKey();
     const bool top_k_handle_ties = perform_top_k_optimization && (top_k_filter_info->num_sort_columns > 1 || skip_indexes.skip_index_for_top_k_filtering->index.granularity > 1);
 
     size_t num_threads = std::min<size_t>(num_streams, parts_with_ranges.size());
@@ -2004,7 +2019,6 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const size_t sum_marks_before_top_k = parts_with_ranges.getMarksCountAllParts();
     size_t sum_marks_after_top_k = 0;
     size_t sum_parts_after_top_k = 0;
-    size_t sum_parts_with_top_k_index = 0;
     if (perform_top_k_optimization)
     {
         std::vector<MarkRanges> top_k_granules_result;
@@ -2014,10 +2028,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
         {
             if (!parts_top_k_granules[part_index].empty())
-            {
-                ++sum_parts_with_top_k_index;
                 parts_with_ranges[part_index].ranges = std::move(top_k_granules_result[part_index]);
-            }
             if (!parts_with_ranges[part_index].ranges.empty())
             {
                 sum_parts_after_top_k++;
@@ -2040,38 +2051,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             if (used)
                 add_used_index(index_and_condition.index);
 
-        if (!parts_with_ranges.empty())
-        {
-            const auto storage_id = parts_with_ranges.front().data_part->storage.getStorageID();
-            for (auto [applied, index_and_condition] : std::views::zip(stats.applied_skip_indexes, skip_indexes.useful_indices))
-            {
-                const size_t parts = applied.total_parts.load(std::memory_order_relaxed);
-                if (parts == 0)
-                    continue;
-
-                const size_t granules_before = applied.total_granules.load(std::memory_order_relaxed);
-                context->getQueryContext()->addDataSkippingIndexReadStats(storage_id, index_and_condition.index->index.name, DataSkippingIndexReadStats{
-                    .parts = parts,
-                    .granules_before = granules_before,
-                    .granules_after = granules_before - applied.granules_dropped.load(std::memory_order_relaxed),
-                    .elapsed_us = applied.elapsed_us.load(std::memory_order_relaxed)});
-            }
-        }
-
         if (perform_top_k_optimization && sum_marks_after_top_k < sum_marks_before_top_k)
             add_used_index(skip_indexes.skip_index_for_top_k_filtering);
-
-        if (perform_top_k_optimization && sum_parts_with_top_k_index != 0)
-        {
-            context->getQueryContext()->addDataSkippingIndexReadStats(
-                parts_with_ranges.front().data_part->storage.getStorageID(),
-                skip_indexes.skip_index_for_top_k_filtering->index.name,
-                DataSkippingIndexReadStats{
-                    .parts = sum_parts_with_top_k_index,
-                    .granules_before = sum_marks_before_top_k,
-                    .granules_after = sum_marks_after_top_k,
-                    .elapsed_us = top_k_elapsed_us.load(std::memory_order_relaxed)});
-        }
     }
 
     if (metadata_snapshot->hasPrimaryKey())
@@ -2146,7 +2127,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                 .type = ReadFromMergeTree::IndexType::Skip,
                 .name = "<Combined skip indexes>",
                 .description = "Final set of granules after AND/OR processing",
-                .num_parts_after = stats.parts_after_primary_key.load(std::memory_order_relaxed),
+                .num_parts_after = stats.parts_after_disjunctions.load(std::memory_order_relaxed),
                 .num_granules_after = stats.marks_after_disjunctions.load(std::memory_order_relaxed)});
         }
     }
@@ -2230,9 +2211,9 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     /// any change to the running set (a different ignore list, an index dropped/added/redefined, skip
     /// indexes off) changes the key, and a query that did not run an index never reads a verdict
     /// produced by it. Each index contributes a stable identity: its name, its granularity, and the
-    /// tree hash of its definition AST (type, expression, arguments). name and granularity are plain
-    /// members of ASTIndexDeclaration and are not part of its tree hash, so they are folded in
-    /// separately; otherwise two indexes with the same expression and type but a different name or
+    /// tree hash of its definition AST (type, expression, arguments). name and granularity are also
+    /// folded in separately, so that the key stays correct regardless of what the tree hash covers:
+    /// otherwise two indexes with the same expression and type but a different name or
     /// granularity would share a key (the partially-materialized case: a verdict produced while one
     /// index ran could be served to a query running only the other). The name is length-prefixed so
     /// distinct (name, granularity) pairs cannot collide by concatenation. Index names are unique
@@ -2753,7 +2734,8 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr,
     bool enable_parallel_reading,
-    std::shared_ptr<ParallelReadingExtension> extension_) const
+    std::shared_ptr<ParallelReadingExtension> extension_,
+    bool build_empty_step_for_distributed_read) const
 {
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
@@ -2763,7 +2745,10 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     }
     else if (!parts)
         return {};
-    else if (parts->empty())
+    /// A deserialized bucketed read still needs a step when this replica's snapshot is empty;
+    /// initializePipeline resolves it to an empty read, or to a retryable divergence error when the
+    /// coordinator pinned bucket marks to parts this replica does not have.
+    else if (parts->empty() && !build_empty_step_for_distributed_read)
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -3632,20 +3617,26 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
-    LoggerPtr log)
+    LoggerPtr log,
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
-    if (!index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
+    /// A reader kept between calls is only created for an index whose file the part has.
+    if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
         LOG_DEBUG(log, "File for index {} does not exist ({}.*). Skipping it.", backQuote(index_helper->index.name),
             (fs::path(part_info->getDataPartStorage()->getFullPath()) / index_helper->getFileName()).string());
         return {ranges, in_read_hints};
     }
 
-    /// Whether we should use a more optimal filtering.
-    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering() && !use_skip_indexes_for_disjunctions;
-
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
+
+    /// Whether we should use a more optimal filtering. The decision depends on the whole part and not on the ranges
+    /// of this call, so that the calls for the tasks of one part agree.
+    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
+        && index_helper->supportsBulkFiltering()
+        && condition->useBulkFilteringForPart(index_granularity.getMarksCountForSkipIndex(skip_index_granularity))
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
     size_t marks_count = index_granularity.getMarksCountWithoutFinal();
 
     const auto & index_granularity_info = part_info->getIndexGranularityInfo();
@@ -3673,15 +3664,23 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         index_ranges.push_back(index_range);
     }
 
-    MergeTreeIndexReader reader(
-        index_helper, part_info,
-        index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
-        index_ranges,
-        mark_cache,
-        uncompressed_cache,
-        vector_similarity_index_cache,
-        reader_settings,
-        /*interruptible_marks_read=*/ true);
+    /// A kept reader is created over the granules of the first call, as a reader of one call would be: the size of what it
+    /// reads chooses the buffers, e.g. direct I/O for a large read. Later calls extend how far it reads.
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    auto & reader_ptr = kept_reader ? *kept_reader : own_reader;
+    if (!reader_ptr)
+        reader_ptr = std::make_unique<MergeTreeIndexReader>(
+            index_helper, part_info,
+            index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
+            index_ranges,
+            mark_cache,
+            uncompressed_cache,
+            vector_similarity_index_cache,
+            reader_settings,
+            /*interruptible_marks_read=*/ true);
+    else
+        reader_ptr->adjustRightMark(getLastMark(index_ranges));
+    MergeTreeIndexReader & reader = *reader_ptr;
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
@@ -3703,16 +3702,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (is_unknown || position >= rpn_size)
                     return;
 
-                const auto bit_index = (range_begin * rpn_size) + position;
-                if (bit_index >= partial_disjunction_result.size())
+                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
+                if (bit_index >= partial_disjunction_result.bits.size())
                 {
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.size(), range_begin, position);
+                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
                 }
 
-                partial_disjunction_result[bit_index] = element_result;
+                partial_disjunction_result.bits[bit_index] = element_result;
             };
         }
         return nullptr;
@@ -3721,7 +3720,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
+        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
+        reader.read(0, condition.get(), granule, &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
@@ -3794,74 +3794,128 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
     else if (bulk_filtering)
     {
-        IMergeTreeIndexCondition::FilteredGranules filtered_granules;
-        MergeTreeIndexBulkGranulesPtr granules;
-        auto filter_granules = [&]
+        /// Granules are evaluated in batches. A batch is not tied to one index range: when an earlier index
+        /// or the primary key leaves the ranges fragmented, it collects the granules of many ranges, so the
+        /// number of evaluations of the condition depends on the number of granules and not on the number of
+        /// ranges. `batchCapacity` bounds a `minmax` batch by both `max_block_size` and the size of the
+        /// bounds in bytes. A `set` batch is limited by the number of values across its granules.
+        const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
+
+        /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
+        /// granule instead: a later index may restore its marks by merging the ranges across a seek gap, and
+        /// the final merge must still exclude them.
+        const bool report_rejected_granules = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
+
+        /// The granules of a batch are numbered densely from zero in the order they are read, because they
+        /// are not consecutive index marks once the batch spans several ranges. A segment maps a run of
+        /// these numbers back to the index marks of one range.
+        struct BatchSegment
         {
-            auto batch = condition->getPossibleGranules(granules);
-            filtered_granules.append_range(batch);
-            granules.reset();
+            size_t range_idx;
+            size_t index_mark_begin;
+            size_t num_granules;
+        };
+        VectorWithMemoryTracking<BatchSegment> batch_segments;
+        MergeTreeIndexBulkGranulesPtr batch_granules;
+        size_t num_granules_in_batch = 0;
+
+        auto filter_batch = [&]
+        {
+            /// Observable signal that the vectorized bulk path was actually taken for this
+            /// part (as opposed to silently falling back to the per-granule scalar path).
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringEvaluatedGranules, num_granules_in_batch);
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringBatches);
+
+            /// Granule numbers are visited in ascending order, so the segment is found by moving forward.
+            size_t segment_idx = 0;
+            size_t segment_first_granule = 0;
+            auto data_range_of = [&](size_t granule_num)
+            {
+                while (granule_num >= segment_first_granule + batch_segments[segment_idx].num_granules)
+                {
+                    segment_first_granule += batch_segments[segment_idx].num_granules;
+                    ++segment_idx;
+                }
+                const BatchSegment & segment = batch_segments[segment_idx];
+                const size_t index_mark = segment.index_mark_begin + (granule_num - segment_first_granule);
+                return MarkRange(
+                    std::max(ranges[segment.range_idx].begin, index_mark * skip_index_granularity),
+                    std::min(ranges[segment.range_idx].end, (index_mark + 1) * skip_index_granularity));
+            };
+
+            auto report_rejected = [&](size_t granule_num_begin, size_t granule_num_end)
+            {
+                if (!report_rejected_granules)
+                    return;
+                for (size_t granule_num = granule_num_begin; granule_num < granule_num_end; ++granule_num)
+                {
+                    const MarkRange data_range = data_range_of(granule_num);
+                    for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
+                        condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(mark));
+                }
+            };
+
+            /// `getPossibleGranules` returns granule numbers in ascending order.
+            size_t next_granule_num = 0;
+            for (size_t granule_num : condition->getPossibleGranules(batch_granules))
+            {
+                report_rejected(next_granule_num, granule_num);
+                next_granule_num = granule_num + 1;
+
+                const MarkRange data_range = data_range_of(granule_num);
+                if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
+                    res.push_back(data_range);
+                else
+                    res.back().end = data_range.end;
+            }
+            report_rejected(next_granule_num, num_granules_in_batch);
+
+            /// Release the memory of the batch before the next one starts.
+            batch_granules.reset();
+            batch_segments.clear();
+            num_granules_in_batch = 0;
         };
 
-        size_t current_granule_num = 0;
         for (size_t i = 0; i < ranges_size; ++i)
         {
             const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
+            size_t index_mark = index_range.begin;
+            while (index_mark < index_range.end)
             {
                 if (query_status)
                     query_status->throwIfKilled();
-                reader.read(index_mark, current_granule_num, granules);
-                ++current_granule_num;
-                /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
-                if (granules->numValues() >= DEFAULT_BLOCK_SIZE)
-                    filter_granules();
+
+                if (!batch_granules)
+                    batch_granules = index_helper->createIndexBulkGranules();
+
+                /// Not zero: a full batch is evaluated right after the read that filled it.
+                const size_t capacity = batch_granules->batchCapacity(max_granules_in_batch);
+                const size_t granules_read = reader.readRange(
+                    index_mark, std::min(index_range.end - index_mark, capacity), num_granules_in_batch, *batch_granules);
+
+                batch_segments.push_back({i, index_mark, granules_read});
+                num_granules_in_batch += granules_read;
+                index_mark += granules_read;
+
+                if (batch_granules->batchCapacity(max_granules_in_batch) == 0)
+                    filter_batch();
             }
         }
-        if (granules)
-            filter_granules();
-
-        if (filtered_granules.empty())
-            return {res, read_hints};
-
-        auto it = filtered_granules.begin();
-        current_granule_num = 0;
-        for (size_t i = 0; i < ranges_size; ++i)
-        {
-            const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
-            {
-                if (current_granule_num == *it)
-                {
-                    MarkRange data_range(
-                        std::max(ranges[i].begin, index_mark * skip_index_granularity),
-                        std::min(ranges[i].end, (index_mark + 1) * skip_index_granularity));
-
-                    if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
-                        res.push_back(data_range);
-                    else
-                        res.back().end = data_range.end;
-
-                    ++it;
-                    if (it == filtered_granules.end())
-                        break;
-                }
-
-                ++current_granule_num;
-            }
-
-            if (it == filtered_granules.end())
-                break;
-        }
+        if (num_granules_in_batch)
+            filter_batch();
     }
     else
     {
         /// Some granules can cover two or more ranges,
         /// this variable is stored to avoid reading the same granule twice.
-        MergeTreeIndexGranulePtr granule = nullptr;
+        /// A kept reader lends its granule object, so that each call does not create one. A vector similarity granule
+        /// can be owned by its cache, so it is never reused.
+        MergeTreeIndexGranulePtr own_granule;
+        MergeTreeIndexGranulePtr & granule = kept_reader && !index_helper->isVectorSimilarityIndex()
+            ? reader.getReusableGranule() : own_granule;
+        bool granule_read = false;
         size_t last_index_mark = 0;
+        const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3872,12 +3926,13 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (query_status)
                     query_status->throwIfKilled();
 
-                if (index_mark != index_range.begin || !granule || last_index_mark != index_range.begin)
+                if (index_mark != index_range.begin || !granule_read || last_index_mark != index_range.begin)
                 {
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+                    granule_read = true;
                 }
 
-                if (index_helper->isVectorSimilarityIndex())
+                if (is_vector_similarity_index)
                 {
                     auto vector_search_results = condition->calculateApproximateNearestNeighbors(granule);
 
@@ -4113,69 +4168,19 @@ bool MergeTreeDataSelectExecutor::useSkipIndexesForDisjunctions(
 /// to see if the range qualifies on the whole condition.
 /// rpn_template_for_eval_result is a "template" only. Hence the code
 /// below only processes 5 specific RPNElement types.
-std::vector<size_t> MergeTreeDataSelectExecutor::countGranulesExcludedTogether(
-    const MarkRanges & ranges_before_merge,
-    const MarkRanges & ranges_after_merge,
-    const PartialDisjunctionResult & partial_eval_results,
-    const std::vector<PartialDisjunctionResult> & false_partial_results,
-    size_t rpn_size)
-{
-    std::vector<size_t> result(false_partial_results.size(), 0);
-    if (rpn_size == 0)
-        return result;
-
-    const size_t marks_count = partial_eval_results.size() / rpn_size;
-    boost::dynamic_bitset<> excluded(marks_count);
-    auto set_marks = [&](const MarkRanges & ranges, bool value)
-    {
-        for (const auto & range : ranges)
-        {
-            const size_t end = std::min(range.end, marks_count);
-            if (range.begin < end)
-                excluded.set(range.begin, end - range.begin, value);
-        }
-    };
-    set_marks(ranges_before_merge, true);
-    set_marks(ranges_after_merge, false);
-
-    if (excluded.none())
-        return result;
-
-    for (size_t i = 0; i < false_partial_results.size(); ++i)
-    {
-        /// A later index may have written true over a bit, then the merge did not use the false one.
-        const PartialDisjunctionResult still_false = false_partial_results[i] - partial_eval_results;
-
-        size_t last_mark = marks_count;
-        for (size_t bit = still_false.find_first(); bit != PartialDisjunctionResult::npos; bit = still_false.find_next(bit))
-        {
-            const size_t mark = bit / rpn_size;
-            if (mark == last_mark)
-                continue;
-
-            last_mark = mark;
-            if (excluded[mark])
-                ++result[i];
-        }
-    }
-
-    return result;
-}
-
 MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MarkRanges & ranges,
     const KeyCondition & rpn_template_for_eval_result,
     const PartialDisjunctionResult & partial_eval_results,
-    MergeTreeReaderSettings reader_settings,
+    const MergeTreeReaderSettings & reader_settings,
     LoggerPtr log)
 {
     MarkRanges res;
 
-    auto rpn_template_for_eval_result_string = rpn_template_for_eval_result.toString();
-
-    LOG_DEBUG(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
-              part_info.getPartName(), rpn_template_for_eval_result_string);
+    /// A task that evaluates the indexes itself merges its results too, so this runs once per task.
+    LOG_TEST(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
+              part_info.getPartName(), rpn_template_for_eval_result.toString());
 
     const auto & index_granularity_info = part_info.getIndexGranularityInfo();
     const size_t min_marks_for_seek = roundRowsOrBytesToMarks(
@@ -4185,14 +4190,19 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                 index_granularity_info.index_granularity_bytes);
 
     /// Evaluate the RPN over all the ranges.
-    auto rpn = rpn_template_for_eval_result.getRPN();
+    const auto & rpn = rpn_template_for_eval_result.getRPN();
 
     /// One bit per element of the RPN template per mark, see `filterPartsByPrimaryKeyAndSkipIndexes`.
-    const size_t marks_count = part_info.getIndexGranularity().getMarksCountWithoutFinal();
-    if (partial_eval_results.size() != marks_count * rpn.size())
+    if (partial_eval_results.bits.size() != partial_eval_results.marks_count * rpn.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Partial disjunction results have {} bits, expected {} marks * {} RPN elements, RPN = {}",
-            partial_eval_results.size(), marks_count, rpn.size(), rpn_template_for_eval_result_string);
+            partial_eval_results.bits.size(), partial_eval_results.marks_count, rpn.size(), rpn_template_for_eval_result.toString());
+    for (const auto & range : ranges)
+        if (range.begin < partial_eval_results.first_mark || range.end > partial_eval_results.first_mark + partial_eval_results.marks_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Range [{}, {}) is out of the marks [{}, {}) of partial disjunction results, RPN = {}",
+                range.begin, range.end, partial_eval_results.first_mark,
+                partial_eval_results.first_mark + partial_eval_results.marks_count, rpn_template_for_eval_result.toString());
 
     std::vector<bool> rpn_stack;
     for (auto range : ranges)
@@ -4205,7 +4215,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
             {
                 if (element.function == KeyCondition::RPNElement::FUNCTION_UNKNOWN)
                 {
-                    rpn_stack.emplace_back(partial_eval_results[(range_begin * rpn.size()) + position]);
+                    rpn_stack.emplace_back(partial_eval_results.bits[partial_eval_results.bitIndex(range_begin, rpn.size(), position)]);
                 }
                 else if (element.function == KeyCondition::RPNElement::FUNCTION_NOT)
                 {
@@ -4238,13 +4248,13 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                     rpn_stack.emplace_back(false);
                 }
                 else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result_string);
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result.toString());
 
                 position++;
             }
 
             if (rpn_stack.size() != 1)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result_string);
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result.toString());
 
             if (rpn_stack[0])
             {

@@ -57,3 +57,26 @@ SELECT accurateCast(materialize(toUInt16(257)), 'Enum8(\'a\' = 1)') SETTINGS che
 SELECT materialize(toUInt8(2)) IN (SELECT CAST(materialize(toUInt8(2)), 'Enum8(\'a\' = 1)')), materialize(toUInt8(2)) NOT IN (SELECT CAST(materialize(toUInt8(2)), 'Enum8(\'a\' = 1)')) SETTINGS check_conversion_from_numbers_to_enum = 0;
 SELECT materialize(toUInt16(2)) IN (SELECT CAST(materialize(toUInt8(2)), 'Enum16(\'a\' = 1)')) SETTINGS check_conversion_from_numbers_to_enum = 0;
 SELECT tuple(materialize(toUInt8(2))) IN (SELECT tuple(CAST(materialize(toUInt8(2)), 'Enum8(\'a\' = 1)'))) SETTINGS check_conversion_from_numbers_to_enum = 0;
+
+-- An accurate cast checks an Enum value like the number it stores.
+SELECT accurateCastOrNull(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44)'), accurateCastOrNull(materialize(CAST('a', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44)');
+SELECT accurateCastOrNull(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Enum8(\'a\' = 1)'), accurateCastOrNull(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Enum16(\'a\' = 1)');
+SELECT accurateCastOrNull(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)'), 'Enum8(\'a\' = 1, \'x\' = 44)');
+SELECT accurateCastOrDefault(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44)'), accurateCastOrDefault(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44, \'d\' = 5)', CAST('d', 'Enum8(\'a\' = 1, \'x\' = 44, \'d\' = 5)'));
+SELECT x, accurateCastOrNull(x, 'Enum8(\'a\' = 1, \'x\' = 44)') FROM (SELECT arrayJoin(['a', NULL, 'c', 'x', 'b']::Array(Nullable(Enum16('a' = 1, 'b' = 2, 'x' = 44, 'c' = 300)))) AS x);
+SELECT accurateCastOrNull(tuple(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)'))), 'Tuple(Enum8(\'a\' = 1, \'x\' = 44))'), accurateCastOrNull(tuple(materialize(toInt16(300))), 'Tuple(Enum8(\'a\' = 1, \'x\' = 44))');
+SELECT accurateCastOrNull(CAST(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Variant(Enum16(\'a\' = 1, \'c\' = 300), UInt64)'), 'Enum8(\'a\' = 1, \'x\' = 44)');
+SELECT accurateCastOrNull(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1)') SETTINGS check_conversion_from_numbers_to_enum = 0;
+-- controls: a value that fits converts in both directions
+SELECT accurateCast(materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)')), 'Enum8(\'x\' = 44)'), accurateCast(materialize(CAST('a', 'Enum8(\'a\' = -5)')), 'Enum16(\'a\' = -5)');
+SELECT accurateCast(materialize(CAST('c', 'Enum16(\'a\' = 1, \'c\' = 300)')), 'Enum8(\'a\' = 1, \'x\' = 44)'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT toInt8(accurateCast(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Enum8(\'a\' = 1)')); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
+SELECT materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)')), materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
+SELECT tuple(materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))) IN (SELECT tuple(CAST('x', 'Enum8(\'x\' = 44)'))), materialize(CAST('c', 'Nullable(Enum16(\'x\' = 44, \'c\' = 300))')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
+SELECT [materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]);
+SELECT [materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]); -- { serverError CANNOT_CONVERT_TYPE }
+DROP TABLE IF EXISTS t_enum16_in_enum8;
+CREATE TABLE t_enum16_in_enum8 (e Enum16('x' = 44, 'c' = 300)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_enum16_in_enum8 VALUES ('x'), ('c');
+SELECT count() FROM t_enum16_in_enum8 WHERE e IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
+DROP TABLE t_enum16_in_enum8;

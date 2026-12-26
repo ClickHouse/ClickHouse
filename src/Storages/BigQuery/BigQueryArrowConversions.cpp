@@ -63,7 +63,8 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
     if (nullable)
     {
         values = nullable->getNestedColumnPtr();
-        own_nulls = nullable->getNullMapData();
+        /// A column without a null map has no NULLs.
+        own_nulls = nullable->tryGetNullMapData();
     }
 
     const size_t rows = values->size();
@@ -121,7 +122,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             }
             if (!nullable)
                 return result;
-            return ColumnNullable::create(std::move(result), nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(std::move(result), nullable->tryGetNullMapColumnPtr());
         }
         case BigQueryField::Type::Record:
         {
@@ -136,10 +137,10 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             if (!nullable)
                 return result;
             if (declared_type->isNullable())
-                return ColumnNullable::create(result, nullable->getNullMapColumnPtr());
+                return ColumnNullable::create(result, nullable->tryGetNullMapColumnPtr());
 
             /// The record is NULLABLE, and the column is declared without `Nullable`: a NULL is a record of defaults.
-            if (memoryIsZero(own_nulls->data(), 0, own_nulls->size()))
+            if (!own_nulls || memoryIsZero(own_nulls->data(), 0, own_nulls->size()))
                 return result;
             auto with_defaults = result->cloneEmpty();
             with_defaults->reserve(rows);

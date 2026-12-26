@@ -18,7 +18,6 @@ namespace DB
 
 class IMergeTreeDataPart;
 class MergeTreeData;
-using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 using MergeTreeMutableDataPartPtr = std::shared_ptr<IMergeTreeDataPart>;
 class IDataPartStorage;
 using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
@@ -28,15 +27,19 @@ using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
 class PartitionWriteGuard;
 
 /// One unique-key write (INSERT, DELETE, MERGE): its part and the bitmaps that kill the rows it replaces
-/// become visible at one csn. Inside the partition's critical section, so `stage` sees every committed write:
-///   0. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
-///   1. stage: write the bitmaps. Durable, not visible;
-///   2. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
+/// become visible at one csn:
+///   0. prepare: work that needs no guard, before it is taken.
+/// Then inside the partition's critical section, so `stage` sees every committed write:
+///   1. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
+///   2. stage: write the bitmaps. Not visible;
+///   3. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
 ///      committing transaction, so this precedes the commit;
-///   3. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
+///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
-/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write.
-/// `UniqueKeyTxnManager` drives the steps; the implementation supplies `stage` and `publish`.
+/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write. A write that staged nothing, or
+/// that `abort` refused, waits for the newest committed part instead, so it reads the rows it lost to.
+/// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
+/// `stage` and `publish`, and optionally `prepare`.
 class IUniqueKeyCommit
 {
 public:
@@ -44,7 +47,7 @@ public:
     {
         /// The parts a staged bitmap was written for
         std::vector<MergeTreePartInfo> targets;
-        /// The bitmaps this write copied in rather than wrote (`DeleteBitmapStore::selectCarriedBitmaps`)
+        /// The bitmaps this write carried from its sources (`DeleteBitmapStore::selectCarriedBitmaps`)
         std::vector<DeleteBitmapStore::BitmapLink> carried;
 
         /// `targets` plus the targets of `carried`
@@ -65,6 +68,9 @@ public:
     /// Names this write in the commit protocol's log lines
     [[nodiscard]] virtual std::string_view writeKind() const = 0;
 
+    /// Work that needs no partition guard, run before it is taken; a throw rolls the transaction back like one from `stage`
+    virtual void prepare() {}
+
     /// Put everything on disk inside the part this write will publish
     virtual std::optional<StagedWrite> stage(const PartitionWriteGuard & guard) = 0;
 
@@ -79,8 +85,8 @@ void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::stri
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
 
-/// For a caller with no query context that knows the answer -- today only the background merge task,
-/// which is handed the OPTIMIZE query's transaction as a member. Prefer the overload above: it
+/// For a caller with no query context that knows the answer -- today only the background merge and
+/// mutation tasks, which are handed the statement's transaction. Prefer the overload above: it
 /// cannot be passed the wrong transaction.
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
@@ -106,6 +112,10 @@ public:
 private:
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
+
+    /// Waits until the committed Active parts are visible. Their csn is read under the guard, as a merge in flight could hide
+    /// the winner's part afterwards; the wait is outside it, so it blocks no other writer.
+    void waitForCommittedPartsVisible(const String & partition_id, std::optional<PartitionWriteGuard> & write_guard) const;
 
     /// The pessimistic write lock for a partition
     std::mutex & partitionLock(const String & partition_id);

@@ -1,12 +1,11 @@
 #pragma once
 
-#include <iostream>
-
 namespace DB
 {
 
 
 // Interface, which handles descriptor pairs, that could be attached to an embedded client.
+// The client reads and writes the descriptors through its own buffers.
 class IClientDescriptorSet
 {
 public:
@@ -17,17 +16,9 @@ public:
         int err = -1;
     };
 
-    struct StreamSet
-    {
-        std::istream & in;
-        std::ostream & out;
-        std::ostream & err;
-    };
     virtual DescriptorSet getDescriptorsForClient() = 0;
 
     virtual DescriptorSet getDescriptorsForServer() = 0;
-
-    virtual StreamSet getStreamsForClient() = 0;
 
     [[nodiscard]] virtual bool isPty() const = 0;
 

@@ -1,8 +1,8 @@
 all rows
 all_1_1_0	a	a	['LZ4']
-all_1_1_0	b	b	['ZSTD(1)']
+all_1_1_0	b	b	['ZSTD']
 all_2_2_0	a	a	['LZ4']
-all_2_2_0	b	b	['ZSTD(1)']
+all_2_2_0	b	b	['ZSTD']
 where part_name
 all_1_1_0	a
 all_1_1_0	b

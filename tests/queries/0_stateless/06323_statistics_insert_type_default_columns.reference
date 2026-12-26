@@ -1,0 +1,42 @@
+t_stats_defaults_compact	1
+t_stats_defaults_no_sparse	1
+t_stats_defaults_wide	1
+t_stats_defaults_compact	Compact	d_dec	['Basic','UniqV2']	1	\'0\'	\'0\'
+t_stats_defaults_compact	Compact	d_f64	['Basic','UniqV2']	1	0.	0.
+t_stats_defaults_compact	Compact	d_fs	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_compact	Compact	d_s	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_compact	Compact	d_u64	['Basic','UniqV2']	1	0	0
+t_stats_defaults_compact	Compact	f_neg	['Basic','UniqV2']	1	-0.	-0.
+t_stats_defaults_compact	Compact	k	['Basic','UniqV2']	9949	1	10000
+t_stats_defaults_compact	Compact	lc	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_compact	Compact	n	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_compact	Compact	n_hidden	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_compact	Compact	u_last	['Basic','UniqV2']	2	0	42
+t_stats_defaults_no_sparse	Wide	d_dec	['Basic','UniqV2']	1	\'0\'	\'0\'
+t_stats_defaults_no_sparse	Wide	d_f64	['Basic','UniqV2']	1	0.	0.
+t_stats_defaults_no_sparse	Wide	d_fs	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_no_sparse	Wide	d_s	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_no_sparse	Wide	d_u64	['Basic','UniqV2']	1	0	0
+t_stats_defaults_no_sparse	Wide	f_neg	['Basic','UniqV2']	1	-0.	-0.
+t_stats_defaults_no_sparse	Wide	k	['Basic','UniqV2']	9949	1	10000
+t_stats_defaults_no_sparse	Wide	lc	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_no_sparse	Wide	n	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_no_sparse	Wide	n_hidden	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_no_sparse	Wide	u_last	['Basic','UniqV2']	2	0	42
+t_stats_defaults_wide	Wide	d_dec	['Basic','UniqV2']	1	\'0\'	\'0\'
+t_stats_defaults_wide	Wide	d_f64	['Basic','UniqV2']	1	0.	0.
+t_stats_defaults_wide	Wide	d_fs	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_wide	Wide	d_s	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_wide	Wide	d_u64	['Basic','UniqV2']	1	0	0
+t_stats_defaults_wide	Wide	f_neg	['Basic','UniqV2']	1	-0.	-0.
+t_stats_defaults_wide	Wide	k	['Basic','UniqV2']	9949	1	10000
+t_stats_defaults_wide	Wide	lc	['Basic','UniqV2']	1	\N	\N
+t_stats_defaults_wide	Wide	n	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_wide	Wide	n_hidden	['Basic','UniqV2']	0	\N	\N
+t_stats_defaults_wide	Wide	u_last	['Basic','UniqV2']	2	0	42
+10000
+1
+1
+1000	5	1	5
+s	['Basic','UniqV2']	5	\N	\N
+v	['Basic','UniqV2']	5	1	5

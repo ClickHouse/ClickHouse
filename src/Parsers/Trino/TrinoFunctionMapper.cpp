@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Common/checkStackSize.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <base/defines.h>
@@ -329,8 +330,6 @@ const UnorderedMapWithMemoryTracking<String, String> & getRenames()
         {"from_iso8601_date", "toDate"},
         {"at_timezone", "toTimeZone"},
         {"from_unixtime_nanos", "fromUnixTimestamp64Nano"},
-        /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
-        {"to_unixtime", "toUnixTimestamp"},
         {"date_parse", "parseDateTime"},
         {"format_datetime", "formatDateTimeInJodaSyntax"},
         {"parse_datetime", "parseDateTimeInJodaSyntax"},
@@ -679,6 +678,39 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             requireArguments(function, arguments, 1, 2, "(unixtime[, zone]) - fixed offsets are not translated");
             function.name = "toDateTime64";
             arguments.insert(arguments.begin() + 1, make_intrusive<ASTLiteral>(UInt64(3)));
+        }},
+        {"to_unixtime", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
+            requireArguments(function, arguments, 1, 1, "(timestamp)");
+            /// `addSeconds(x, 0)` keeps the precision of a `DateTime64`, but a `Date` after 2106 wraps through the 32-bit `DateTime`.
+            /// A cast to `DateTime64(0)` does not wrap, so when it is exactly 2^32 seconds ahead that is added back. The cast reads
+            /// strings by `cast_string_to_date_time_mode` or gives NULL, so they keep the `addSeconds` result.
+            /// Both work per type inside `Variant` and `Dynamic`.
+            /// The check costs about 3x, so it runs only for types that may hold a `Date`; the type test folds to a constant.
+            /// The expression uses its input six times. It is bound to a lambda variable, so the argument is in the AST once and
+            /// nested `to_unixtime` calls grow linearly, not as 6^n.
+            const String variable = "__trino_to_unixtime_arg";
+            ASTPtr value = make_intrusive<ASTIdentifier>(variable);
+            ASTPtr seconds = makeFunctionWithArguments(
+                "toFloat64", {makeFunctionWithArguments("addSeconds", {value, make_intrusive<ASTLiteral>(UInt64(0))})});
+            ASTPtr cast_seconds = makeFunctionWithArguments(
+                "toFloat64",
+                {makeFunctionWithArguments("accurateCastOrNull", {value, make_intrusive<ASTLiteral>(String("DateTime64(0)"))})});
+            ASTPtr wrap_seconds = make_intrusive<ASTLiteral>(UInt64(1) << 32);
+            ASTPtr wrapped
+                = makeFunctionWithArguments("equals", {makeFunctionWithArguments("minus", {cast_seconds, seconds}), wrap_seconds});
+            ASTPtr may_hold_date = makeFunctionWithArguments(
+                "match", {makeFunctionWithArguments("toTypeName", {value}), make_intrusive<ASTLiteral>(String("\\b(Date|Dynamic)\\b"))});
+            ASTPtr body = makeFunctionWithArguments(
+                "if",
+                {may_hold_date,
+                 makeFunctionWithArguments("if", {wrapped, makeFunctionWithArguments("plus", {seconds, wrap_seconds}), seconds}),
+                 seconds});
+            node = makeFunctionWithArguments(
+                "arrayElement",
+                {makeFunctionWithArguments("arrayMap", {makeLambda({variable}, body), makeFunctionWithArguments("array", {arguments[0]})}),
+                 make_intrusive<ASTLiteral>(UInt64(1))});
         }},
         {"from_iso8601_timestamp", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
@@ -1372,6 +1404,8 @@ void applyToFunction(ASTPtr & node, ASTFunction & function)
 
 void visit(ASTPtr & node)
 {
+    checkStackSize();
+
     if (!node)
         return;
 

@@ -8,7 +8,7 @@ namespace DB
 
 NullWriteBuffer NullOutputFormat::empty_buffer;
 
-NullOutputFormat::NullOutputFormat(SharedHeader header) : IOutputFormat(header, empty_buffer) {}
+NullOutputFormat::NullOutputFormat(SharedHeader header) : IOutputFormat(std::move(header), empty_buffer) {}
 
 void registerOutputFormatNull(FormatFactory & factory);
 void registerOutputFormatNull(FormatFactory & factory)
@@ -21,6 +21,9 @@ void registerOutputFormatNull(FormatFactory & factory)
     {
         return std::make_shared<NullOutputFormat>(std::make_shared<const Block>(sample));
     });
+
+    /// The output buffer is shared by all threads, so nothing can be written to it.
+    factory.markOutputFormatDoesNotSupportUTF8BOM("Null");
 
     factory.setDocumentation("Null", Documentation{
         .description = R"DOCS_MD(

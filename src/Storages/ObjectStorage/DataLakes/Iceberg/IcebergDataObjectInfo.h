@@ -13,6 +13,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <base/types.h>
 
+#include <functional>
+
 
 namespace DB::Iceberg
 {
@@ -120,6 +122,10 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
 
     void addEqualityDeleteObject(const Iceberg::ProcessedManifestFileEntryPtr & equality_delete_object, const String & resolved_storage_path);
     Iceberg::IcebergObjectSerializableInfo info;
+    /// Makes the object metadata of a position delete file of this data file from the table records. Returns nothing
+    /// unless the source reads the data file itself without an object metadata request.
+    std::function<std::optional<ObjectMetadata>(const Iceberg::PositionDeleteObject &)> position_delete_metadata_from_table
+        = [](const Iceberg::PositionDeleteObject &) { return std::optional<ObjectMetadata>(); };
 
     VectorWithMemoryTracking<UInt64> split_offsets;
 };

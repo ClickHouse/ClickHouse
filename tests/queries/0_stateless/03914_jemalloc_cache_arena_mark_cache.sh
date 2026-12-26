@@ -40,7 +40,9 @@ after_bytes=$($CLICKHOUSE_CLIENT -q "
 echo "after_select	$(( after_bytes > before_bytes ? 1 : 0 ))"
 
 # Verify cache arena is active (marks landed in the dedicated arena)
-$CLICKHOUSE_CLIENT -q "
+# SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+# about the server's state (e.g. high CPU usage) would reach stderr.
+$CLICKHOUSE_CLIENT --send_logs_level=error -q "
     SYSTEM RELOAD ASYNCHRONOUS METRICS;
     SELECT 'arena_active', value > 0 FROM system.asynchronous_metrics
     WHERE metric = 'jemalloc.cache_arena.pactive'"

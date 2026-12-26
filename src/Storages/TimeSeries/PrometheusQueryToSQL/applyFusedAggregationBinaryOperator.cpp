@@ -35,8 +35,7 @@ namespace
             return nullptr;
 
         /// `by (__name__)` keeps the metric name; the operator then drops it and must detect duplicate series.
-        const auto & labels = aggregation->labels;
-        if (aggregation->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end()))
+        if (aggregationOperatorKeepsMetricName(aggregation))
             return nullptr;
 
         return aggregation;
@@ -129,9 +128,7 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
         builder.from_table = context.subqueries.back().name;
 
         ASTPtr new_group = transformGroupASTForAggregationOperator(
-            left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
-        if (res.metric_name_dropped)
-            res.single_metric_name = false;
+            left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
 
         builder.select_list.push_back(std::move(new_group));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);

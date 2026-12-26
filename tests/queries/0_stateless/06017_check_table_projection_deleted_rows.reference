@@ -1,0 +1,82 @@
+parts
+all_1_1_0_4	1000	1
+all_3_3_0_4	1000	1
+all_5_5_0	1000	0
+existing rows of the parts: all, matching the WHERE of p_where
+all_1_1_0_4	666	167
+all_3_3_0_4	800	200
+all_5_5_0	1000	250
+rows of the projection parts: p_normal, p_where, p_count
+all_1_1_0_4	1000
+all_3_3_0_4	800
+all_5_5_0	1000
+all_1_1_0_4	250
+all_3_3_0_4	200
+all_5_5_0	250
+all_1_1_0_4	1000
+all_3_3_0_4	800
+all_5_5_0	1000
+existing rows by group
+0	1007168	616
+1	1007917	617
+2	1008666	617
+3	1008416	616
+check without the setting
+0
+all_1_1_0_4	p_normal
+check with the setting
+0
+broken projection parts
+all_1_1_0_4	p_count	1	713
+all_1_1_0_4	p_keyless	1	713
+all_1_1_0_4	p_no_count	1	713
+all_1_1_0_4	p_normal	1	713
+all_1_1_0_4	p_where	1	713
+all_3_3_0_4	p_count	0	0
+all_3_3_0_4	p_keyless	0	0
+all_3_3_0_4	p_no_count	0	0
+all_3_3_0_4	p_normal	0	0
+all_3_3_0_4	p_where	0	0
+all_5_5_0	p_count	0	0
+all_5_5_0	p_keyless	0	0
+all_5_5_0	p_no_count	0	0
+all_5_5_0	p_normal	0	0
+all_5_5_0	p_where	0	0
+queries do not read the broken projection parts
+0	1007168	616
+1	1007917	617
+2	1008666	617
+3	1008416	616
+a merge counts the broken projection parts and rebuilds them
+all_1_5_1_4	2466	0
+p_count	4	0
+p_keyless	1	0
+p_no_count	4	0
+p_normal	2466	0
+p_where	617	0
+0	1007168	616
+1	1007917	617
+2	1008666	617
+3	1008416	616
+all_1_5_1_4	1	
+messages
+all_1_1_0_2	0	Projection p_where of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_no_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_keyless of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows
+the part keeps failing the check until its projection parts are rebuilt
+all_1_1_0_2	0	Projection p_where of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_no_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_keyless of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows
+limit of groups
+all_1_1_0_2	0	Projection p_where of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_keyless of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_count of part all_1_1_0_2 could not be verified: its projection part has 4 groups, more than `check_query_verify_projection_max_aggregate_groups` (1)\nProjection p_no_count of part all_1_1_0_2 could not be verified: its projection part has 4 groups, more than `check_query_verify_projection_max_aggregate_groups` (1)
+p_count	0
+p_keyless	1
+p_no_count	0
+p_where	1
+replicated
+0
+p_count	4	1
+p_keyless	1	1
+p_where	250	1
+0
+materializing one projection rebuilds every broken projection part of the part
+p_count	4	0
+p_keyless	1	0
+p_where	167	0
+1

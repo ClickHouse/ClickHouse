@@ -31,6 +31,7 @@
 #include <Processors/Formats/Impl/ArrowOpaqueColumn.h>
 #include <Core/UUID.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
@@ -649,6 +650,8 @@ void RecordBatchEncoder::encodeAsOpaque(
 
 void RecordBatchEncoder::encodeField(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end)
 {
+    checkStackSize();
+
     /// Materializing only the range keeps a split batch from expanding the whole chunk. `cut` is cheap for
     /// these representations: it slices indexes or resizes a constant, it does not copy values.
     if (isColumnConst(column))
@@ -704,7 +707,7 @@ void RecordBatchEncoder::encodeField(const IColumn & column, const DataTypePtr &
     if (type->isNullable())
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(column);
-        null_map_column = &nullable.getNullMapColumn();
+        null_map_column = nullable.tryGetNullMapColumn();
         nested = &nullable.getNestedColumn();
         nested_type = removeNullable(type);
     }
