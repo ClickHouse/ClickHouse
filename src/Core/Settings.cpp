@@ -4801,7 +4801,7 @@ The same limit also bounds the number of nodes created by substituting `WITH` el
 
 The same limit also bounds the number of nodes copied when the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The nodes of the query and every copy of a body or of an argument are counted, including the copies that a later replacement drops.
 
-When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
+When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. The bodies that the function composition operator `|` copies and walks, and the `tupleElement` calls that it creates for a member access such as `x.a`, are counted as copies of lambda functions, including the copies that a later composition drops. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -8092,7 +8092,8 @@ Possible values:
 - Positive integer >= 0.
 )", 0) \
     DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
-Maximum time in seconds (fractional values allowed) to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Maximum time in seconds (fractional values allowed) to wait for another execution of the same `SELECT` or cacheable subquery to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Different outer queries can share a cached subquery. To avoid circular waits, a query already computing a cached subquery does not wait for another one.
 A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
 Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
 )", 0, \
