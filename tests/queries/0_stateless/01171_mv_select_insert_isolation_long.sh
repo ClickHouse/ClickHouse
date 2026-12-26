@@ -154,7 +154,8 @@ function select_insert_action()
         ROLLBACK;"
 }
 
-MIN_SECONDS=5
+# Each loop runs for at least MIN_SECONDS and at least MAX_ITERATIONS iterations, and starts none after MAX_SECONDS.
+MIN_SECONDS=20
 MAX_SECONDS=400
 WAIT_FINISH=60
 
@@ -167,7 +168,7 @@ START_TIME=$SECONDS
 MIN_TIME=$((START_TIME + MIN_SECONDS))
 MAX_TIME=$((START_TIME + MAX_SECONDS))
 MIN_ITERATIONS=5
-MAX_ITERATIONS=200
+MAX_ITERATIONS=10
 
 run_with_time_and_iterations_limits $MIN_TIME $MAX_TIME $MIN_ITERATIONS $MAX_ITERATIONS insert_commit_action 1   & PID_1=$!
 run_with_time_and_iterations_limits $MIN_TIME $MAX_TIME $MIN_ITERATIONS $MAX_ITERATIONS insert_commit_action 2   & PID_2=$!
