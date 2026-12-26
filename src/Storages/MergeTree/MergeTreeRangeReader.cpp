@@ -1694,7 +1694,7 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
 {
     constexpr size_t AVX512_VEC_SIZE_IN_BYTES = 64;
 
-    while (first_begin + AVX512_VEC_SIZE_IN_BYTES <= first_end)
+    while (static_cast<size_t>(first_end - first_begin) >= AVX512_VEC_SIZE_IN_BYTES)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         __m512i src = _mm512_loadu_si512(reinterpret_cast<void *>(first_begin));
@@ -1741,7 +1741,7 @@ static constexpr auto combine_filters_expand_table = []
 
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
-    while (first_begin + 64 <= first_end)
+    while (first_end - first_begin >= 64)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         for (size_t i = 0; i < 4; ++i, mask >>= 16)
