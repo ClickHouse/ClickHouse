@@ -99,8 +99,6 @@ public:
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
     int64_t getDeadBlobsQueueEstimate() override;
-
-    /// The storage has a single location, so there is never anything to replicate.
     bool hasMissingBlobsQueue() const override { return false; }
 };
 

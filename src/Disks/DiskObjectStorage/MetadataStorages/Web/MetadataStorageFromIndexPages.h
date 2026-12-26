@@ -84,7 +84,6 @@ public:
     [[nodiscard]] bool isReadOnly() const override { return true; }
     [[nodiscard]] bool isRemote() const override { return true; }
     [[nodiscard]] bool areBlobPathsRandom() const override { return false; }
-    /// Nothing is ever written, hence nothing is ever removed or replicated.
     [[nodiscard]] bool hasDeadBlobsQueue() const override { return false; }
     [[nodiscard]] bool hasMissingBlobsQueue() const override { return false; }
 };
