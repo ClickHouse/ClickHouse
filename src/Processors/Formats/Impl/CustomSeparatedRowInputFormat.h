@@ -49,6 +49,8 @@ public:
 
     using EscapingRule = FormatSettings::EscapingRule;
 
+    void setDataTypes(const DataTypes & types) override;
+
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
     void skipField(size_t /*file_column*/) override { skipField(); }
@@ -112,6 +114,7 @@ private:
     /// Enabled for reading with a known structure, where a declared `DateTime64` accepts the wrapper in the data rows,
     /// and disabled for schema inference, which stays strict.
     const bool allow_isodate_wrapper_in_header_detection;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class CustomSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
