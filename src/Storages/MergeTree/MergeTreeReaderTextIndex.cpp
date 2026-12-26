@@ -436,9 +436,6 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
             continue;
 
         const auto & search_query = search_queries[i];
-        if (search_query->getTokens().empty() && search_query->getPatterns().empty())
-            continue;
-
         if (getFoldedPostings(i))
             continue;
 
@@ -593,23 +590,18 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
 
 const PostingList * MergeTreeReaderTextIndex::getFoldedPostings(size_t column_idx) const
 {
-    if (column_sources[column_idx] == TextIndexColumnSource::AlwaysFalse)
-        return &empty_postings;
-
-    if (use_lazy_mode || column_sources[column_idx] == TextIndexColumnSource::AlwaysTrue)
+    const auto source = column_sources[column_idx];
+    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue)
         return nullptr;
 
     const auto & search_query = search_queries[column_idx];
     if (search_query->getSearchMode() == TextSearchMode::Phrase)
         return nullptr;
 
-    if (search_query->getTokens().empty() && search_query->getPatterns().empty())
+    if (source == TextIndexColumnSource::AlwaysFalse)
         return &empty_postings;
 
     const auto & query_builder = granule->getAnalyzer().getQueryBuilder(*search_query);
-    if (query_builder.is_failed)
-        return &empty_postings;
-
     if (query_builder.needReadPostings())
         return nullptr;
 

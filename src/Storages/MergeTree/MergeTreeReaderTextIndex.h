@@ -12,8 +12,8 @@
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslBTreeMap.h>
-#include <roaring/roaring.hh>
 #include <Common/VectorWithMemoryTracking.h>
+#include <roaring/roaring.hh>
 
 namespace DB
 {
