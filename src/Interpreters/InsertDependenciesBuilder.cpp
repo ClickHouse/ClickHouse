@@ -22,6 +22,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -726,7 +727,14 @@ private:
                 input.getColumnsWithTypeAndName(),
                 to_convert,
                 ActionsDAG::MatchColumnsMode::Name,
-                local_context);
+                local_context,
+                /*ignore_constant_values=*/ false,
+                /*add_cast_columns=*/ false,
+                /*new_names=*/ nullptr,
+                /*columns_contain_compiled_function=*/ nullptr,
+                /*materialize_constants=*/ true,
+                /*nulls_from_source_only=*/ nullptr,
+                /*relabel_aggregate_states=*/ true);
 
             auto adding_missing_defaults_dag = addMissingDefaults(
                 Block(to_convert),
@@ -2049,6 +2057,13 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
     /// are absent from the input, never retypes present ones.
     auto to_convert = mapWidenedEnumColumnsToTargetTypes(*input_headers.at(view_id), *output_header);
 
+    for (auto & column : to_convert)
+    {
+        const auto * target = output_header->findByName(column.name);
+        if (target && target->type->equals(*column.type) && needsAggregateStateRelabel(*column.type, *target->type))
+            column.type = target->type;
+    }
+
     /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
     /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
     /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
@@ -2085,7 +2100,8 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         /*new_names=*/ nullptr,
         /*columns_contain_compiled_function=*/ nullptr,
         /*materialize_constants=*/ true,
-        &nulls_from_source_only);
+        &nulls_from_source_only,
+        /*relabel_aggregate_states=*/ true);
 
     for (const auto & column : to_convert)
     {
