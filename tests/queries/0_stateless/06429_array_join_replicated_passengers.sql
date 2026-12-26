@@ -44,3 +44,19 @@ CREATE TEMPORARY TABLE aj_sort_empty (items Array(UInt64), keys Array(UInt64));
 INSERT INTO aj_sort_empty VALUES ([], [0, 1]), ([1, 2], [1, 2]);
 SELECT sum(arraySort(x -> intDiv(10, x), keys)[1])
 FROM aj_sort_empty ARRAY JOIN items AS item;
+
+-- The inner lambda replicates s for all 1000 elements of the single subarray.
+CREATE TEMPORARY TABLE aj_nested_capture (items Array(Array(UInt64)), r Array(UInt64), s String);
+INSERT INTO aj_nested_capture SELECT [range(1000)], range(1000), repeat('a', 256);
+SELECT sum(length(arrayMap(a -> arrayMap(v -> substring(s, v + 1, 1), a), items)[1]))
+FROM aj_nested_capture ARRAY JOIN r AS item
+SETTINGS max_memory_usage = '100Mi', max_threads = 1;
+
+-- The middle lambda sees 1000 arrays across ragged siblings, but only two scalar leaves.
+CREATE TEMPORARY TABLE aj_ragged_capture (items Array(Array(Array(UInt64))), r Array(UInt64), s String);
+INSERT INTO aj_ragged_capture
+SELECT [arrayMap(i -> range(toUInt64(i = 0)), range(400)), [], arrayMap(i -> range(toUInt64(i = 0)), range(600))],
+       range(1000), repeat('a', 256);
+SELECT sum(arraySum(a -> arraySum(b -> length(substring(s, length(b) + 1, 1)), a), items))
+FROM aj_ragged_capture ARRAY JOIN r AS item
+SETTINGS max_memory_usage = '100Mi', max_threads = 1;

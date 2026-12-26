@@ -389,6 +389,26 @@ struct ArrayJoinWindow
     size_t next_offset;
 };
 
+/// FunctionArrayMapped replicates captures by the offsets at each lambda level.
+/// Project the row's half-open range through successive offsets. An intermediate
+/// level can be wider than its children when some of its arrays are empty.
+size_t getMaxArrayElements(const ColumnArray & array, size_t row)
+{
+    size_t begin = row;
+    size_t end = row + 1;
+    size_t max_elements = 0;
+    const auto * level = &array;
+    while (level && begin < end)
+    {
+        const auto & offsets = level->getOffsets();
+        begin = offsets[static_cast<ssize_t>(begin) - 1];
+        end = offsets[end - 1];
+        max_elements = std::max(max_elements, end - begin);
+        level = typeid_cast<const ColumnArray *>(&level->getData());
+    }
+    return max_elements;
+}
+
 ArrayJoinWindow getArrayJoinWindow(
     IColumn::OffsetsView offsets,
     size_t current_row,
@@ -425,7 +445,10 @@ ArrayJoinWindow getArrayJoinWindow(
             auto & charge = array ? width : capture_bytes;
             charge += std::min(bytes, broadcast_budget + 1 - charge);
             if (array)
-                max_length = std::max(max_length, array->getSize(replicated ? replicated->getIndexes().getIndexAt(next_row) : next_row));
+            {
+                const size_t row = replicated ? replicated->getIndexes().getIndexAt(next_row) : next_row;
+                max_length = std::max(max_length, getMaxArrayElements(*array, row));
+            }
         }
         /// A downstream array lambda can replicate captured scalars once per
         /// element. Count the array itself only once per output row.
