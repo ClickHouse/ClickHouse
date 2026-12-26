@@ -2480,6 +2480,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
                 storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
     };
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
+    DataTypeValidationSettings type_name_depth_settings;
+    type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];
@@ -2570,7 +2573,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
             for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
                                                   context, command.if_not_exists, share_nested))
+            {
+                validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2656,6 +2662,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateDataType(command.data_type, type_name_depth_settings);
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 

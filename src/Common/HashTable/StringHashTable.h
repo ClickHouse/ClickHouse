@@ -181,10 +181,6 @@ struct StringHashTableLookupResult
 template <typename SubMaps>
 class StringHashTable : private boost::noncopyable
 {
-public:
-    /// The submaps, one per key class of `dispatchOnKeyClass` (see `submapForClass`).
-    static constexpr size_t NUM_SUBMAPS = 5;
-
 protected:
     // Map for storing empty string
     using T0 = typename SubMaps::T0;
@@ -253,41 +249,36 @@ public:
     using LookupResult = StringHashTableLookupResult<typename cell_type::mapped_type>;
     using ConstLookupResult = StringHashTableLookupResult<const typename cell_type::mapped_type>;
 
-    /// The type of the cells of the submap of `key_class` (see `submapForClass`). The slot of the empty key
-    /// holds a cell of the type of `ms`.
-    template <size_t key_class>
-    using SubmapCell = typename std::tuple_element_t<key_class, std::tuple<T0, T1, T2, T3, Ts>>::cell_type;
+    /// The cell types in the order of `submapForClass`. The empty key has the same cell type as `ms`.
+    using CellsByKeyClass = std::tuple<
+        typename T0::cell_type, typename T1::cell_type, typename T2::cell_type, typename T3::cell_type, typename Ts::cell_type>;
 
     /// Calls `func(key_class, cell, hash)` for every cell, submap by submap in the order of `submapForClass`.
-    /// `key_class` is the class of the submap as a `std::integral_constant`, `cell` is a
-    /// `SubmapCell<key_class>`, and `hash` is what `hash` computes for the cell's key: a cell hashes its
-    /// packed key, or returns the hash it saved for a key of `ms`.
+    /// The key class is a compile-time index into `CellsByKeyClass`. Each cell hashes its packed key
+    /// or returns its saved hash for a key of `ms`.
     template <typename Func>
     void ALWAYS_INLINE forEachCellWithHash(Func && func)
     {
         if (m0.hasZero())
             func(std::integral_constant<size_t, 0>{}, *m0.zeroValue(), hash(std::string_view{}));
         const StringHashTableHash hash_function;
-        static_for<size_t{1}, NUM_SUBMAPS>([&](auto key_class)
+        static_for<size_t{1}, std::tuple_size_v<CellsByKeyClass>>([&](auto key_class)
         {
             for (auto & cell : submapForClass<decltype(key_class)::value>())
                 func(key_class, cell, cell.getHash(hash_function));
         });
     }
 
-    /// The key of a cell of the submap of `key_class` as the iterations of a string table hand it out, such
-    /// as `StringHashMap::forEachValueWithHash`: the key of a fixed-size submap is a view of the integer that
-    /// it is packed into, which only `emplaceIteratedKey` may read.
+    /// Returns the key for `emplaceIteratedKey`. A short string is a view into the integer that packs it,
+    /// so only the bytes of the view may be read.
     template <size_t key_class>
-    static std::string_view ALWAYS_INLINE iteratedKey(const SubmapCell<key_class> & cell)
+    static std::string_view ALWAYS_INLINE iteratedKey(const std::tuple_element_t<key_class, CellsByKeyClass> & cell)
     {
         if constexpr (key_class == 0)
-        {
             return {};
-        }
         else
         {
-            const auto & key = SubmapCell<key_class>::getKey(cell.getValue());
+            const auto & key = cell.getKey();
             if constexpr (std::is_same_v<std::decay_t<decltype(key)>, std::string_view>)
                 return key;
             else

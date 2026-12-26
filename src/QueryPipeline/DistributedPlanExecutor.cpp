@@ -73,6 +73,7 @@
 #include <Common/setThreadName.h>
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
 
@@ -951,6 +952,11 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// data for the same fragment. Skippable marks are instead collected into the query condition cache
     /// delta installed on the context by the task executor, and shipped back to the coordinator.
     context->setSetting("use_query_condition_cache", false);
+
+    /// The query context a task is copied from is not adjusted when only a subquery enables `make_distributed_plan`.
+    Settings task_settings = context->getSettingsCopy();
+    adjustSettingsForDistributedPlanTask(task_settings);
+    context->setSettings(task_settings);
 
     Strings input_exchange_streams;
     for (const auto & stream_id : task.input_exchange_streams)

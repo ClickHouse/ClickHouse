@@ -24,7 +24,6 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Macros.h>
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -2106,6 +2105,8 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// A replay can arrive as a plain `CREATE` (see `isReplayedTableDefinition`) and may come from an older version.
+        validation_settings.validate_type_name_depth = !isReplayedTableDefinition(mode, create, getContext());
         /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
         if (create.attach || getContext()->isDDLOrOnClusterInternal())
             validation_settings.allow_suspicious_aggregate_function_version_0 = true;
@@ -2119,6 +2120,7 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
         DataTypeValidationSettings version_0_settings;
         version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
         version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        version_0_settings.validate_type_name_depth = validation_settings.validate_type_name_depth;
         for (const auto & name_and_type_pair : properties.columns.getAliases())
             validateDataType(name_and_type_pair.type, version_0_settings);
         for (const auto & name_and_type_pair : properties.columns.getEphemeral())
@@ -2979,6 +2981,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "CREATE CLONE AS is not supported with ON CLUSTER. Consider using separate CREATE and INSERT queries.");
 
+    /// A `Replicated` database runs the query without the user, so an error there would show the value of a private macro.
+    if (!create.cluster.empty())
+    {
+        String cluster_name = create.cluster;
+        getClusterExpandingMacros(cluster_name, getContext());
+    }
+
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
@@ -3612,8 +3621,14 @@ void checkForUnsupportedColumns(
 
     if (!isReplayedTableDefinition(mode, create, context))
     {
+        DataTypeValidationSettings type_name_depth_settings;
+        type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
+            /// which dropping the refused storage can delete.
+            if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
+                validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     storage.getName(), backQuote(column.name));
@@ -3872,6 +3887,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+        table_function->setReplaysNewDefinition(isReplayedNewTableDefinition(create, getContext()));
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -4790,12 +4806,13 @@ namespace
 /// (`parallel_distributed_insert_select = 2`, `enable_shared_storage_snapshot_in_query = true`). It also
 /// detaches a `SETTINGS` clause that ends up empty, so the population query never formats to a bare
 /// `SETTINGS` keyword, which would throw on re-parse.
-constexpr std::array<std::string_view, 4> settings_incompatible_with_pinned_snapshot
+constexpr std::array<std::string_view, 5> settings_incompatible_with_pinned_snapshot
 {
     "allow_experimental_parallel_reading_from_replicas",
     "enable_parallel_replicas",
     "parallel_distributed_insert_select",
     "enable_shared_storage_snapshot_in_query",
+    "make_distributed_plan",
 };
 
 }
@@ -4909,9 +4926,11 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// snapshot of the source - which breaks the exactly-once cut, because rows inserted concurrently with
     /// the population are then read remotely and also delivered to the view live - and they would re-send
     /// `INSERT INTO` the just-created view on other replicas. Force the local pinned-snapshot path by
-    /// disabling `parallel_distributed_insert_select` and parallel-replica reading for this insert.
+    /// disabling `parallel_distributed_insert_select`, parallel-replica reading and the distributed plan (whose
+    /// tasks run as separate queries without the pin) for this insert.
     populate_context->setSetting("parallel_distributed_insert_select", Field{0});
     populate_context->setSetting("enable_parallel_replicas", Field{0});
+    populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
 
@@ -5026,7 +5045,8 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.
-    if (create.table && local_context->getCluster(local_context->getMacros()->expand(cluster_name))->maybeCrossReplication())
+    String expanded_cluster_name = cluster_name;
+    if (create.table && getClusterExpandingMacros(expanded_cluster_name, local_context)->maybeCrossReplication())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "CREATE of a table, view or dictionary ON CLUSTER is not supported for a cross-replication cluster. "
                         "Run the CREATE query on each host instead");

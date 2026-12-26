@@ -4,6 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# With an older `compatibility` the check is off, and `t_sql_tf` would stay behind without the function that it calls.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --allow_nondeterministic_engine_arguments 0"
+
 # A SQL function is not in a database, so its name has the name of the test database.
 F=${CLICKHOUSE_DATABASE}_setting
 C=${CLICKHOUSE_DATABASE}_constant_setting
