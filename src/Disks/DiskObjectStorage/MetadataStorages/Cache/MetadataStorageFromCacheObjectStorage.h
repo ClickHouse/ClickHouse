@@ -73,6 +73,7 @@ public:
     bool isPlain() const override;
     bool isWriteOnce() const override;
     bool writesMetadataSnapshot() const override;
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
     bool supportsHardLinks() const override;
     bool supportWritingWithAppend() const override;
 
@@ -140,6 +141,7 @@ public:
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override;
 
     void createMetadataFile(const std::string & path, const StoredObjects & objects) override;
     void addBlobToMetadata(const std::string & path, const StoredObject & object) override;

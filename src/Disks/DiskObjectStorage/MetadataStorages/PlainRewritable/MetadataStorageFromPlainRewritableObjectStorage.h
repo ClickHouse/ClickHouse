@@ -7,12 +7,14 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/PathLocks.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/UncommittedState.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <memory>
@@ -75,6 +77,17 @@ namespace DB
   * Additionally, `/__meta/snapshot.bin` may contain a compact copy of the whole state (see `PlainRewritableSnapshotFile.h`),
   * which is written by the disk that owns the data and allows read-only disks to load the state in a single request instead
   * of listing the metadata directory and reading every `prefix.path`.
+  *
+  * Several servers may write to the same storage if they coordinate the writes among themselves (a `MergeTree` table with
+  * `leader_election` does). What a server keeps only in its memory is not coordinated by that, so such a table declares its
+  * directory with `registerPathSharedWithOtherServers`, and then:
+  *
+  * - The number of links to a blob that several files share is not coordinated between these servers: each of them counts
+  *   the links from its own listing of the storage, which may be older than a link that another server has made. So a
+  *   storage that makes hard links (see `supportsHardLinks`) is not for such a table.
+  *
+  * - The snapshot file is not coordinated between these servers: each of them would publish its own state over the
+  *   state of the others. So a storage that writes it (see `writesMetadataSnapshot`) is not for such a table.
   */
 
 struct PlainRewritableSnapshotSettings
@@ -178,6 +191,12 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     void writeSnapshotIfDirty(UInt64 required_generation = 0);
     void snapshotWriteTask();
 
+    /// The innermost of the paths declared with `registerPathSharedWithOtherServers` that contains `path`, if any.
+    std::optional<std::string> getPathSharedWithOtherServers(const NormalizedPath & path) const;
+    /// Adds to `fence` the writers of the paths declared with `registerPathSharedWithOtherServers` that contain the
+    /// given normalized paths, each of them once.
+    void addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const;
+
 public:
     MetadataStorageFromPlainRewritableObjectStorage(
         ObjectStoragePtr object_storage_,
@@ -200,6 +219,7 @@ public:
     bool hasMissingBlobsQueue() const override { return false; }
     bool supportsHardLinks() const override { return hard_links_enabled; }
     bool writesMetadataSnapshot() const override { return isSnapshotWriter(); }
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
 
     MetadataTransactionPtr createTransaction() override;
 
@@ -265,6 +285,20 @@ private:
     std::string superseded_snapshot_etag;
     AtomicStopwatch previous_refresh;
 
+    /// See `registerPathSharedWithOtherServers`. The paths are normalized, and are never removed.
+    struct SharedPath
+    {
+        std::string path;
+        /// Can be null.
+        SharedPathWriterPtr writer;
+    };
+    mutable std::mutex shared_paths_mutex;
+    VectorWithMemoryTracking<SharedPath> shared_paths;
+    /// The innermost of the declared paths that contains the given normalized path, if any. Under `shared_paths_mutex`.
+    [[nodiscard]] const SharedPath * findInnermostSharedPath(const std::string & normalized_path) const;
+    /// Whether there are such paths, to not take the mutex when there are none.
+    std::atomic<bool> shared_with_other_servers = false;
+
     /// The version of `fs` after the latest change that has to be written to the snapshot.
     std::atomic<UInt64> snapshot_dirty_generation = 0;
     /// Serializes the snapshot writes.
@@ -306,6 +340,9 @@ protected:
     /// Normalized paths of the files and directories the operations modify; locked for the duration of the commit.
     std::vector<std::string> affected_paths;
 
+    /// Decides whether a commit that failed may still reverse what it changed (see `ISharedPathWriter`).
+    UndoFence undo_fence;
+
     void addAffectedPath(const std::string & path);
     /// The same for a file, and also for its directory if the operation may rewrite the `prefix.path` of the directory.
     void addAffectedFilePath(const std::string & path);
@@ -334,6 +371,7 @@ public:
 
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override { return undo_fence.hasRefused(); }
 };
 
 }
