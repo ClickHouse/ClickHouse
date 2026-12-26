@@ -1,18 +1,19 @@
 #pragma once
 
 #include <Common/StringValueFilter.h>
+#include <Interpreters/ActionsDAG.h>
 
 #include <optional>
 
 namespace DB
 {
 
-class ActionsDAG;
 class Field;
 
 /** Extracts filters on individual string values from substring search conditions
   * (`like`, `position`, `startsWith`, `endsWith`, `equals`) on `String` and `Nullable(String)`
-  * columns which are conjuncts of the given filter expression (typically PREWHERE).
+  * columns which are conjuncts of the given filter expression (typically PREWHERE), and from `match`
+  * and tests that reject the no-match result of `extract`, `extractAll`, `extractGroups`, `extractAllGroupsVertical`.
   *
   * Only conditions that never match an empty string are extracted, so that a reader may replace
   * non-matching values with empty strings during the scan (see `StringValueFilter`). This is only
@@ -35,6 +36,9 @@ bool filterRejectsEmptyString(const ActionsDAG & filter_dag, const String & colu
 
 /// Whether a LIKE pattern contains fixed substrings that can be used as a string value filter.
 bool likePatternHasStringValueFilterConditions(const String & pattern);
+
+/// If `node` is a regular expression condition that `extractStringValueFilters` extracts, returns the column node it reads.
+const ActionsDAG::Node * tryGetRegexpStringValueFilterInput(const ActionsDAG::Node * node);
 
 /// Evaluates the result of a comparison of `position(...)` with a constant assuming that `position`
 /// returned 0 (i.e. the needle is not contained in the value). If the result is false, the condition

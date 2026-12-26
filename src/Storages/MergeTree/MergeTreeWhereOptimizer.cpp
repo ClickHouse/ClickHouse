@@ -1116,12 +1116,6 @@ bool MergeTreeWhereOptimizer::isConditionSuitableForStringValueFilter(
     if (!node.isFunction())
         return false;
 
-    auto function_node = node.toFunctionNode();
-    auto function_name = function_node.getFunctionName();
-
-    if (function_node.getArgumentsSize() != 2)
-        return false;
-
     /// A full String or Nullable(String) column (the scan filter does not support subcolumns),
     /// which is not read by the existing PREWHERE or the row policy (then the scan filter is not applied).
     auto is_string_column = [&](const RPNBuilderTreeNode & argument)
@@ -1136,6 +1130,15 @@ bool MergeTreeWhereOptimizer::isConditionSuitableForStringValueFilter(
         return !where_optimizer_context.columns_read_before_filter
             || !where_optimizer_context.columns_read_before_filter->contains(column->getNameInStorage());
     };
+
+    if (const auto * input = tryGetRegexpStringValueFilterInput(node.getDAGNode()))
+        return is_string_column(RPNBuilderTreeNode(input, node.getContext()));
+
+    auto function_node = node.toFunctionNode();
+    auto function_name = function_node.getFunctionName();
+
+    if (function_node.getArgumentsSize() != 2)
+        return false;
 
     auto get_constant_string = [](const RPNBuilderTreeNode & argument) -> std::optional<String>
     {
