@@ -5,7 +5,6 @@
 
 #include <Common/Exception.h>
 
-#include <base/arithmeticOverflow.h>
 #include <base/extended_types.h>
 
 #include <chrono>
@@ -19,7 +18,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_STREAM;
-    extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 namespace
@@ -65,18 +63,6 @@ void validateWindow(const WindowSettings & window, const IDataType & time_attrib
             window.slide_kind.toKeyword(),
             window.size,
             window.size_kind.toKeyword());
-}
-
-Int64 addTimeUnits(Int64 value, Int64 delta)
-{
-    Int64 sum = 0;
-    if (unlikely(common::addOverflow(value, delta, sum)))
-        throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-            "A time of a stream is out of range: {} + {} does not fit Int64",
-            value,
-            delta);
-
-    return sum;
 }
 
 PaneGrid makePaneGrid(const WindowSettings & window, const IDataType & time_attribute_type)
