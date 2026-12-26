@@ -8000,12 +8000,15 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
         for (const auto & part_name : active_parts_names)
         {
             command.partition = make_intrusive<ASTLiteral>(part_name);
+            /// These are the table's own active parts, which may keep the function their column had
+            /// before an `ALTER` changed it through a plain type.
             attachPartitionImpl(
                 command,
                 metadata_snapshot,
                 getContext(),
                 /* allow_attach_while_readonly */ true,
-                /* deduplicate_part */ false);
+                /* deduplicate_part */ false,
+                /* check_simple_aggregate_functions */ false);
         }
     }
 
@@ -8124,7 +8127,12 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context)
 {
     return attachPartitionImpl(
-        command, metadata_snapshot, query_context, /* allow_attach_while_readonly */ false, /* deduplicate_part */ true);
+        command,
+        metadata_snapshot,
+        query_context,
+        /* allow_attach_while_readonly */ false,
+        /* deduplicate_part */ true,
+        /* check_simple_aggregate_functions */ true);
 }
 
 PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
@@ -8132,7 +8140,8 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr query_context,
     bool allow_attach_while_readonly,
-    bool deduplicate_part)
+    bool deduplicate_part,
+    bool check_simple_aggregate_functions)
 {
     if (!allow_attach_while_readonly)
         assertNotReadonly();
@@ -8140,7 +8149,9 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachPartition");
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// An attached part keeps its metadata version, so the newer `RENAME COLUMN` and `DROP COLUMN` apply to it.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, check_simple_aggregate_functions, /* pending_metadata_mutations_apply */ true);
 
     /// TODO Allow to use quorum here.
     ReplicatedMergeTreeSink output(

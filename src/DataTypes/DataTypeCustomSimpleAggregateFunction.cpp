@@ -356,7 +356,7 @@ DataTypePtr tryGetStoredDataType(const String & name)
     return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
 }
 
-static bool hasSimpleAggregateFunction(const DataTypePtr & type)
+bool hasSimpleAggregateFunction(const DataTypePtr & type)
 {
     if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
         return true;
@@ -496,6 +496,26 @@ It does not recompute the stored values: they keep the results of the old functi
 
 `MODIFY COLUMN ... ADD ENUM VALUES` is refused for a `SimpleAggregateFunction` column, since the new type would be a plain `Enum`.
 Use `MODIFY COLUMN` with the full new type instead, for example `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
+
+## Moving partitions between tables {#moving-partitions-between-tables}
+
+Since version 27.1, `ALTER TABLE ... ATTACH PARTITION ... FROM`, `REPLACE PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` refuse two tables whose `SimpleAggregateFunction` columns have different functions or parameters, also for a `Tuple` element.
+They also refuse a `SimpleAggregateFunction` of a whole `Tuple` on one side and a `Tuple` with `SimpleAggregateFunction` elements on the other.
+They fail with the `INCOMPATIBLE_COLUMNS` error, since merges in the destination table would apply its function to values aggregated by the function of the source table.
+The same function, or a plain type of the same argument type on the other side, is allowed as before.
+
+`ATTACH PART` and `ATTACH PARTITION` from the `detached` directory refuse a part whose `SimpleAggregateFunction` columns have other functions than the table, with the same error.
+Such a part stays in `detached`.
+
+This also refuses a part of the same table that was detached after the function changed, if no merge has rewritten the part since.
+An `ALTER TABLE ... MODIFY COLUMN` of an earlier version changes the function this way, and so does a change through a plain type.
+A transfer through a table with the plain type has the same result.
+For example, `ATTACH PARTITION ... FROM` a `sum` table into a `UInt64` table and `MOVE PARTITION ... TO TABLE` a `max` table are both allowed.
+The moved part still records `sum`.
+To attach such a part, change the column to the plain type first.
+`SYSTEM RESTORE REPLICA` still attaches all active parts of the table.
+
+To copy the data of such a table, use `INSERT INTO ... SELECT`.
 
 ## Related Content {#related-content}
 
