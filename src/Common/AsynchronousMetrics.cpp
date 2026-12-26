@@ -154,14 +154,11 @@ AsynchronousMetrics::AsynchronousMetrics(
     openFileIfExists("/proc/net/tcp6", net_tcp6);
 
     /// CGroups v2
-    openCgroupv2MetricFile("memory.max", cgroupmem_limit_in_bytes);
     cgroupcpu_max_dir = openCgroupv2MetricFile("cpu.max", cgroupcpu_max);
     cgroupcpuset_dir = openCgroupv2MetricFile("cpuset.cpus.effective", cgroupcpuset);
     openCgroupv2MetricFile("cpu.stat", cgroupcpu_stat);
 
     /// CGroups v1
-    if (!cgroupmem_limit_in_bytes)
-        openFileIfExists("/sys/fs/cgroup/memory/memory.limit_in_bytes", cgroupmem_limit_in_bytes);
     if (!cgroupcpu_max)
     {
         openFileIfExists("/sys/fs/cgroup/cpu/cpu.cfs_period_us", cgroupcpu_cfs_period);
@@ -174,7 +171,7 @@ AsynchronousMetrics::AsynchronousMetrics(
 
     try
     {
-        const auto [cgroup_path, version] = ICgroupsReader::getCgroupsPath();
+        const auto [cgroup_path, cgroup_mount_point, version] = ICgroupsReader::getCgroupsPath();
         LOG_INFO(getLogger("AsynchronousMetrics"),
             "Will use cgroup reader from '{}' (cgroups version: {})",
             cgroup_path,
@@ -182,7 +179,7 @@ AsynchronousMetrics::AsynchronousMetrics(
         if (version == ICgroupsReader::CgroupsVersion::V2)
             openCgroupv2MemoryFiles(cgroup_path);
         else
-            cgroupmem_reader = ICgroupsReader::createCgroupsReader(version, cgroup_path);
+            openCgroupv1MemoryFiles(cgroup_path, cgroup_mount_point);
     }
     catch (...)
     {
@@ -218,15 +215,52 @@ AsynchronousMetrics::AsynchronousMetrics(
 }
 
 #if defined(OS_LINUX)
-void AsynchronousMetrics::openCgroupv2MemoryFiles(const std::optional<std::string> & dir) TSA_REQUIRES(data_mutex)
+void AsynchronousMetrics::setCgroupV1MemoryPathForTest(const std::string & dir, const std::string & mount_point)
 {
-    cgroupmem_limit_in_bytes.reset();
+    std::lock_guard lock(data_mutex);
+    openCgroupv1MemoryFiles(dir, mount_point);
+}
+
+void AsynchronousMetrics::openCgroupv1MemoryFiles(const std::string & dir, const std::string & mount_point) TSA_REQUIRES(data_mutex)
+{
+    cgroupmem_limit_in_bytes.clear();
     cgroupmem_reader.reset();
     cgroupmem_dir.reset();
+    cgroupmem_version.reset();
+
+    cgroupmem_reader = ICgroupsReader::createCgroupsReader(ICgroupsReader::CgroupsVersion::V1, dir);
+
+    /// Open `memory.limit_in_bytes` from `dir` up to `mount_point` so an inherited container
+    /// limit is still reported when the service cgroup itself has no local limit.
+    std::filesystem::path current = std::filesystem::path(dir).lexically_normal();
+    const std::filesystem::path stop = std::filesystem::path(mount_point).lexically_normal();
+    while (true)
+    {
+        if (auto buf = openFileIfExists((current / "memory.limit_in_bytes").string()))
+            cgroupmem_limit_in_bytes.push_back(std::move(buf));
+
+        if (current == stop)
+            break;
+        std::filesystem::path parent = current.parent_path();
+        if (parent == current)
+            break;
+        current = std::move(parent);
+    }
+
+    cgroupmem_version = ICgroupsReader::CgroupsVersion::V1;
+}
+
+void AsynchronousMetrics::openCgroupv2MemoryFiles(const std::optional<std::string> & dir) TSA_REQUIRES(data_mutex)
+{
+    cgroupmem_limit_in_bytes.clear();
+    cgroupmem_reader.reset();
+    cgroupmem_dir.reset();
+    cgroupmem_version.reset();
     if (!dir)
         return;
 
-    openFileIfExists((*dir + "/memory.max").c_str(), cgroupmem_limit_in_bytes);
+    if (auto buf = openFileIfExists(*dir + "/memory.max"))
+        cgroupmem_limit_in_bytes.push_back(std::move(buf));
     try
     {
         cgroupmem_reader = ICgroupsReader::createCgroupsReader(ICgroupsReader::CgroupsVersion::V2, *dir);
@@ -238,9 +272,10 @@ void AsynchronousMetrics::openCgroupv2MemoryFiles(const std::optional<std::strin
         cgroupmem_failed_dir = dir;
     }
 
-    if (cgroupmem_limit_in_bytes && cgroupmem_reader)
+    if (!cgroupmem_limit_in_bytes.empty() && cgroupmem_reader)
     {
         cgroupmem_dir = dir;
+        cgroupmem_version = ICgroupsReader::CgroupsVersion::V2;
         cgroupmem_failed_dir.reset();
     }
 }
@@ -1909,24 +1944,33 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
     }
 
     /// The nearest `memory.max` and `memory.stat` move when the parent toggles the `memory` controller; removed ones give ENODEV.
-    try
-    {
-        if (auto dir = getCgroupsV2PathContainingFile("memory.current"); dir != cgroupmem_dir)
-            openCgroupv2MemoryFiles(dir);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        if (cgroupmem_dir)
-            openCgroupv2MemoryFiles({});
-    }
-    if (cgroupmem_limit_in_bytes && cgroupmem_reader)
+    if (cgroupmem_version != ICgroupsReader::CgroupsVersion::V1)
     {
         try
         {
-            cgroupmem_limit_in_bytes->rewind();
-            uint64_t limit = 0;
-            tryReadText(limit, *cgroupmem_limit_in_bytes);
+            if (auto dir = getCgroupsV2PathContainingFile("memory.current"); dir != cgroupmem_dir)
+                openCgroupv2MemoryFiles(dir);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            if (cgroupmem_dir)
+                openCgroupv2MemoryFiles({});
+        }
+    }
+    if (!cgroupmem_limit_in_bytes.empty() && cgroupmem_reader)
+    {
+        try
+        {
+            std::optional<uint64_t> min_limit;
+            for (auto & limit_buf : cgroupmem_limit_in_bytes)
+            {
+                limit_buf->rewind();
+                uint64_t level_limit = 0;
+                if (tryReadText(level_limit, *limit_buf))
+                    min_limit = min_limit ? std::min(*min_limit, level_limit) : level_limit;
+            }
+            uint64_t limit = min_limit.value_or(0);
 
             /// The best-effort combined read keeps the pre-existing metrics below published even
             /// if the inactive-file fields of `memory.stat` cannot be parsed; in that case only
@@ -1961,9 +2005,8 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                     "Kubernetes and cAdvisor compute the working set size (WSS) by subtracting this value from the raw cgroup memory usage "
                     "(memory.current on cgroup v2, memory.usage_in_bytes on cgroup v1). "
                     "Note that CGroupMemoryUsed is not that raw usage, because it already excludes the file-backed page cache. "
-                    "The value matches the one used by kubelet for the container on cgroup v2, and on cgroup v1 when the server runs in a container "
-                    "where the memory controller mount is the container's own cgroup. On cgroup v1 the value is read from the memory controller mount root, "
-                    "so on a host where the server runs in a nested v1 cgroup it covers the whole hierarchy under that root rather than the server's own cgroup. "
+                    "The value matches the one used by kubelet for the container on both cgroup v2 and cgroup v1, "
+                    "read from the process's own cgroup directory. "
                     "The metric is absent when the kernel does not expose the statistic in memory.stat." };
         }
         catch (...)
