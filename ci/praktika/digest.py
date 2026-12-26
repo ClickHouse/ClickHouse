@@ -102,20 +102,28 @@ class Digest:
                     dataclasses.asdict(artifact_configs[a])
                 )
         filtered_job_dict["provides"] = job_provides_artifact_configs
-        # Docker memory-limit flags are computed from the physical memory of the
-        # host that evaluates the job configs. The digest is calculated in "Config
-        # Workflow", whose runner is not the job's one and has a slightly different
-        # amount of memory from run to run, so these values would give the job a new
-        # digest - and a cache miss - on every run, including a rerun of the same
-        # commit. The job applies the limits of its own runner anyway. Mask the byte
-        # count of the memory flags only, so that unrelated 10-digit values (e.g. a
-        # revision in an env var) keep affecting the digest.
+        # Docker memory-limit flags and the memory budgets derived from them are
+        # computed from the physical memory of the host that evaluates the job
+        # configs. The digest is calculated in "Config Workflow", whose runner is
+        # not the job's one and has a slightly different amount of memory from run
+        # to run, so these values would give the job a new digest - and a cache
+        # miss - on every run, including a rerun of the same commit. The job applies
+        # the limits of its own runner anyway. Mask the byte count of the memory
+        # flags and of memory-budget env vars (names ending in MEM/LIMIT/BUDGET,
+        # e.g. CI_DIND_JOB_MEM), so that unrelated numeric values (e.g. a revision
+        # in an env var) keep affecting the digest.
         if filtered_job_dict.get("run_in_docker"):
-            filtered_job_dict["run_in_docker"] = re.sub(
+            masked = re.sub(
                 r"(--(?:memory|memory-reservation|memory-swap|kernel-memory)=)\d+",
                 r"\1<bytes>",
                 filtered_job_dict["run_in_docker"],
             )
+            masked = re.sub(
+                r"(--env=\w*(?:MEM|LIMIT|BUDGET)=)\d+",
+                r"\1<bytes>",
+                masked,
+            )
+            filtered_job_dict["run_in_docker"] = masked
 
         config_digest = hashlib.md5(
             json.dumps(filtered_job_dict, sort_keys=True).encode()
