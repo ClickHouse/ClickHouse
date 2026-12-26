@@ -1338,18 +1338,20 @@ def test_resubscribe_failure_backs_off(nats_cluster):
 
     marker = f"test.{table}.*Failed to subscribe consumer"
     before = int(instance.count_in_log(marker))
+    start = time.monotonic()
     instance.query(f"SYSTEM START test.{table}")
 
-    window = 5
-    time.sleep(window)
+    time.sleep(5)
     attempts = int(instance.count_in_log(marker)) - before
+    # Counting can be slow, and the server retries meanwhile: the counted attempts span at most `elapsed`.
+    elapsed = time.monotonic() - start
 
     # The failure must actually be injected, else the test proves nothing.
     assert attempts > 0, "resubscribe failure was not injected (stream delete had no effect)"
-    # Backoff is ~one attempt per RESCHEDULE_MS (500ms) => ~10 over 5s; a busy-loop would be far more.
-    assert attempts < 25, (
-        f"resubscribe appears to busy-spin: {attempts} subscribe attempts in {window}s "
-        "(expected ~10 with 500ms backoff)"
+    # Backoff is ~one attempt per RESCHEDULE_MS (500ms) => ~2 per second; a busy-loop would be far more.
+    assert attempts < 5 * elapsed, (
+        f"resubscribe appears to busy-spin: {attempts} subscribe attempts in {elapsed:.1f}s "
+        "(expected ~2 per second with 500ms backoff)"
     )
 
     # Server stays alive throughout.

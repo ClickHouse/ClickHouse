@@ -12,22 +12,23 @@ namespace DB
 {
 
 struct AggregatingTransformParams;
+class ReadBuffer;
+class WriteBuffer;
+struct QueryPlanSerializationSettings;
 using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
 Block appendGroupingSetColumn(Block header);
 Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls);
 
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
-/// can dispatch to the single-`String` method, i.e. whether `enable_packed_string_keys_in_aggregation` can affect it
-/// at all. See `AggregatedDataVariants::chooseMethod` and `Aggregator::Params::enable_packed_string_keys`.
-/// Returns `true` when a key type cannot be resolved from `header`, so that a caller which uses this to decide whether
-/// the choice has to be communicated to a remote peer errs on the side of communicating it.
-bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
-
-/// The same for the methods of fixed-width keys and one `String` key (see
-/// `AggregatedDataVariants::isKeysAndPackedString`): whether `enable_fixed_and_packed_string_keys_in_aggregation` can
-/// affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
+/// can dispatch to the methods of fixed-width keys and one `String` key (see
+/// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
+/// can affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
 bool aggregationCanUseFixedAndPackedStringKeys(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The same with a nullable key: whether `AggregationHashVersion` can affect it.
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
 /// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
@@ -35,6 +36,26 @@ bool aggregationCanUseFixedAndPackedStringKeys(
 /// key count as well, because the aggregation takes a serialized method instead of them when
 /// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
 bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The inputs of the choice of the aggregation method that are not in the plan already: `AggregationHashVersion` and
+/// the two user switches (`Aggregator::Params::enable_packed_string_keys`,
+/// `Aggregator::Params::enable_fixed_and_packed_string_keys`). The bytes of `Aggregating` from version 2 and of
+/// `MergingAggregated` from version 1 carry them, so that all processes of a query number the two-level buckets in the
+/// same way (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`).
+struct AggregationMethods
+{
+    AggregationHashVersion hash_version = AggregationHashVersion::Latest;
+    bool enable_packed_string_keys = true;
+    bool enable_fixed_and_packed_string_keys = true;
+};
+
+AggregationMethods aggregationMethodsOf(const Aggregator::Params & params);
+void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out);
+AggregationMethods deserializeAggregationMethods(ReadBuffer & in);
+
+/// Takes them from the settings of a plan whose steps do not carry them: the plan comes from a peer below the gate.
+/// Such a peer may still send `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
+AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSettings & settings);
 
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
@@ -104,11 +125,16 @@ public:
     [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(size_t n, bool ascending, size_t rank_index)
+    void enableBucketTopK(
+        size_t n,
+        bool ascending,
+        size_t rank_index,
+        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None)
     {
         params.bucket_top_k = n;
         params.bucket_top_k_ascending = ascending;
         params.bucket_top_k_rank_index = rank_index;
+        params.bucket_top_k_extremum = extremum;
     }
 
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
@@ -118,6 +144,10 @@ public:
         params.result_bucket_top_k_nulls_direction = nulls_direction;
         params.result_bucket_top_k_rank_index = rank_index;
     }
+
+    /// An upper bound of the groups that this aggregation writes to its output on one node that has `groups` groups:
+    /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
+    [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
 
     void disableBucketTopK()
     {
@@ -236,6 +266,8 @@ public:
     [[nodiscard]] bool getFinal() const noexcept { return final; }
     void setFinal(bool new_value);
     void setProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
+    /// Replaces the function and the arguments of one aggregate; the name and the type of its result column stay.
+    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
     void rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys);
     [[nodiscard]] size_t getMaxBlockSize() const noexcept { return max_block_size; }
@@ -259,7 +291,8 @@ private:
         const AggregatingTransformParamsPtr & transform_params,
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
-        const StatsCollectingParams & stats_collecting_params) const;
+        const StatsCollectingParams & stats_collecting_params,
+        bool spill_on_request) const;
 
     Aggregator::Params params;
     GroupingSetsParamsList grouping_sets_params;

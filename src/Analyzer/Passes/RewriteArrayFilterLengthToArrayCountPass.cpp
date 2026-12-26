@@ -61,8 +61,12 @@ public:
         /// the value of the column, for arrays of any size. The constness of the result is also the
         /// same: `arrayCount` returns a full column for a constant predicate as well, in the same way
         /// as `length(arrayFilter(...))` does.
-        if (!array_count_function_node->getResultType()->equals(*length_function_node->getResultType()))
+        if (!array_count_function_node->getResultType()->equals(*length_function_node->getFunctionOrThrow()->getResultType()))
             return;
+
+        /// A `group_by_use_nulls` copy of a `GROUP BY` key is the key made `Nullable`: rewrite it like the key and keep it `Nullable`.
+        if (length_function_node->isConvertedToNullable())
+            array_count_function_node->convertToNullable();
 
         /// Preserve the generated name because replacing the node changes the formatted expression.
         /// Consumers that match columns by name must continue to see the original `length` expression.

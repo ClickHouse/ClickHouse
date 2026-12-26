@@ -41,3 +41,5 @@ like pattern	0
 missing column	0
 table	2
 table with a row policy	0
+12443295	25000
+shared subexpression	2	15000

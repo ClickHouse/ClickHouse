@@ -43,8 +43,8 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         return return_timestamp ? "timeSeriesTimestampOfLastToGrid" : "timeSeriesLastToGrid";
     }
 
-    /// The latest sample. Samples at the same timestamp are collapsed by `TimeSeriesDuplicateTimestampRule::floatSampleWinner`.
-    struct Summary
+    /// The latest sample of a bucket. Of samples at the same timestamp the one preferred by `TimeSeriesDuplicateTimestampRule::compareFloats` is kept.
+    struct Bucket
     {
         TimestampType timestamp{};
         ValueType value{};
@@ -54,15 +54,11 @@ struct AggregateFunctionTimeseriesLastToGridTraits
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
-            if (!has_value || sample_timestamp > timestamp)
+            if (isEarlier(sample_timestamp, sample_value))
             {
                 timestamp = sample_timestamp;
                 value = sample_value;
                 has_value = true;
-            }
-            else if (sample_timestamp == timestamp)
-            {
-                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
             }
         }
 
@@ -73,7 +69,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                 add(timestamps[i], values[i]);
         }
 
-        void merge(const Summary & other)
+        void merge(const Bucket & other)
         {
             if (other.has_value)
                 add(other.timestamp, other.value);
@@ -101,6 +97,21 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                     "Cannot deserialize data: timestamp {} is outside its bucket's range",
                     static_cast<Int64>(timestamp));
         }
+
+    private:
+        /// Whether the kept sample is earlier than the given one, so the given one replaces it.
+        [[nodiscard]] ALWAYS_INLINE bool isEarlier(TimestampType sample_timestamp, ValueType sample_value) const
+        {
+            /// An empty bucket is also considered earlier than any sample.
+            if (!has_value)
+                return true;
+
+            if (timestamp != sample_timestamp)
+                return timestamp < sample_timestamp;
+
+            /// At the same timestamp the sample which is not preferred by the duplicate-timestamp rule is also considered earlier.
+            return TimeSeriesDuplicateTimestampRule::compareFloats(value, sample_value) < 0;
+        }
     };
 
     /// Sliding aggregator: the result at a grid point is the latest sample inside its window. Buckets are added in
@@ -108,7 +119,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
     /// Once that latest sample falls out of the window every older sample is out too, so the window is then empty.
     struct Aggregator
     {
-        Summary latest;
+        Bucket latest;
         Int64 column_to_grid_multiplier;
 
         explicit Aggregator(Int64 column_to_grid_multiplier_)
@@ -116,7 +127,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         {
         }
 
-        void add(const Summary & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
+        void add(const Bucket & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
         {
             /// `merge` keeps the newer sample and ignores an empty bucket.
             latest.merge(bucket);
@@ -125,7 +136,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         void removeBefore(GridScaleTimestampType cut_off)
         {
             if (latest.has_value && static_cast<Int64>(latest.timestamp) * column_to_grid_multiplier <= cut_off)
-                latest = Summary{};
+                latest = Bucket{};
         }
 
         [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
@@ -138,9 +149,6 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                 return latest.value;
         }
     };
-
-    /// The summary itself, see above.
-    using Bucket = Summary;
 
     static constexpr UInt16 FORMAT_VERSION = 5;
 };

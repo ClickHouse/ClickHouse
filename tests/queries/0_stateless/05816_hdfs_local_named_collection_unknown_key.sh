@@ -14,8 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 NC="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 P="${CLICKHOUSE_USER_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_"
 
-# `t_as`, created AS a table function, does not keep its named collection from being dropped, so its DROP must not be ignored
-# and a `t_as` left detached by a killed ATTACH is attached back first.
+# A table left detached (e.g. by a killed ATTACH) does not keep its named collection from being dropped,
+# so `t_as` is attached back first. Its DROP is not ignored, so that the collections can be dropped.
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -q "

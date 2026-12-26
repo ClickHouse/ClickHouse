@@ -10,6 +10,7 @@
 #include <thrift/protocol/TProtocolException.h>
 #include <thrift/transport/TBufferTransports.h>
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -585,6 +586,16 @@ KeptOffsetIndexes::ColumnIndexPtr KeptOffsetIndexes::getColumnIndex(size_t row_g
     return it == column_indexes.end() ? nullptr : it->second;
 }
 
+/// Like `map.reserve(map.size() + added)`, but at least doubles the map when it grows: `reserve` rehashes all of it.
+/// The count is odd: libc++ keeps a power of two and takes the low bits of the identity hash, the column of the key.
+template <typename Map>
+static void reserveForMerge(Map & map, size_t added)
+{
+    const size_t size = map.size() + added;
+    if (static_cast<float>(size) > static_cast<float>(map.bucket_count()) * map.max_load_factor())
+        map.reserve(std::max(size, 2 * map.size()) | 1);
+}
+
 bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
 {
     ServerOwnedMemoryScope not_charged_to_query_or_user;
@@ -610,8 +621,8 @@ bool KeptOffsetIndexes::add(const VectorWithMemoryTracking<Entry> & entries)
     if (added_offset_indexes.empty() && added_column_indexes.empty())
         return false;
     /// `reserve` first, so that `merge` does not allocate.
-    offset_indexes.reserve(offset_indexes.size() + added_offset_indexes.size());
-    column_indexes.reserve(column_indexes.size() + added_column_indexes.size());
+    reserveForMerge(offset_indexes, added_offset_indexes.size());
+    reserveForMerge(column_indexes, added_column_indexes.size());
     offset_indexes.merge(added_offset_indexes);
     column_indexes.merge(added_column_indexes);
     offset_index_bytes += added_offset_index_bytes;

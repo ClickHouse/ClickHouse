@@ -106,6 +106,15 @@ if (LLVM_AR_PATH)
 endif ()
 message(STATUS "Using archiver: ${CMAKE_AR}")
 
+# Thin archives refer to their objects by path instead of copying them. Only on Linux: the Darwin builds
+# link with cctools `ld64`, which does not read them.
+if (OS_LINUX AND CMAKE_AR MATCHES "llvm-ar")
+    foreach (lang C CXX ASM)
+        set (CMAKE_${lang}_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+        set (CMAKE_${lang}_ARCHIVE_APPEND "<CMAKE_AR> qT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    endforeach ()
+endif ()
+
 # Ranlib
 ch_find_program (LLVM_RANLIB_PATH NAMES "llvm-ranlib-${COMPILER_VERSION_MAJOR}" "llvm-ranlib")
 if (LLVM_RANLIB_PATH)

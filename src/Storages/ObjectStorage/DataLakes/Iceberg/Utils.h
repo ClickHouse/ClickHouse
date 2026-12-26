@@ -152,13 +152,13 @@ String normalizeIcebergTransformFunctionName(const String & function_name);
 CompressionMethod getCompressionMethodFromMetadataFile(const String & path);
 
 /// The metadata file of the table, checked with validateTableMetadata and IcebergSchemaProcessor::checkTableSchemas.
+/// It is decoded with the codec of `metadata_file_path`, which an external writer may change between versions.
 Poco::JSON::Object::Ptr getMetadataJSONObject(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
 /// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
@@ -168,7 +168,6 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
 String readMetadataJSONString(
@@ -176,8 +175,7 @@ String readMetadataJSONString(
     ObjectStoragePtr object_storage,
     bool use_metadata_cache,
     const ContextPtr & local_context,
-    LoggerPtr log,
-    CompressionMethod compression_method);
+    LoggerPtr log);
 
 Poco::JSON::Object::Ptr parseMetadataJSONString(const String & metadata_json_str, const String & metadata_file_path);
 
@@ -199,7 +197,7 @@ bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,
@@ -227,6 +225,7 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path);
 /// `ignore_metadata_pointer_overrides` distrusts the version a configured pointer names
 /// (`iceberg_metadata_file_path`, `version-hint.text`) and resolves by listing; the scheme that name
 /// is spelled in still counts, and a listing these callers cannot order unambiguously is refused.
+/// `check_access` gets the metadata directory before it is listed and each file before it is probed or read, not the returned one.
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ObjectStoragePtr & object_storage,
     const String & table_path,
@@ -237,7 +236,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata = true,
-    bool ignore_metadata_pointer_overrides = false);
+    bool ignore_metadata_pointer_overrides = false,
+    const std::function<void(const String & path)> & check_access = {});
 
 struct CatalogMetadataFilePath
 {
@@ -260,7 +260,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides = true);
+    bool ignore_metadata_pointer_overrides = true,
+    const std::function<void(const String & path)> & check_access = {});
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object);
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::JSON::Object::Ptr & metadata_object);

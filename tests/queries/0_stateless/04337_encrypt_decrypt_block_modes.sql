@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- Known-answer and round-trip tests for the block-composed fast path of plain AES
 -- ECB/CBC modes in `encrypt`/`decrypt`/`tryDecrypt`/`aes_encrypt_mysql`/`aes_decrypt_mysql`
 -- (a streaming ECB context with manual PKCS#7 padding and CBC chaining XOR).
