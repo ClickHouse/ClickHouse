@@ -1,0 +1,13 @@
+one delimiter	59220	0	0
+no delimiter	1200	0	0
+random	28826	0	0
+non-ASCII byte	8939	0	0
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b	b.c
+-5	[www.clickhouse.com.example.org]	[官网www.clickhouse.com.example.org]
+-4	[clickhouse.com.example.org]	[clickhouse.com.example.org]
+-1	[org]	[org]
+0	[]	[]
+1	[www]	[官网www]
+4	[www.clickhouse.com.example]	[官网www.clickhouse.com.example]
+5	[www.clickhouse.com.example.org]	[官网www.clickhouse.com.example.org]
+1	1
