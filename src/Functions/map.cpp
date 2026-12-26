@@ -108,7 +108,9 @@ public:
         DataTypes values;
         for (size_t i = 0; i < arguments.size(); ++i)
             (i % 2 == 0 ? keys : values).push_back(arguments[i]);
-        return commonTypeResultDependsOnSetting(setting, keys, result_type) || commonTypeResultDependsOnSetting(setting, values, result_type);
+        const auto * map_type = typeid_cast<const DataTypeMap *>(result_type.get());
+        return !map_type || commonTypeResultDependsOnSetting(setting, keys, map_type->getKeyType())
+            || commonTypeResultDependsOnSetting(setting, values, map_type->getValueType());
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

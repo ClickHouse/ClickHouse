@@ -807,6 +807,7 @@ public:
     explicit FunctionBaseFunctionJSON(
         const NullPresence & null_presence_,
         bool allow_simdjson_,
+        bool use_cast_date_time_mode_,
         DataTypes argument_types_,
         DataTypePtr return_type_,
         DataTypePtr json_return_type_,
@@ -814,6 +815,7 @@ public:
         UInt64 settings_hash_)
         : null_presence(null_presence_)
         , allow_simdjson(allow_simdjson_)
+        , use_cast_date_time_mode(use_cast_date_time_mode_)
         , argument_types(std::move(argument_types_))
         , return_type(std::move(return_type_))
         , json_return_type(std::move(json_return_type_))
@@ -853,9 +855,18 @@ public:
         if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
                 { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
+        /// The resolver selects one parsing mode for text. A `JSON` column goes through `castColumnAccurateOrNull` instead.
+        if (setting == FunctionResultSetting(use_cast_date_time_mode ? Setting::date_time_input_format : Setting::cast_string_to_date_time_mode)
+            && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0])))
+            return false;
         if (setting == FunctionResultSetting(Setting::json_extract_named_tuples_as_objects))
+        {
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
-                { return isTuple(type) || mayHoldAnyType(type); });
+            {
+                const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+                return (tuple && tuple->hasExplicitNames()) || mayHoldAnyType(type);
+            });
+        }
         return conversionResultDependsOnSetting(setting, arguments[0], getResultType());
     }
 
@@ -879,6 +890,7 @@ public:
 private:
     NullPresence null_presence;
     bool allow_simdjson;
+    bool use_cast_date_time_mode;
     DataTypes argument_types;
     DataTypePtr return_type;
     DataTypePtr json_return_type;
@@ -903,12 +915,13 @@ public:
 
     explicit JSONOverloadResolver(ContextPtr context)
         : allow_simdjson(context->getSettingsRef()[Setting::allow_simdjson])
+        , use_cast_date_time_mode(context->getSettingsRef()[Setting::json_extract_use_cast_string_to_date_time_mode])
         , format_settings(getFormatSettings(context))
     {
         /// Extracting a string JSON value into a DateTime/DateTime64 column is a string-to-type
         /// cast, so we honour `cast_string_to_date_time_mode` (rather than `date_time_input_format`).
         /// Before 26.8 it followed `date_time_input_format`, which `compatibility` restores.
-        if (context->getSettingsRef()[Setting::json_extract_use_cast_string_to_date_time_mode])
+        if (use_cast_date_time_mode)
             format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
 
         /// Not a format setting: it governs these functions, so it is applied here rather than in
@@ -989,7 +1002,7 @@ public:
         for (const auto & argument : arguments)
             argument_types.emplace_back(argument.type);
         FunctionBasePtr base = std::make_unique<FunctionBaseFunctionJSON<Name, Impl, case_insensitive>>(
-            null_presence, allow_simdjson, argument_types, return_type, json_return_type, format_settings, settings_hash);
+            null_presence, allow_simdjson, use_cast_date_time_mode, argument_types, return_type, json_return_type, format_settings, settings_hash);
         attachResultSettings(base);
         return base;
     }
@@ -1047,6 +1060,7 @@ private:
     }
 
     const bool allow_simdjson;
+    const bool use_cast_date_time_mode;
     FormatSettings format_settings;
     UInt64 settings_hash = 0;
 };

@@ -6,6 +6,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/findExtreme.h>
 #include <Core/AccurateComparison.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -893,6 +894,29 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
     return true;
 }
 
+/// Only corresponding elements are converted to a common type. A `Date` in one field of a tuple
+/// and a `DateTime` in another do not require a conversion.
+static bool convertsDateToTime(const DataTypePtr & argument, const DataTypePtr & result)
+{
+    checkStackSize();
+    const auto from = removeLowCardinalityAndNullable(argument);
+    const auto to = removeLowCardinalityAndNullable(result);
+    /// `array` and `arrayPushBack` can take an element of the result array.
+    if (isArray(to) && !isArray(from))
+        return convertsDateToTime(from, to->getChild(0));
+
+    if (from->getTypeId() == to->getTypeId() && (isArray(to) || isTuple(to) || isMap(to))
+        && from->getNumberOfChildren() == to->getNumberOfChildren())
+    {
+        for (size_t i = 0; i < from->getNumberOfChildren(); ++i)
+            if (convertsDateToTime(from->getChild(i), to->getChild(i)))
+                return true;
+        return false;
+    }
+
+    return anyInTypeTree(*from, [](const IDataType & type) { return isDateOrDate32(type); }) && anyInTypeTree(*to, hasImplicitTimeZone);
+}
+
 bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type)
 {
     /// Both settings are used only when the types have no lossless common type.
@@ -905,8 +929,7 @@ bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, con
     if (setting == FunctionResultSetting(Setting::session_timezone))
     {
         return result_type && anyInTypeTree(*result_type, hasImplicitTimeZone)
-            && std::ranges::any_of(types, [](const DataTypePtr & type)
-                { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element); }); });
+            && std::ranges::any_of(types, [&](const DataTypePtr & type) { return convertsDateToTime(type, result_type); });
     }
     return true;
 }
