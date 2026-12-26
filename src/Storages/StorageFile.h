@@ -73,6 +73,8 @@ public:
     {
         Strings paths;
         bool with_globs = false;
+        /// Unlike `with_globs`, also set when the glob matches a single file.
+        bool is_glob_pattern = false;
         size_t total_bytes_to_read = 0;
         String path_for_partitioned_write;
         std::optional<String> format_from_filenames; /// Set if we managed to figure out which file format is used from the names of the file(s).
@@ -216,6 +218,8 @@ private:
     void setStorageMetadata(const CommonArguments & args);
 
     Strings getPathsSnapshot() const;
+    /// `getPathsSnapshot` plus, when the query enables `engine_file_allow_create_multiple_files`, the numbered files on disk.
+    Strings getPathsForQuery(const ContextPtr & context) const;
 
     void throwIfReadOnly() const;
 
@@ -259,6 +263,7 @@ private:
     String path_for_partitioned_write;
 
     bool is_path_with_globs = false;
+    bool is_path_glob_pattern = false;
 
     /// These buffers are needed for schema inference when data source
     /// is file descriptor. See getTableStructureFromFileDescriptor.
@@ -578,7 +583,7 @@ public:
         size_t num_streams_)
         : SourceStepWithFilter(std::make_shared<const Block>(info_.source_header), column_names_, query_info_, storage_snapshot_, context_)
         , storage(std::move(storage_))
-        , paths_snapshot(storage->getPathsSnapshot())
+        , paths_snapshot(storage->getPathsForQuery(context_))
         , info(std::move(info_))
         , need_only_count(need_only_count_)
         , max_block_size(max_block_size_)
