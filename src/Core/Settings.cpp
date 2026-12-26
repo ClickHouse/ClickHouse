@@ -12246,12 +12246,14 @@ Allows to use the `MaterializedPostgreSQL` table engine.
 Enables the experimental aggregate function `sequenceNextNode`, which is used for funnel analysis. If disabled, using `sequenceNextNode` throws an exception.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
-    DECLARE(Bool, allow_experimental_nlp_functions, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_nlp_functions, false, R"(
 Enable experimental functions for natural language processing.
-)", EXPERIMENTAL | FEATURE_GATE) \
-    DECLARE(Bool, allow_experimental_hash_functions, false, R"(
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_nlp_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`."}) \
+    DECLARE_WITH_ALIAS(Bool, allow_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-)", EXPERIMENTAL | FEATURE_GATE) \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_hash_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_hash_functions`."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -12668,14 +12670,15 @@ until a later run. Does nothing for a table of the format version 1.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_cleanup_old_data_files_compaction, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_cleanup_old_data_files_compaction`."}, \
         {"26.5", false, false, "New setting"}) \
-    DECLARE(Bool, allow_experimental_iceberg_compaction, false, R"(
-Allow to explicitly use 'OPTIMIZE' for iceberg tables.
-)", EXPERIMENTAL, \
+    DECLARE_WITH_ALIAS(Bool, allow_iceberg_compaction, false, R"(
+Allows explicit `OPTIMIZE` queries on `Iceberg` tables.
+)", EXPERIMENTAL, allow_experimental_iceberg_compaction, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_iceberg_compaction`."}, \
         {"25.8", 0, 0, "New setting"}) \
     DECLARE(UInt64, iceberg_manifest_min_count_to_compact, 100, R"(
 Minimum number of manifest files required to trigger manifest-only compaction via `OPTIMIZE TABLE ... MANIFEST`.
 If the current number of manifest files is less than or equal to this threshold, compaction is skipped.
-`OPTIMIZE TABLE ... MANIFEST` requires `allow_experimental_iceberg_compaction` to be enabled.
+`OPTIMIZE TABLE ... MANIFEST` requires `allow_iceberg_compaction` to be enabled.
 
 `INSERT` into an Iceberg table merges the small data manifest files of the current snapshot within the same commit when
 their number in the new snapshot would exceed this threshold, unless

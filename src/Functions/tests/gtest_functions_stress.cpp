@@ -574,7 +574,7 @@ ContextMutablePtr makeContext()
     ContextPtr global_context = getContext().context;
     ContextMutablePtr context = Context::createCopy(global_context);
     context->setSetting("allow_suspicious_low_cardinality_types", 1);
-    context->setSetting("allow_experimental_nlp_functions", 1);
+    context->setSetting("allow_nlp_functions", 1);
     context->setSetting("allow_deprecated_error_prone_window_functions", 1);
     context->setSetting("allow_not_comparable_types_in_comparison_functions", 1);
     context->setSetting("allow_experimental_time_time64_type", 1);

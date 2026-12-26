@@ -953,7 +953,7 @@ static const auto icebergSecondsSetting = CHSetting(
 /// The compaction, snapshot lease and metadata prefetch settings are the ones `ALTER TABLE ... MODIFY SETTING` can change
 static std::unordered_map<String, CHSetting> icebergTableOnlySettings
     = {{"allow_experimental_cleanup_old_data_files_compaction", trueOrFalseSetting},
-       {"allow_experimental_iceberg_compaction", trueOrFalseSetting},
+       {"allow_iceberg_compaction", trueOrFalseSetting},
        {"iceberg_compaction_data_cleanup", icebergSecondsSetting},
        {"iceberg_compaction_delay_bias", icebergSecondsSetting},
        {"iceberg_compaction_lock_lease_seconds", icebergSecondsSetting},

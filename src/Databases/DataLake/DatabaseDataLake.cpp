@@ -152,7 +152,7 @@ namespace DataLakeStorageSetting
 {
     extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
     extern const DataLakeStorageSettingsBool iceberg_use_version_hint;
-    extern const DataLakeStorageSettingsBool allow_experimental_iceberg_compaction;
+    extern const DataLakeStorageSettingsBool allow_iceberg_compaction;
     extern const DataLakeStorageSettingsString disk;
     extern const DataLakeStorageSettingsNonZeroUInt64 iceberg_format_version;
 }
@@ -1595,7 +1595,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     const bool want_stateful = use_stateful_tables && !lightweight
         && !can_use_parallel_replicas
         && storage_type != DatabaseDataLakeStorageType::HDFS
-        && (*storage_settings)[DataLakeStorageSetting::allow_experimental_iceberg_compaction]
+        && (*storage_settings)[DataLakeStorageSetting::allow_iceberg_compaction]
         && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG;
     if (want_stateful)
     {
@@ -2140,8 +2140,9 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         auto & stored_changes = storage->settings->changes;
         for (const auto & change : settings_changes)
         {
-            /// cleanup duplicates
-            std::erase_if(stored_changes, [&](const auto & prev) { return prev.name == change.name; });
+            /// A database definition can still use an old name for a table setting.
+            const auto name = DataLakeStorageSettings::resolveName(change.name);
+            std::erase_if(stored_changes, [&](const auto & prev) { return DataLakeStorageSettings::resolveName(prev.name) == name; });
             stored_changes.push_back(change);
         }
     }
@@ -2726,7 +2727,7 @@ which applies them to all its Iceberg tables. `ALTER DATABASE ... MODIFY SETTING
 |-------------------------|-----------------------------------------------------------------------------------------|
 | `iceberg_timezone_for_timestamptz` | The time zone of the `DateTime64` type that Iceberg `timestamptz` and `timestamptz_ns` columns of the tables in the database are mapped to. Default: `UTC`. |
 | `iceberg_format_version` | The format version of the new tables, unless `CREATE TABLE` sets it. Default: `2`. |
-| `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | The background compaction of the tables and the cleanup after it, the same as for an Iceberg table. Changing them stops the background compaction of the tables, and the next query to a table starts it again with the new values. |
+| `allow_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | The background compaction of the tables and the cleanup after it, the same as for an Iceberg table. Changing them stops the background compaction of the tables, and the next query to a table starts it again with the new values. |
 
 The other settings of the Iceberg and Paimon table engines cannot be set for the database, except `disk` and the format
 settings: they tell where the metadata file of a table is, which the catalog tells instead, configure a catalog of the table
