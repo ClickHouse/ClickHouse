@@ -283,13 +283,15 @@ IcebergIterator::IcebergIterator(
     IDataLakeMetadata::FileProgressCallback callback_,
     Iceberg::TableStateSnapshotPtr table_snapshot_,
     Iceberg::IcebergDataSnapshotPtr data_snapshot_,
-    PersistentTableComponents persistent_components_)
+    PersistentTableComponents persistent_components_,
+    bool added_files_only_)
     : logger(getLogger("IcebergIterator"))
     , object_storage(std::move(object_storage_))
     , local_context(local_context_)
     , table_state_snapshot(table_snapshot_)
     , data_snapshot(data_snapshot_)
     , persistent_components(std::move(persistent_components_))
+    , added_files_only(added_files_only_)
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
     , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
@@ -620,7 +622,10 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
                     manifest = createManifestIterator(fetch->key(), fetch->get());
                     fetch.reset();
                 }
-                entry = manifest->next();
+                /// A manifest written by an `append` snapshot can also carry the files of older manifests merged into it.
+                do
+                    entry = manifest->next();
+                while (entry && added_files_only && entry->parsed_entry->status != Iceberg::ManifestEntryStatus::ADDED);
             }
             catch (...)
             {

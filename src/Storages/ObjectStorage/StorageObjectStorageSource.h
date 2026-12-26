@@ -187,7 +187,8 @@ public:
         bool ignore_archive_globs = false,
         bool skip_object_metadata = false,
         bool with_tags = false,
-        const std::optional<FormatSettings> & format_settings = std::nullopt);
+        const std::optional<FormatSettings> & format_settings = std::nullopt,
+        const CursorTreeNodePtr & stream_cursor = nullptr);
 
     /// For a data lake configuration, returns the metadata with `datalake_table_state` set: the given
     /// one if it already has the state, otherwise a copy with the current snapshot of the table.

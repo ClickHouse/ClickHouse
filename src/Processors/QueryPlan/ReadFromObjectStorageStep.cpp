@@ -270,7 +270,8 @@ ReadFromObjectStorageStep::RemoveUnusedColumnsResult ReadFromObjectStorageStep::
 std::shared_ptr<const DataLakeReadEstimate> ReadFromObjectStorageStep::getOrCreateDataLakeReadEstimate() const
 {
     /// The initiator assigns the files of this replica, so its own metadata may describe other files.
-    if (!data_lake_read_estimate && !distributed_processing)
+    /// A stream reads the files after its cursor, while the metadata describes the whole snapshot.
+    if (!data_lake_read_estimate && !distributed_processing && !query_info.isStream())
         if (auto estimate = configuration->estimateRead(storage_snapshot->metadata, filter_actions_dag.get(), requiredSourceColumns(), getContext()))
             data_lake_read_estimate = std::make_shared<const DataLakeReadEstimate>(std::move(*estimate));
     return data_lake_read_estimate;
@@ -800,7 +801,8 @@ void ReadFromObjectStorageStep::createIterator()
         configuration, configuration->getQuerySettings(context), object_storage, iterator_metadata, distributed_processing,
         context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr, context->getFileProgressCallback(),
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
-        format_settings);
+        format_settings,
+        query_info.isStream() ? query_info.table_expression_modifiers->getStreamSettings()->cursor : nullptr);
 
     /// The sources of this step report the totals of the scan once the iterator knows them (see
     /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead
@@ -839,6 +841,10 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
         return {};
 
     if (!top_k_filter->filter_rows)
+        return {};
+
+    /// The key identifies the files by the snapshot, while a stream from a cursor reads only a part of them.
+    if (query_info.isStream())
         return {};
 
     /// Only a table with a UUID has cache entries. With distributed processing each worker reads a
@@ -1060,6 +1066,10 @@ bool ReadFromObjectStorageStep::canUseLazyMaterialization() const
     if (need_only_count)
         return false;
 
+    /// A stream from a cursor reads files that may not be in the snapshot the formats of the files are checked on.
+    if (query_info.isStream())
+        return false;
+
     /// Reading in order (granted earlier in this optimization pass) rebuilds the pipeline as one
     /// sorted run per file, without the row-index registry the lazy branch needs, so the two
     /// rewrites do not compose; the in-order read was promised first, decline the lazy rewrite.
@@ -1180,6 +1190,10 @@ bool ReadFromObjectStorageStep::requestReadingInOrder(int direction, const Query
 
     /// The in-order pipe has no row-index registry, see `canUseLazyMaterialization`.
     if (lazy_row_index_registry)
+        return false;
+
+    /// A stream from a cursor reads files that may not be in the snapshot the sort order is checked on.
+    if (query_info.isStream())
         return false;
 
     if (!configuration->isDataSortedBySortingKey(storage_snapshot->metadata, getContext()))
