@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree, no-random-merge-tree-settings
+# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree
 # no-shared-merge-tree: custom disk
-# no-random-merge-tree-settings: the table function is given the granularity of the source tables explicitly
 
 # A filtered `READ ON URL` grant is matched against the `endpoint` of a `web` disk, and the disk reads below it.
 # An HTTP server decodes the percent-encoding of a path before it resolves `..`, so a part path with `%2e%2e/`
@@ -11,39 +10,36 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-DISK_ROOT="${CLICKHOUSE_DISKS_FILES}/mtp_web_${CLICKHOUSE_DATABASE}"
-WEB_ROOT="${DISK_ROOT}/http"
+BASE_ROOT="${CLICKHOUSE_TMP}/mtp_web_${CLICKHOUSE_DATABASE}"
+SOURCE_ROOT="${BASE_ROOT}/source"
+WEB_ROOT="${BASE_ROOT}/http"
 USER="user_mtpw_${CLICKHOUSE_DATABASE}"
 INDEX_GRANULARITY_BYTES=10485760
 
-${CLICKHOUSE_CLIENT} --query "
-    DROP TABLE IF EXISTS mtp_allowed SYNC;
-    DROP TABLE IF EXISTS mtp_private SYNC;
-    CREATE TABLE mtp_allowed (id UInt64) ENGINE = MergeTree ORDER BY id
-    SETTINGS disk = disk(type = local, path = '${DISK_ROOT}/allowed/'),
-        index_granularity = 512,
-        index_granularity_bytes = ${INDEX_GRANULARITY_BYTES},
-        min_bytes_for_wide_part = 0,
-        min_rows_for_wide_part = 0;
-    CREATE TABLE mtp_private (id UInt64) ENGINE = MergeTree ORDER BY id
-    SETTINGS disk = disk(type = local, path = '${DISK_ROOT}/private/'),
-        index_granularity = 512,
-        index_granularity_bytes = ${INDEX_GRANULARITY_BYTES},
-        min_bytes_for_wide_part = 0,
-        min_rows_for_wide_part = 0;
-    INSERT INTO mtp_allowed SELECT number FROM numbers(10);
-    INSERT INTO mtp_private SELECT 1000 + number FROM numbers(20);"
+# Writes a part with the rows from $2 to $2 + $3 - 1 and puts its files into the directory $1 of the web server.
+# The part is written by `clickhouse-local` into a directory of the test itself, so that the test does not touch
+# any part of the server.
+function make_part()
+{
+    local part_path
+    part_path=$(${CLICKHOUSE_LOCAL} --path "${SOURCE_ROOT}/$1" --query "
+        CREATE TABLE mtp_web_source (id UInt64)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 512,
+            index_granularity_bytes = ${INDEX_GRANULARITY_BYTES},
+            min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
+        INSERT INTO mtp_web_source SELECT $2 + number FROM numbers($3);
+        SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 'mtp_web_source' AND active")
+    mkdir -p "${WEB_ROOT}/$1"
+    cp -r "${part_path}" "${WEB_ROOT}/$1/all_1_1_0"
+}
 
-# The files as a static web server has them: one part in `allowed/` and one in `private/`, and an `.index` file with
-# the names and the sizes of the files in every directory.
-rm -rf "${WEB_ROOT}"
-for name in allowed private
-do
-    PART_PATH=$(${CLICKHOUSE_CLIENT} --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 'mtp_${name}' AND active")
-    mkdir -p "${WEB_ROOT}/${name}"
-    cp -r "${PART_PATH}" "${WEB_ROOT}/${name}/all_1_1_0"
-done
+rm -rf "${BASE_ROOT}"
+make_part allowed 0 10
+make_part private 1000 20
 
+# The files as a static web server has them: an `.index` file with the names and the sizes of the files in every
+# directory.
 python3 -c "
 import os, sys
 for directory, subdirectories, files in os.walk(sys.argv[1]):
@@ -105,8 +101,5 @@ read_part allowed 'all_1_1_0/%2e%2e/%2e%2e/private/all_1_1_0/'
 read_part allowed '%252e%252e/private/all_1_1_0/'
 read_part allowed '..%5cprivate%5call_1_1_0/'
 
-${CLICKHOUSE_CLIENT} --query "
-    DROP USER ${USER};
-    DROP TABLE mtp_allowed SYNC;
-    DROP TABLE mtp_private SYNC;"
-rm -rf "${WEB_ROOT}"
+${CLICKHOUSE_CLIENT} --query "DROP USER ${USER}"
+rm -rf "${BASE_ROOT}"
