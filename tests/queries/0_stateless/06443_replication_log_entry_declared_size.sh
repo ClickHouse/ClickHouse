@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # no-shared-merge-tree: the entry is a `ReplicatedMergeTree` log entry, which does not exist when the
 #   engine is substituted.
 # no-replicated-database: the entry is written by the table's literal ZooKeeper path, which a
 #   `Replicated` database rewrites.
+# no-simple-replicated-merge-tree: `SimpleReplicatedMergeTree` has no replication log.
 
 # An `alter` log entry stores the new columns and metadata as strings with a declared size. A replica
 # that pulls an entry which declares more bytes than it has reports that in
