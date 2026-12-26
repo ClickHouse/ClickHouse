@@ -18,6 +18,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
 }
 
 namespace
@@ -334,7 +335,7 @@ void SerializationVariantElement::deserializeBinaryBulkWithMultipleStreams(
     }
 
     if (variant->size() < *variant_limit)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of deserialized variant column less than the limit: {} < {}", variant->size(), *variant_limit);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Size of deserialized variant column less than the limit: {} < {}", variant->size(), *variant_limit);
 
     size_t variant_offset = variant->size() - *variant_limit;
 
