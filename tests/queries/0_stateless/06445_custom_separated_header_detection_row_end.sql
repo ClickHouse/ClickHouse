@@ -45,6 +45,10 @@ SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTyp
 SELECT b FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTypes, 'a UInt32, b UInt16');
 SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
 
+-- An escaped quote is not the row delimiter.
+INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'it\'s', number FROM numbers(2) SETTINGS format_custom_row_after_delimiter = '\'';
+SELECT a FROM file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL SETTINGS format_custom_row_after_delimiter = '\'';
+
 SELECT * FROM format(CustomSeparated, '1\t0>\n2\t3>\n');
 SELECT * FROM format(CustomSeparatedIgnoreSpaces, 'a UInt32, b UInt16', '1 ; 0 >\n') SETTINGS format_custom_field_delimiter = ';';
 SET format_custom_row_after_delimiter = '\n';
