@@ -18,7 +18,10 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatFactory.h>
+#include <Functions/FunctionsComparison.h>
 #include <Functions/FunctionsMiscellaneous.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -45,6 +48,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -644,6 +648,27 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
     return tryParseMapSubcolumn(key_node.getColumnName(), header, index_nodes, is_shadowing_column);
 }
 
+FormatSettings getComparisonFormatSettings(const ContextPtr & context)
+{
+    FormatSettings format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return format_settings;
+}
+
+/// The format settings with which `function`, an `equals` of the predicate, parses a text constant. They come from
+/// the context the comparison was built in, which can differ from the scan's, e.g. for a `WHERE` of an outer query
+/// pushed down into a subquery with its own `cast_string_to_date_time_mode`.
+const FormatSettings * tryGetEqualsFormatSettings(const RPNBuilderFunctionTreeNode & function)
+{
+    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(function.getFunctionBase().get());
+    if (!adaptor)
+        return nullptr;
+    const auto * equals = typeid_cast<const FunctionComparison<EqualsOp, NameEquals> *>(adaptor->getFunction().get());
+    if (!equals)
+        return nullptr;
+    return &equals->getParams().format_settings;
+}
+
 }
 
 MergeTreeIndexConditionBloomFilter::MergeTreeIndexConditionBloomFilter(
@@ -664,6 +689,7 @@ MergeTreeIndexConditionBloomFilter::MergeTreeIndexConditionBloomFilter(
     , index_nodes(std::move(index_nodes_))
     , json_index_columns(collectJSONIndexColumns(header, index_nodes))
     , validate_enum_literals_in_operators(context_->getSettingsRef()[Setting::validate_enum_literals_in_operators])
+    , comparison_format_settings(getComparisonFormatSettings(context_))
 {
     if (!predicate)
     {
@@ -802,7 +828,7 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
     if (node.isFunction() && node.toFunctionNode().getFunctionBase()->isBooleanValued())
     {
         out = RPNElement();
-        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr, comparison_format_settings);
     }
 
     return false;
@@ -871,7 +897,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         auto arg = function.getArgumentAt(0);
         if (isString(removeNullable(removeLowCardinality(arg.getDAGNode()->result_type))))
-            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr);
+            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr, comparison_format_settings);
     }
 
     if (arguments_size != 2)
@@ -920,15 +946,18 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         Field const_value;
         DataTypePtr const_type;
 
+        const FormatSettings * equals_format_settings = function_name == "equals" ? tryGetEqualsFormatSettings(function) : nullptr;
+        const FormatSettings & text_format_settings = equals_format_settings ? *equals_format_settings : comparison_format_settings;
+
         if (rhs_argument.tryGetConstant(const_value, const_type))
         {
-            if (traverseTreeEquals(function_name, lhs_argument, const_type, const_value, out, parent))
+            if (traverseTreeEquals(function_name, lhs_argument, const_type, const_value, out, parent, text_format_settings))
                 return true;
         }
         else if (lhs_argument.tryGetConstant(const_value, const_type) &&
             (function_name == "equals" || function_name == "has" || function_name == "hasAny"))
         {
-            if (traverseTreeEquals(function_name, rhs_argument, const_type, const_value, out, parent))
+            if (traverseTreeEquals(function_name, rhs_argument, const_type, const_value, out, parent, text_format_settings))
                 return true;
         }
 
@@ -1468,7 +1497,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
     const DataTypePtr & value_type,
     const Field & value_field,
     RPNElement & out,
-    const RPNBuilderTreeNode * parent)
+    const RPNBuilderTreeNode * parent,
+    const FormatSettings & text_format_settings)
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
     auto key_column_name = key_node.getColumnName();
@@ -1604,7 +1634,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return true;
             }
 
-            auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
+            /// Like `equals`, which parses only a text constant with its format settings.
+            const bool is_text_constant = value_type && isStringOrFixedString(removeLowCardinalityAndNullable(value_type));
+            auto converted_field = convertFieldToType(
+                value_field, *actual_type, value_type.get(), is_text_constant ? text_format_settings : getDefaultFormatSettings());
             if (converted_field.isNull())
                 return false;
 
@@ -1702,7 +1735,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
             const DataTypes & subtypes = value_tuple_data_type->getElements();
 
             for (size_t index = 0; index < tuple.size(); ++index)
-                match_with_subtype |= traverseTreeEquals(function_name, key_node_function.getArgumentAt(index), subtypes[index], tuple[index], out, &key_node);
+                match_with_subtype |= traverseTreeEquals(function_name, key_node_function.getArgumentAt(index), subtypes[index], tuple[index], out, &key_node, text_format_settings);
 
             return match_with_subtype;
         }
