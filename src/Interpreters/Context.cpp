@@ -3838,8 +3838,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             getAccess()->checkAnyAccessToTable(database_name, table_name);
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
             auto query = view_metadata->getSelectQuery().inner_query->clone();
-            NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
-            StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_values);
+            Block parameterized_view_arguments = analyzeFunctionParamValues(table_expression, getQueryContext());
+            StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_arguments);
 
             ASTCreateQuery create;
             create.set(create.select, query);
@@ -4121,7 +4121,7 @@ StoragePtr Context::executeTableFunction(
 }
 
 
-StoragePtr Context::buildParameterizedViewStorage(const String & database_name, const String & table_name, const NameToNameMap & param_values) const
+StoragePtr Context::buildParameterizedViewStorage(const String & database_name, const String & table_name, const Block & arguments) const
 {
     if (table_name.empty())
         return nullptr;
@@ -4137,7 +4137,7 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
     auto query = original_view_metadata->getSelectQuery().inner_query->clone();
-    StorageView::replaceQueryParametersIfParameterizedView(query, param_values);
+    StorageView::replaceQueryParametersIfParameterizedView(query, arguments);
 
     ASTCreateQuery create;
     create.set(create.select, query);

@@ -20,3 +20,10 @@ SELECT *\nFROM\n(\n    SELECT \'0.1\' AS s\n    FROM system.one\n) AS v_string_p
 s	String					
 42
 x	UInt64					
+1730615400	1730615400123	[1730611800,1730615400]	1730615400
+1730700000	1730700000500	[1730700000]	1730700000
+1730700000	1730700000500
+SELECT t\nFROM\n(\n    SELECT\n        toUnixTimestamp(_CAST(1730615400, \'DateTime(\\\'America/New_York\\\')\')) AS t,\n        toUnixTimestamp64Milli(_CAST(_CAST(_CAST(\'1730615400.123\', \'Decimal(18, 3)\'), \'Decimal(38, 3)\'), \'DateTime64(3, \\\'America/New_York\\\')\')) AS t64,\n        arrayMap(lambda(tuple(x), toUnixTimestamp(x)), _CAST([], \'Array(DateTime(\\\'America/New_York\\\'))\')) AS a,\n        toUnixTimestamp(assumeNotNull(_CAST(NULL, \'Nullable(DateTime(\\\'America/New_York\\\'))\'))) AS n\n    FROM system.one\n) AS v_date_time_parameters
+1730700000
+1730615400	1730700000
+1730700000
