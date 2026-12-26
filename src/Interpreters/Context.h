@@ -252,6 +252,7 @@ class AsyncLoader;
 class LongConnectionLimit;
 class HTTPHeaderFilter;
 struct AsyncReadCounters;
+struct RoleNamesCache;
 struct QueryExecutionCounters;
 using QueryExecutionCountersPtr = std::shared_ptr<QueryExecutionCounters>;
 struct ICgroupsReader;
@@ -656,6 +657,8 @@ protected:
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
     mutable std::shared_ptr<AsyncReadCounters> async_read_counters;
+    /// Caches role-id-to-name resolution per query so distributed connections resolve once, not per shard.
+    std::shared_ptr<RoleNamesCache> role_names_cache;
     /// Query metrics about the execution of a query.
     mutable QueryExecutionCountersPtr query_execution_counters;
 
@@ -2499,6 +2502,8 @@ public:
 
     std::shared_ptr<AsyncReadCounters> getAsyncReadCounters() const;
 
+    /// Resolve role IDs to names (dropped roles are skipped), caching the result for the lifetime of the query.
+    std::shared_ptr<const Strings> getRoleNamesCachedPerQuery(const std::vector<UUID> & role_ids) const;
     QueryExecutionCountersPtr getQueryExecutionCounters() const;
 
     ThreadPool & getThreadPoolWriter() const;

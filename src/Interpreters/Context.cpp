@@ -582,6 +582,18 @@ MergeTreeSettings mergeTreeSettingsFromCompatibility(const String & compatibilit
 }
 }
 
+/// The names of granted roles are a per-query snapshot: `ALTER ROLE ... RENAME` during the query is not seen by
+/// connections opened later. They are only sent as the granted roles to the shards, which use them only when the
+/// current roles are not sent (an old receiver or `remote` with another user). The current roles are always taken
+/// from `EnabledRolesInfo`, which follows role changes.
+struct RoleNamesCache
+{
+    std::mutex mutex;
+    /// A query needs at most a few distinct lists (the roles granted to its user, with and without admin option),
+    /// so a linear scan is fine.
+    std::vector<std::pair<std::vector<UUID>, std::shared_ptr<const Strings>>> entries TSA_GUARDED_BY(mutex);
+};
+
 /// Per-query deviations from the server-level distributed cache switches. The background and buffer
 /// contexts are built once at startup, so a value coming from their profile would pin them for the
 /// lifetime of the server - which is exactly what makes the switch unobservable for merges,
@@ -4965,6 +4977,7 @@ void Context::makeQueryContext()
     /// from unrelated earlier queries into `system.query_log.used_privileges`. See issue #105983.
     query_privileges_info = std::make_shared<QueryPrivilegesInfo>();
     async_read_counters = std::make_shared<AsyncReadCounters>();
+    role_names_cache = std::make_shared<RoleNamesCache>();
     query_execution_counters = std::make_shared<QueryExecutionCounters>();
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
@@ -11098,6 +11111,30 @@ WriteSettings Context::getWriteSettings() const
 std::shared_ptr<AsyncReadCounters> Context::getAsyncReadCounters() const
 {
     return async_read_counters;
+}
+
+std::shared_ptr<const Strings> Context::getRoleNamesCachedPerQuery(const std::vector<UUID> & role_ids) const
+{
+    if (role_ids.empty())
+    {
+        static const auto no_names = std::make_shared<const Strings>();
+        return no_names;
+    }
+
+    auto resolve = [&]
+    {
+        return std::make_shared<const Strings>(getAccessControl().tryReadNames(role_ids));
+    };
+
+    /// A context not derived from a query context (e.g. a background task) has no cache.
+    if (!role_names_cache)
+        return resolve();
+
+    std::lock_guard lock(role_names_cache->mutex);
+    for (const auto & [ids, names] : role_names_cache->entries)
+        if (ids == role_ids)
+            return names;
+    return role_names_cache->entries.emplace_back(role_ids, resolve()).second;
 }
 
 QueryExecutionCountersPtr Context::getQueryExecutionCounters() const
