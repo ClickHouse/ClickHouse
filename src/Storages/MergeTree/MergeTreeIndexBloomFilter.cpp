@@ -1314,6 +1314,16 @@ static std::optional<Field> tryConvertEnumNameConstant(const Field & value_field
     return tryConvertFieldToType(Field(std::move(name)), *enum_type, nullptr, {}, /* strict */ true);
 }
 
+static Field convertBloomFilterConstant(const Field & field, const DataTypePtr & value_type, const DataTypePtr & actual_type)
+{
+    /// Numeric predicates compare the underlying enum values without casting the constant to the enum.
+    /// If it cannot be hashed, decline the predicate: even a float like 1.0 can match an enum value.
+    if (isEnum(actual_type) && field.getType() != Field::Types::String)
+        return tryConvertFieldToType(field, *actual_type, value_type.get());
+
+    return convertFieldToType(field, *actual_type, value_type.get());
+}
+
 static Field convertConstantForArrayIndexFunction(
     const Field & value_field, const DataTypePtr & value_type, const DataTypePtr & nested_type, const DataTypePtr & actual_type)
 {
@@ -1321,7 +1331,7 @@ static Field convertConstantForArrayIndexFunction(
         return std::move(*enum_value);
 
     if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
-        return convertFieldToType(value_field, *actual_type, value_type.get());
+        return convertBloomFilterConstant(value_field, value_type, actual_type);
 
     return coerceStringFieldLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
 }
@@ -1361,7 +1371,7 @@ static ColumnPtr createColumnFromConstantArray(
         else if (coerce)
             converted = coerceStringFieldLikeSearchFunction(f, element_type, actual_type, /*cast_to_supertype=*/ true);
         else
-            converted = convertFieldToType(f, *actual_type, element_type.get());
+            converted = convertBloomFilterConstant(f, element_type, actual_type);
         if (converted.isNull())
             return nullptr;
 
@@ -1493,7 +1503,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                         return true;
                     }
 
-                    auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
+                    auto converted_field = convertBloomFilterConstant(value_field, value_type, actual_type);
                     if (converted_field.isNull())
                         return false;
 
@@ -1604,7 +1614,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return true;
             }
 
-            auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
+            auto converted_field = convertBloomFilterConstant(value_field, value_type, actual_type);
             if (converted_field.isNull())
                 return false;
 
@@ -1674,7 +1684,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
         Field converted_field = element_type
             ? convertConstantForArrayIndexFunction(value_field, value_type, element_type, actual_type)
-            : convertFieldToType(value_field, *actual_type, value_type.get());
+            : convertBloomFilterConstant(value_field, value_type, actual_type);
         if (converted_field.isNull())
             return false;
 
