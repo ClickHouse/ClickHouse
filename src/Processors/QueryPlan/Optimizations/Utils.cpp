@@ -13,9 +13,13 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BroadcastReceiveStep.h>
+#include <Processors/QueryPlan/BroadcastSendStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherReceiveStep.h>
+#include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -26,6 +30,8 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ShuffleReceiveStep.h>
+#include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
@@ -131,6 +137,30 @@ bool canProduceTotals(QueryPlan::Node & root)
     return false;
 }
 
+bool readsExchange(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (typeid_cast<const GatherReceiveStep *>(step) || typeid_cast<const ShuffleReceiveStep *>(step)
+            || typeid_cast<const BroadcastReceiveStep *>(step))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
+bool isExchangeEndpointStep(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ShuffleSendStep *>(&step) || typeid_cast<const GatherSendStep *>(&step)
+        || typeid_cast<const BroadcastSendStep *>(&step) || typeid_cast<const ShuffleReceiveStep *>(&step)
+        || typeid_cast<const GatherReceiveStep *>(&step) || typeid_cast<const BroadcastReceiveStep *>(&step);
+}
+
 static bool isNotReadySetColumn(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
@@ -186,6 +216,32 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
         if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); }))
             return true;
     return false;
+}
+
+bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
+{
+    /// A folded constant is a COLUMN node, and the plan carries its value. The value of `__getScalar` goes with the plan too.
+    /// A runtime filter can pass other rows on each server, but only rows that the join above drops.
+    const auto has_same_values = [](const IFunctionBase & function)
+    {
+        const auto name = function.getName();
+        return function.isDeterministic() || name == "__getScalar" || name == "__applyFilter";
+    };
+    return !dagContainsNonDeterministicFunction(dag)
+        && std::ranges::all_of(dag.getNodes(), [&](const auto & node) { return allNodeFunctions(node, has_same_values); });
+}
+
+bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
+{
+    const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
+    if (merge_tree_read && merge_tree_read->computesColumnsNonDeterministically())
+        return false;
+
+    const auto prewhere = read.getPrewhereInfo();
+    if (prewhere && !dagGivesSameValuesOnEachServer(prewhere->prewhere_actions))
+        return false;
+    const auto row_level_filter = read.getRowLevelFilter();
+    return !row_level_filter || dagGivesSameValuesOnEachServer(row_level_filter->actions);
 }
 
 namespace
@@ -742,11 +798,6 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
 
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
 {
-    /// A STREAM read selects its parts and ranges during execution, so the range set captured
-    /// here is not the one that will be read.
-    if (reading->getQueryInfo().isStream())
-        return false;
-
     /// Allow FINAL only for ReplacingMergeTree.
     if (reading->isQueryWithFinal()
         && reading->getMergeTreeData().merging_params.mode != MergeTreeData::MergingParams::Replacing)

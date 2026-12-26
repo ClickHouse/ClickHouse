@@ -6,6 +6,7 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -15,6 +16,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <base/Decimal.h>
+#include <base/unaligned.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -261,6 +263,26 @@ std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type)
     }
 }
 
+bool canWritePartitionValue(const Field & value)
+{
+    /// Must agree with `make_value_datum` in `Iceberg::ManifestEntry::serialize`.
+    switch (value.getType())
+    {
+        case Field::Types::Null:
+        case Field::Types::Int64:
+        case Field::Types::UInt64:
+        case Field::Types::String:
+        case Field::Types::Float64:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+            return true;
+        default:
+            return false;
+    }
+}
+
 namespace
 {
 
@@ -463,6 +485,14 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         set_fields(stats.nan_value_counts, Iceberg::f_nan_value_counts, [](Int32, Int64 value) { return value; });
         set_fields(stats.lower_bounds, Iceberg::f_lower_bounds, to_bytes);
         set_fields(stats.upper_bounds, Iceberg::f_upper_bounds, to_bytes);
+        if (stats.split_offsets && data_file.hasField(Iceberg::f_split_offsets))
+        {
+            auto & split_offsets_field = data_file.field(Iceberg::f_split_offsets);
+            split_offsets_field.selectBranch(1);
+            auto & split_offsets_array = split_offsets_field.value<avro::GenericArray>().value();
+            for (Int64 offset : *stats.split_offsets)
+                split_offsets_array.push_back(avro::GenericDatum(offset));
+        }
     }
     else if (effective_statistics)
     {
@@ -482,7 +512,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         for (size_t i = 0; i < field_ids.size(); ++i)
             field_id_to_column_index[field_ids[i]] = i;
 
-        auto dump_fields = [&](size_t field_id, Field value)
+        auto dump_fields = [&](size_t field_id, const Field & value)
         { return dumpFieldToBytes(value, sample_block->getDataTypes()[field_id_to_column_index.at(field_id)]); };
 
         auto lower_statistics
@@ -592,11 +622,23 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(value);
                 }
                 case Field::Types::Float64:
+                    if (value_schema->type() == avro::AVRO_FLOAT)
+                        return avro::GenericDatum(static_cast<Float32>(partition_values[i].safeGet<Float64>()));
                     return avro::GenericDatum(partition_values[i].safeGet<Float64>());
                 case Field::Types::Decimal32:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
                 case Field::Types::Decimal64:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
+                case Field::Types::UUID:
+                {
+                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order.
+                    const auto & uuid = partition_values[i].safeGet<UUID>();
+                    avro::GenericDatum datum(value_schema);
+                    auto & bytes = datum.value<avro::GenericFixed>().value();
+                    unalignedStoreBigEndian<UInt64>(bytes.data(), UUIDHelpers::getHighBytes(uuid));
+                    unalignedStoreBigEndian<UInt64>(bytes.data() + sizeof(UInt64), UUIDHelpers::getLowBytes(uuid));
+                    return datum;
+                }
                 default:
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,

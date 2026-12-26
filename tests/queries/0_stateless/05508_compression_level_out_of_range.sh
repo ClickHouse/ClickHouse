@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# no-fasttest: bzip2, IcebergLocal and BACKUP to a zip archive are not in the fast-test build
+# no-fasttest: IcebergLocal and BACKUP to a zip archive are not in the fast-test build
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,7 +21,7 @@ function check()
 {
     local out
     out=$(${CLICKHOUSE_CLIENT} --send_logs_level=fatal "$@" 2>&1) && echo "Unexpected success"
-    grep -oE '(Compression level -?[0-9]+ is out of range for [a-z0-9]+|(bzip2 stream encoder|zstd_stream_decoder) init failed for (compression level|zstd_window_log_max =) -?[0-9]+: [A-Za-z ]+( \([A-Z_]+\))?)(: While executing File)?\. \([A-Z0-9_]+\)' <<< "$out"
+    grep -oE '(Compression level -?[0-9]+ is out of range for [a-z0-9]+|zstd_stream_decoder init failed for zstd_window_log_max = -?[0-9]+: [A-Za-z ]+)(: While executing File)?\. \([A-Z0-9_]+\)' <<< "$out"
 }
 
 function check_read()

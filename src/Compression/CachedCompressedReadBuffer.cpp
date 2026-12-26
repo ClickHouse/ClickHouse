@@ -32,11 +32,13 @@ void CachedCompressedReadBuffer::initInput()
 
 void CachedCompressedReadBuffer::prefetch(Priority priority)
 {
-    /// The next block is served from the cache without touching the file, see `nextImpl`.
-    if (!(read_until_position && file_pos >= *read_until_position) && cache->contains(UncompressedCache::hash(path, file_pos)))
+    if ((read_until_position && file_pos >= *read_until_position) || cache->contains(UncompressedCache::hash(path, file_pos)))
         return;
 
+    /// `seek` is lazy, so move `file_in` to the block that the next `nextImpl` reads,
+    /// otherwise the prefetch reads at a stale position and is discarded by that seek.
     initInput();
+    file_in->seek(file_pos, SEEK_SET);
     file_in->prefetch(priority);
 }
 
@@ -90,7 +92,7 @@ bool CachedCompressedReadBuffer::nextImpl()
         "{}, block size: {})", nextimpl_working_buffer_offset, toString(working_buffer.size()));
 
     if (ranges_read)
-        ranges_read->emplace_back(file_pos, file_pos + owned_cell->compressed_size);
+        recordBlockRead(file_pos, file_pos + owned_cell->compressed_size);
     file_pos += owned_cell->compressed_size;
 
     return true;
@@ -120,7 +122,7 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
     }
     else
     {
-        /// Remember position in compressed file (will be moved in nextImpl)
+        /// Defer the file seek until a cache miss in `prefetch` or `nextImpl`.
         file_pos = offset_in_compressed_file;
         /// We will discard our working_buffer, but have to account rest bytes
         bytes += offset();

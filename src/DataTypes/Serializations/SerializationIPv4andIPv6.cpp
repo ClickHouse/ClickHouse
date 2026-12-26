@@ -149,28 +149,40 @@ void SerializationIP<IPv>::deserializeBinary(DB::Field & field, DB::ReadBuffer &
 template <typename IPv>
 void SerializationIP<IPv>::serializeBinary(const DB::IColumn & column, size_t row_num, DB::WriteBuffer & ostr, const DB::FormatSettings &) const
 {
-    writeBinary(assert_cast<const ColumnVector<IPv> &>(column).getData()[row_num], ostr);
+    if constexpr (std::is_same_v<IPv, IPv6>)
+        writeBinary(assert_cast<const ColumnVector<IPv> &>(column).getData()[row_num], ostr);
+    else
+        writeBinaryLittleEndian(assert_cast<const ColumnVector<IPv> &>(column).getData()[row_num], ostr);
 }
 
 template <typename IPv>
 void SerializationIP<IPv>::deserializeBinary(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings &) const
 {
     IPv x;
-    readBinary(x.toUnderType(), istr);
+    if constexpr (std::is_same_v<IPv, IPv6>)
+        readBinary(x.toUnderType(), istr);
+    else
+        readBinaryLittleEndian(x, istr);
     assert_cast<ColumnVector<IPv> &>(column).getData().push_back(x);
 }
 
 template <typename IPv>
 void SerializationIP<IPv>::serializeBinaryBulk(const DB::IColumn & column, DB::WriteBuffer & ostr, size_t offset, size_t limit) const
 {
-    const typename ColumnVector<IPv>::Container & x = typeid_cast<const ColumnVector<IPv> &>(column).getData();
+    typename ColumnVector<IPv>::ContainerView x = typeid_cast<const ColumnVector<IPv> &>(column).getData();
 
     size_t size = x.size();
 
     if (limit == 0 || offset + limit > size)
         limit = size - offset;
 
-    if (limit)
+    if (limit == 0)
+        return;
+
+    if constexpr (std::endian::native == std::endian::big && std::is_same_v<IPv, IPv4>)
+        for (size_t i = offset; i < offset + limit; ++i)
+            writeBinaryLittleEndian(x[i], ostr);
+    else
         ostr.write(reinterpret_cast<const char *>(&x[offset]), sizeof(IPv) * limit);
 }
 
@@ -180,8 +192,13 @@ void SerializationIP<IPv>::deserializeBinaryBulk(DB::IColumn & column, DB::ReadB
     typename ColumnVector<IPv>::Container & x = typeid_cast<ColumnVector<IPv> &>(column).getData();
     size_t initial_size = x.size();
     x.resize(initial_size + limit);
-    size_t size = istr.readBig(reinterpret_cast<char*>(&x[initial_size]), sizeof(IPv) * limit);
+    size_t size = istr.readBigWithPadding(
+        reinterpret_cast<char*>(&x[initial_size]), sizeof(IPv) * limit, (x.capacity() - x.size()) * sizeof(IPv) + x.pad_right);
     x.resize(initial_size + size / sizeof(IPv));
+
+    if constexpr (std::endian::native == std::endian::big && std::is_same_v<IPv, IPv4>)
+        for (size_t i = initial_size; i < x.size(); ++i)
+            transformEndianness<std::endian::big, std::endian::little>(x[i]);
 }
 
 template <typename IPv>

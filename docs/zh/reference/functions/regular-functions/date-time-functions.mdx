@@ -5801,6 +5801,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+引入版本：v26.12.0
+
+返回 `start_date` 与 `end_date` 之间的工作日天数。
+计数时包含 `start_date`，但不包含 `end_date`，与 `dateDiff('day', start_date, end_date)` 的行为一致。
+如需同时计入两端，请传入 `end_date + INTERVAL 1 DAY`。
+
+若某天既不是周末，也未列在 `holidays` 中，则视为工作日。
+默认情况下，周末为星期六和星期日。
+
+如果 `start_date` 晚于 `end_date`，则结果为负数。
+对于 `DateTime` 和 `DateTime64` 类型的参数，仅使用其在该参数时区下的日期部分。
+
+**语法**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**参数**
+
+* `start_date` — 范围的第一天。[`Date`](/zh/reference/data-types/date) 或 [`Date32`](/zh/reference/data-types/date32) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+* `end_date` — 范围最后一天的后一天。[`Date`](/zh/reference/data-types/date) 或 [`Date32`](/zh/reference/data-types/date32) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+* `holidays` — 可选。非工作日的日期列表。必须为常量。其中的日期可以按任意顺序排列，可以重复，也可以落在周末。[`Array(Date)`](/zh/reference/data-types/array) 或 [`Array(Date32)`](/zh/reference/data-types/array)
+* `weekend` — 可选。一周中的非工作日，编号与 `toDayOfWeek` 相同，从 1 (星期一) 到 7 (星期日) 。必须为常量。默认值：`[6, 7]`。[`Array(UInt8)`](/zh/reference/data-types/array)
+
+**返回值**
+
+返回从 `start_date` 起至 `end_date` (不含) 为止的工作日天数。[`Int64`](/zh/reference/data-types/int-uint)
+
+**示例**
+
+**星期一至星期五**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**考虑节假日**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**以周五和周六为周末**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 引入版本：v1.1.0

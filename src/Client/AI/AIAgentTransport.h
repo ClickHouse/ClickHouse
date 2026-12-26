@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <Client/AI/AIConfiguration.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <base/types.h>
 #include <ai/ai.h>
@@ -31,8 +32,20 @@ struct AIAgentStep
     String error; /// non-empty when the step failed
     ai::Usage usage;
 
+    /// The turn of the model as the client of its provider returned it, when it has parts that
+    /// only the provider understands. With the OpenAI Responses API these are the `reasoning`
+    /// items, which the API wants back, in their places, with the results of the tool calls they
+    /// led to, and the phase of a message (a preamble before the calls, or the answer), which
+    /// comes right before the text of the message and goes back with it. The texts of the turn
+    /// make up `text`. Empty when the turn has no such parts: `text` and `tool_calls` say all of
+    /// it then.
+    ai::MessageContent provider_turn;
+
     [[nodiscard]] bool ok() const { return error.empty(); }
 };
+
+/// The names of the models of a backend.
+using AIModelList = VectorWithMemoryTracking<String>;
 
 /// A backend that can run one step of the agent conversation:
 /// send the conversation to a model and get back text and tool calls.
@@ -45,21 +58,80 @@ public:
 
     /// Human-readable description of the backend, e.g. `anthropic (claude-sonnet-4-5)`.
     [[nodiscard]] virtual String description() const = 0;
+
+    /// The model that answers. Empty when it is not chosen here: the backend has a default of its own.
+    [[nodiscard]] virtual String getModel() const = 0;
+
+    /// Let another model answer, from the next step on. The name is not checked: the backend
+    /// reports a model it does not have when it is asked.
+    virtual void setModel(const String & model_) = 0;
+
+    /// The models that can be chosen, in the order the backend lists them. Throws if the backend
+    /// cannot list them.
+    [[nodiscard]] virtual AIModelList listModels() = 0;
+
+    /// Whether what only the provider understands of a turn (`AIAgentStep::provider_turn`) is
+    /// valid only while everything that the turn was made from is sent back as it was: the system
+    /// prompt, the tools, and the messages before the turn. The agent then gives these parts up
+    /// before it changes any of that (see `AIAgent::forgetProviderParts`).
+    [[nodiscard]] virtual bool bindsReasoningToConversation() const { return false; }
 };
 
 /// Talks to an AI provider directly through the ai-sdk-cpp client, using native tool calling.
 class AIClientTransport : public IAIAgentTransport
 {
 public:
-    AIClientTransport(ai::Client client_, const AIConfiguration & config_);
+    /// Creates the client again, with a credential that is asked for again.
+    using ClientRefresher = std::function<ai::Client()>;
+
+    /// `base_url_` is where the requests go when it is not the default endpoint of the provider.
+    /// `refresh_client_` is set when the credential is printed by a command (see
+    /// `AIConfiguration::api_key_command`), which is the only credential that can be renewed.
+    AIClientTransport(ai::Client client_, const AIConfiguration & config_, String base_url_ = {}, ClientRefresher refresh_client_ = {});
 
     AIAgentStep step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools) override;
     [[nodiscard]] String description() const override;
+    [[nodiscard]] String getModel() const override { return model; }
+    void setModel(const String & model_) override { model = model_; }
+    /// Asks the provider (`GET /v1/models`) which models it serves to the credential.
+    [[nodiscard]] AIModelList listModels() override;
+    [[nodiscard]] bool bindsReasoningToConversation() const override;
+
+    /// Whether the error of a model call says that the provider did not accept the credential.
+    /// The SDK reports a failed request as a text, with the body of the response in it and
+    /// without the status code, so this looks for what the providers write there. Exposed for tests.
+    static bool isAuthenticationError(std::string_view error);
+
+    /// Whether the error of a model call says that the provider does not serve the model to the
+    /// credential: there is no such model (it was retired, the name is wrong), or the account has
+    /// no access to it. Another model has to be chosen then. Exposed for tests.
+    static bool isModelUnavailableError(std::string_view error);
+
+    /// The error of a provider without the stack trace at its end. The HTTP client that
+    /// ClickHouse gives to the AWS SDK reports a request that was not made - the host name of a
+    /// Region that does not exist is not resolved - as the message of its exception together
+    /// with the stack trace, and the `bedrock` provider passes it on. Exposed for tests.
+    static String withoutStackTrace(String error);
+
+    /// Whether a model name can be shown in a terminal as it is and offered for a choice: the
+    /// names come from whatever answers at the address of the provider. A name with anything
+    /// that `AIAgentDisplay::sanitizeForTerminal` drops - an ASCII control, a C1 control, a byte
+    /// that belongs to no character - is not such a name.
+    static bool isPresentableModelName(std::string_view name);
 
 private:
+    AIAgentStep generate(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools);
+
     ai::Client client;
     AIConfiguration config;
     String model;
+    String base_url;
+    ClientRefresher refresh_client;
+
+    /// A model call has failed since the credential was last asked for. The error may have been
+    /// about the credential without being recognized as such, so the next call asks for the
+    /// credential again first: a credential that has expired cannot keep the agent failing.
+    bool credential_may_be_stale = false;
 };
 
 /// Uses the `aiGenerate` function of the connected server (or of clickhouse-local) as the
@@ -80,6 +152,12 @@ public:
 
     AIAgentStep step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools) override;
     [[nodiscard]] String description() const override;
+    /// The model that `aiGenerate` is asked for. When it is not set, the function uses the model
+    /// of its default credentials on the server.
+    [[nodiscard]] String getModel() const override { return config.model; }
+    void setModel(const String & model_) override { config.model = model_; }
+    /// The function has no way to list the models of the provider behind it.
+    [[nodiscard]] AIModelList listModels() override;
 
     /// The name the agent recognizes to report a malformed tool call block back to the model.
     static constexpr auto malformed_tool_call_name = "__malformed_tool_call__";
