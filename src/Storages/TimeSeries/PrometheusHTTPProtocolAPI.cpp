@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
+#include <base/preciseExp10.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
@@ -50,6 +51,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnString.h>
 
+#include <cmath>
 #include <fmt/format.h>
 
 
@@ -267,7 +269,7 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         PullingAsyncPipelineExecutor executor(io.pipeline);
 
         /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
-        writeQueryResponse(response, executor, converter.getResultType());
+        writeQueryResponse(response, executor, converter.getResultType(), ValueRounder{params.round_digits});
 
         /// Store the buffered result in the query result cache now (no-op if no cache writers exist in the pipeline):
         /// the executor's destructor cancels the pipeline processors, after which the pending write would be discarded.
@@ -284,8 +286,39 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     finishExecutedQuery(io, query_finish_callback);
 }
 
+PrometheusHTTPProtocolAPI::ValueRounder::ValueRounder(std::optional<Int64> round_digits)
+{
+    if (round_digits && (*round_digits > -100) && (*round_digits < 100))
+    {
+        digits = static_cast<int>(*round_digits);
+        if (digits != 0)
+            scale = preciseExp10(static_cast<double>((digits > 0) ? digits : -digits));
+    }
+}
+
+Float64 PrometheusHTTPProtocolAPI::ValueRounder::apply(Float64 value) const
+{
+    if ((digits >= 100) || !std::isfinite(value))
+        return value;
+    if (digits == 0)
+        return std::round(value);
+    if (digits > 0)
+    {
+        const Float64 scaled = value * scale;
+        return (std::abs(scaled) < 0x1p53) ? (std::round(scaled) / scale) : value;
+    }
+    const Float64 scaled = value / scale;
+    if (std::abs(scaled) < 0x1p53)
+    {
+        const Float64 rounded = std::round(scaled) * scale;
+        if (std::isfinite(rounded))
+            return rounded;
+    }
+    return value;
+}
+
 void PrometheusHTTPProtocolAPI::writeQueryResponse(
-    WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type)
+    WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type, ValueRounder rounder)
 {
     /// Pull until the first non-empty block is ready before writing the header
     /// because pulling_executor.pull() can throw an exception and it's better to catch it early and write
@@ -305,12 +338,12 @@ void PrometheusHTTPProtocolAPI::writeQueryResponse(
 
     if (has_output)
     {
-        writeQueryResponseBlock(response, result_type, block, /*first=*/ true);
+        writeQueryResponseBlock(response, result_type, block, /*first=*/ true, rounder);
 
         while (pulling_executor.pull(block))
         {
             if (block.rows() > 0)
-                writeQueryResponseBlock(response, result_type, block, /*first=*/ false);
+                writeQueryResponseBlock(response, result_type, block, /*first=*/ false, rounder);
         }
     }
 
@@ -346,7 +379,8 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseFooter(WriteBuffer & response)
     writeString("]}}", response);
 }
 
-void PrometheusHTTPProtocolAPI::writeQueryResponseBlock(WriteBuffer & response, PrometheusQueryResultType result_type, const Block & result_block, bool first)
+void PrometheusHTTPProtocolAPI::writeQueryResponseBlock(
+    WriteBuffer & response, PrometheusQueryResultType result_type, const Block & result_block, bool first, ValueRounder rounder)
 {
     LOG_TRACE(log, "Prometheus: Writing {} result ({} rows)", result_type, result_block.rows());
 
@@ -354,7 +388,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseBlock(WriteBuffer & response, 
     {
         case PrometheusQueryTree::ResultType::SCALAR:
         {
-            writeQueryResponseScalarBlock(response, result_block, first);
+            writeQueryResponseScalarBlock(response, result_block, first, rounder);
             return;
         }
         case PrometheusQueryTree::ResultType::STRING:
@@ -364,19 +398,20 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseBlock(WriteBuffer & response, 
         }
         case PrometheusQueryTree::ResultType::INSTANT_VECTOR:
         {
-            writeQueryResponseInstantVectorBlock(response, result_block, first);
+            writeQueryResponseInstantVectorBlock(response, result_block, first, rounder);
             return;
         }
         case PrometheusQueryTree::ResultType::RANGE_VECTOR:
         {
-            writeQueryResponseRangeVectorBlock(response, result_block, first);
+            writeQueryResponseRangeVectorBlock(response, result_block, first, rounder);
             return;
         }
     }
     UNREACHABLE();
 }
 
-void PrometheusHTTPProtocolAPI::writeQueryResponseScalarBlock(WriteBuffer & response, const Block & result_block, bool first)
+void PrometheusHTTPProtocolAPI::writeQueryResponseScalarBlock(
+    WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder)
 {
     if (!first || (result_block.rows() > 1))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Prometheus query outputs multiple rows but expected to return a scalar");
@@ -394,7 +429,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseScalarBlock(WriteBuffer & resp
     const auto & scalar_column = result_block.getByName(TimeSeriesColumnNames::Value).column;
     Float64 value = scalar_column->getFloat64(0);
     writeString("\"", response);
-    writeScalar(response, value);
+    writeScalar(response, rounder.apply(value));
     writeString("\"", response);
 }
 
@@ -418,7 +453,8 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseStringBlock(WriteBuffer & resp
     writeJSONString(value, response, format_settings);
 }
 
-void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer & response, const Block & result_block, bool first)
+void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(
+    WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder)
 {
     if (result_block.rows() == 0)
         return;
@@ -458,7 +494,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
         // Write value
         Float64 value = value_column->getFloat64(i);
         writeString("\"", response);
-        writeScalar(response, value);
+        writeScalar(response, rounder.apply(value));
         writeString("\"", response);
 
         writeString("]}", response);
@@ -466,7 +502,8 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
     }
 }
 
-void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first)
+void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(
+    WriteBuffer & response, const Block & result_block, bool first, ValueRounder rounder)
 {
     const auto & time_series_column_with_type
         = result_block.getByName(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion()));
@@ -514,7 +551,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
             writeTimestamp(response, timestamp, timestamp_scale);
             writeString(",\"", response);
             Float64 value = value_column.getFloat64(j);
-            writeScalar(response, value);
+            writeScalar(response, rounder.apply(value));
             writeString("\"]", response);
         }
 
