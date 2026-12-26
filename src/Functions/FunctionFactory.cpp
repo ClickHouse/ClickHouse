@@ -22,6 +22,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool use_legacy_to_time;
 }
 
@@ -90,16 +91,19 @@ void FunctionFactory::registerResultSettings(const std::string & name, FunctionR
 
     static const Settings default_settings;
     RegisteredResultSettings entry;
-    entry.settings.assign(settings.begin(), settings.end());
     for (const auto & setting : settings)
     {
         size_t index = Settings::getIndexOfBuiltinByOffset(*setting.offset);
-        if (std::ranges::contains(entry.indices, index))
+        /// A function can read the same setting from different contexts depending on its argument types.
+        if (std::ranges::any_of(entry.settings, [&](const auto & other) { return other == setting && other.source == setting.source; }))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the result setting '{}' of the function '{}' is repeated",
                 Settings::getNameOfBuiltin(index), name);
+        /// `system.functions` lists each setting once.
+        if (!std::ranges::contains(entry.indices, index))
+            entry.names.emplace_back(Settings::getNameOfBuiltin(index));
+        entry.settings.push_back(setting);
         entry.indices.push_back(index);
         entry.defaults.push_back(default_settings.getByIndex(index));
-        entry.names.emplace_back(Settings::getNameOfBuiltin(index));
     }
 
     auto [it, inserted] = result_settings.emplace(name, std::move(entry));
@@ -229,15 +233,26 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
     return res;
 }
 
+Field RegisteredResultSettings::getValue(size_t i, const Context & context) const
+{
+    /// `MergeTree` builds keys with the global context, but `DateLUT::instance` still sees the current query.
+    if (settings[i] == FunctionResultSetting(Setting::session_timezone)
+        && settings[i].source != FunctionResultSetting::Source::FormatSettings && !context.hasQueryContext())
+    {
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            return query_context->getSettingsRef().getByIndex(indices[i]);
+    }
+    return context.getSettingsRef().getByIndex(indices[i]);
+}
+
 void FunctionFactory::captureResultSettings(const RegisteredResultSettings & registered, const IFunctionOverloadResolver & resolver, const ContextPtr & context)
 {
     if (!context)
         return;
-    const auto & settings = context->getSettingsRef();
     std::shared_ptr<CapturedResultSettings> captured;
     for (size_t i = 0; i < registered.indices.size(); ++i)
     {
-        Field value = settings.getByIndex(registered.indices[i]);
+        Field value = registered.getValue(i, *context);
         if (value == registered.defaults[i])
             continue;
         if (!captured)

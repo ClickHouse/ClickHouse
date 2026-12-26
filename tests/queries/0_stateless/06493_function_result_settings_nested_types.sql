@@ -34,10 +34,26 @@ SELECT count() FROM t_named WHERE tupleElement(JSONExtract(s, 'Tuple(a UInt64)')
 SETTINGS json_extract_named_tuples_as_objects = 1;
 DROP TABLE t_named;
 
--- The active parsing mode is `cast_string_to_date_time_mode`.
+-- `JSONExtract` parses text in the time zone of its captured format settings. The stored key uses the server's
+-- settings even though the query that creates the table sets another time zone.
+SELECT countEqual(result_settings, 'session_timezone') FROM system.functions WHERE name = 'JSONExtract';
+SET session_timezone = 'Africa/Khartoum';
 CREATE TABLE t_time (s String) ENGINE = MergeTree ORDER BY JSONExtract(s, 'DateTime');
 INSERT INTO t_time VALUES ('"2024-01-01 00:00:00"');
+SELECT count() FROM t_time WHERE JSONExtract(s, 'DateTime') = toDateTime('2024-01-01 00:00:00');
+-- With the same time zone, changing the inactive parsing mode must keep the key usable.
+SET session_timezone = '';
 SELECT count() FROM t_time WHERE JSONExtract(s, 'DateTime') = toDateTime('2024-01-01 00:00:00')
 SETTINGS force_primary_key = 1, json_extract_use_cast_string_to_date_time_mode = 1,
     cast_string_to_date_time_mode = 'best_effort', date_time_input_format = 'basic';
 DROP TABLE t_time;
+
+-- For a `JSON` column the extracted path is cast in the time zone of the query.
+SET session_timezone = 'Africa/Khartoum';
+CREATE TABLE t_object (j JSON(a String)) ENGINE = MergeTree ORDER BY JSONExtract(j, 'a', 'DateTime');
+INSERT INTO t_object VALUES ('{"a":"2024-01-01 00:00:00"}');
+SELECT count() FROM t_object WHERE JSONExtract(j, 'a', 'DateTime') = toDateTime('2024-01-01 00:00:00')
+SETTINGS force_primary_key = 1;
+SET session_timezone = '';
+SELECT count() FROM t_object WHERE JSONExtract(j, 'a', 'DateTime') = toDateTime('2024-01-01 00:00:00');
+DROP TABLE t_object;

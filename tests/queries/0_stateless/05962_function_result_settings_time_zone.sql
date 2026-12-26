@@ -44,12 +44,6 @@ INSERT INTO t_date_to_time SELECT toDate('2024-01-01') + number FROM numbers(10)
 -- A `Dynamic` value holds text at runtime.
 CREATE TABLE t_dynamic_time (d Dynamic) ENGINE = MergeTree ORDER BY toDateTime(d) SETTINGS index_granularity = 1;
 INSERT INTO t_dynamic_time SELECT CAST(toString(toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600) AS Dynamic) FROM numbers(48);
--- `toDateTime` of a number creates a `DateTime` in the time zone of the session, so its text depends on it.
-CREATE TABLE t_time_as_text (n UInt32) ENGINE = MergeTree ORDER BY toString(toDateTime(n)) SETTINGS index_granularity = 1;
-INSERT INTO t_time_as_text SELECT toUnixTimestamp(toDateTime('2024-01-01 00:00:00', 'UTC')) + number * 3600 FROM numbers(48);
-CREATE TABLE t_time_as_text_index (n UInt32, INDEX idx toString(toDateTime(n)) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY n
-    SETTINGS index_granularity = 1;
-INSERT INTO t_time_as_text_index SELECT * FROM t_time_as_text;
 -- A `DateTime` inferred in `JSON`, and a `DateTime` without a time zone written as text, use the time zone of the session.
 CREATE TABLE t_json_inferred_time (s String) ENGINE = MergeTree
     ORDER BY assumeNotNull(toUInt32(dynamicElement(getSubcolumn(CAST(s AS JSON), 'a'), 'DateTime'))) SETTINGS index_granularity = 1;
@@ -115,6 +109,21 @@ CREATE TABLE t_date_of_time (ts DateTime64(3)) ENGINE = MergeTree ORDER BY toDat
 INSERT INTO t_date_of_time SELECT toDateTime64('2024-01-01 00:00:00', 3) + number * 86400 FROM numbers(10);
 CREATE TABLE t_explicit_time_zone (s String) ENGINE = MergeTree ORDER BY toDateTime(s, 'UTC') SETTINGS index_granularity = 1;
 INSERT INTO t_explicit_time_zone SELECT toString(toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600) FROM numbers(48);
+
+-- `DateLUT` reads the time zone of the query even when `MergeTree` builds the expression with the global context.
+SET session_timezone = 'Asia/Kolkata';
+CREATE TABLE t_time_as_text (n UInt32) ENGINE = MergeTree ORDER BY toString(toDateTime(n)) SETTINGS index_granularity = 1;
+INSERT INTO t_time_as_text SELECT toUnixTimestamp(toDateTime('2024-01-01 00:00:00', 'UTC')) + number * 3600 FROM numbers(48);
+CREATE TABLE t_time_as_text_index (n UInt32, INDEX idx toString(toDateTime(n)) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY n
+    SETTINGS index_granularity = 1;
+INSERT INTO t_time_as_text_index SELECT * FROM t_time_as_text;
+SELECT 'same time zone key', count() FROM t_time_as_text WHERE toString(toDateTime(n)) = '2024-01-01 05:30:00' SETTINGS force_primary_key = 1;
+SELECT 'same time zone index', count() FROM t_time_as_text_index WHERE toString(toDateTime(n)) = '2024-01-01 05:30:00'
+SETTINGS force_data_skipping_indices = 'idx';
+-- Resetting the setting to the server default must not cause either index to skip the first row.
+SET session_timezone = '';
+SELECT 'server time zone key', count() FROM t_time_as_text WHERE toString(toDateTime(n)) = toString(toDateTime(1704067200));
+SELECT 'server time zone index', count() FROM t_time_as_text_index WHERE toString(toDateTime(n)) = toString(toDateTime(1704067200));
 
 SET session_timezone = 'Pacific/Kiritimati';
 SELECT 'time zone expected', count() FROM t_time_zone WHERE toDateTime(s) = toDateTime('2024-01-01 05:00:00', 'UTC') SETTINGS use_primary_key = 0;

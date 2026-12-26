@@ -855,6 +855,14 @@ public:
         if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
             return anyInTypeTree(*getResultType(), [](const IDataType & type)
                 { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
+        /// `JSONExtract` parses text with the captured `FormatSettings`. A path of a `JSON` column is cast
+        /// by `castColumnAccurateOrNull`, which uses the current query's time zone through `DateLUT`.
+        if (functionForcesTheReturnType<Impl>() && setting == FunctionResultSetting(Setting::session_timezone))
+        {
+            const auto input = removeLowCardinalityAndNullable(arguments[0]);
+            if (setting.source == FunctionResultSetting::Source::FormatSettings ? isObject(input) : isStringOrFixedString(input))
+                return false;
+        }
         /// The resolver selects one parsing mode for text. A `JSON` column goes through `castColumnAccurateOrNull` instead.
         if (setting == FunctionResultSetting(use_cast_date_time_mode ? Setting::date_time_input_format : Setting::cast_string_to_date_time_mode)
             && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0])))
@@ -1936,7 +1944,8 @@ constexpr FunctionResultSetting json_typed_settings[] = {
     Setting::input_format_try_infer_integers, Setting::input_format_try_infer_variants, Setting::input_format_try_infer_exponent_floats,
     JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING) Setting::precise_float_parsing, Setting::date_time_input_format, Setting::cast_string_to_date_time_mode,
     Setting::json_extract_use_cast_string_to_date_time_mode, Setting::json_extract_named_tuples_as_objects,
-    Setting::session_timezone, Setting::date_time_overflow_behavior, Setting::allow_simdjson};
+    Setting::session_timezone, {Setting::session_timezone, FunctionResultSetting::Source::FormatSettings},
+    Setting::date_time_overflow_behavior, Setting::allow_simdjson};
 
 }
 

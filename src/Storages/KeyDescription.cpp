@@ -123,7 +123,6 @@ FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const Conte
 void collectResultSettings(
     const IAST & ast, const ActionsDAG & dag, const ContextPtr & context, std::vector<ResultSettingsOfExpression> & result_settings)
 {
-    const Settings & settings = context->getSettingsRef();
     const NodesByName nodes = getNodesByName(dag);
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
@@ -152,8 +151,10 @@ void collectResultSettings(
                 result_settings.push_back({expression, {}});
                 entry = std::prev(result_settings.end());
             }
-            if (!entry->settings.tryGet(registered.names[i]))
-                entry->settings.emplace_back(registered.names[i], settings.getByIndex(registered.indices[i]));
+            /// A folded `JSONExtract` and its enclosing function can read `session_timezone` from different contexts.
+            SettingChange change(Settings::getNameOfBuiltin(registered.indices[i]), registered.getValue(i, *context));
+            if (!std::ranges::contains(entry->settings, change))
+                entry->settings.push_back(std::move(change));
         }
     };
 
@@ -396,7 +397,7 @@ void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const Conte
     collectResultSettings(ast, dag, context, of_expressions);
     for (const auto & entry : of_expressions)
         for (const auto & change : entry.settings)
-            if (!result_settings.tryGet(change.name))
+            if (!std::ranges::contains(result_settings, change))
                 result_settings.push_back(change);
 }
 

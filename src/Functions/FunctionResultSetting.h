@@ -11,6 +11,7 @@ namespace DB
 {
 
 struct Settings;
+class Context;
 
 /// A setting that changes the result of a function for the same arguments, e.g. `formatdatetime_parsedatetime_m_is_month_name`
 /// for `formatDateTime`. A function lists them in `static constexpr FunctionResultSetting result_settings[]`, or passes them to
@@ -18,16 +19,27 @@ struct Settings;
 /// class does not compile.
 struct FunctionResultSetting
 {
+    /// `DateLUT` reads `session_timezone` from the current query. A parser that uses `FormatSettings` instead
+    /// gets the time zone of the context that created the function, which can be the global context.
+    enum class Source : uint8_t
+    {
+        Default,
+        FormatSettings
+    };
+
     template <typename FieldType>
-    constexpr FunctionResultSetting(const SettingIndex<Settings, FieldType> & setting) /// NOLINT(google-explicit-constructor)
-        : offset(&setting.offset)
+    constexpr FunctionResultSetting( /// NOLINT(google-explicit-constructor)
+        const SettingIndex<Settings, FieldType> & setting, Source source_ = Source::Default)
+        : offset(&setting.offset), source(source_)
     {
     }
 
+    /// A check for a particular setting applies to all its sources.
     bool operator==(const FunctionResultSetting & other) const { return offset == other.offset; }
 
     /// Points to the offset in `setting`: the offset itself is not known at compile time outside the definition of the setting.
     const size_t * offset;
+    Source source;
 };
 
 using FunctionResultSettings = std::span<const FunctionResultSetting>;
@@ -35,11 +47,14 @@ using FunctionResultSettings = std::span<const FunctionResultSetting>;
 /// The result settings of a function as `FunctionFactory` registered them. Lives as long as the factory.
 struct RegisteredResultSettings
 {
-    VectorWithMemoryTracking<FunctionResultSetting> settings;
+    /// Distinct names for `system.functions`. The remaining arrays have one entry per setting and source.
     Names names;
+    VectorWithMemoryTracking<FunctionResultSetting> settings;
     /// For `Settings::getByIndex`: creating a function must not look up the names.
     VectorWithMemoryTracking<size_t> indices;
     VectorWithMemoryTracking<Field> defaults;
+
+    [[nodiscard]] Field getValue(size_t i, const Context & context) const;
 };
 
 /// The settings of `registered` that differed from their defaults when the function was created, by position.
