@@ -215,26 +215,30 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const auto & stream_settings = reading_context.stream_settings;
     const auto & context = reading_context.context;
     const auto & output_header = reading_context.output_header;
-    const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
-    const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
-    const QueryPlanOptimizationSettings opt_settings(context);
 
     ReadRoundPipeline result;
     Pipes pipes;
 
-    for (const auto & partition_id : partitions.pending_partitions)
+    if (!partitions.pending_partitions.empty())
     {
-        auto pipe = buildPartitionReadingPipeline(
-            reading_context,
-            state,
-            partition_id,
-            end_block_numbers.at(partition_id),
-            storage_snapshot,
-            opt_settings,
-            result.resources);
+        const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
+        const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
+        const QueryPlanOptimizationSettings opt_settings(context);
 
-        if (!pipe.empty())
-            pipes.emplace_back(std::move(pipe));
+        for (const auto & partition_id : partitions.pending_partitions)
+        {
+            auto pipe = buildPartitionReadingPipeline(
+                reading_context,
+                state,
+                partition_id,
+                end_block_numbers.at(partition_id),
+                storage_snapshot,
+                opt_settings,
+                result.resources);
+
+            if (!pipe.empty())
+                pipes.emplace_back(std::move(pipe));
+        }
     }
 
     if (stream_settings.time)
