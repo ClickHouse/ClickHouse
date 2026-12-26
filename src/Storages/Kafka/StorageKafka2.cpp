@@ -428,7 +428,6 @@ public:
         SelectQueryInfo & query_info,
         ContextPtr context_)
         : ReadFromStreamLikeEngine{column_names_, storage_snapshot_, query_info.storage_limits, context_}
-        , column_names{column_names_}
         , storage{storage_}
         , storage_snapshot{storage_snapshot_}
     {
@@ -508,7 +507,7 @@ private:
                 kafka_storage,
                 storage_snapshot,
                 modified_context,
-                column_names,
+                columns_to_read,
                 kafka_storage.log,
                 1,
                 consumer_index,
@@ -521,7 +520,6 @@ private:
         return Pipe::unitePipes(std::move(pipes));
     }
 
-    const Names column_names;
     StoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
 };
