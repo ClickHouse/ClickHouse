@@ -251,11 +251,11 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
     {
         auto eligibility_context = Context::createCopy(
             root_query ? root_query->getContext() : single_node_query_tree->as<UnionNode &>().getContext());
-        /// `buildContext` cleared `enable_parallel_replicas` in this context because the automatic mode
-        /// is on, and `canUseTaskBasedParallelReplicas` needs both settings back. The exact value does not
-        /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
+        /// The automatic mode is on in this context, and `canUseTaskBasedParallelReplicas` refuses parallel replicas
+        /// while it is, so turn it off to ask what the settings allow. `enable_parallel_replicas` is on already:
+        /// without it `buildContext` turns the automatic mode off, and nothing builds this plan.
+        chassert(eligibility_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas]);
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
-        eligibility_context->setSetting("enable_parallel_replicas", Field{1});
 
         /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
         ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
