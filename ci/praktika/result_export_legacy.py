@@ -202,6 +202,8 @@ class LegacyCIDBExporter(CIDBExporter):
     # Legacy writes the `checks` table; fall back to CI_DB_TABLE_NAME (not the
     # refined `praktika_checks` default of the base CIDBExporter).
     default_table = None
+    # Stats links against the legacy `checks` table use its column names.
+    stats_columns = _LEGACY_STATS_COLUMNS
 
     def export_job_result(self, result: Result, result_name_for_cidb: str) -> None:
         rows = build_legacy_rows(result, result_name_for_cidb)
@@ -214,19 +216,3 @@ class LegacyCIDBExporter(CIDBExporter):
             print(f"NOTE: no workflow usage data to insert into [{self.label}]")
             return
         self._connect().insert_rows([row])
-
-    def get_stats_link(self, test_case_result: Result, job, env) -> str:
-        if self._client is None:
-            return ""
-        from .settings import Settings
-
-        return self._client.get_link_to_test_case_statistics(
-            test_case_result.name,
-            failure_patterns=Settings.TEST_FAILURE_PATTERNS,
-            test_output=test_case_result.info,
-            url=Settings.CI_DB_READ_URL,
-            user=Settings.CI_DB_READ_USER,
-            job_name=job.name,
-            pr_base_branches=[env.BASE_BRANCH, Settings.MAIN_BRANCH],
-            columns=_LEGACY_STATS_COLUMNS,
-        )

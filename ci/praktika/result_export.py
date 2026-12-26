@@ -397,19 +397,56 @@ class CIDBExporter(ResultExporter):
     def supports_stats_link(self) -> bool:
         return self._client is not None
 
+    # Stats-link column map; None selects the refined `cidb` schema. The legacy
+    # exporter overrides it with the `checks` table's column names.
+    stats_columns: Optional[dict] = None
+
+    def _build_stats_link(
+        self, client, test_case_result, job_name, failure_patterns, pr_base_branches
+    ) -> str:
+        from .settings import Settings
+
+        return client.get_link_to_test_case_statistics(
+            test_case_result.name,
+            job_name=job_name,
+            failure_patterns=failure_patterns,
+            test_output=test_case_result.info,
+            url=Settings.CI_DB_READ_URL,
+            user=Settings.CI_DB_READ_USER,
+            pr_base_branches=pr_base_branches,
+            columns=self.stats_columns,
+        )
+
     def get_stats_link(self, test_case_result: Result, job, env) -> str:
         if self._client is None:
             return ""
         from .settings import Settings
 
-        return self._client.get_link_to_test_case_statistics(
-            test_case_result.name,
-            failure_patterns=Settings.TEST_FAILURE_PATTERNS,
-            test_output=test_case_result.info,
+        return self._build_stats_link(
+            self._client,
+            test_case_result,
+            job.name,
+            Settings.TEST_FAILURE_PATTERNS,
+            [env.BASE_BRANCH, Settings.MAIN_BRANCH],
+        )
+
+    def stats_link_for_test(
+        self, test_case_result, job_name, failure_patterns, pr_base_branches
+    ) -> str:
+        """Read-only history link for a single test case, using this destination's
+        table and column schema. No prior insert is needed — it reads via
+        CI_DB_READ_URL. Used by issue-creation tooling that has no live export
+        client, so the correct columns follow the configured exporter."""
+        from .cidb import CIDB
+        from .settings import Settings
+
+        client = CIDB(
             url=Settings.CI_DB_READ_URL,
-            user=Settings.CI_DB_READ_USER,
-            job_name=job.name,
-            pr_base_branches=[env.BASE_BRANCH, Settings.MAIN_BRANCH],
+            database=self._database(),
+            table=self._table(),
+        )
+        return self._build_stats_link(
+            client, test_case_result, job_name, failure_patterns, pr_base_branches
         )
 
 
@@ -571,6 +608,22 @@ def configured_result_export() -> List[ResultExport]:
 
     configs = normalize_result_export(getattr(Settings, "RESULT_EXPORT", None))
     return configs or [ResultExport(CIDB)]
+
+
+def stats_link_exporter() -> Optional["CIDBExporter"]:
+    """The configured CIDB-family exporter for read-only test-history links, or
+    ``None``. No workflow/secret is required — the link reads via CI_DB_READ_URL,
+    so this instantiates the exporter with ``workflow=None`` just to carry its
+    table/column schema. Used by issue tooling (e.g. check_ci) so the history
+    query matches whichever schema the project writes."""
+    for config in configured_result_export():
+        factory = _resolve_factory(config.destination)
+        if factory is None:
+            continue
+        exporter = factory(None, config)
+        if isinstance(exporter, CIDBExporter):
+            return exporter
+    return None
 
 
 def build_result_exporters(workflow) -> List[ResultExporter]:
