@@ -81,6 +81,11 @@ send -- "$CTRL_P$UP$END$LEFT$CTRL_P$CTRL_N!\r"
 expect "<jkl!>"
 expect ":) "
 
+# A recalled text of several lines that was changed: the position is kept also after Up.
+send -- "$UP$UP$END${LEFT}p$UP${DOWN}q\r"
+expect "<jkl!pq>"
+expect ":) "
+
 # Up goes through the lines of a recalled text before it leaves it. Down then leaves it at once.
 send -- "SELECT format('<{}>', 'mo')$LEFT$LEFT$LEFT$UP$UP$UP$DOWN${DOWN}n\r"
 expect "<mno>"
@@ -102,6 +107,11 @@ expect ":) "
 # The jumps to the first entry and back.
 send -- "SELECT format('<{}>', 'qs')$LEFT$LEFT$LEFT$PAGE_UP${PAGE_DOWN}r\r"
 expect "<qrs>"
+expect ":) "
+
+# The first entry is returned to in the same way.
+send -- "$PAGE_UP$LEFT$LEFT$PAGE_DOWN$PAGE_UP!\r"
+expect "<one!>"
 expect ":) "
 
 # In the line that is being typed Page Down goes to its end.

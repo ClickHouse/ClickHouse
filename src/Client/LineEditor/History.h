@@ -140,7 +140,8 @@ private:
     Iterator previous_entry = entries.begin();
     Entries::const_iterator yank_entry = entries.end();
     bool recall_most_recent = false;
-    /// Whether a `scratch` can differ from its `text`: most of the lines are entered without it.
+    /// Whether a recalled entry can have changes or a position of the cursor to forget: most of the lines are entered
+    /// without them.
     bool scratches_modified = false;
 };
 
