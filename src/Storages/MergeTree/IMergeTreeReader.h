@@ -87,7 +87,10 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
+    /// If `key_columns_before_conversions` is set, `performRequiredConversions` was not called yet, so the other columns are
+    /// taken with their types in the part, and only the missing columns from this set (names in storage) are evaluated.
+    void evaluateMissingDefaults(
+        Block additional_columns, Columns & res_columns, size_t num_rows, const NameSet * key_columns_before_conversions = nullptr) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;

@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/KeyDescription.h>
@@ -82,6 +83,16 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             }
             last_query_prewhere_reader_index = i;
         }
+    }
+
+    if (!range_readers.empty() && !patch_readers.empty())
+    {
+        const auto * reader = range_readers.front().getReader();
+        const auto & part_info = *reader->data_part_info_for_read;
+
+        if (const auto alter_conversions = part_info.getAlterConversions())
+            key_columns_changed_by_patches = getSortingKeyColumnsFromDefaults(
+                *reader->getStorageSnapshot()->metadata, part_info, alter_conversions->getColumnsUpdatedInPatches());
     }
 
     if (!range_readers.empty())
@@ -777,7 +788,8 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     MergeTreeRangeReader & range_reader,
     const ReadResult & result,
     const Block & previous_header,
-    Columns & columns) const
+    Columns & columns,
+    const NameSet * key_columns_before_conversions) const
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
 
@@ -788,7 +800,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows, key_columns_before_conversions);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -904,6 +916,11 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
                     read_result.columns[pos] = columns_with_defaults[pos];
             }
         }
+
+        /// The same for the sorting key columns that no patch is matched by, if a patch changes their values.
+        if (!key_columns_changed_by_patches.empty())
+            evaluateMissingDefaults(
+                range_readers.front(), read_result, /*previous_header=*/ {}, read_result.columns, &key_columns_changed_by_patches);
     }
 
     auto main_block = result_header.cloneWithColumns(read_result.columns);
