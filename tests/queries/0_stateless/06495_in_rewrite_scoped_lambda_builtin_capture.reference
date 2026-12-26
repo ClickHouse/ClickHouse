@@ -1,0 +1,25 @@
+equals
+0
+1
+equals_limit_by_all
+0
+1
+not_equals
+1
+0
+if_null_is_null_if
+0
+1
+\N
+compare_nulls
+0	1
+1	0
+cast_override
+0
+1
+has_array_not
+0	1
+1	0
+1	0
+null_in_tuple_compare_nulls
+0	1

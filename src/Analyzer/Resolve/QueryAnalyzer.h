@@ -307,7 +307,11 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
-    ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
+    ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true, bool resolve_builtin = false);
+
+    /// Resolve a tree of compiler-generated builtin FunctionNodes whose leaf arguments are already resolved,
+    /// bypassing scoped lambda and UDF lookups so user-defined names cannot capture generated builtins.
+    void resolveBuiltinFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     ProjectionNames resolveExpressionNode(
         QueryTreeNodePtr & node,
