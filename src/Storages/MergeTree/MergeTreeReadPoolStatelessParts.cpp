@@ -28,6 +28,8 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool merge_tree_determine_task_size_by_prewhere_columns;
+    extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
 }
 
@@ -76,6 +78,7 @@ MergeTreeReadPoolStatelessParts::MergeTreeReadPoolStatelessParts(
     , storage_settings(read_from_parts_info.buildStorageSettings())
     , min_marks_per_task(
           std::max<size_t>(context_->getSettingsRef()[Setting::merge_tree_min_read_task_size], settings_.min_marks_for_concurrent_read))
+    , per_part_min_marks_per_task(read_from_parts_info.parts.size())
     , part_info_built(read_from_parts_info.parts.size())
     , per_part_task_infos(read_from_parts_info.parts.size())
 {
@@ -228,9 +231,98 @@ MergeTreeReadTaskInfoPtr MergeTreeReadPoolStatelessParts::getOrBuildTaskInfo(siz
 {
     std::call_once(
         part_info_built[part_index],
-        [&] { per_part_task_infos[part_index] = buildTaskInfoForPart(read_from_parts_info.parts[part_index], part_index); });
+        [&]
+        {
+            per_part_task_infos[part_index] = buildTaskInfoForPart(read_from_parts_info.parts[part_index], part_index);
+            per_part_min_marks_per_task[part_index].store(per_part_task_infos[part_index]->min_marks_per_task, std::memory_order_relaxed);
+        });
 
     return per_part_task_infos[part_index];
+}
+
+size_t MergeTreeReadPoolStatelessParts::getMinMarksPerTask(size_t part_idx) const
+{
+    const size_t for_part = per_part_min_marks_per_task[part_idx].load(std::memory_order_relaxed);
+    return for_part ? for_part : min_marks_per_task;
+}
+
+/// The compressed size of the data of the columns in the part, from its checksums. A part of a table has
+/// the sizes of its columns calculated when it is loaded; a part read without its table has only the checksums.
+static size_t getCompressedSizeOfColumns(
+    const IMergeTreeDataPartInfoForReader & info, const NamesAndTypesList & columns, const MergeTreeSettingsPtr & storage_settings)
+{
+    const auto & checksums = info.getChecksums();
+
+    /// The columns of a compact part share one file, so the whole part is the estimate, as for a part of a table.
+    if (info.isCompactPart())
+        return checksums.getTotalSizeOnDisk();
+
+    size_t size = 0;
+    NameSet processed_streams;
+    for (const auto & requested_column : columns)
+    {
+        /// The streams on disk are those of the column in storage, with the type it has in the part.
+        const auto column = info.getColumnsDescription().tryGetPhysical(requested_column.getNameInStorage());
+        if (!column)
+            continue;
+
+        info.getSerialization(*column)->enumerateStreams(
+            [&](const ISerialization::SubstreamPath & substream_path)
+            {
+                const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
+                    *column, substream_path, IMergeTreeDataPart::DATA_FILE_EXTENSION, checksums, storage_settings);
+                if (stream_name && processed_streams.insert(*stream_name).second)
+                    size += info.getFileSizeOrZero(*stream_name + IMergeTreeDataPart::DATA_FILE_EXTENSION);
+            },
+            column->type);
+    }
+
+    return size;
+}
+
+std::pair<size_t, size_t> MergeTreeReadPoolStatelessParts::calculateMinMarksPerTask(
+    const ReadFromPart & part, const IMergeTreeDataPartInfoForReader & info, const MergeTreeReadTaskColumns & task_columns) const
+{
+    size_t result = min_marks_per_task;
+    size_t avg_mark_bytes = 0;
+
+    if (part.marks_count && read_from_parts_info.disk->isRemote())
+    {
+        const auto & settings = getContext()->getSettingsRef();
+
+        /// The same choice of columns as in `MergeTreeReadPoolBase`: a `PREWHERE` is expected to filter out
+        /// most of the rows, so most of what is read are the columns of its heaviest step.
+        size_t compressed_bytes = 0;
+        if (settings[Setting::merge_tree_determine_task_size_by_prewhere_columns] && !task_columns.pre_columns.empty())
+        {
+            for (const auto & step_columns : task_columns.pre_columns)
+                compressed_bytes = std::max(compressed_bytes, getCompressedSizeOfColumns(info, step_columns, storage_settings));
+        }
+        else
+        {
+            compressed_bytes = getCompressedSizeOfColumns(info, requested_columns, storage_settings);
+        }
+
+        /// Nothing is known about the columns to read (`count()`, columns that the part does not have): the
+        /// reader takes some column of the part anyway, and the part as a whole is the cautious estimate.
+        if (!compressed_bytes)
+            compressed_bytes = info.getChecksums().getTotalSizeOnDisk();
+
+        avg_mark_bytes = std::max<size_t>(compressed_bytes / part.marks_count, 1);
+
+        /// The number of tasks should not be too low, so that a slow thread has something to be stolen from:
+        /// at least two tasks per thread.
+        const size_t heuristic_min_marks = std::min<size_t>(
+            pool_settings.sum_marks / std::max<size_t>(pool_settings.threads * pool_settings.total_query_nodes, 1) / 2,
+            settings[Setting::merge_tree_min_bytes_per_task_for_remote_reading] / avg_mark_bytes);
+
+        result = std::max(result, heuristic_min_marks);
+    }
+
+    if (pool_settings.max_min_marks_per_task)
+        result = std::min(result, pool_settings.max_min_marks_per_task);
+
+    return {result, avg_mark_bytes};
 }
 
 MergeTreeReadTaskPtr MergeTreeReadPoolStatelessParts::getTask(size_t task_idx, MergeTreeReadTask * previous_task)
@@ -518,6 +610,14 @@ MergeTreeReadTaskInfoPtr MergeTreeReadPoolStatelessParts::buildTaskInfoForPart(c
 
     read_task_info->const_virtual_fields = shared_virtual_fields;
     read_task_info->deserialization_prefixes_cache = std::make_shared<DeserializationPrefixesCache>();
+
+    std::tie(read_task_info->min_marks_per_task, read_task_info->approx_size_of_mark)
+        = calculateMinMarksPerTask(part, *info_for_reader, read_task_info->task_columns);
+
+    LOG_DEBUG(
+        logger,
+        "Part {}: {} marks per task, {} bytes of the columns to read per mark",
+        part_name, read_task_info->min_marks_per_task, read_task_info->approx_size_of_mark);
 
     return read_task_info;
 }

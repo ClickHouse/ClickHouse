@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeReadPool.h>
 #include <Storages/StorageMergeTreeParts.h>
 
+#include <atomic>
 #include <mutex>
 
 namespace DB
@@ -43,8 +44,9 @@ public:
 
 protected:
     /// The task infos are built lazily, so the base class cannot read the size out of `per_part_infos`.
-    /// Without per-column sizes there is nothing to size a task by, so every part gets the same value.
-    size_t getMinMarksPerTask(size_t /*part_idx*/) const override { return min_marks_per_task; }
+    /// The first task of a part is cut before the part is opened, by the common size; once the part is
+    /// opened, its tasks are cut by the size that `calculateMinMarksPerTask` found for it.
+    size_t getMinMarksPerTask(size_t part_idx) const override;
 
 private:
     /// Mirrors MergeTreeReadPool::fillPerThreadInfo.
@@ -68,7 +70,17 @@ private:
     /// The defaults with the settings carried in `table_settings(...)` applied.
     const MergeTreeSettingsPtr storage_settings;
 
+    /// The size of a task of the part, the way `MergeTreeReadPoolBase` sizes it for a part of a table:
+    /// on a remote disk a task is at least `merge_tree_min_bytes_per_task_for_remote_reading` of the
+    /// columns to read, because every task is a request of its own to the storage. The sizes of the
+    /// columns come from the checksums of the part. Returns the task size and the size of a mark.
+    std::pair<size_t, size_t> calculateMinMarksPerTask(
+        const ReadFromPart & part, const IMergeTreeDataPartInfoForReader & info, const MergeTreeReadTaskColumns & task_columns) const;
+
     const size_t min_marks_per_task;
+
+    /// Zero until the part is opened.
+    mutable std::vector<std::atomic<size_t>> per_part_min_marks_per_task;
 
     mutable std::vector<std::once_flag> part_info_built;
     mutable std::vector<MergeTreeReadTaskInfoPtr> per_part_task_infos;
