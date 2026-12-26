@@ -229,7 +229,11 @@ systemctl stop clickhouse-server
 # which exits successfully after reading a stale pid.
 mkdir -p /run/clickhouse-server
 echo "$(( $(cat /proc/sys/kernel/pid_max) + 1 ))" > /run/clickhouse-server/clickhouse-server.pid
-! /etc/init.d/clickhouse-server status""",
+# The RHEL service wrapper exports SYSTEMCTL_SKIP_REDIRECT even when it is empty.
+if SYSTEMCTL_SKIP_REDIRECT= /etc/init.d/clickhouse-server status; then
+    echo "Expected systemctl to report the stopped service as inactive"
+    exit 1
+fi""",
         "Install keeper rpm": r"""#!/bin/bash -ex
 yum localinstall --disablerepo=* --allowerasing -y /packages/clickhouse-{common-static,keeper}-[0-9]*rpm
 systemctl is-enabled clickhouse-keeper
