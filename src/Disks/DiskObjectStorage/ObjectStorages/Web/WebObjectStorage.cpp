@@ -544,8 +544,22 @@ std::string WebObjectStorage::buildURL(const URL & url_option, const std::string
     if (!base_path.ends_with('/'))
         base_path += '/';
 
+    /// The location the disk is confined to. A filtered grant is checked against it when the path comes from a query
+    /// (`mergeTreeParts`).
+    Poco::URI root_uri(base_uri);
+    root_uri.setPath(base_path);
+
     auto path_uri = parseURI(stripLeadingSlashes(path), false);
     base_uri.setPath(base_path + stripLeadingSlashes(path_uri.getPath()));
+
+    /// The server decodes the percent-encoding of the path and resolves its `..` components, so `%2e%2e/x` would
+    /// address what is outside of the URL of the disk.
+    if (!WebIndexPage::hasPathPrefix(base_uri, root_uri))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The path {} does not stay under the URL of the disk, {}, after its percent-encoding is decoded and its `..` "
+            "components are resolved",
+            path, url_option.base_url);
 
     Poco::URI source_uri(url_option.base_url + url_option.query_fragment, false);
     if (!path_uri.getRawQuery().empty())
