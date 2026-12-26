@@ -1,0 +1,10 @@
+-- the partition values round-trip byte for byte (hex, so the controls stay printable)
+1	017F222325272A2F3A3D3F5C7B5B5D5E
+2	611F6220637E647F65
+3	706C61696E
+-- every row is read back, so each escaped directory resolves to the committed data file
+3
+-- the Hive partition directories written on disk
+part=%01%7F%22%23%25%27%2A%2F%3A%3D%3F%5C%7B%5B%5D%5E
+part=a%1Fb c~d%7Fe
+part=plain

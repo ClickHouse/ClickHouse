@@ -1,0 +1,19 @@
+=== read-only query kinds are created over the default (GET) method ===
+4
+=== SET TRANSACTION SNAPSHOT is not rejected by its kind: mutating-only methods create it ===
+1
+=== but its transaction-state side effect forbids the safe default method ===
+BAD_ARGUMENTS
+=== mutating query kinds are rejected when every declared method is safe ===
+DELETE FROM system.one WHERE 1 -> BAD_ARGUMENTS
+UPDATE system.one SET dummy = 1 WHERE 1 -> BAD_ARGUMENTS
+UNDROP TABLE missing_table -> BAD_ARGUMENTS
+RENAME TABLE missing_a TO missing_b -> BAD_ARGUMENTS
+OPTIMIZE TABLE system.one -> BAD_ARGUMENTS
+REVOKE SELECT ON *.* FROM missing_user -> BAD_ARGUMENTS
+MOVE USER missing_user TO local_directory -> BAD_ARGUMENTS
+KILL MUTATION WHERE 1 -> BAD_ARGUMENTS
+COPY missing_table FROM 'missing.csv' -> BAD_ARGUMENTS
+SNAPSHOT TABLE system.one TO Disk('backups', 'missing') -> BAD_ARGUMENTS
+=== none of the rejected handlers exists ===
+0

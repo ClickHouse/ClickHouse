@@ -1,0 +1,5 @@
+GET, HTTP/1.1: HTTP/1.1 200 chunked=1 Hello.
+GET, HTTP/1.0: HTTP/1.0 200 chunked=0 Hello.
+POST with Content-Length: HTTP/1.1 200 chunked=1 Hello.
+POST with chunked transfer encoding: HTTP/1.1 200 chunked=1 Hello.
+POST without either header: HTTP/1.1 411 chunked=1 HTTP_LENGTH_REQUIRED

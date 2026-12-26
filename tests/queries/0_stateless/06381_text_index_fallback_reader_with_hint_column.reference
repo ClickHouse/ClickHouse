@@ -1,0 +1,8 @@
+phrase with a fallback and an equality hint on the same index
+6	3000
+6	3000
+the same query without the index
+6	3000
+the phrase of each query took the fallback
+hint_and_fallback_06381	1
+hint_and_fallback_reader_executor_06381	1

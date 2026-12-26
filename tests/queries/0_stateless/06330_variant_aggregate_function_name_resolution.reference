@@ -1,0 +1,4 @@
+11	5.5	1	10	Nullable(Int64)	Nullable(Float64)
+0	10	10
+1	\N	10
+2	true	true

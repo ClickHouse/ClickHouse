@@ -1,0 +1,10 @@
+no input stream INCORRECT_DATA
+tree exchange flag 2 INCORRECT_DATA
+empty exchange id INCORRECT_DATA
+no source bucket INCORRECT_DATA
+fan-in 0 INCORRECT_DATA
+key without exchanges INCORRECT_DATA
+exchanges without key INCORRECT_DATA
+local build without key accepted
+valid exchange with key UNKNOWN_IDENTIFIER
+still serving	1

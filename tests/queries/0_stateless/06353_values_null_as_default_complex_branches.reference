@@ -1,0 +1,8 @@
+a tuple with more elements than the column type is rejected
+0
+NULL for the whole Map column becomes the column default
+1	{}
+NULL as a Map value becomes the default of a not nullable value type
+1	{'a':0}
+NULL as a Map value stays NULL for a nullable value type
+1	{'a':NULL}

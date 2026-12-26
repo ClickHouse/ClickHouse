@@ -1,0 +1,10 @@
+equal joins
+0	1	1
+1	1	1
+2	0	0
+different locality
+different strictness
+different kind
+USING against ON
+NATURAL against USING
+LATERAL against plain subquery

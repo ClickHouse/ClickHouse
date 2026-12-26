@@ -1,0 +1,12 @@
+projection_read	1
+base_table_read	1
+runtime_filter_prunes_two_parts	1
+runtime_filter_reads_index	3
+topk_primary_key	[0,1,2,3,4]
+topk_primary_key	[0,1,2,3,4]
+global_row_index_pruning	06328_base	1	1
+global_row_index_pruning	06328_proj	0	0
+runtime_filter_pruning	1	1	0
+runtime_filter_index_read	1
+topk_primary_key_pruning	06328_topk_dropped	0
+topk_primary_key_pruning	06328_topk_kept	1

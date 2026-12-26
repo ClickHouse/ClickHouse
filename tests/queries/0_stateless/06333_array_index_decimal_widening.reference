@@ -1,0 +1,10 @@
+int needle	1	1	0	0
+int needle indexOf	2	1
+d512 needle	1	1	0	0
+d512 needle indexOf	2	1
+overflowing common type	0	0	1	1
+wide value	1	1	0	0
+countEqual	2	1
+const nullable needle	1	1	0
+nullable needle rows	1	1	1
+nullable needle rows	\N	0	\N
