@@ -47,6 +47,7 @@ namespace ProfileEvents
     extern const Event UserThrottlerSleepMicroseconds;
     extern const Event AllUsersThrottlerBytes;
     extern const Event AllUsersThrottlerSleepMicroseconds;
+    extern const Event DistributedShardsSkipped;
     extern const Event SelectedRows;
     extern const Event SelectedBytes;
 }
@@ -1110,6 +1111,10 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
         /// against what this server has sent by `RemoteInserter`.
         if (!from_insert && (*event == ProfileEvents::SelectedRows || *event == ProfileEvents::SelectedBytes))
             continue;
+
+        /// A remote shard runs its own reads and reports their skipped shards only here.
+        if (!from_insert && *event == ProfileEvents::DistributedShardsSkipped)
+            skipped_shards += static_cast<UInt64>(values[row]);
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
