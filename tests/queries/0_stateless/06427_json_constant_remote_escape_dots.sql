@@ -1,0 +1,86 @@
+SET prefer_localhost_replica = 0, serialize_query_plan = 0;
+SET json_type_escape_dots_in_keys = 1;
+
+SELECT toString('{"a.b":1,"c":2,"d%25e":3}'::JSON);
+SELECT toString(materialize('{"a.b":1,"c":2,"d%25e":3}'::JSON)) AS s
+FROM remote('127.0.0.1', system.one) ORDER BY s;
+
+-- A literal dot, a path separator and the literal escape sequence must stay distinct.
+WITH materialize('{"a.b":1,"a":{"b":2},"a%2Eb":3}'::JSON) AS j
+SELECT JSONExtractInt(j, 'a.b') AS dotted, JSONExtractInt(j, 'a', 'b'), JSONExtractInt(j, 'a%2Eb')
+FROM remote('127.0.0.1', system.one) ORDER BY dotted;
+
+-- The dynamic paths of each array element are absent from the other.
+WITH materialize(['{"x":{"y.z":4,"p%252E":5}}'::JSON, '{"x":7}'::JSON]) AS arr
+SELECT toString(arr[1]) AS s, toString(arr[2])
+FROM remote('127.0.0.1', system.one) ORDER BY s;
+
+-- Both typed paths exist even when the scalar takes its default value.
+WITH materialize('{"a":{"b":43}}'::JSON(a UInt32, `a.b` UInt32)) AS j
+SELECT j.a AS scalar_value, j.a.b AS nested_value
+FROM remote('127.0.0.1', system.one) ORDER BY scalar_value
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
+-- Also check the scalar with a default-valued descendant under the default settings.
+WITH materialize('{"a":7}'::JSON(a UInt32, `a.b` UInt32)) AS j
+SELECT j.a AS v, j.a.b FROM remote('127.0.0.1', system.one) ORDER BY v;
+
+-- The typed timestamp is in a DST overlap. The inferred timestamp must remain a date-time.
+WITH materialize('{"t":1698541800,"d":"2024-01-15 12:30:45.123"}'::JSON(t DateTime('Europe/Berlin'))) AS j
+SELECT toUnixTimestamp(j.t) AS ts, startsWith(dynamicType(j.d), 'DateTime')
+FROM remote('127.0.0.1', system.one) ORDER BY ts
+SETTINGS input_format_try_infer_datetimes = 1;
+
+-- A dynamic sibling must not change how a declared timestamp is written.
+WITH materialize('{"x":[1698541800,1]}'::JSON(x Tuple(DateTime('Europe/Berlin'), Dynamic))) AS j
+SELECT toUnixTimestamp(tupleElement(j.x, 1)) AS v FROM remote('127.0.0.1', system.one) ORDER BY v;
+
+-- Typed values must not round through a floating-point JSON token.
+WITH materialize('{"t":"2024-01-15 12:30:45.123456789","d":"123456789012345678.123456789"}'::JSON(t DateTime64(9, 'UTC'), d Decimal(36, 9))) AS j
+SELECT toString(j.t) AS ts, toString(j.d) FROM remote('127.0.0.1', system.one) ORDER BY ts;
+
+-- Four-digit Unix seconds must not be parsed as a year.
+WITH materialize('{"t":1234.125}'::JSON(t DateTime64(3, 'UTC'))) AS j
+SELECT toString(j.t) AS ts
+FROM remote('127.0.0.1', system.one)
+ORDER BY ts SETTINGS date_time_input_format = 'basic';
+
+-- An integral float must not turn into an integer when inferred by the shard.
+WITH materialize('{"v":1.0}'::JSON) AS j
+SELECT dynamicType(j.v) AS t FROM remote('127.0.0.1', system.one) ORDER BY t;
+
+-- Nested objects in typed arrays still have inferred fields.
+WITH materialize('{"items":[{"d":"2024-01-15 12:30:45.123"}]}'::JSON(items Array(JSON))) AS j
+SELECT startsWith(dynamicType(getSubcolumn(j.items[1], 'd')), 'DateTime') AS ok
+FROM remote('127.0.0.1', system.one) ORDER BY ok
+SETTINGS input_format_try_infer_datetimes = 1;
+
+WITH materialize('{"items":["2024-01-15 12:30:45.123"]}'::JSON(items Array(Dynamic))) AS j
+SELECT startsWith(dynamicType(j.items[1]), 'DateTime') AS ok
+FROM remote('127.0.0.1', system.one) ORDER BY ok
+SETTINGS input_format_try_infer_datetimes = 1;
+
+-- Exercise shared data alongside an exact `Decimal` literal.
+SELECT toString(tupleElement(materialize(tuple('{"k.l":6}'::JSON(max_dynamic_paths=0), toDecimal32(1, 2))), 1)) AS s
+FROM remote('127.0.0.1', system.one) ORDER BY s;
+
+-- Keep the predicate dependent on the shard column during filter pushdown.
+SELECT count()
+FROM (SELECT dummy FROM remote('127.0.0.{1,2}', system.one))
+WHERE JSONExtractInt(if(dummy = 0, '{"k.l":6}'::JSON, '{}'::JSON), 'k.l') = 6
+SETTINGS allow_push_predicate_ast_for_distributed_subqueries = 1;
+
+-- Verify that filtering is not limited to the initiator.
+SELECT countIf(explain ILIKE '%Filter column: %JSONExtractInt%') > 1
+FROM
+(
+    EXPLAIN actions = 1, distributed = 1
+    SELECT count()
+    FROM (SELECT dummy FROM remote('127.0.0.{1,2}', system.one))
+    WHERE JSONExtractInt(if(dummy = 0, '{"k.l":6}'::JSON, '{}'::JSON), 'k.l') = 6
+    SETTINGS allow_push_predicate_ast_for_distributed_subqueries = 1, explain_query_plan_default = 'legacy'
+);
+
+SET json_type_escape_dots_in_keys = 0;
+SELECT toString(materialize('{"a%2Eb":1,"d%25e":2}'::JSON)) AS s
+FROM remote('127.0.0.1', system.one) ORDER BY s;

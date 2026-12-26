@@ -18,6 +18,7 @@
 #include <IO/Operators.h>
 
 #include <DataTypes/IDataType.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
@@ -659,15 +660,18 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// as `Float64` on the shard and round, so an `OR`-to-`IN` rewrite over high-scale `Decimal` values could
     /// filter on rounded constants.
     /// The type is checked first: `getColumn` builds the column of a deferred value.
-    if (typeMayNeedExactLiteralSerialization(*constant_value_type)
-        && constantNeedsExactLiteralSerialization(*getColumn(), *constant_value_type))
+    if (typeMayNeedExactLiteralSerialization(*constant_value_type, options.json_type_escape_dots_in_keys)
+        && constantNeedsExactLiteralSerialization(*getColumn(), *constant_value_type, options.json_type_escape_dots_in_keys))
     {
         /// One function call per element is slow to build, copy and destroy for a large `Array`, `Tuple` or `Map`,
         /// and it is built again for every use of the AST. When `Decimal` is the only type in it that needs the
         /// exact form, send the whole value as one cached literal with the decimals as text and let the cast to
         /// the type of the constant read them: `String` -> `Decimal` is exact.
         if (options.add_cast_for_constants
-            && (isArray(constant_value_type) || isTuple(constant_value_type) || isMap(constant_value_type)))
+            && (isArray(constant_value_type) || isTuple(constant_value_type) || isMap(constant_value_type))
+            /// The cached Field cannot restore escaped JSON keys.
+            && !(options.json_type_escape_dots_in_keys
+                 && anyInTypeTree(*constant_value_type, [](const IDataType & nested) { return WhichDataType(nested).isObject(); })))
         {
             auto literal = options.date_time_constants_as_numbers
                 ? getCachedAST(decimals_as_text)
@@ -677,7 +681,7 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
         }
 
         auto exact_ast = columnConstantToExactLiteralAST(
-            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers);
+            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, options.json_type_escape_dots_in_keys);
         if (!options.add_cast_for_constants)
             return exact_ast;
         /// columnConstantToExactLiteralAST already casts a scalar Decimal/DateTime64/Time64 value to its

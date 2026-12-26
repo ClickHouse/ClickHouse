@@ -1829,10 +1829,11 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 namespace
 {
 
-bool isInexactLiteralType(const IDataType & type)
+bool isInexactLiteralType(const IDataType & type, bool escape_dots_in_keys)
 {
     WhichDataType which(type);
-    return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic() || which.isQBit();
+    return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic()
+        || which.isQBit() || (escape_dots_in_keys && which.isObject());
 }
 
 }
@@ -1843,7 +1844,15 @@ bool isInexactLiteralType(const IDataType & type)
 /// `QBit`, whose `Field` is its internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type)
 {
-    return anyInTypeTree(type, isInexactLiteralType);
+    return typeNeedsExactLiteralSerialization(type, /*escape_dots_in_keys=*/false);
+}
+
+bool typeNeedsExactLiteralSerialization(const IDataType & type, bool escape_dots_in_keys)
+{
+    return anyInTypeTree(type, [escape_dots_in_keys](const IDataType & nested)
+    {
+        return isInexactLiteralType(nested, escape_dots_in_keys);
+    });
 }
 
 namespace
@@ -2051,13 +2060,42 @@ ASTPtr makeOffsetCastAST(ASTPtr base, Int64 offset, const String & type_name)
         "_CAST", makeASTFunction("plus", std::move(base), make_intrusive<ASTLiteral>(offset)), make_intrusive<ASTLiteral>(type_name));
 }
 
-ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
+/// Restore nesting and decode each key once with `SerializationJSON`. A nested
+/// `Object` field cannot represent both a scalar path and its descendants.
+struct JSONLiteralSerializer
+{
+    JSONLiteralSerializer(const DataTypePtr & type, bool date_time_as_numbers)
+        : serialization(type->getDefaultSerialization())
+        , settings(getJSONLiteralSettings(/*inferred=*/!date_time_as_numbers))
+    {
+    }
+
+    String serialize(const IColumn & column, size_t row) const
+    {
+        WriteBufferFromOwnString buf;
+        serialization->serializeTextJSON(column, row, buf, settings);
+        return buf.str();
+    }
+
+    SerializationPtr serialization;
+    const FormatSettings & settings;
+};
+
+struct ExactLiteralSerializer
+{
+    bool escape_dots_in_keys;
+
+    ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers) const;
+};
+
+ASTPtr ExactLiteralSerializer::columnConstantToExactLiteralASTImpl(
+    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers) const
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
 
     /// Subtrees the default literal path already serializes exactly are left unchanged.
-    if (!typeMayNeedExactLiteralSerialization(*type))
+    if (!typeMayNeedExactLiteralSerialization(*type, escape_dots_in_keys))
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));
 
     if (isColumnConst(*column))
@@ -2148,6 +2186,17 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             const auto & nested_column = array_column.getDataPtr();
             size_t start = offsets[static_cast<ssize_t>(row) - 1];
             size_t end = offsets[row];
+            if (escape_dots_in_keys && isObject(nested_type))
+            {
+                /// Keep `Array(JSON)` as one literal and reuse the serializer across rows.
+                JSONLiteralSerializer serializer(nested_type, date_time_as_numbers);
+                Array values;
+                values.reserve(end - start);
+                for (size_t i = start; i < end; ++i)
+                    values.push_back(serializer.serialize(*nested_column, i));
+                return make_intrusive<ASTLiteral>(std::move(values));
+            }
+
             ASTs elements;
             for (size_t i = start; i < end; ++i)
                 elements.push_back(columnConstantToExactLiteralASTImpl(nested_column, i, nested_type, date_time_as_numbers));
@@ -2254,6 +2303,9 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         }
         case TypeIndex::Object:
         {
+            if (escape_dots_in_keys)
+                return make_intrusive<ASTLiteral>(JSONLiteralSerializer(type, date_time_as_numbers).serialize(*column, row));
+
             /// JSON has no per-leaf literal syntax, so it is serialized as a JSON-text String cast to the
             /// object type. Render typed DateTime64/Time64 leaves as bare numbers (datetime64_as_numbers) so
             /// the shard reparses each into the exact stored value, instead of through the DST-ambiguous
@@ -2269,20 +2321,29 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
 
 }
 
-bool typeMayNeedExactLiteralSerialization(const IDataType & type)
+bool typeMayNeedExactLiteralSerialization(const IDataType & type, bool escape_dots_in_keys)
 {
-    return anyInTypeTree(type, [](const IDataType & nested) { return isInexactLiteralType(nested) || isRangeLimitedLiteralType(nested); });
+    return anyInTypeTree(type, [escape_dots_in_keys](const IDataType & nested)
+    {
+        return isInexactLiteralType(nested, escape_dots_in_keys) || isRangeLimitedLiteralType(nested);
+    });
 }
 
-bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type)
+bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type, bool escape_dots_in_keys)
 {
-    return typeNeedsExactLiteralSerialization(type)
+    return typeNeedsExactLiteralSerialization(type, escape_dots_in_keys)
         || (anyInTypeTree(type, isRangeLimitedLiteralType) && hasDateOrTimeOutOfRange(column, type));
 }
 
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
-    return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
+    return columnConstantToExactLiteralAST(column, row, type, date_time_as_numbers, /*escape_dots_in_keys=*/false);
+}
+
+ASTPtr columnConstantToExactLiteralAST(
+    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, bool escape_dots_in_keys)
+{
+    return ExactLiteralSerializer{escape_dots_in_keys}.columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
 
 namespace
