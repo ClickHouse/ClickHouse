@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <optional>
 #include <queue>
 #include <vector>
 
@@ -18,7 +17,6 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
-#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -115,12 +113,7 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
 
 }
 
-bool equalKeysCanDiffer(const DataTypePtr & type)
-{
-    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
-}
-
-bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
+bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & keys)
 {
     auto * function = node->as<FunctionNode>();
     if (!function || function->getArguments().getNodes().empty())
@@ -134,7 +127,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
     std::vector<NodeWithInfo> candidates;
     auto & function_arguments = function->getArguments().getNodes();
-    bool is_deterministic = function_base->isDeterministicInScopeOfQuery() && !function_base->isStateful();
+    bool is_deterministic = function_base->isDeterministicInScopeOfQuery();
     for (auto it = function_arguments.rbegin(); it != function_arguments.rend(); ++it)
         candidates.push_back({ *it, is_deterministic });
 
@@ -147,12 +140,6 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         bool found = keys.contains(candidate);
 
-        /// Such a key does not determine a function of it: `0.` and `-0.` are one group, but `1 / x` of them differ.
-        const auto node_type = candidate->getNodeType();
-        if (found && (node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::FUNCTION)
-            && equalKeysCanDiffer(candidate->getResultType()))
-            found = false;
-
         /// A key reached through a non-deterministic function is not determined by the keys, so the
         /// expression is not a function of them (for example rand64(g) takes the key g but is random).
         if (found && !parents_are_only_deterministic)
@@ -160,7 +147,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         found_at_least_one_usage |= found;
 
-        switch (node_type)
+        switch (candidate->getNodeType())
         {
             case QueryTreeNodeType::FUNCTION:
             {
@@ -176,7 +163,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
                         return false;
 
                     bool is_deterministic_function = parents_are_only_deterministic &&
-                        func_base->isDeterministicInScopeOfQuery() && !func_base->isStateful();
+                        func_base->isDeterministicInScopeOfQuery();
                     for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
                         candidates.push_back({ *it, is_deterministic_function });
                 }
@@ -200,7 +187,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
 void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys)
 {
-    QueryTreeNodePtrWithLocalHashSet key_set(keys.begin(), keys.end());
+    QueryTreeNodePtrWithHashSet key_set(keys.begin(), keys.end());
 
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -214,7 +201,7 @@ void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys)
 }
 
 QueryTreeNodes unwrapInjectiveFunctionsInKeys(
-    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet * keys_to_keep)
+    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithHashIgnoreAliasesSet * keys_to_keep)
 {
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -309,12 +296,11 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
     }
 
     /// Filled when the first function that is not a key itself has the name of a key: most queries have none,
-    /// and the sizes and the hashes read the whole keys.
+    /// and the sizes read the whole keys.
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
     UnorderedSetWithMemoryTracking<size_t> key_sizes;
-    std::optional<UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases>> function_key_set;
 
-    /// The hash reads the whole subtree, so hash only functions with the name and the size of a key and only once,
+    /// The comparison reads the whole subtree, so compare only functions with the name and the size of a key and only once,
     /// or deep expressions get quadratic.
     const auto is_key = [&](const QueryTreeNodePtr & node)
     {
@@ -328,14 +314,14 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
         if (!inserted)
             return it->second;
 
-        if (!function_key_set)
+        if (key_sizes.empty())
         {
             for (const auto & key : function_keys)
                 key_sizes.insert(subtreeSize(*key, key_names, sizes));
-            function_key_set.emplace(function_keys.begin(), function_keys.end());
         }
 
-        it->second = key_sizes.contains(subtreeSize(*node, key_names, sizes)) && function_key_set->contains(node);
+        it->second = key_sizes.contains(subtreeSize(*node, key_names, sizes))
+            && std::ranges::any_of(function_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
         return it->second;
     };
 
@@ -351,7 +337,7 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
                 continue;
 
             const auto * function = child->as<FunctionNode>();
-            if (function && function->isAggregationCall())
+            if (function && function->isAggregateFunction() && !function->hasWindow())
                 continue;
 
             if (function && std::ranges::any_of(function->getArguments().getNodes(), is_key))

@@ -21,6 +21,6 @@ CREATE TABLE dummy
 ENGINE = Kafka(kafka_config)
 SETTINGS kafka_topic_list = 'dummy', kafka_format = 'RawBLOB', kafka_consumers_pool_ttl_ms=500;
 
-SELECT * FROM dummy LIMIT 1 settings stream_like_engine_allow_direct_select=1; -- { serverError BAD_ARGUMENTS }
+SELECT * FROM dummy LIMIT 1 settings stream_like_engine_allow_direct_select=1; -- { serverError 1001 }
 DROP TABLE dummy;
 "

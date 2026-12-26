@@ -74,7 +74,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
     const std::string & start_lsn,
     const size_t max_block_size_,
     bool schema_as_a_part_of_table_name_,
-    const StorageInfos & storages_info_,
+    StorageInfos storages_info_,
     const String & name_for_logger)
     : log(getLogger("PostgreSQLReplicaConsumer(" + name_for_logger + ")"))
     , context(context_)
@@ -925,9 +925,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
     {
         case 'B': // Begin
         {
-            /// Transactions are streamed in commit order, but a change's own LSN can be lower than
-            /// a change of a transaction that committed earlier.
-            lsn_value = static_cast<UInt64>(readInt64(replication_message, pos, size)); /// Int64 lsn of the commit record
+            readInt64(replication_message, pos, size); /// Int64 transaction end lsn
             readInt64(replication_message, pos, size); /// Int64 transaction commit timestamp
             break;
         }
@@ -1095,9 +1093,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (!relation_id_to_name.contains(relation_id))
                 relation_id_to_name[relation_id] = table_name;
 
-            /// `deleted_tables` and `waiting_list` are keyed by the ClickHouse table name, which includes
-            /// the PostgreSQL schema in the multi-schema modes, as for the other message types.
-            if (!isSyncAllowed(relation_id, table_name))
+            if (!isSyncAllowed(relation_id, relation_name))
                 return;
 
             auto storage_iter = storages.find(table_name);
@@ -1440,7 +1436,7 @@ void MaterializedPostgreSQLConsumer::markTableAsSkipped(
 }
 
 void MaterializedPostgreSQLConsumer::addNested(
-    const String & postgres_table_name, const StorageInfo & nested_storage_info, const String & table_start_lsn)
+    const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn)
 {
     chassert(!storages.contains(postgres_table_name));
     storages.emplace(postgres_table_name, StorageData(nested_storage_info, log));
@@ -1469,7 +1465,7 @@ void MaterializedPostgreSQLConsumer::addNested(
     waiting_list[postgres_table_name] = table_start_lsn;
 }
 
-void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, const StorageInfo & nested_storage_info, Int32 table_id, const String & table_start_lsn)
+void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, StorageInfo nested_storage_info, Int32 table_id, const String & table_start_lsn)
 {
     chassert(!storages.contains(table_name));
     storages.emplace(table_name, StorageData(nested_storage_info, log));
@@ -1529,7 +1525,7 @@ bool MaterializedPostgreSQLConsumer::consume()
 
         while (true)
         {
-            const std::vector<std::string_view> * row{stream.read_row()};
+            const std::vector<pqxx::zview> * row{stream.read_row()};
 
             if (!row)
             {
@@ -1550,11 +1546,12 @@ bool MaterializedPostgreSQLConsumer::consume()
 
             slot_empty = false;
             current_lsn = (*row)[0];
+            lsn_value = getLSNValue(current_lsn);
 
             try
             {
                 /// LOG_DEBUG(log, "Current message: {}", (*row)[1]);
-                processReplicationMessage((*row)[1].data(), (*row)[1].size());
+                processReplicationMessage((*row)[1].c_str(), (*row)[1].size());
             }
             catch (const Exception & e)
             {

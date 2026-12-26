@@ -13,9 +13,9 @@ namespace ErrorCodes
 }
 
 JSONCompactRowInputFormat::JSONCompactRowInputFormat(
-    SharedHeader header_, ReadBuffer & in_, const Params & params_, const FormatSettings & format_settings_)
+    SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes<JSONCompactFormatReader>(
-        std::move(header_), in_, params_, false, false, false, format_settings_, std::make_unique<JSONCompactFormatReader>(in_, format_settings_), false, false)
+        header_, in_, params_, false, false, false, format_settings_, std::make_unique<JSONCompactFormatReader>(in_, format_settings_), false, false)
 {
 }
 
@@ -75,7 +75,7 @@ void registerInputFormatJSONCompact(FormatFactory & factory)
                 const FormatSettings & settings)
     {
         return std::make_shared<JSONCompactRowInputFormat>(std::make_unique<const Block>(sample), buf, std::move(params), settings);
-    }, /*supports_reset_parser=*/ true);
+    });
 
     factory.markFormatSupportsSubsetOfColumns("JSONCompact");
     /// Data in this format is commonly stored in `.json` files, but the `json` extension infers as `JSON`.

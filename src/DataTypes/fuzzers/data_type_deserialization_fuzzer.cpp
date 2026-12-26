@@ -1,9 +1,7 @@
 #include <base/types.h>
-#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -42,18 +40,18 @@
 
 using namespace DB;
 
-extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv);
+extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 #if defined(SANITIZER) || !defined(NDEBUG)
-    static size_t max_parser_depth = 150;
+    size_t max_parser_depth = 150;
 #else
-    static size_t max_parser_depth = 300;
+    size_t max_parser_depth = 300;
 #endif
-static size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
-static size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
+size_t max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
+size_t max_query_size = DBMS_DEFAULT_MAX_QUERY_SIZE;
 size_t max_binary_array_size = 100;
 size_t max_binary_string_size = 100;
 size_t max_object_size = 100000;
@@ -116,7 +114,7 @@ static std::unordered_map<std::string, std::string> parseSettingsFromArgs(int ar
     return settings;
 }
 
-extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
+extern "C" int LLVMFuzzerInitialize(const int *argc, char ***argv)
 {
     if (context)
         return true;

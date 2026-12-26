@@ -22,10 +22,23 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
-extern const int TOO_DEEP_RECURSION;
 }
 
-UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncoding(const std::string * geo_json_str)
+#if USE_ARROW
+const std::string * extractGeoMetadata(std::shared_ptr<const arrow::KeyValueMetadata> metadata)
+{
+    if (!metadata)
+        return nullptr;
+
+    for (Int64 i = 0; i < metadata->size(); ++i)
+        if (metadata->key(i) == "geo")
+            return &metadata->value(i);
+
+    return nullptr;
+}
+#endif
+
+std::unordered_map<String, GeoColumnMetadata> parseGeoMetadataEncoding(const std::string * geo_json_str)
 {
     if (!geo_json_str)
         return {};
@@ -38,7 +51,7 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect geo json metadata: missing \"columns\"");
     const Poco::JSON::Object::Ptr & columns = obj->getObject("columns");
 
-    UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
+    std::unordered_map<String, GeoColumnMetadata> geo_columns;
 
     for (const auto & column_entry : *columns)
     {
@@ -47,25 +60,11 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
 
         String encoding_name = column_obj->getValue<std::string>("encoding");
         GeoEncoding geo_encoding = {};
-        /// The geometry type implied by a native (GeoArrow) encoding.
-        std::optional<GeoType> native_type;
 
         if (encoding_name == "WKB")
             geo_encoding = GeoEncoding::WKB;
         else if (encoding_name == "WKT")
             geo_encoding = GeoEncoding::WKT;
-        else if (encoding_name == "point")
-            native_type = GeoType::Point;
-        else if (encoding_name == "linestring")
-            native_type = GeoType::LineString;
-        else if (encoding_name == "polygon")
-            native_type = GeoType::Polygon;
-        else if (encoding_name == "multipoint")
-            native_type = GeoType::MultiPoint;
-        else if (encoding_name == "multilinestring")
-            native_type = GeoType::MultiLineString;
-        else if (encoding_name == "multipolygon")
-            native_type = GeoType::MultiPolygon;
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect encoding name in geo json metadata: {}", encoding_name);
 
@@ -94,8 +93,6 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
                 result_type = GeoType::MultiLineString;
             else if (type == "MultiPolygon")
                 result_type = GeoType::MultiPolygon;
-            else if (type == "GeometryCollection")
-                result_type = GeoType::GeometryCollection;
             else
                 /// Unknown or unsupported type name (e.g. "Point Z" for 3D geometries).
                 result_type = GeoType::Mixed;
@@ -103,15 +100,6 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
         else
         {
             result_type = GeoType::Mixed;
-        }
-
-        if (native_type)
-        {
-            /// A native encoding can store only one geometry type, and `geometry_types` can only
-            /// repeat it (possibly with Z or M coordinates, which are then rejected when the data is
-            /// read, because the struct has more fields than the two of `Point`).
-            geo_encoding = GeoEncoding::Native;
-            result_type = *native_type;
         }
 
         GeoColumnMetadata meta;
@@ -161,9 +149,9 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
     return geo_columns;
 }
 
-/// The whitespace class the WKT grammar (of `readWKT`) treats as
+/// The whitespace class the WKT grammar (boost::geometry::read_wkt, used by readWKT) treats as
 /// token separators: space, tab, newline, carriage return. Not isWhitespaceASCII, which also
-/// includes \f and \v that `readWKT` rejects.
+/// includes \f and \v that read_wkt rejects.
 inline bool isWKTSeparator(char ch)
 {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
@@ -191,10 +179,8 @@ inline bool readWKTEmptyToken(ReadBuffer & in_buffer)
     if (!in_buffer.peek(ch) || ch == '(')
         return false;
 
-    /// The token ends at a separator or at a bracket or a comma: a member of a geometry collection
-    /// is followed by one of them, as in "GEOMETRYCOLLECTION(LINESTRING EMPTY, POINT(1 2))".
     std::string token;
-    while (in_buffer.peek(ch) && !isWKTSeparator(ch) && ch != '(' && ch != ')' && ch != ',')
+    while (in_buffer.peek(ch) && !isWKTSeparator(ch) && ch != '(')
     {
         token.push_back(ch);
         in_buffer.ignore();
@@ -218,7 +204,7 @@ inline bool checkWKTEmptyList(ReadBuffer & in_buffer)
     return true;
 }
 
-inline Geo::Point parseWKTPoint(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline CartesianPoint parseWKTPoint(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
     Float64 x = 0;
     Float64 y = 0;
@@ -240,7 +226,7 @@ inline Geo::Point parseWKTPoint(ReadBuffer & in_buffer, bool precise_float_parsi
 
 inline void readOpenBracket(ReadBuffer & in_buffer)
 {
-    /// Only separators may precede '('. `readWKT` rejects any other
+    /// Only separators may precede '('. readWKT (boost::geometry::read_wkt) rejects any other
     /// token here, e.g. "POINT x(1 2)".
     skipWKTSeparators(in_buffer);
     char ch = 0;
@@ -272,9 +258,9 @@ inline bool readItemEnding(ReadBuffer & in_buffer)
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: expected ')' or ','");
 }
 
-inline Geo::LineString parseWKTLine(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline LineString<CartesianPoint> parseWKTLine(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::LineString ls;
+    LineString<CartesianPoint> ls;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return ls;
@@ -287,9 +273,9 @@ inline Geo::LineString parseWKTLine(ReadBuffer & in_buffer, bool precise_float_p
     return ls;
 }
 
-inline Geo::Ring parseWKTRing(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline Ring<CartesianPoint> parseWKTRing(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::Ring ring;
+    Ring<CartesianPoint> ring;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return ring;
@@ -302,9 +288,9 @@ inline Geo::Ring parseWKTRing(ReadBuffer & in_buffer, bool precise_float_parsing
     return ring;
 }
 
-inline Geo::Polygon parseWKTPolygon(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline Polygon<CartesianPoint> parseWKTPolygon(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::Polygon poly;
+    Polygon<CartesianPoint> poly;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return poly;
@@ -315,11 +301,11 @@ inline Geo::Polygon parseWKTPolygon(ReadBuffer & in_buffer, bool precise_float_p
         if (should_complete_outer)
         {
             should_complete_outer = false;
-            poly.outer = std::move(parsed_line);
+            poly.outer() = std::move(parsed_line);
         }
         else
         {
-            poly.inners.push_back(std::move(parsed_line));
+            poly.inners().push_back(std::move(parsed_line));
         }
         if (readItemEnding(in_buffer))
             break;
@@ -327,9 +313,9 @@ inline Geo::Polygon parseWKTPolygon(ReadBuffer & in_buffer, bool precise_float_p
     return poly;
 }
 
-inline Geo::MultiPoint parseWKTMultiPoint(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline MultiPoint<CartesianPoint> parseWKTMultiPoint(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::MultiPoint result;
+    MultiPoint<CartesianPoint> result;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return result;
@@ -353,9 +339,9 @@ inline Geo::MultiPoint parseWKTMultiPoint(ReadBuffer & in_buffer, bool precise_f
     return result;
 }
 
-inline Geo::MultiLineString parseWKTMultiLineString(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline MultiLineString<CartesianPoint> parseWKTMultiLineString(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::MultiLineString result;
+    MultiLineString<CartesianPoint> result;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return result;
@@ -368,9 +354,9 @@ inline Geo::MultiLineString parseWKTMultiLineString(ReadBuffer & in_buffer, bool
     return result;
 }
 
-inline Geo::MultiPolygon parseWKTMultiPolygon(ReadBuffer & in_buffer, bool precise_float_parsing)
+inline MultiPolygon<CartesianPoint> parseWKTMultiPolygon(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    Geo::MultiPolygon poly;
+    MultiPolygon<CartesianPoint> poly;
     readOpenBracket(in_buffer);
     if (checkWKTEmptyList(in_buffer))
         return poly;
@@ -383,11 +369,11 @@ inline Geo::MultiPolygon parseWKTMultiPolygon(ReadBuffer & in_buffer, bool preci
     return poly;
 }
 
-/// The type keyword is a single WKT token: skip leading separators, then read the keyword up
-/// to the first separator or '('. readOpenBracket consumes any separators before '('. This
-/// matches `readWKT`, which treats ' \t\n\r' as token separators.
-static std::string readWKTTypeKeyword(ReadBuffer & in_buffer)
+GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
+    /// The type keyword is a single WKT token: skip leading separators, then read the keyword up
+    /// to the first separator or '('. readOpenBracket consumes any separators before '('. This
+    /// matches readWKT (boost::geometry::read_wkt), which treats ' \t\n\r' as token separators.
     std::string type;
     skipWKTSeparators(in_buffer);
     while (true)
@@ -400,69 +386,9 @@ static std::string readWKTTypeKeyword(ReadBuffer & in_buffer)
         type.push_back(current_symbol);
         in_buffer.ignore();
     }
-    return type;
-}
 
-static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::string & type, bool precise_float_parsing);
-
-/// The members of a geometry collection after its keyword: a list of geometries with their keywords.
-/// They are appended to `collection`. A member that is a collection is not stored as such: its members are appended instead.
-/// `depth` is the depth of this collection, starting from one.
-static void parseWKTGeometryCollectionMembers(
-    ReadBuffer & in_buffer, bool precise_float_parsing, size_t depth, Geo::GeometryCollection & collection)
-{
-    if (depth > Geo::MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
-        throw Exception(
-            ErrorCodes::TOO_DEEP_RECURSION,
-            "Error while reading WKT format: too deep nesting of geometry collections (limit: {})",
-            Geo::MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
-
-    readOpenBracket(in_buffer);
-    if (checkWKTEmptyList(in_buffer))
-        return;
-    while (true)
-    {
-        std::string type = readWKTTypeKeyword(in_buffer);
-        if (boost::iequals(type, "GEOMETRYCOLLECTION"))
-        {
-            if (!readWKTEmptyToken(in_buffer))
-                parseWKTGeometryCollectionMembers(in_buffer, precise_float_parsing, depth + 1, collection);
-        }
-        else
-        {
-            std::visit(
-                [&](auto && member)
-                {
-                    if constexpr (std::is_same_v<std::decay_t<decltype(member)>, Geo::GeometryCollection>)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "A nested geometry collection must have been flattened");
-                    else
-                        collection.emplace_back(std::forward<decltype(member)>(member));
-                },
-                parseWKTGeometry(in_buffer, type, precise_float_parsing));
-        }
-        if (readItemEnding(in_buffer))
-            break;
-    }
-}
-
-GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsing)
-{
-    GeometricObject result = parseWKTGeometry(in_buffer, readWKTTypeKeyword(in_buffer), precise_float_parsing);
-
-    /// Only separators may follow the geometry (each caller passes a buffer holding a single WKT
-    /// value). readWKT rejects trailing tokens, e.g. "POINT(1 2) trailing" or "POINT(1 2))".
-    skipWKTSeparators(in_buffer);
-    if (!in_buffer.eof())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: unexpected trailing data");
-
-    return result;
-}
-
-/// Reads a geometry after its type keyword.
-static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::string & type, bool precise_float_parsing)
-{
-    /// The keyword is matched case-insensitively with boost::iequals, like `readWKT`.
-    /// Diagnostics keep the original spelling.
+    /// The keyword is matched case-insensitively with boost::iequals, like readWKT
+    /// (boost::geometry::read_wkt). Diagnostics keep the original spelling.
     GeometricObject result;
     if (boost::iequals(type, "POINT"))
     {
@@ -479,47 +405,46 @@ static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::strin
     else if (boost::iequals(type, "LINESTRING"))
     {
         if (readWKTEmptyToken(in_buffer))
-            result = Geo::LineString{};
+            result = LineString<CartesianPoint>{};
         else
             result = parseWKTLine(in_buffer, precise_float_parsing);
     }
     else if (boost::iequals(type, "POLYGON"))
     {
         if (readWKTEmptyToken(in_buffer))
-            result = Geo::Polygon{};
+            result = Polygon<CartesianPoint>{};
         else
             result = parseWKTPolygon(in_buffer, precise_float_parsing);
     }
     else if (boost::iequals(type, "MULTIPOINT"))
     {
         if (readWKTEmptyToken(in_buffer))
-            result = Geo::MultiPoint{};
+            result = MultiPoint<CartesianPoint>{};
         else
             result = parseWKTMultiPoint(in_buffer, precise_float_parsing);
     }
     else if (boost::iequals(type, "MULTILINESTRING"))
     {
         if (readWKTEmptyToken(in_buffer))
-            result = Geo::MultiLineString{};
+            result = MultiLineString<CartesianPoint>{};
         else
             result = parseWKTMultiLineString(in_buffer, precise_float_parsing);
     }
     else if (boost::iequals(type, "MULTIPOLYGON"))
     {
         if (readWKTEmptyToken(in_buffer))
-            result = Geo::MultiPolygon{};
+            result = MultiPolygon<CartesianPoint>{};
         else
             result = parseWKTMultiPolygon(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "GEOMETRYCOLLECTION"))
-    {
-        Geo::GeometryCollection collection;
-        if (!readWKTEmptyToken(in_buffer))
-            parseWKTGeometryCollectionMembers(in_buffer, precise_float_parsing, 1, collection);
-        result = std::move(collection);
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: type {}", type);
+
+    /// Only separators may follow the geometry (each caller passes a buffer holding a single WKT
+    /// value). readWKT rejects trailing tokens, e.g. "POINT(1 2) trailing" or "POINT(1 2))".
+    skipWKTSeparators(in_buffer);
+    if (!in_buffer.eof())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: unexpected trailing data");
 
     return result;
 }
@@ -535,19 +460,18 @@ DataTypePtr getGeoDataType(GeoType type)
         case GeoType::MultiLineString: return DataTypeFactory::instance().get("MultiLineString");
         case GeoType::MultiPolygon: return DataTypeFactory::instance().get("MultiPolygon");
         case GeoType::Mixed: return DataTypeFactory::instance().get("Geometry");
-        case GeoType::GeometryCollection: return DataTypeFactory::instance().get("GeometryCollection");
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid GeoType: {}", uint8_t(type));
 }
 
-static void appendPointToGeoColumn(const Geo::Point & point, IColumn & col)
+static void appendPointToGeoColumn(const CartesianPoint & point, IColumn & col)
 {
     auto & tuple = assert_cast<ColumnTuple &>(col);
-    assert_cast<ColumnFloat64 &>(tuple.getColumn(0)).getData().push_back(point.x);
-    assert_cast<ColumnFloat64 &>(tuple.getColumn(1)).getData().push_back(point.y);
+    assert_cast<ColumnFloat64 &>(tuple.getColumn(0)).getData().push_back(point.x());
+    assert_cast<ColumnFloat64 &>(tuple.getColumn(1)).getData().push_back(point.y());
 }
 
-static void appendMultiPointToGeoColumn(const Geo::MultiPoint & multipoint, IColumn & col)
+static void appendMultiPointToGeoColumn(const MultiPoint<CartesianPoint> & multipoint, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
 
@@ -558,7 +482,7 @@ static void appendMultiPointToGeoColumn(const Geo::MultiPoint & multipoint, ICol
     offsets.push_back(offsets.back() + multipoint.size());
 }
 
-static void appendLineStringToGeoColumn(const Geo::LineString & line, IColumn & col)
+static void appendLineStringToGeoColumn(const LineString<CartesianPoint> & line, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
 
@@ -569,20 +493,20 @@ static void appendLineStringToGeoColumn(const Geo::LineString & line, IColumn & 
     offsets.push_back(offsets.back() + line.size());
 }
 
-static void appendPolygonToGeoColumn(const Geo::Polygon & polygon, IColumn & col)
+static void appendPolygonToGeoColumn(const Polygon<CartesianPoint> & polygon, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
 
-    appendLineStringToGeoColumn(Geo::LineString(polygon.outer.begin(), polygon.outer.end()), array.getData());
+    appendLineStringToGeoColumn(LineString<CartesianPoint>(polygon.outer().begin(), polygon.outer().end()), array.getData());
 
-    for (const auto & inner_circle : polygon.inners)
-        appendLineStringToGeoColumn(Geo::LineString(inner_circle.begin(), inner_circle.end()), array.getData());
+    for (const auto & inner_circle : polygon.inners())
+        appendLineStringToGeoColumn(LineString<CartesianPoint>(inner_circle.begin(), inner_circle.end()), array.getData());
 
     auto & offsets = array.getOffsets();
-    offsets.push_back(offsets.back() + polygon.inners.size() + 1);
+    offsets.push_back(offsets.back() + polygon.inners().size() + 1);
 }
 
-static void appendMultiLineStringToGeoColumn(const Geo::MultiLineString & multilinestring, IColumn & col)
+static void appendMultiLineStringToGeoColumn(const MultiLineString<CartesianPoint> & multilinestring, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
 
@@ -593,7 +517,7 @@ static void appendMultiLineStringToGeoColumn(const Geo::MultiLineString & multil
     offsets.push_back(offsets.back() + multilinestring.size());
 }
 
-static void appendMultiPolygonToGeoColumn(const Geo::MultiPolygon & multipolygon, IColumn & col)
+static void appendMultiPolygonToGeoColumn(const MultiPolygon<CartesianPoint> & multipolygon, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
 
@@ -604,113 +528,66 @@ static void appendMultiPolygonToGeoColumn(const Geo::MultiPolygon & multipolygon
     offsets.push_back(offsets.back() + multipolygon.size());
 }
 
-static void appendGeometryCollectionToGeoColumn(const Geo::GeometryCollection & collection, IColumn & col)
-{
-    auto & array = assert_cast<ColumnArray &>(col);
-    auto & members = assert_cast<ColumnVariant &>(array.getData());
-
-    for (const auto & member : collection)
-    {
-        /// The index of an alternative of `Geo::GeometryCollectionMember` is the discriminator of the member.
-        const auto global_discr = static_cast<ColumnVariant::Discriminator>(member.index());
-        IColumn & member_col = members.getVariantByGlobalDiscriminator(global_discr);
-
-        /// The discriminator and the offset are recorded before appending, like for `Geometry` below.
-        members.getLocalDiscriminators().push_back(members.localDiscriminatorByGlobal(global_discr));
-        members.getOffsets().push_back(member_col.size());
-
-        std::visit(
-            [&](const auto & geometry)
-            {
-                using Member = std::decay_t<decltype(geometry)>;
-                if constexpr (std::is_same_v<Member, Geo::Point>)
-                    appendPointToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::MultiPoint>)
-                    appendMultiPointToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::LineString>)
-                    appendLineStringToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::MultiLineString>)
-                    appendMultiLineStringToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::Polygon>)
-                    appendPolygonToGeoColumn(geometry, member_col);
-                else
-                    appendMultiPolygonToGeoColumn(geometry, member_col);
-            },
-            member);
-    }
-
-    auto & offsets = array.getOffsets();
-    offsets.push_back(offsets.back() + collection.size());
-}
-
 /// Global discriminators for the Geometry type (fixed order, new geo types are appended):
-/// LineString=0, MultiLineString=1, MultiPolygon=2, Point=3, Polygon=4, Ring=5, MultiPoint=6, GeometryCollection=7
+/// LineString=0, MultiLineString=1, MultiPolygon=2, Point=3, Polygon=4, Ring=5, MultiPoint=6
 static constexpr ColumnVariant::Discriminator kLineStringDiscriminator = 0;
 static constexpr ColumnVariant::Discriminator kMultiLineStringDiscriminator = 1;
 static constexpr ColumnVariant::Discriminator kMultiPolygonDiscriminator = 2;
 static constexpr ColumnVariant::Discriminator kPointDiscriminator = 3;
 static constexpr ColumnVariant::Discriminator kPolygonDiscriminator = 4;
 static constexpr ColumnVariant::Discriminator kMultiPointDiscriminator = 6;
-static constexpr ColumnVariant::Discriminator kGeometryCollectionDiscriminator = 7;
 
 void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColumn & col)
 {
     switch (type)
     {
         case GeoType::Point:
-            if (!std::holds_alternative<Geo::Point>(object))
+            if (!std::holds_alternative<CartesianPoint>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected point");
-            appendPointToGeoColumn(std::get<Geo::Point>(object), col);
+            appendPointToGeoColumn(std::get<CartesianPoint>(object), col);
             return;
         case GeoType::MultiPoint:
-            if (!std::holds_alternative<Geo::MultiPoint>(object))
+            if (!std::holds_alternative<MultiPoint<CartesianPoint>>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multi point");
-            appendMultiPointToGeoColumn(std::get<Geo::MultiPoint>(object), col);
+            appendMultiPointToGeoColumn(std::get<MultiPoint<CartesianPoint>>(object), col);
             return;
         case GeoType::LineString:
-            if (!std::holds_alternative<Geo::LineString>(object))
+            if (!std::holds_alternative<LineString<CartesianPoint>>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected line string");
-            appendLineStringToGeoColumn(std::get<Geo::LineString>(object), col);
+            appendLineStringToGeoColumn(std::get<LineString<CartesianPoint>>(object), col);
             return;
         case GeoType::Polygon:
-            if (!std::holds_alternative<Geo::Polygon>(object))
+            if (!std::holds_alternative<Polygon<CartesianPoint>>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multiline");
-            appendPolygonToGeoColumn(std::get<Geo::Polygon>(object), col);
+            appendPolygonToGeoColumn(std::get<Polygon<CartesianPoint>>(object), col);
             return;
         case GeoType::MultiLineString:
-            if (!std::holds_alternative<Geo::MultiLineString>(object))
+            if (!std::holds_alternative<MultiLineString<CartesianPoint>>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multiline");
-            appendMultiLineStringToGeoColumn(std::get<Geo::MultiLineString>(object), col);
+            appendMultiLineStringToGeoColumn(std::get<MultiLineString<CartesianPoint>>(object), col);
             return;
         case GeoType::MultiPolygon:
-            if (!std::holds_alternative<Geo::MultiPolygon>(object))
+            if (!std::holds_alternative<MultiPolygon<CartesianPoint>>(object))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multi polygon");
-            appendMultiPolygonToGeoColumn(std::get<Geo::MultiPolygon>(object), col);
-            return;
-        case GeoType::GeometryCollection:
-            if (!std::holds_alternative<Geo::GeometryCollection>(object))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected geometry collection");
-            appendGeometryCollectionToGeoColumn(std::get<Geo::GeometryCollection>(object), col);
+            appendMultiPolygonToGeoColumn(std::get<MultiPolygon<CartesianPoint>>(object), col);
             return;
         case GeoType::Mixed:
         {
             auto & variant_col = assert_cast<ColumnVariant &>(col);
             ColumnVariant::Discriminator global_discr = 0;
 
-            if (std::holds_alternative<Geo::Point>(object))
+            if (std::holds_alternative<CartesianPoint>(object))
                 global_discr = kPointDiscriminator;
-            else if (std::holds_alternative<Geo::LineString>(object))
+            else if (std::holds_alternative<LineString<CartesianPoint>>(object))
                 global_discr = kLineStringDiscriminator;
-            else if (std::holds_alternative<Geo::Polygon>(object))
+            else if (std::holds_alternative<Polygon<CartesianPoint>>(object))
                 global_discr = kPolygonDiscriminator;
-            else if (std::holds_alternative<Geo::MultiLineString>(object))
+            else if (std::holds_alternative<MultiLineString<CartesianPoint>>(object))
                 global_discr = kMultiLineStringDiscriminator;
-            else if (std::holds_alternative<Geo::MultiPolygon>(object))
+            else if (std::holds_alternative<MultiPolygon<CartesianPoint>>(object))
                 global_discr = kMultiPolygonDiscriminator;
-            else if (std::holds_alternative<Geo::MultiPoint>(object))
+            else if (std::holds_alternative<MultiPoint<CartesianPoint>>(object))
                 global_discr = kMultiPointDiscriminator;
-            else if (std::holds_alternative<Geo::GeometryCollection>(object))
-                global_discr = kGeometryCollectionDiscriminator;
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type in WKB/WKT data");
 
@@ -722,20 +599,18 @@ void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColu
             variant_col.getLocalDiscriminators().push_back(local_discr);
             variant_col.getOffsets().push_back(nested_col.size());
 
-            if (std::holds_alternative<Geo::Point>(object))
-                appendPointToGeoColumn(std::get<Geo::Point>(object), nested_col);
-            else if (std::holds_alternative<Geo::LineString>(object))
-                appendLineStringToGeoColumn(std::get<Geo::LineString>(object), nested_col);
-            else if (std::holds_alternative<Geo::Polygon>(object))
-                appendPolygonToGeoColumn(std::get<Geo::Polygon>(object), nested_col);
-            else if (std::holds_alternative<Geo::MultiLineString>(object))
-                appendMultiLineStringToGeoColumn(std::get<Geo::MultiLineString>(object), nested_col);
-            else if (std::holds_alternative<Geo::MultiPoint>(object))
-                appendMultiPointToGeoColumn(std::get<Geo::MultiPoint>(object), nested_col);
-            else if (std::holds_alternative<Geo::GeometryCollection>(object))
-                appendGeometryCollectionToGeoColumn(std::get<Geo::GeometryCollection>(object), nested_col);
+            if (std::holds_alternative<CartesianPoint>(object))
+                appendPointToGeoColumn(std::get<CartesianPoint>(object), nested_col);
+            else if (std::holds_alternative<LineString<CartesianPoint>>(object))
+                appendLineStringToGeoColumn(std::get<LineString<CartesianPoint>>(object), nested_col);
+            else if (std::holds_alternative<Polygon<CartesianPoint>>(object))
+                appendPolygonToGeoColumn(std::get<Polygon<CartesianPoint>>(object), nested_col);
+            else if (std::holds_alternative<MultiLineString<CartesianPoint>>(object))
+                appendMultiLineStringToGeoColumn(std::get<MultiLineString<CartesianPoint>>(object), nested_col);
+            else if (std::holds_alternative<MultiPoint<CartesianPoint>>(object))
+                appendMultiPointToGeoColumn(std::get<MultiPoint<CartesianPoint>>(object), nested_col);
             else
-                appendMultiPolygonToGeoColumn(std::get<Geo::MultiPolygon>(object), nested_col);
+                appendMultiPolygonToGeoColumn(std::get<MultiPolygon<CartesianPoint>>(object), nested_col);
 
             return;
         }
