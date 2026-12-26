@@ -431,8 +431,7 @@ def test_memory_eviction_score_evicts_higher_score():
     default largest-reservation-first order. `victim` (small reservation, high score) and `big`
     (large reservation, default score) both run in the lower-precedence `production` workload; a
     higher-precedence `vip` query then forces an eviction from `production`. The score makes the
-    *smaller* `victim` the one killed — the largest-first policy alone would have killed `big`
-    instead — so the assertion fails on the old behavior and this covers the
+    *smaller* `victim` the one killed; by size alone it would be `big`. This covers the
     `Settings` -> `ProcessList` -> `MemoryReservation` path end to end."""
     node.query(
         """
