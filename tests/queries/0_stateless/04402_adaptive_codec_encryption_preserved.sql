@@ -1,4 +1,5 @@
--- Tags: no-random-merge-tree-settings
+-- Tags: no-fasttest, no-random-merge-tree-settings
+-- no-fasttest: AES_128_GCM_SIV depends on OpenSSL.
 -- no-random-merge-tree-settings: randomized enable_block_number/offset_column add extra column rows to the output.
 
 -- Adaptive selection must never substitute an encrypting default: that would silently write data the operator told us to encrypt.

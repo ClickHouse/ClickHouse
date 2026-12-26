@@ -51,7 +51,7 @@ public:
         offset = other->offset;
     }
 
-    [[nodiscard]] int length() const { return static_cast<int>(bins.size()); }
+    int length() const { return static_cast<int>(bins.size()); }
 
     void add(int key, Float64 weight)
     {
@@ -132,7 +132,7 @@ public:
             writeVarInt(1, buf); // indexDelta in dense encoding
             for (int index = min_key; index <= max_key; ++index)
             {
-                writeBinaryLittleEndian(bins[index - offset], buf);
+                writeFloatBinary(bins[index - offset], buf);
             }
         }
         else
@@ -147,7 +147,7 @@ public:
                 if (bin_count != 0)
                 {
                     writeVarInt(index - previous_index, buf);
-                    writeBinaryLittleEndian(bin_count, buf);
+                    writeFloatBinary(bin_count, buf);
                     previous_index = index;
                 }
             }
@@ -190,7 +190,7 @@ public:
             for (UInt64 i = 0; i < num_bins; ++i)
             {
                 Float64 bin_count = 0;
-                readBinaryLittleEndian(bin_count, buf);
+                readFloatBinary(bin_count, buf);
                 if (!std::isfinite(bin_count) || bin_count < 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bin count in DDSketch dense store: {}", bin_count);
                 if (bin_count > 0)
@@ -216,7 +216,7 @@ public:
                 Int64 index_delta = 0;
                 readVarInt(index_delta, buf);
                 Float64 bin_count = 0;
-                readBinaryLittleEndian(bin_count, buf);
+                readFloatBinary(bin_count, buf);
                 if (!std::isfinite(bin_count) || bin_count < 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bin count in DDSketch sparse store: {}", bin_count);
                 advance(key, index_delta);
@@ -248,7 +248,7 @@ private:
         return key - offset;
     }
 
-    [[nodiscard]] UInt32 getNewLength(int new_min_key, int new_max_key) const
+    UInt32 getNewLength(int new_min_key, int new_max_key) const
     {
         Int64 desired_length = static_cast<Int64>(new_max_key) - static_cast<Int64>(new_min_key) + 1;
         return static_cast<UInt32>(chunk_size * std::ceil(static_cast<Float64>(desired_length) / chunk_size));
@@ -310,7 +310,7 @@ private:
         shiftBins(offset - new_offset);
     }
 
-    [[nodiscard]] size_t estimatedFloatSize(Float64 value) const
+    size_t estimatedFloatSize(Float64 value) const
     {
         // Assuming IEEE 754 double-precision binary floating-point format: binary64
         return sizeof(value);
