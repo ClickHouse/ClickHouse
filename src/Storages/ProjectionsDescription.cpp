@@ -296,6 +296,19 @@ std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
     return {std::move(planner), std::move(source_columns)};
 }
 
+/// the sorting key of a normal projection: the last `ORDER BY` expression, as before
+QueryTreeNodePtr getSortingKeyNode(const QueryNode & query_node)
+{
+    /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
+    auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
+    if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+        sort_expression = constant_node->getSourceExpression();
+
+    /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
+    const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
+    return order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
+}
+
 Block makeEmptyBlock(const NamesAndTypes & columns)
 {
     Block block;
@@ -525,18 +538,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         ast_options.fully_qualified_identifiers = false;
 
         /// Expand aliases in projection ORDER BY using the Analyzer-resolved query tree.
-        /// the sorting key is the last `ORDER BY` expression, as before
         if (projection_order_by)
         {
-            /// the analyzer folds a `tuple` of constants, the `tuple` is then the source of the constant
-            auto sort_expression = query_node.getOrderBy().getNodes().front()->as<SortNode &>().getExpression();
-            if (const auto * constant_node = sort_expression->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
-                sort_expression = constant_node->getSourceExpression();
-
-            /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
-            const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
-            const auto & key_node = order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
-            projection_order_by = key_node->toAST(ast_options);
+            projection_order_by = getSortingKeyNode(query_node)->toAST(ast_options);
             projection_order_by->setAlias({});
         }
 
@@ -783,6 +787,20 @@ void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
     return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
+}
+
+ProjectionDescription::KeyAndWhere
+ProjectionDescription::getKeyAndWhere(const StorageInMemoryMetadata & table_metadata, const ContextPtr & context) const
+{
+    auto query_tree = buildProjectionQueryTree(query_ast, createQuerySource(table_metadata), createContextForStoredDefinition(context));
+    const auto & query_node = query_tree->as<QueryNode &>();
+
+    ConvertToASTOptions ast_options;
+    ast_options.fully_qualified_identifiers = false;
+    ast_options.use_source_expression_for_constants = true;
+
+    auto key_node = query_node.hasOrderBy() ? getSortingKeyNode(query_node) : query_node.getGroupByNode();
+    return {key_node->toAST(ast_options), query_node.hasWhere() ? query_node.getWhere()->toAST(ast_options) : nullptr};
 }
 
 Block ProjectionDescription::calculate(
