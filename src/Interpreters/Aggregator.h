@@ -111,6 +111,22 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
+/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
+/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
+/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
+/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
+/// in serialized query plans: never change them.
+enum class AggregationHashVersion : UInt8
+{
+    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
+    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
+    Initial = 0,
+    /// These methods take nullable keys, with a byte of null flags.
+    NullableKeysAndPackedString = 1,
+
+    Latest = NullableKeysAndPackedString,
+};
+
 class Aggregator final
 {
 public:
@@ -340,10 +356,8 @@ public:
         /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
-        /// False only for a deserialized step whose plan lacks
-        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
-        bool enable_nullable_fixed_and_packed_string_keys = true;
+        /// See `AggregationHashVersion`.
+        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
