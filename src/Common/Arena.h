@@ -328,7 +328,9 @@ public:
         // approach to memory management for aggregate function states, so that
         // we can provide a proper realloc().
         const size_t existing_bytes = head.pos - range_start;
-        const size_t new_bytes = existing_bytes + additional_bytes;
+        size_t new_bytes = 0;
+        if (common::addOverflow(existing_bytes, additional_bytes, new_bytes))
+            throwTooLargeAllocation(additional_bytes);
         const char * old_range = range_start;
 
         char * new_range = start_alignment
