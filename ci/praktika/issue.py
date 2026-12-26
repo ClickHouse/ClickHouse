@@ -285,6 +285,26 @@ class Issue:
         result.set_label(Result.Label.ISSUE, link=self.url)
         return True
 
+    @staticmethod
+    def matches_like_pattern(pattern: str, name: str) -> bool:
+        """SQL `LIKE` with `%` only. An empty pattern matches any name."""
+        if not pattern:
+            return True
+        # Not a regex: a `.*` for each `%` backtracks without a bound
+        first, *rest = pattern.split("%")
+        if not rest:
+            return name == first
+        *middle, last = rest
+        if not name.startswith(first):
+            return False
+        pos = len(first)
+        for part in middle:
+            pos = name.find(part, pos)
+            if pos < 0:
+                return False
+            pos += len(part)
+        return len(name) - pos >= len(last) and name.endswith(last)
+
     def _check_infrastructure_match(
         self, result: Result, top_level_result_name: str
     ) -> bool:
@@ -388,6 +408,19 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
     name: str = "issue_catalog"
     active_test_issues: List[Issue] = field(default_factory=list)
     updated_at: float = 0.0
+
+    def add_issues(self, issues: List[Issue]) -> int:
+        """
+        Append the missing issues and return their count. By URL: issue numbers repeat across repositories.
+        """
+        existing_urls = {issue.url for issue in self.active_test_issues}
+        added = 0
+        for issue in issues:
+            if issue.url not in existing_urls:
+                self.active_test_issues.append(issue)
+                existing_urls.add(issue.url)
+                added += 1
+        return added
 
     @classmethod
     def file_name_static(cls, name):
