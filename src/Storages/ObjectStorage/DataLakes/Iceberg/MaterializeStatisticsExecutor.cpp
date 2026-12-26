@@ -421,7 +421,16 @@ bool MaterializeStatisticsExecutor::tryCommit(
         throw;
     }
     if (committed)
+    {
         components.invalidateMetadataCache();
+        if (const auto current_snapshot_id = metadata_object->optValue<Int64>(f_current_snapshot_id, -1); current_snapshot_id != snapshot_id)
+            LOG_WARNING(
+                log,
+                "MATERIALIZE STATISTICS: the statistics belong to snapshot {}, but another commit made {} the current snapshot during "
+                "the run. Run the command again to cover it",
+                snapshot_id,
+                current_snapshot_id);
+    }
     return committed;
 }
 

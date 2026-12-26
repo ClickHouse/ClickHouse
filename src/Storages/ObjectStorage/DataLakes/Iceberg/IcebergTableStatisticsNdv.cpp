@@ -153,7 +153,7 @@ std::optional<Int64> parseSchemaId(const String & value)
     return schema_id;
 }
 
-std::optional<Int64> exactSchemaId(const MapWithMemoryTracking<String, String> & properties)
+std::optional<Int64> tryGetExactSchemaId(const MapWithMemoryTracking<String, String> & properties)
 {
     const auto it = properties.find(EXACT_SCHEMA_ID_PROPERTY);
     return it == properties.end() ? std::nullopt : parseSchemaId(it->second);
@@ -247,7 +247,7 @@ std::optional<SnapshotStatisticsNdv::ParentSketches> SnapshotStatisticsNdv::read
 
     const auto parent_entry = findStatisticsEntry(metadata, parent_snapshot_id);
     if (!parent_entry)
-        return {};
+        return std::nullopt;
     auto buf = openStatisticsFile(parent_entry);
     PuffinReader reader(*buf);
     const auto entry_fields = entrySketchFields(parent_entry, parent_snapshot_id);
@@ -260,7 +260,7 @@ std::optional<SnapshotStatisticsNdv::ParentSketches> SnapshotStatisticsNdv::read
             continue;
         /// An exact sketch hashed the values as the schema of its `clickhouse-exact-schema-id` types them, which can be newer
         /// than the snapshot's.
-        const auto exact_schema_id = exactSchemaId(blob.properties);
+        const auto exact_schema_id = tryGetExactSchemaId(blob.properties);
         if (exact_schema_id ? !Iceberg::hasCurrentType(metadata, blob.fields[0], *exact_schema_id) : changes->retyped_fields.contains(blob.fields[0]))
             continue;
         auto bytes = reader.readBlob(blob);
@@ -387,7 +387,7 @@ std::map<Int32, String> SnapshotStatisticsNdv::readExactSketches(const std::vect
     {
         if (!isSnapshotSketch(blob, snapshot_id, entry_fields) || std::ranges::find(field_ids, blob.fields[0]) == field_ids.end())
             continue;
-        const auto exact_schema_id = exactSchemaId(blob.properties);
+        const auto exact_schema_id = tryGetExactSchemaId(blob.properties);
         if (!exact_schema_id || !Iceberg::hasCurrentType(metadata, blob.fields[0], *exact_schema_id))
             continue;
         if (auto bytes = reader.readBlob(blob))
