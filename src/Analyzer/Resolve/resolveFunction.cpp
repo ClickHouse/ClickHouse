@@ -27,6 +27,7 @@
 
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
@@ -49,6 +50,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -1662,6 +1664,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     FunctionNodePtr function_node_ptr = std::static_pointer_cast<FunctionNode>(node);
     auto function_name = function_node_ptr->getFunctionName();
 
+    CurrentThread::checkIfNotCancelled();
+
     /// The parser cannot distinguish the single element array constructor `ARRAY[x]` from subscripting
     /// a column named `ARRAY`, and parses it as a subscript. If there is no such column, it is the constructor.
     /// Only the bracket syntax is rewritten, not an explicit `arrayElement(array, x)` call.
@@ -2045,6 +2049,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
+                rethrowIfQueryCancelled(e);
                 apply_constant_if_optimization = true;
             }
 
@@ -2182,6 +2187,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                             throw;
+                        rethrowIfQueryCancelled(e);
                         apply_constant_multi_if_optimization = true;
                     }
                 }
@@ -3125,6 +3131,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Calculate function projection name
     ProjectionNames result_projection_names = { calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names) };
 
+    CurrentThread::checkIfNotCancelled();
+
     ASTPtr user_defined_function = nullptr;
     /** Try to resolve function as
       * 1. Lambda function in current scope. Example: WITH (x -> x + 1) AS lambda SELECT lambda(1);
@@ -3668,6 +3676,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         /// Recalculate function projection name after lambda resolution
         result_projection_names = { calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names) };
     }
+
+    CurrentThread::checkIfNotCancelled();
 
     /** Create SET column for special function IN to allow constant folding
       * if left and right arguments are constants.

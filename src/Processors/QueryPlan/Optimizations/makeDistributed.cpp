@@ -12,6 +12,7 @@
 #include <Core/DistributedExecutionFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
@@ -120,6 +121,7 @@ std::optional<PreformattedMessage> getReasonColumnDefaultsCannotBeShipped(
     }
     catch (const Exception & e)
     {
+        rethrowIfQueryCancelled(e);
         return PreformattedMessage::create(
             "make_distributed_plan cannot distribute this query: a column default of table {} does not resolve ({})",
             read.getStorageID().getFullTableName(), e.message());
