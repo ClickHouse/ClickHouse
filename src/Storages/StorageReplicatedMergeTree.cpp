@@ -242,6 +242,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 index_granularity_bytes;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_merge_selecting_sleep_ms;
+    extern const MergeTreeSettingsUInt64 old_parts_removal_chunk_size;
     extern const MergeTreeSettingsUInt64 max_number_of_merges_with_ttl_in_pool;
     extern const MergeTreeSettingsUInt64 max_replicated_fetches_network_bandwidth;
     extern const MergeTreeSettingsUInt64 max_replicated_merges_in_queue;
@@ -270,6 +271,7 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char replicated_queue_fail_next_entry[];
+    extern const char rmt_cleanup_pause_before_removing_chunk_of_old_parts[];
     extern const char replicated_queue_unfail_entries[];
     extern const char finish_set_quorum_failed_parts[];
     extern const char zero_copy_lock_zk_fail_before_op[];
@@ -9802,7 +9804,35 @@ size_t StorageReplicatedMergeTree::clearOldPartsAndRemoveFromZK()
     if (parts.empty())
         return total_parts_to_remove;
 
-    NOEXCEPT_SCOPE({ clearOldPartsAndRemoveFromZKImpl(zookeeper, std::move(parts)); });
+    /// Removing a large batch of parts from remote storage can take minutes, and both `partialShutdown` (after
+    /// a session expiration, while the table is readonly) and `shutdown` wait for the cleanup thread. So the
+    /// batch is removed in chunks, each one from ZooKeeper and then from the filesystem, and the shutdown is
+    /// checked between the chunks. Every part of a chunk that has started is removed completely: a part removed
+    /// from ZooKeeper but kept on the filesystem would be an unexpected part on the next attach, and it would be
+    /// moved to `detached/ignored_*` instead of being removed. The parts of the chunks that have not started are
+    /// rolled back to `Outdated`: they are still in ZooKeeper, so a later cleanup removes them, also after a
+    /// restart. The order of the parts is kept, so the chunks do not reorder the removal of mutation chains.
+    NOEXCEPT_SCOPE({
+        size_t chunk_size = (*getSettings())[MergeTreeSetting::old_parts_removal_chunk_size];
+        if (chunk_size == 0)
+            chunk_size = parts.size();
+
+        for (size_t begin = 0; begin < parts.size(); begin += chunk_size)
+        {
+            FailPointInjection::pauseFailPoint(FailPoints::rmt_cleanup_pause_before_removing_chunk_of_old_parts);
+
+            if (partial_shutdown_called)
+            {
+                DataPartsVector remaining_parts(parts.begin() + begin, parts.end());
+                LOG_INFO(log, "Table is shutting down, will not remove {} of {} old parts now", remaining_parts.size(), parts.size());
+                rollbackDeletingParts(remaining_parts);
+                break;
+            }
+
+            size_t end = std::min(begin + chunk_size, parts.size());
+            clearOldPartsAndRemoveFromZKImpl(zookeeper, DataPartsVector(parts.begin() + begin, parts.begin() + end));
+        }
+    });
     return total_parts_to_remove;
 }
 
