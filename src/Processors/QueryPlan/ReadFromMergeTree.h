@@ -845,6 +845,7 @@ public:
     /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
     bool recomputesColumnsNonDeterministically() const;
+    bool recomputesColumnsNonDeterministically(const RangesInDataParts & parts) const;
 
     /// Whether two runs of the read over the same parts can return different values: for a column that the read computes
     /// again as described above, or for one that it fills from a non-deterministic `DEFAULT` in some part.

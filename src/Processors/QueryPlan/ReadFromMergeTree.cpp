@@ -6028,13 +6028,18 @@ static Names getColumnsReadByMutationCommand(const MutationCommand & command)
 
 bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
 {
+    return recomputesColumnsNonDeterministically(getParts());
+}
+
+bool ReadFromMergeTree::recomputesColumnsNonDeterministically(const RangesInDataParts & parts) const
+{
     if ((!mutations_snapshot || !mutations_snapshot->hasDataMutations()) && !data.hasEnabledMaskingPolicies(context))
         return false;
 
     const auto & metadata = storage_snapshot->metadata;
     const auto & columns = metadata->getColumns();
     const MaterializedColumnDependencies dependencies(columns, context);
-    for (const auto & part : getParts())
+    for (const auto & part : parts)
     {
         /// A projection part carries a fake data version, which makes every mutation look pending.
         if (part.data_part->isProjectionPart())
@@ -6488,6 +6493,15 @@ size_t ReadFromMergeTree::getNumStreamsWhenNothingToRead(const AnalysisResult & 
     return result.split_parts.numStreams();
 }
 
+static void checkReceivedRangesWithinPart(const String & part_name, const MarkRanges & ranges, size_t marks_count)
+{
+    for (const auto & range : ranges)
+        if (range.begin >= range.end || range.end > marks_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Distributed read: mark range [{}, {}) of part {} is not within its {} marks",
+                range.begin, range.end, part_name, marks_count);
+}
+
 void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineSettings & settings)
 {
     /// Read this task's lanes from this read's own bucket parameter, in the layout
@@ -6539,13 +6553,8 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
         for (const auto & part_desc : bucket.marks)
         {
             auto it = marks_count_by_part.find(part_desc.info.getPartNameV1());
-            if (it == marks_count_by_part.end())
-                continue;
-            for (const auto & range : part_desc.ranges)
-                if (range.begin >= range.end || range.end > it->second)
-                    throw Exception(ErrorCodes::INCORRECT_DATA,
-                        "Distributed read: mark range [{}, {}) of part {} is not within its {} marks",
-                        range.begin, range.end, it->first, it->second);
+            if (it != marks_count_by_part.end())
+                checkReceivedRangesWithinPart(it->first, part_desc.ranges, it->second);
         }
 }
 
@@ -6611,6 +6620,79 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
         task_part.ranges = std::move(it->second);
         task_parts->push_back(std::move(task_part));
         received_ranges.erase(it);
+    }
+
+    /// A part merged away after the coordinator's snapshot is Outdated here but still holds the selected data.
+    /// This snapshot's mutations are right for it only if adding it leaves the snapshot info unchanged.
+    if (!received_ranges.empty() && !storage_snapshot->metadata->hasUniqueKey())
+    {
+        MergeTreeData::DataPartsVector snapshot_data_parts;
+        snapshot_data_parts.reserve(prepared_parts->size());
+        size_t next_part_index = 0;
+        size_t next_part_offset = 0;
+        for (const auto & part : *prepared_parts)
+        {
+            snapshot_data_parts.push_back(part.data_part);
+            next_part_index = std::max(next_part_index, part.part_index_in_query + 1);
+            next_part_offset = std::max(next_part_offset, part.part_starting_offset_in_query + part.data_part->rows_count);
+        }
+        const auto snapshot_info = MergeTreeData::getPartsSnapshotInfo(snapshot_data_parts);
+
+        UnorderedMapWithMemoryTracking<String, MergeTreeData::DataPartPtr> outdated_parts;
+        for (const auto & bucket : distributed_read_task_buckets)
+            for (const auto & part_desc : bucket.marks)
+            {
+                const String part_name = part_desc.info.getPartNameV1();
+                if (!received_ranges.contains(part_name))
+                    continue;
+                auto [it, inserted] = outdated_parts.try_emplace(part_name);
+                if (inserted)
+                    it->second = data.getPartIfExists(part_desc.info, {MergeTreeData::DataPartState::Outdated});
+                if (it->second)
+                    checkReceivedRangesWithinPart(part_name, part_desc.ranges, it->second->index_granularity->getMarksCountWithoutFinal());
+            }
+
+        for (auto it = received_ranges.begin(); it != received_ranges.end();)
+        {
+            const auto & part = outdated_parts[it->first];
+            if (!part)
+            {
+                ++it;
+                continue;
+            }
+
+            auto min_data_version = snapshot_info.min_data_versions->find(part->info.getPartitionId());
+            if (part->getMetadataVersion() < snapshot_info.min_metadata_version
+                || min_data_version == snapshot_info.min_data_versions->end()
+                || part->info.getDataVersion() < min_data_version->second
+                || (part->hasLightweightDelete() && !snapshot_info.has_lightweight_delete_parts))
+                throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                    "Distributed read: part {} selected by the coordinator is outdated on this replica and cannot be "
+                    "read as the coordinator read it (replaced by a mutation or an update); retry the query", it->first);
+
+            RangesInDataPart outdated_part(part, nullptr, next_part_index++, next_part_offset, it->second, RangesInDataPartReadHints{});
+            /// The lazy read was planned over the snapshot's parts: it must get the main read's values in this one too.
+            if (hasLazilyReadColumns())
+            {
+                const RangesInDataParts parts_to_check{outdated_part};
+                const auto non_deterministic = getNonDeterministicDefaults(
+                    columns_read_lazily, storage_snapshot->metadata->getColumns(), [&](const String & column)
+                    {
+                        return isFilledFromDefaultInSomePart(column, parts_to_check, storage_snapshot->metadata, mutations_snapshot, context);
+                    }, context);
+                if (!non_deterministic.empty() || recomputesColumnsNonDeterministically(parts_to_check))
+                    throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                        "Distributed read: part {} selected by the coordinator is outdated on this replica, and a lazy read "
+                        "would compute other values for its columns than the main read; retry the query", it->first);
+            }
+
+            task_parts->push_back(std::move(outdated_part));
+            next_part_offset += part->rows_count;
+            /// `part_values` was built over the snapshot, which lacks this part; the filter still applies to its rows.
+            if (indexes && indexes->part_values)
+                indexes->part_values->insert(part->name);
+            it = received_ranges.erase(it);
+        }
     }
 
     if (!received_ranges.empty())
