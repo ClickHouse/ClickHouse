@@ -3870,19 +3870,6 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     return key;
 }
 
-std::optional<size_t> StorageFileSource::SplitFile::getNumRows() const
-{
-    size_t rows = 0;
-    for (const auto & bucket : buckets)
-    {
-        auto bucket_rows = bucket->getNumRows();
-        if (!bucket_rows)
-            return std::nullopt;
-        rows += *bucket_rows;
-    }
-    return rows;
-}
-
 StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
     const FormatFilterInfoPtr & format_filter_info, const UUID & query_condition_cache_table_id, RWLockImpl::LockHolder & read_lock) const
 {
@@ -4071,7 +4058,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     /// some of their row groups once they are opened.
     std::optional<size_t> split_file_rows;
     if (split_file && !format_filter_info->hasFilter())
-        split_file_rows = split_file->getNumRows();
+        split_file_rows = getNumRowsOfBuckets(split_file->buckets);
 
     /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`.
     RowsToReadTotalPtr rows_to_read_total;

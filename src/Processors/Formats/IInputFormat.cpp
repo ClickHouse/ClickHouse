@@ -21,6 +21,19 @@ ChunkInfoRowNumbers::Ptr ChunkInfoRowNumbers::clone() const
     return res;
 }
 
+std::optional<size_t> getNumRowsOfBuckets(const VectorWithMemoryTracking<FileBucketInfoPtr> & buckets)
+{
+    size_t rows = 0;
+    for (const auto & bucket : buckets)
+    {
+        const auto bucket_rows = bucket->getNumRows();
+        if (!bucket_rows)
+            return std::nullopt;
+        rows += *bucket_rows;
+    }
+    return rows;
+}
+
 IInputFormat::IInputFormat(SharedHeader header, ReadBuffer * in_) : ISource(std::move(header)), in(in_)
 {
     column_mapping = std::make_shared<ColumnMapping>();

@@ -1589,7 +1589,6 @@ void StorageObjectStorageSource::lazyInitialize()
         return;
 
     reader = takeNextReader(/*created_ahead_first=*/ false);
-    rows_to_read_counter.nextFile(static_cast<bool>(reader));
     if (reader)
     {
         startReading();
@@ -1679,6 +1678,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeNextRea
     /// of the iterator.
     if (!result)
         result = takeReaderCreatedAhead();
+    rows_to_read_counter.nextFile(static_cast<bool>(result));
     return result;
 }
 
@@ -1771,11 +1771,7 @@ Chunk StorageObjectStorageSource::generate()
 
         Chunk chunk;
         const bool has_chunk = reader.pull(chunk);
-        /// The format knows the rows of the object once it has read the object's metadata, so after the first pull.
-        if (const auto * input_format = reader.getInputFormat())
-            rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
-        else
-            rows_to_read_counter.countFile(reader.num_rows_from_cache);
+        rows_to_read_counter.countFile(reader.getApproxTotalRowsToRead());
 
         if (has_chunk)
         {
@@ -2079,7 +2075,6 @@ Chunk StorageObjectStorageSource::generate()
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
             reader = takeNextReader(/*created_ahead_first=*/ true);
         }
-        rows_to_read_counter.nextFile(static_cast<bool>(reader));
         current_file_index.reset();
 
         if (!reader)
@@ -2258,7 +2253,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     if (!result)
     {
         if (rows_to_read_total)
-            rows_to_read_total->noMoreFiles();
+            rows_to_read_total->takeBackStartFileAtEnd();
         readers_ahead->no_more_files.store(true, std::memory_order_relaxed);
     }
     return result;
@@ -3488,10 +3483,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     ProfileEvents::increment(ProfileEvents::EngineFileLikeReadFiles);
 
-    ReaderHolder result(object_info, std::move(read_buf), std::move(source), std::move(pipeline), std::move(current_reader));
+    ReaderHolder result(
+        object_info, std::move(read_buf), std::move(source), std::move(pipeline), std::move(current_reader), num_rows_from_cache);
     result.use_top_k_query_condition_cache_key = use_top_k_query_condition_cache_key;
     result.skipped_row_groups_by_top_k_entry = skipped_row_groups_by_top_k_entry;
-    result.num_rows_from_cache = num_rows_from_cache;
     return result;
 }
 
@@ -4429,12 +4424,14 @@ StorageObjectStorageSource::ReaderHolder::ReaderHolder(
     std::unique_ptr<ReadBuffer> read_buf_,
     std::shared_ptr<ISource> source_,
     std::unique_ptr<QueryPipeline> pipeline_,
-    std::unique_ptr<PullingPipelineExecutor> reader_)
+    std::unique_ptr<PullingPipelineExecutor> reader_,
+    std::optional<size_t> num_rows_from_cache_)
     : object_info(std::move(object_info_))
     , read_buf(std::move(read_buf_))
     , source(std::move(source_))
     , pipeline(std::move(pipeline_))
     , reader(std::move(reader_))
+    , num_rows_from_cache(num_rows_from_cache_)
 {
 }
 
@@ -4461,6 +4458,13 @@ StorageObjectStorageSource::ReaderHolder::operator=(ReaderHolder && other) noexc
     skipped_row_groups_by_top_k_entry = other.skipped_row_groups_by_top_k_entry;
     num_rows_from_cache = other.num_rows_from_cache;
     return *this;
+}
+
+std::optional<size_t> StorageObjectStorageSource::ReaderHolder::getApproxTotalRowsToRead() const
+{
+    if (const auto * input_format = getInputFormat())
+        return input_format->getApproxTotalRowsToRead();
+    return num_rows_from_cache;
 }
 
 bool StorageObjectStorageSource::ReaderHolder::pull(Chunk & chunk)

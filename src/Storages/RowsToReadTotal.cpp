@@ -19,7 +19,7 @@ void RowsToReadTotal::startFile()
     ++files_started;
 }
 
-void RowsToReadTotal::noMoreFiles()
+void RowsToReadTotal::takeBackStartFileAtEnd()
 {
     std::lock_guard lock(mutex);
     --files_started;

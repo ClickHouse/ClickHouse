@@ -153,7 +153,6 @@ private:
 
     void split();
     ObjectInfos splitObject(const ObjectInfoPtr & object_info);
-    void setTotalOfBuckets();
 };
 
 ReadFromObjectStorageStep::ReadFromObjectStorageStep(
@@ -671,7 +670,6 @@ void DeferredObjectSplit::split()
     try
     {
         buckets = splitObject(object_info);
-        setTotalOfBuckets();
     }
     catch (Exception & e)
     {
@@ -690,24 +688,6 @@ void DeferredObjectSplit::split()
     /// With at most one parsing thread per source, parse in the pipeline threads, as for a split local file.
     else if (std::min(buckets.size(), num_sources) >= parser_shared_resources->max_parsing_threads)
         parser_shared_resources->parseInReadingThreads();
-}
-
-void DeferredObjectSplit::setTotalOfBuckets()
-{
-    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
-    /// some of their row groups once they are opened.
-    if (!rows_to_read_total || buckets.empty() || format_filter_info->hasFilter() || format_filter_info->join_runtime_filter_predicate)
-        return;
-
-    size_t rows = 0;
-    for (const auto & bucket : buckets)
-    {
-        const auto bucket_rows = bucket->file_bucket_info->getNumRows();
-        if (!bucket_rows)
-            return;
-        rows += *bucket_rows;
-    }
-    rows_to_read_total->setTotal(rows);
 }
 
 ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
@@ -800,6 +780,12 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
 
     LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
         object_info->getPath(), object_buckets.size(), num_sources);
+
+    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate)
+        if (const auto rows = getNumRowsOfBuckets(object_buckets))
+            rows_to_read_total->setTotal(*rows);
 
     auto split_object_read_state = std::make_shared<SplitObjectReadState>(object_buckets.size());
     ObjectInfos objects;

@@ -77,6 +77,9 @@ struct FileBucketInfo
 };
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
 
+/// The rows of all buckets, if known.
+std::optional<size_t> getNumRowsOfBuckets(const VectorWithMemoryTracking<FileBucketInfoPtr> & buckets);
+
 /// Interface for splitting a file into buckets.
 struct IBucketSplitter
 {

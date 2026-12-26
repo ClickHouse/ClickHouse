@@ -274,7 +274,8 @@ protected:
             std::unique_ptr<ReadBuffer> read_buf_,
             std::shared_ptr<ISource> source_,
             std::unique_ptr<QueryPipeline> pipeline_,
-            std::unique_ptr<PullingPipelineExecutor> reader_);
+            std::unique_ptr<PullingPipelineExecutor> reader_,
+            std::optional<size_t> num_rows_from_cache_);
         /// Reads `input_format` directly, without a pipeline.
         ReaderHolder(ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_);
 
@@ -294,10 +295,10 @@ protected:
         /// Whether the entries under `top_k_query_condition_cache_key` made the file skip row groups that
         /// the entries of the predicate alone did not.
         bool skipped_row_groups_by_top_k_entry = false;
-        /// Set if the rows are only counted, and their number comes from the cache.
-        std::optional<size_t> num_rows_from_cache;
         [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
         [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
+        /// The rows that the reader will read, if known. A format knows them after the first `pull`, which reads the metadata.
+        [[nodiscard]] std::optional<size_t> getApproxTotalRowsToRead() const;
 
     private:
         ObjectInfoPtr object_info;
@@ -306,6 +307,8 @@ protected:
         std::unique_ptr<QueryPipeline> pipeline;
         std::unique_ptr<PullingPipelineExecutor> reader;
         NamesAndTypesList columns_to_extract;
+        /// Set if the rows are only counted, and their number comes from the cache.
+        std::optional<size_t> num_rows_from_cache;
     };
 
 public:
@@ -402,6 +405,7 @@ protected:
     /// The reader of the next file for this source: one of the readers created ahead, or a new one.
     /// A source that starts creates a new one first, so that the readers created ahead are left to
     /// the sources that have read their files. Returns an empty holder if there are no more files.
+    /// Tells `rows_to_read_counter` about the file.
     ReaderHolder takeNextReader(bool created_ahead_first);
     /// Takes away the readers that this source created ahead and nobody took. Waits for them to be created.
     void removeReadersCreatedAhead();
