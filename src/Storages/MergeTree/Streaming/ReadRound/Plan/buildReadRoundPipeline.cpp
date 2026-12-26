@@ -119,7 +119,7 @@ ActionsDAG makeOutputActions(const Block & header, const Block & output_header, 
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
 
-    if (stream_settings.time && !stream_settings.time->proctime)
+    if (isEventTimeStream(stream_settings))
     {
         const auto & time_attribute = actions.findInOutputs(stream_settings.time->event_time_column);
         actions.getOutputs().push_back(&actions.addAlias(time_attribute, getStreamColumnName(StreamColumn::TimeAttribute)));
@@ -159,13 +159,13 @@ Pipe buildPartitionReadingPipeline(
 
     plan->addStep(std::make_unique<StampPartitionCursorsStep>(plan->getCurrentHeader(), partition_id, stream_settings.unordered));
 
-    if (stream_settings.time && stream_settings.time->proctime)
+    if (isProcessingTimeStream(stream_settings))
     {
         const auto & time_attribute_type = output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type;
         const auto initial_watermark = std::max(state.getPartitionWatermark(partition_id), state.getGlobalWatermark());
         plan->addStep(std::make_unique<StampProcessingTimeStep>(plan->getCurrentHeader(), partition_id, time_attribute_type, initial_watermark));
     }
-    else if (stream_settings.time)
+    else if (isEventTimeStream(stream_settings))
     {
         /// The watermarks are computed on the unfiltered metadata stream and aligned with data stream.
         const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
@@ -241,22 +241,20 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
         }
     }
 
-    if (stream_settings.time)
+    if (isProcessingTimeStream(stream_settings))
+    {
+        /// A round with nothing to read sends the clock, so a source is never idle, also one with no partitions.
+        if (partitions.pending_partitions.empty())
+        {
+            const auto now = getSystemTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
+            pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
+        }
+    }
+    else if (isEventTimeStream(stream_settings))
     {
         /// Caught-up partitions have nothing to read but are active, so they hold the watermark of the source.
-        if (stream_settings.time->proctime)
-        {
-            if (partitions.pending_partitions.empty() && !partitions.caught_up_partitions.empty())
-            {
-                const auto now = getSystemTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
-                pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
-            }
-        }
-        else
-        {
-            for (const auto & partition_id : partitions.caught_up_partitions)
-                pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
-        }
+        for (const auto & partition_id : partitions.caught_up_partitions)
+            pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
 
         /// Idle partitions are left out of the watermark.
         for (const auto & partition_id : partitions.idle_partitions)

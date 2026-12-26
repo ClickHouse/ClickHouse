@@ -16,12 +16,12 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsMilliseconds streaming_queries_proctime_watermark_interval_ms;
+    extern const SettingsNonZeroUInt64 streaming_queries_proctime_watermark_interval_ms;
 }
 
 ReadState::ReadState(const ContextPtr & context, const StreamSettings & stream_settings_)
     : stream_settings(stream_settings_)
-    , clock_step(context->getSettingsRef()[Setting::streaming_queries_proctime_watermark_interval_ms].totalMilliseconds())
+    , clock_step(context->getSettingsRef()[Setting::streaming_queries_proctime_watermark_interval_ms].value)
     , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
 {
 }
@@ -119,11 +119,9 @@ int64_t ReadState::calculateTimeToNextIdle() const
 
 int64_t ReadState::calculateTimeToNextClockStep() const
 {
-    const auto & time_settings = stream_settings.time;
     const auto now = std::chrono::steady_clock::now();
 
-    const bool has_active_partitions = last_round_active_partitions && !last_round_active_partitions->empty();
-    if (!time_settings || !time_settings->proctime || clock_step.count() == 0 || !has_active_partitions)
+    if (!isProcessingTimeStream(stream_settings) || !last_round_active_partitions)
         return -1;
 
     const auto time_to_step = std::chrono::ceil<std::chrono::milliseconds>(last_round_start_time + clock_step - now);
@@ -132,7 +130,7 @@ int64_t ReadState::calculateTimeToNextClockStep() const
 
 bool ReadState::isSourceIdle() const
 {
-    return last_round_active_partitions && last_round_active_partitions->empty();
+    return !isProcessingTimeStream(stream_settings) && last_round_active_partitions && last_round_active_partitions->empty();
 }
 
 PartitionCursor ReadState::getPartitionCursor(const std::string & partition) const

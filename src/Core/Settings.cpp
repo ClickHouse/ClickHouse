@@ -12372,11 +12372,11 @@ at plan-build time. This is the umbrella gate for the streaming-queries
 feature; additional capabilities may be gated by their own settings.
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"26.6", false, false, "New setting"}) \
-    DECLARE(Milliseconds, streaming_queries_proctime_watermark_interval_ms, 1000, R"(
+    DECLARE(NonZeroUInt64, streaming_queries_proctime_watermark_interval_ms, 1000, R"(
 The interval at which a stream that is read with `PROCTIME` moves its watermark to the current time when it has no new rows to read.
 A window of such a stream closes no later than this interval after its end.
 With a smaller value the windows close sooner, and a stream with no new rows wakes up more often.
-With 0 the watermark moves only when rows are read.
+The value must be above zero.
 )", EXPERIMENTAL, \
         {"27.1", 1000, 1000, "New setting"}) \
      \

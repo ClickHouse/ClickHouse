@@ -93,7 +93,7 @@ void restoreStreamingAuxiliaryColumns(ActionsDAG & actions, const StreamSettings
     actions.tryRestoreColumn(BlockOffsetColumn::name);
 
     /// These columns are needed for watermark calculation.
-    if (stream_settings.time && !stream_settings.time->proctime)
+    if (isEventTimeStream(stream_settings))
     {
         actions.tryRestoreColumn(stream_settings.time->event_time_column);
 
@@ -136,7 +136,7 @@ Names makeColumnsToRead(Names columns, const StreamSettings & stream_settings, c
         if (!std::ranges::contains(columns, aux_name))
             columns.push_back(aux_name);
 
-    if (stream_settings.time && !stream_settings.time->proctime)
+    if (isEventTimeStream(stream_settings))
         if (!std::ranges::contains(columns, stream_settings.time->event_time_column))
             columns.push_back(stream_settings.time->event_time_column);
 

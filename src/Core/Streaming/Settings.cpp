@@ -104,4 +104,15 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
     return true;
 }
 
+///////////////////////////////////////////////////////////////////////////////////
+bool isEventTimeStream(const StreamSettings & stream_settings)
+{
+    return stream_settings.time && !stream_settings.time->proctime;
+}
+
+bool isProcessingTimeStream(const StreamSettings & stream_settings)
+{
+    return stream_settings.time && stream_settings.time->proctime;
+}
+
 }

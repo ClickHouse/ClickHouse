@@ -74,12 +74,11 @@ Names collectWatermarkSourceColumns(
 
 DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
 {
-    const auto & time_settings = stream_settings.time;
-    if (time_settings && time_settings->proctime)
+    if (isProcessingTimeStream(stream_settings))
         return make_intrusive<DataTypeDateTime64>(3);
 
-    if (time_settings)
-        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, time_settings->event_time_column))
+    if (isEventTimeStream(stream_settings))
+        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, stream_settings.time->event_time_column))
             return column->type;
 
     return nullptr;

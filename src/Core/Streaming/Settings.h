@@ -56,4 +56,8 @@ public:
 };
 using StreamSettingsPtr = std::shared_ptr<StreamSettings>;
 
+///////////////////////////////////////////////////////////////////////////////////
+bool isEventTimeStream(const StreamSettings & stream_settings);
+bool isProcessingTimeStream(const StreamSettings & stream_settings);
+
 }

@@ -1239,7 +1239,7 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
 
                     validateStreamColumnNamesOfTable(storage_snapshot);
 
-                    if (!stream_settings->time->proctime)
+                    if (isEventTimeStream(*stream_settings))
                         validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
                 }
 
