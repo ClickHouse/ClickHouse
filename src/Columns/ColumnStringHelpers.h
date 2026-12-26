@@ -43,9 +43,24 @@ class WriteHelper
         return column;
     }
 
+    static ColumnType & resizeColumn(ColumnType & column, size_t rows, size_t chars)
+        requires std::is_same_v<ColumnType, ColumnString>
+    {
+        column.getOffsets().reserve_exact(rows);
+        column.getChars().resize_exact(chars);
+        return column;
+    }
+
 public:
     WriteHelper(ColumnType & col_, size_t expected_rows)
         : col(resizeColumn(col_, expected_rows))
+        , buffer(col.getChars())
+    {
+    }
+
+    WriteHelper(ColumnType & col_, size_t expected_rows, size_t expected_chars)
+        requires std::is_same_v<ColumnType, ColumnString>
+        : col(resizeColumn(col_, expected_rows, expected_chars))
         , buffer(col.getChars())
     {
     }
