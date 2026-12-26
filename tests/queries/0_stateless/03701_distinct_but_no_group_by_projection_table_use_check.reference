@@ -58,7 +58,7 @@ Not all cols in projection:
 Expression (Project names)
   Distinct (DISTINCT)
     Distinct (Preliminary DISTINCT)
-      Expression ((Projection + Change column names to column identifiers))
+      Expression (Change column names to column identifiers)
         ReadFromMergeTree (default.tab)
 Filter present:
 1	0

@@ -1,13 +1,13 @@
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression ((Before GROUP BY + Change column names to column identifiers))
+    Expression (Change column names to column identifiers)
       ReadFromSystemNumbers
 ------------------
 SELECT number\nFROM numbers_mt(1000)\nGROUP BY number
 ------------------
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression ((Before GROUP BY + Change column names to column identifiers))
+    Expression (Change column names to column identifiers)
       ReadFromSystemNumbers
 ------------------
 (Expression)

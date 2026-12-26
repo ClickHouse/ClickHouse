@@ -5,16 +5,14 @@ Expression ((Project names + Projection))
         MergingAggregated (merge)
           GatherExchange
             Aggregating (partial)
-              Expression (Before GROUP BY)
-                Filter
-                  ReadFromMergeTree (default.base107946_1)
+              Filter
+                ReadFromMergeTree (default.base107946_1)
       Expression
         MergingAggregated (merge)
           GatherExchange
             Aggregating (partial)
-              Expression (Before GROUP BY)
-                Filter
-                  ReadFromMergeTree (default.base107946_4)
+              Filter
+                ReadFromMergeTree (default.base107946_4)
 100000
 50000
 1

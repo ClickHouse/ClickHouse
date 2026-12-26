@@ -35,10 +35,9 @@ FROM numbers_mt(1000000)
 ORDER BY k, v LIMIT 2, 3 BY k;
 Expression (Project names)
   LimitBy
-    Expression (Before LIMIT BY)
-      Sorting (Sorting for ORDER BY)
-        Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
-          ReadFromSystemNumbers
+    Sorting (Sorting for ORDER BY)
+      Expression ((Projection + Change column names to column identifiers))
+        ReadFromSystemNumbers
 -- Text `EXPLAIN` includes the per-stream `LIMIT BY` hint attached to `SortingStep`.
 EXPLAIN actions=1
 SELECT number % 100 AS k, number AS v
@@ -55,21 +54,17 @@ Positions: 2 0
   Length 3
   Offset 2
   Preserve input order: 1
-    Expression (Before LIMIT BY)
-    Actions: INPUT :: 0 -> modulo(__table1.number, 100_UInt8) UInt8 : 0
-             INPUT :: 1 -> __table1.number UInt64 : 1
-    Positions: 0 1
-      Sorting (Sorting for ORDER BY)
-      Sort description: modulo(__table1.number, 100_UInt8) ASC, __table1.number ASC
-      Per-stream LIMIT BY columns: modulo(__table1.number, 100_UInt8)
-      Per-stream LIMIT BY length 5
-        Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
-        Actions: INPUT : 0 -> number UInt64 : 0
-                 COLUMN Const(UInt8) -> 100_UInt8 UInt8 : 1
-                 ALIAS number :: 0 -> __table1.number UInt64 : 2
-                 FUNCTION modulo(__table1.number : 2, 100_UInt8 :: 1) -> modulo(__table1.number, 100_UInt8) UInt8 : 0
-        Positions: 0 2
-          ReadFromSystemNumbers
+    Sorting (Sorting for ORDER BY)
+    Sort description: modulo(__table1.number, 100_UInt8) ASC, __table1.number ASC
+    Per-stream LIMIT BY columns: modulo(__table1.number, 100_UInt8)
+    Per-stream LIMIT BY length 5
+      Expression ((Projection + Change column names to column identifiers))
+      Actions: INPUT : 0 -> number UInt64 : 0
+               COLUMN Const(UInt8) -> 100_UInt8 UInt8 : 1
+               ALIAS number :: 0 -> __table1.number UInt64 : 2
+               FUNCTION modulo(__table1.number : 2, 100_UInt8 :: 1) -> modulo(__table1.number, 100_UInt8) UInt8 : 0
+      Positions: 0 2
+        ReadFromSystemNumbers
 -- JSON `EXPLAIN` includes the same per-stream `LIMIT BY` hint.
 SELECT trimLeft(line)
 FROM
@@ -94,18 +89,16 @@ ORDER BY k, v LIMIT 2, 3 BY k;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 12 → 1
-        LimitBySortedStreamTransform × 12
-          MergeSortingTransform × 12
-            LimitsCheckingTransform × 12
-              PartialSortingTransform × 12
-                (Expression)
-                ExpressionTransform × 12
-                  (ReadFromSystemNumbers)
-                  NumbersRange × 12 0 → 1
+    (Sorting)
+    MergingSortedTransform 12 → 1
+      LimitBySortedStreamTransform × 12
+        MergeSortingTransform × 12
+          LimitsCheckingTransform × 12
+            PartialSortingTransform × 12
+              (Expression)
+              ExpressionTransform × 12
+                (ReadFromSystemNumbers)
+                NumbersRange × 12 0 → 1
 -- A derived `LIMIT BY` expression that is not a sort-key prefix is not optimized.
 EXPLAIN PIPELINE
 SELECT number % 100 AS grp, number AS v
@@ -138,16 +131,14 @@ SELECT a, b FROM test_mt ORDER BY a, b LIMIT 2, 3 BY a;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 2 → 1
-        BufferChunks × 2
-          LimitBySortedStreamTransform × 2
-            (Expression)
-            ExpressionTransform × 2
-              (ReadFromMergeTree)
-              MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
+    (Sorting)
+    MergingSortedTransform 2 → 1
+      BufferChunks × 2
+        LimitBySortedStreamTransform × 2
+          (Expression)
+          ExpressionTransform × 2
+            (ReadFromMergeTree)
+            MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
 -- `FinishSorting` with an extra sort suffix is not optimized before the final order is
 -- complete, because suffix sort keys can change which rows survive `LIMIT BY`.
 EXPLAIN PIPELINE
@@ -189,17 +180,15 @@ SETTINGS query_plan_push_limit_by_into_sort = 0;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 12 → 1
-        MergeSortingTransform × 12
-          LimitsCheckingTransform × 12
-            PartialSortingTransform × 12
-              (Expression)
-              ExpressionTransform × 12
-                (ReadFromSystemNumbers)
-                NumbersRange × 12 0 → 1
+    (Sorting)
+    MergingSortedTransform 12 → 1
+      MergeSortingTransform × 12
+        LimitsCheckingTransform × 12
+          PartialSortingTransform × 12
+            (Expression)
+            ExpressionTransform × 12
+              (ReadFromSystemNumbers)
+              NumbersRange × 12 0 → 1
 -- The optimization is not applied when `LIMIT BY` offset plus length overflows `UInt64`.
 EXPLAIN PIPELINE
 SELECT number % 1000 AS k FROM numbers_mt(1000000)
@@ -208,17 +197,15 @@ ORDER BY k LIMIT 18446744073709551615, 10 BY k;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 12 → 1
-        MergeSortingTransform × 12
-          LimitsCheckingTransform × 12
-            PartialSortingTransform × 12
-              (Expression)
-              ExpressionTransform × 12
-                (ReadFromSystemNumbers)
-                NumbersRange × 12 0 → 1
+    (Sorting)
+    MergingSortedTransform 12 → 1
+      MergeSortingTransform × 12
+        LimitsCheckingTransform × 12
+          PartialSortingTransform × 12
+            (Expression)
+            ExpressionTransform × 12
+              (ReadFromSystemNumbers)
+              NumbersRange × 12 0 → 1
 -- A sort above `UNION ALL` can receive the per-stream `LIMIT BY` hint.
 EXPLAIN PIPELINE
 SELECT k, v FROM (
@@ -231,23 +218,21 @@ ORDER BY k, v LIMIT 2, 3 BY k;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 24 → 1
-        LimitBySortedStreamTransform × 24
-          MergeSortingTransform × 24
-            LimitsCheckingTransform × 24
-              PartialSortingTransform × 24
-                (Union)
-                  (Expression)
-                  ExpressionTransform × 12
-                    (ReadFromSystemNumbers)
-                    NumbersRange × 12 0 → 1
-                  (Expression)
-                  ExpressionTransform × 12
-                    (ReadFromSystemNumbers)
-                    NumbersRange × 12 0 → 1
+    (Sorting)
+    MergingSortedTransform 24 → 1
+      LimitBySortedStreamTransform × 24
+        MergeSortingTransform × 24
+          LimitsCheckingTransform × 24
+            PartialSortingTransform × 24
+              (Union)
+                (Expression)
+                ExpressionTransform × 12
+                  (ReadFromSystemNumbers)
+                  NumbersRange × 12 0 → 1
+                (Expression)
+                ExpressionTransform × 12
+                  (ReadFromSystemNumbers)
+                  NumbersRange × 12 0 → 1
 -- A `LIMIT BY` inside one `UNION ALL` branch is optimized only inside that branch.
 EXPLAIN PIPELINE
 SELECT k, v FROM (
@@ -261,18 +246,16 @@ SELECT k, v FROM (
   ExpressionTransform
     (LimitBy)
     LimitBySortedStreamTransform
-      (Expression)
-      ExpressionTransform
-        (Sorting)
-        MergingSortedTransform 12 → 1
-          LimitBySortedStreamTransform × 12
-            MergeSortingTransform × 12
-              LimitsCheckingTransform × 12
-                PartialSortingTransform × 12
-                  (Expression)
-                  ExpressionTransform × 12
-                    (ReadFromSystemNumbers)
-                    NumbersRange × 12 0 → 1
+      (Sorting)
+      MergingSortedTransform 12 → 1
+        LimitBySortedStreamTransform × 12
+          MergeSortingTransform × 12
+            LimitsCheckingTransform × 12
+              PartialSortingTransform × 12
+                (Expression)
+                ExpressionTransform × 12
+                  (ReadFromSystemNumbers)
+                  NumbersRange × 12 0 → 1
   (Expression)
   ExpressionTransform × 12
     (ReadFromSystemNumbers)
@@ -294,40 +277,38 @@ ORDER BY k, v LIMIT 2, 3 BY k;
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      MergingSortedTransform 2 → 1
-        LimitBySortedStreamTransform × 2
-          MergeSortingTransform × 2
-            LimitsCheckingTransform × 2
-              PartialSortingTransform × 2
-                (Expression)
-                ExpressionTransform × 2
-                  (Join)
-                  Resize 1 → 2
-                    FillingRightJoinSide
-                      SimpleSquashingTransform
-                        Resize 2 → 1
-                          JoiningTransform 3 → 1
-                            DelayedJoinedBlocksWorkerTransform
-                              SimpleSquashingTransform
-                                JoiningTransform 3 → 1
-                                  DelayedJoinedBlocksWorkerTransform
-                                    SimpleSquashingTransform
-                                      DelayedJoinedBlocksTransform 0 → 2
-                                        (Expression)
-                                        ExpressionTransform × 2
-                                          (ReadFromMergeTree)
-                                          MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2 0 → 1
-                                        (Expression)
-                                        ExpressionTransform × 2
-                                          (BuildRuntimeFilter)
-                                          BuildRuntimeFilterTransform × 2
-                                            (Expression)
-                                            ExpressionTransform × 2
-                                              (ReadFromMergeTree)
-                                              MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2 0 → 1
+    (Sorting)
+    MergingSortedTransform 2 → 1
+      LimitBySortedStreamTransform × 2
+        MergeSortingTransform × 2
+          LimitsCheckingTransform × 2
+            PartialSortingTransform × 2
+              (Expression)
+              ExpressionTransform × 2
+                (Join)
+                Resize 1 → 2
+                  FillingRightJoinSide
+                    SimpleSquashingTransform
+                      Resize 2 → 1
+                        JoiningTransform 3 → 1
+                          DelayedJoinedBlocksWorkerTransform
+                            SimpleSquashingTransform
+                              JoiningTransform 3 → 1
+                                DelayedJoinedBlocksWorkerTransform
+                                  SimpleSquashingTransform
+                                    DelayedJoinedBlocksTransform 0 → 2
+                                      (Expression)
+                                      ExpressionTransform × 2
+                                        (ReadFromMergeTree)
+                                        MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2 0 → 1
+                                      (Expression)
+                                      ExpressionTransform × 2
+                                        (BuildRuntimeFilter)
+                                        BuildRuntimeFilterTransform × 2
+                                          (Expression)
+                                          ExpressionTransform × 2
+                                            (ReadFromMergeTree)
+                                            MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2 0 → 1
 -- With `full_sorting_merge`, the join emits its result in join-key order, so the final `ORDER BY k, v`
 -- above it only finishes the sort by `v` within each `k` (a `FinishSorting`): there is no full sort to
 -- push the `LIMIT BY` into, and neither the input sorts used by the join algorithm are touched.
@@ -340,30 +321,28 @@ SETTINGS join_algorithm = 'full_sorting_merge';
 ExpressionTransform
   (LimitBy)
   LimitBySortedStreamTransform
-    (Expression)
-    ExpressionTransform
-      (Sorting)
-      FinishSortingTransform
-        PartialSortingTransform
-          MergingSortedTransform 12 → 1
-            (Expression)
-            ExpressionTransform × 12
-              (Join)
-              MergeJoinTransform 2 → 1
-                (Sorting)
-                MergingSortedTransform 2 → 1
-                  BufferChunks × 2
-                    (Expression)
-                    ExpressionTransform × 2
-                      (ReadFromMergeTree)
-                      MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
-                (Sorting)
-                MergingSortedTransform 2 → 1
-                  BufferChunks × 2
-                    (Expression)
-                    ExpressionTransform × 2
-                      (ReadFromMergeTree)
-                      MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
+    (Sorting)
+    FinishSortingTransform
+      PartialSortingTransform
+        MergingSortedTransform 12 → 1
+          (Expression)
+          ExpressionTransform × 12
+            (Join)
+            MergeJoinTransform 2 → 1
+              (Sorting)
+              MergingSortedTransform 2 → 1
+                BufferChunks × 2
+                  (Expression)
+                  ExpressionTransform × 2
+                    (ReadFromMergeTree)
+                    MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
+              (Sorting)
+              MergingSortedTransform 2 → 1
+                BufferChunks × 2
+                  (Expression)
+                  ExpressionTransform × 2
+                    (ReadFromMergeTree)
+                    MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) × 2 0 → 1
 DROP TABLE test_join_a;
 DROP TABLE test_join_b;
 -- The optimization is not applied when a `WindowStep` separates `LimitByStep` from
@@ -380,19 +359,17 @@ ExpressionTransform
   (LimitBy)
   ExternalLimitByTransform
     Resize 12 → 1
-      (Expression)
-      ExpressionTransform × 12
-        (Window)
-        Resize 12 → 12
-          WindowTransform × 12
-            (Sorting)
-            MergeSortingTransform × 12
-              LimitsCheckingTransform × 12
-                PartialSortingTransform × 12
-                  Resize × 12 12 → 1
-                    ScatterByPartitionTransform × 12 1 → 12
-                      (Expression)
-                      ExpressionTransform × 12
-                        (ReadFromSystemNumbers)
-                        NumbersRange × 12 0 → 1
+      (Window)
+      Resize 12 → 12
+        WindowTransform × 12
+          (Sorting)
+          MergeSortingTransform × 12
+            LimitsCheckingTransform × 12
+              PartialSortingTransform × 12
+                Resize × 12 12 → 1
+                  ScatterByPartitionTransform × 12 1 → 12
+                    (Expression)
+                    ExpressionTransform × 12
+                      (ReadFromSystemNumbers)
+                      NumbersRange × 12 0 → 1
 DROP TABLE test_mt;
