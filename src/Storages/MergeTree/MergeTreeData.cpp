@@ -9077,7 +9077,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     checkProperties(new_metadata, old_metadata, false, false, allow_nullable_key, local_context, alter_effective_settings.get());
 
     /// Parts that do not store an array of a `Nested` structure give it the sizes of an array they store, so they are not sorted by it.
-    /// The old columns are checked: the parts keep an array that this ALTER drops or converts until the mutation.
+    /// A part can store an array that the table no longer has: its mutation has not run, or the column became an `ALIAS`.
     if (!is_secondary_replay && share_nested_offsets)
     {
         auto check_no_array_in_structure = [](const NameAndTypePair & key_column, const NamesAndTypesList & stored_columns)
@@ -9102,7 +9102,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
             check_no_array_in_structure(*column, old_columns.getAllPhysical());
 
-            /// A part can also keep an array that the table no longer stores: it became an `ALIAS`, or its mutation has not run.
             for (const auto & part : getDataPartsVectorForInternalUsage())
                 check_no_array_in_structure(*column, part->getColumns());
         }
