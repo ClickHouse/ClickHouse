@@ -1080,6 +1080,13 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 tables_to_prepare.clear();
                 tables_to_prepare_early.clear();
                 tables_to_drop.clear();
+
+                /// An initial query executing a replicated DDL entry holds a ZooKeeperMetadataTransaction, so its digest assertion
+                /// is not covered by the drop-time exemption in DatabaseReplicated::checkDigestValid. Let it finish before the
+                /// detach below empties the table map. `stopReplication` joins only the entries of the worker's own threads.
+                if (db_replicated)
+                    db_replicated->stopAndWaitForInitialQueries();
+
                 try
                 {
                     database->stopReplication();
