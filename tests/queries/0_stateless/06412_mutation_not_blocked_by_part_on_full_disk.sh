@@ -79,7 +79,7 @@ local_query no_space "
     SELECT is_done, parts_to_do, arrayDistinct(mapValues(parts_postpone_reasons)) FROM system.mutations WHERE database = currentDatabase();
 "
 local_query no_space "OPTIMIZE TABLE t PARTITION 1 FINAL SETTINGS optimize_throw_if_noop = 1" 2>&1 \
-    | grep -o -m1 'Not enough space for merging parts from 1_1_1_0 to 1_10_10_0'
+    | grep -o -m1 'Cannot OPTIMIZE table: Not enough space for merging parts from 1_1_1_0 to 1_10_10_0'
 
 echo 'There is space again'
 local_query enough_space "
