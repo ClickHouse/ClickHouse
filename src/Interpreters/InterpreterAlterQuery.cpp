@@ -1417,17 +1417,19 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             /// The table that the query of a projection is analyzed over is named `system.one`.
             const Strings other_table_names
                 = command.type == ASTAlterCommand::ADD_PROJECTION ? Strings{"one", "system.one"} : Strings{};
-            /// An alias in a projection reads the column of its name that is added later if the server sets `prefer_column_name_to_alias`.
-            const bool columns_may_be_added
-                = command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
             const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, table_id, metadata, getContext(), columns_added_by_statement, other_table_names, columns_may_be_added);
+                expressions, table_id, metadata, getContext(), columns_added_by_statement, other_table_names);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
 
-            /// The matchers of a stored definition also read the columns that are added later, and its subqueries run without the user.
+            /// A stored definition also reads the columns that are added later, and its subqueries run without the user.
             const bool stores_expression = command.projection_decl || command.constraint_decl;
-            if ((stores_expression && (readColumnsThroughMatcher(expressions, table_id) || readThroughSubquery(expressions)))
+            /// Only a projection can have aliases. It is analyzed with the value of the server.
+            const bool prefer_column_name_to_alias
+                = command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
+            if ((stores_expression
+                    && (mayReadColumnsAddedLater(expressions, table_id, metadata, columns_added_by_statement, other_table_names, prefer_column_name_to_alias)
+                        || readThroughSubquery(expressions)))
                 || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

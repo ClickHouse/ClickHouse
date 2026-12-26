@@ -2,8 +2,9 @@
 
 # The server computes the expression of an index, a projection and a `CHECK` constraint over all columns, without the user.
 # So adding one requires `SELECT` on the columns that it reads. Otherwise `intDiv(1, toUInt8(secret = 'guess'))` tells whether
-# the guess is right. A `*` or `COLUMNS(...)` in a projection or a constraint requires `SELECT` on the whole table, because it
-# also reads the columns that are added later. So does a subquery or a table after `IN`, which can read the same table.
+# the guess is right. A `*`, `COLUMNS(...)` or the name of a `Nested` in a projection or a constraint requires `SELECT` on the
+# whole table, because it also reads the columns that are added later. So does a subquery or a table after `IN`, which can read
+# the same table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -37,6 +38,7 @@ GRANT SELECT, ALTER ON $db.t TO $user_revoked;
 REVOKE SELECT(secret) ON $db.t FROM $user_revoked;
 GRANT SELECT, ALTER ON $db.field TO $user_revoked;
 REVOKE SELECT(secret) ON $db.field FROM $user_revoked;
+GRANT SELECT(id, nt, \`nt.public\`, \`nt.secret\`), ALTER ON $db.nested TO $user;
 GRANT SELECT, ALTER ON $db.nested TO $user_revoked;
 REVOKE SELECT(nt) ON $db.nested FROM $user_revoked;
 EOF
@@ -57,11 +59,14 @@ ALTER TABLE $db.t ADD CONSTRAINT d11 CHECK id != 2 OR secret != 'hidden_2'; -- {
 ALTER TABLE $db.t MODIFY CONSTRAINT existing CHECK secret != 'hidden_2'; -- { serverError ACCESS_DENIED }
 EOF
 
-echo "-- denied: a matcher in a projection or a constraint"
+# The first user can read every column that `nested` has now.
+echo "-- denied: a matcher or the name of a Nested, which also read the columns that are added later"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.t ADD PROJECTION m1 (SELECT * ORDER BY public); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD PROJECTION m2 (SELECT toString(tuple(COLUMNS('^sec'))) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ADD CONSTRAINT m3 CHECK toString(tuple(*)) NOT LIKE '%hidden_2%'; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD PROJECTION m5 (SELECT toString(nt) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.nested ADD PROJECTION m6 (SELECT id, toString(nt) AS nt WHERE intDiv(1, toUInt8(nt LIKE '%hidden_1%')) = 1 ORDER BY id); -- { serverError ACCESS_DENIED }
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_revoked" <<EOF
 ALTER TABLE $db.nested ADD PROJECTION m4 (SELECT toString(tuple(*)) AS x ORDER BY x); -- { serverError ACCESS_DENIED }
@@ -109,7 +114,8 @@ ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD PROJECTION o3 (SELECT uppe
 EOF
 
 # A projection is analyzed again after a column was added. With `prefer_column_name_to_alias` in the default profile of the
-# server, an alias in it then reads the new column. The setting of the session does not count.
+# server, an alias in it then reads the new column. A grant on the table covers that column until somebody revokes it, so an
+# alias requires `SELECT` on the whole table. The setting of the session does not count.
 echo "-- an alias of a projection: denied only if the server prefers a column that is added later"
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 # Runs the queries of the standard input as a user with the given rights, on a server with the given value of the setting.
@@ -131,15 +137,15 @@ for value in 1 0; do
     hint=""
     [ $value = 1 ] && hint="-- { serverError ACCESS_DENIED }"
     run_local $value "" <<EOF
-CREATE TABLE t (id UInt64, public String, tup Tuple(later String), nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t (id UInt64, public String, secret String, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY id;
 EOF
     run_local $value "<grants><query>GRANT SELECT(id, public, \`nt.public\`), ALTER ON default.t</query></grants>" <<EOF
 ALTER TABLE t ADD PROJECTION l1 (WITH public AS later SELECT id, upper(later) ORDER BY id); $hint
 ALTER TABLE t ADD PROJECTION l2 INDEX (public AS later) = upper(later) TYPE basic; $hint
 ALTER TABLE t ADD PROJECTION l3 (SELECT id, length(nt.public) ORDER BY id);
 EOF
-    run_local $value "<grants><query>GRANT SELECT, ALTER ON default.t</query><query>REVOKE SELECT(later) ON default.t</query></grants>" <<EOF
-ALTER TABLE t ADD PROJECTION l4 (WITH tup AS one SELECT id, upper(one.later) ORDER BY id); $hint
+    run_local $value "<grants><query>GRANT SELECT, ALTER ON default.t</query><query>REVOKE SELECT(secret) ON default.t</query></grants>" <<EOF
+ALTER TABLE t ADD PROJECTION l4 (WITH public AS later SELECT id, upper(later) ORDER BY id); $hint
 EOF
     run_local $value "" <<EOF
 SELECT 'prefer_column_name_to_alias = $value', arraySort(groupArray(name)) FROM system.projections WHERE table = 't';
@@ -159,6 +165,7 @@ ALTER TABLE $db.t ADD CONSTRAINT a5 CHECK length(public) > 0;
 ALTER TABLE $db.t MODIFY CONSTRAINT existing CHECK id < 1000;
 ALTER TABLE $db.t ADD CONSTRAINT a6 ASSUME secret != '';
 ALTER TABLE $db.t ADD COLUMN c String, ADD INDEX a7 c TYPE minmax;
+ALTER TABLE $db.nested ADD PROJECTION a12 (SELECT id, length(nt.public) AS x ORDER BY x);
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX a8 public TYPE minmax;

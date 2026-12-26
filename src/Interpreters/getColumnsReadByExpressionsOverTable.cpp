@@ -202,8 +202,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
 
 /// With the metadata of the table: the identifiers that are no aliases of the expression, and besides them the names that
 /// the statement may read anyway.
-Names filterColumnNamesWithMetadata(
-    const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata, bool columns_may_be_added)
+Names filterColumnNamesWithMetadata(const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata)
 {
     const auto is_column = [&](const String & name)
     {
@@ -232,22 +231,21 @@ Names filterColumnNamesWithMetadata(
     };
 
     /// A name that an alias of the expression defines, like `secret` in `(f(x) AS secret) != '' AND secret = 'y'`, is left out.
-    /// But with `prefer_column_name_to_alias` the analyzer reads the column of that name, so it is required when there is one,
-    /// or when one may be added before the analysis.
+    /// But with `prefer_column_name_to_alias` the analyzer reads the column of that name, so it is required when there is one.
     for (const auto & [name, _] : collected.identifiers.required_names)
     {
-        if (!collected.aliases.contains(name) || columns_may_be_added || is_column(name))
+        if (!collected.aliases.contains(name) || is_column(name))
             names.push_back(name);
         add_columns_around(name);
     }
 
     /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripped copy says.
-    /// A subcolumn is checked as its column at the end. With the alias `one` of a tuple, `one.x` can become the column `x`.
+    /// A subcolumn is checked as its column at the end.
     for (const auto * names_as_written : {&collected.dotted_names_as_written, &collected.in_operands_as_written})
     {
         for (const auto & name : *names_as_written)
         {
-            if (columns_may_be_added || is_column(name))
+            if (is_column(name))
                 names.push_back(name);
             add_columns_around(name);
         }
@@ -373,8 +371,29 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context)
     });
 }
 
-bool readColumnsThroughMatcher(const ASTs & expressions, const StorageID & table_id)
+bool mayReadColumnsAddedLater(
+    const ASTs & expressions,
+    const StorageID & table_id,
+    const StorageMetadataHandle & metadata,
+    const NameSet & columns_added_by_statement,
+    const Strings & other_table_names,
+    bool prefer_column_name_to_alias)
 {
+    const CollectedNames collected = collectNames(expressions, table_id, other_table_names);
+    if (prefer_column_name_to_alias && !collected.aliases.empty())
+        return true;
+
+    /// Also when an alias or a column has the same name: the analyzer may still read the `Nested`.
+    const auto is_nested = [&](const String & name)
+    {
+        const String nested_prefix = name + ".";
+        return (metadata && std::ranges::any_of(metadata->getColumns(), [&](const auto & column) { return column.name.starts_with(nested_prefix); }))
+            || std::ranges::any_of(columns_added_by_statement, [&](const String & column) { return column.starts_with(nested_prefix); });
+    };
+    if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
+        || std::ranges::any_of(collected.dotted_names_as_written, is_nested))
+        return true;
+
     return std::ranges::any_of(expressions, [&](const ASTPtr & expression)
     {
         if (!expression)
@@ -412,12 +431,11 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
     const NameSet & columns_to_skip,
-    const Strings & other_table_names,
-    bool columns_may_be_added)
+    const Strings & other_table_names)
 {
     const CollectedNames collected = collectNames(expressions, table_id, other_table_names);
     Names names = metadata
-        ? filterColumnNamesWithMetadata(collected, table_id, *metadata, columns_may_be_added)
+        ? filterColumnNamesWithMetadata(collected, table_id, *metadata)
         : filterColumnNamesWithoutMetadata(collected, table_id, context);
 
     std::erase_if(names, [&](const String & name) { return isColumnOrSubcolumnOf(name, columns_to_skip); });

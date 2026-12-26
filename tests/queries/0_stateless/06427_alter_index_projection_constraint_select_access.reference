@@ -1,5 +1,5 @@
 -- denied: expressions reading columns without SELECT
--- denied: a matcher in a projection or a constraint
+-- denied: a matcher or the name of a Nested, which also read the columns that are added later
 -- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
 -- denied: a name that can become a SQL function
@@ -22,6 +22,7 @@ index	g1
 index	g2
 projection	a10
 projection	a11
+projection	a12
 projection	a3
 projection	a4
 projection	a9
