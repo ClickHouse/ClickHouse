@@ -6,6 +6,7 @@
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationDynamicHelpers.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -53,6 +54,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int TOO_DEEP_AST;
 }
 
 namespace
@@ -381,15 +383,6 @@ void SerializationDynamic::deserializeBinaryBulkStatePrefix(
     dynamic_state->variant_serialization = structure_state_typed->variant_type->getSerialization(serialization_info_settings);
 
     settings.path.push_back(Substream::DynamicData);
-
-    /// Call callback for newly discovered dynamic subcolumns if needed.
-    if (settings.dynamic_subcolumns_callback)
-    {
-        EnumerateStreamsSettings enumerate_settings;
-        enumerate_settings.path = settings.path;
-        dynamic_state->variant_serialization->enumerateStreams(enumerate_settings, settings.dynamic_subcolumns_callback, SubstreamData(dynamic_state->variant_serialization));
-    }
-
     dynamic_state->variant_serialization->deserializeBinaryBulkStatePrefix(settings, dynamic_state->variant_state, cache);
     settings.path.pop_back();
 
@@ -484,8 +477,11 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
             variants.push_back(ColumnDynamic::getSharedVariantDataType());
             auto variant_type = make_intrusive<DataTypeVariant>(variants);
 
-            /// Read statistics.
-            if (settings.read_statistics)
+            /// In Wide parts the statistics are the last data in the structure stream, so skipped ones can be left unread.
+            /// In other layouts they are followed by other data and must be consumed.
+            using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;
+            if (settings.read_statistics == StatisticsMode::READ
+                || (settings.read_statistics == StatisticsMode::SKIP && settings.data_part_type != MergeTreeDataPartType::Wide))
             {
                 bool has_statistics = true;
                 /// In V3 version we have additional flag that indicates if we have statistics or not.
@@ -509,7 +505,8 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
                         readVarUInt(statistics.shared_variants_statistics[variant_name], *structure_stream);
                     }
 
-                    structure_state->statistics = std::make_shared<const ColumnDynamic::Statistics>(std::move(statistics));
+                    if (settings.read_statistics == StatisticsMode::READ)
+                        structure_state->statistics = std::make_shared<const ColumnDynamic::Statistics>(std::move(statistics));
                 }
             }
 
@@ -1036,10 +1033,17 @@ static void deserializeTextImpl(
         }
     }
 
-    if (dynamic_column.addNewVariant(variant_type, variant_type->getName()))
+    auto variant_type_name = variant_type->getName();
+    if (!variant_info.variant_name_to_discriminator.contains(variant_type_name) && DataTypeFactory::isTypeNameTooDeep(variant_type_name))
+        throw Exception(
+            ErrorCodes::TOO_DEEP_AST,
+            "The type of a value inserted into a Dynamic column is nested too deep: the data type parser would not read its name back (maximum depth {})",
+            DataTypeFactory::data_type_max_parse_depth);
+
+    if (dynamic_column.addNewVariant(variant_type, variant_type_name))
     {
         auto field_buf = std::make_unique<ReadBufferFromString>(field);
-        auto discr = variant_info.variant_name_to_discriminator.at(variant_type->getName());
+        auto discr = variant_info.variant_name_to_discriminator.at(variant_type_name);
         deserializeVariant(dynamic_column.getVariantColumn(), dynamic_column.getVariantSerialization(variant_type), discr, *field_buf, deserialize_variant);
         return;
     }
@@ -1047,7 +1051,6 @@ static void deserializeTextImpl(
     /// We couldn't add new variant. Insert it into shared variant.
     auto tmp_variant_column = variant_type->createColumn();
     auto field_buf = std::make_unique<ReadBufferFromString>(field);
-    auto variant_type_name = variant_type->getName();
     deserialize_variant(*dynamic_column.getVariantSerialization(variant_type, variant_type_name), *tmp_variant_column, *field_buf);
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
 }

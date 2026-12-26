@@ -785,7 +785,7 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1036,7 +1036,7 @@ static bool writeMetadataFiles(
     const DataLakeStorageSettings & data_lake_settings,
     String write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    StorageID table_id,
+    const StorageID & table_id,
     Poco::JSON::Object::Ptr metadata,
     const String & base_catalog_metadata_location,
     Poco::JSON::Object::Ptr partititon_spec,
@@ -1359,7 +1359,8 @@ void validateSnapshotForMutation(
             log,
             manifest_list_entry,
             current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1428,7 +1429,7 @@ void mutate(
     ContextPtr context,
     StoragePtr storage_ptr,
     StorageMetadataPtr storage_metadata,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -1714,7 +1715,7 @@ static std::optional<String> findFieldWithoutSourceColumn(const Poco::JSON::Obje
 void alter(
     const AlterCommands & params,
     ContextPtr context,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,

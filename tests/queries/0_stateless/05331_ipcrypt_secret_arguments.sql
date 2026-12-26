@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- The key argument of the `ipcrypt*` functions must be hidden in `system.query_log`.
 
 SET enable_ipcrypt = 1;

@@ -3861,6 +3861,8 @@ namespace
             {
                 matching_length = field_descriptor.name().length();
             }
+            if (!matching_length)
+                return false;
             if (column_name.length() == matching_length)
                 return true;
             if ((column_name.length() < matching_length + 2) || !field_descriptor.message_type())
@@ -4137,7 +4139,8 @@ namespace
                 throw Exception(
                     ErrorCodes::DATA_TYPE_INCOMPATIBLE_WITH_PROTOBUF_FIELD,
                     "Column `{}` is not suitable as OneOf presence indicator. Ensure that the Enum contains the value 0 "
-                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column.",
+                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column. "
+                    "An integer column must be able to hold the tag number of every oneof case that has a matching column.",
                     oneof_name);
             };
 
@@ -4166,20 +4169,41 @@ namespace
                 return 0;
             };
 
+            /// A tag that does not fit into the integer type is handled like a tag missing from the Enum.
             auto check_int_type_suitable_for_oneof_presence
-                = [&throw_incompatible_oneof](TypeIndex data_type_id, std::string_view oneof_name)
+                = [&throw_incompatible_oneof](TypeIndex data_type_id, int field_tag, std::string_view oneof_name, bool strict_oneof_presence_check) -> int
             {
                 if (!leastDecimalPrecisionFor(data_type_id))
                     throw_incompatible_oneof(oneof_name);
+
+                bool has_field_tag = true;
+                if (data_type_id == TypeIndex::Int8)
+                    has_field_tag = field_tag <= std::numeric_limits<Int8>::max();
+                else if (data_type_id == TypeIndex::UInt8)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt8>::max();
+                else if (data_type_id == TypeIndex::Int16)
+                    has_field_tag = field_tag <= std::numeric_limits<Int16>::max();
+                else if (data_type_id == TypeIndex::UInt16)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt16>::max();
+
+                if (has_field_tag)
+                    return field_tag;
+
+                if (strict_oneof_presence_check)
+                    throw_incompatible_oneof(oneof_name);
+
+                return 0;
             };
 
+            /// presence_column_idx is the position of the presence column among the columns the wrapper receives.
             auto maybe_add_oneof_wrapper = [&](std::unique_ptr<ProtobufSerializer> & serializer_ptr_ref,
                                                const OneofDescriptor * oneof_descriptor,
                                                int field_tag,
                                                size_t num_columns_,
                                                const std::string_view * column_names_,
                                                const DataTypePtr * data_types_,
-                                               VectorWithMemoryTracking<size_t> & used_columns_for_field) -> bool
+                                               VectorWithMemoryTracking<size_t> & used_columns_for_field,
+                                               size_t presence_column_idx) -> bool
             {
                 if (oneof_presence && oneof_descriptor)
                 {
@@ -4205,10 +4229,10 @@ namespace
                                 oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
                             }
                             else
-                                check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
+                                oneof_presence_value = check_int_type_suitable_for_oneof_presence(data_type_id, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
 
                             serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
-                                std::move(serializer_ptr_ref), oneof_descriptor->name(), used_columns_for_field.size(), oneof_presence_value);
+                                std::move(serializer_ptr_ref), oneof_descriptor->name(), presence_column_idx, oneof_presence_value);
 
                             used_columns_for_field.push_back(idx);
                             return true;
@@ -4252,7 +4276,8 @@ namespace
                             num_columns,
                             column_names,
                             data_types,
-                            idxs);
+                            idxs,
+                            /* presence_column_idx = */ idxs.size());
 
                         add_field_serializer(column_name, std::move(idxs), field_descriptor, std::move(field_serializer));
                         continue;
@@ -4342,7 +4367,8 @@ namespace
                             num_columns,
                             column_names,
                             data_types,
-                            nested_column_indices
+                            nested_column_indices,
+                            /* presence_column_idx = */ used_column_indices_in_nested.size()
                         );
                         if (wrapped)
                         {
@@ -4455,7 +4481,8 @@ namespace
                     std::unique_ptr<ProtobufSerializer> field_serializer;
                     VectorWithMemoryTracking<size_t> idxs;
                     bool wrapped = maybe_add_oneof_wrapper(
-                        field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs);
+                        field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs,
+                        /* presence_column_idx = */ idxs.size());
 
                     if (wrapped)
                         add_field_serializer(field_descriptor.name(), std::move(idxs), field_descriptor, std::move(field_serializer));

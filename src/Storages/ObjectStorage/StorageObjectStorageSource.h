@@ -200,6 +200,10 @@ public:
     static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
         const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id);
 
+    static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
+        const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+        std::optional<size_t> size_from_table, const String & file_format);
+
     /// Compose the Query Condition Cache key (`part_name`) for an object, or return nullopt when the
     /// object cannot be safely cached and caching must be skipped (fail-close). Exposed for testing:
     /// the safety-critical contract is that a weak etag (e.g. HDFS) never keys the cache.
@@ -420,7 +424,8 @@ public:
         size_t max_threads_count,
         bool is_archive_,
         ObjectStoragePtr object_storage_,
-        ContextPtr context_);
+        ContextPtr context_,
+        bool list_archive_only_ = false);
 
     ObjectInfoPtr next(size_t) override;
 
@@ -438,6 +443,7 @@ private:
     ObjectInfos buffer;
     std::atomic_size_t index = 0;
     bool is_archive;
+    const bool list_archive_only;
     ObjectStoragePtr object_storage;
     /// path_to_archive -> archive reader.
     std::unordered_map<std::string, std::shared_ptr<IArchiveReader>> archive_readers;
@@ -639,6 +645,7 @@ private:
 
     const ObjectStoragePtr object_storage;
     const bool is_path_in_archive_with_globs;
+    const bool list_archive_only;
     /// Iterator which iterates through different archives.
     const std::unique_ptr<IObjectIterator> archives_iterator;
     /// Used when files inside archive are defined with a glob

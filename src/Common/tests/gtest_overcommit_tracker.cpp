@@ -27,7 +27,13 @@ struct OvercommitTrackerForTest : BaseTracker
 
     /// Ready once a query has been picked, which is the point from which a release can no longer be
     /// missed: the picking thread holds `overcommit_m` from here until it enters the wait.
-    std::future<void> getSelectionFuture() { return query_selected.get_future(); }
+    /// Arms for the next pick, so call it while no query waits.
+    std::future<void> getSelectionFuture()
+    {
+        query_selected = {};
+        selection_signalled = false;
+        return query_selected.get_future();
+    }
 
 protected:
     void pickQueryToExcludeImpl() override
@@ -462,6 +468,61 @@ TEST(OvercommitTracker, GlobalQueryStopNotContinue)
     ProcessList process_list;
     GlobalOvercommitTrackerForTest global_overcommit_tracker(&process_list);
     query_stop_not_continue_test(global_overcommit_tracker);
+}
+
+/// The picked query frees `freed` and stops before the waiting query, which needs 100, runs again.
+template <typename T>
+OvercommitResult free_and_query_stop(T & overcommit_tracker, Int64 freed, bool pick_next_query)
+{
+    MemoryTracker picked;
+    MemoryTracker next_picked;
+    MemoryTracker waiting;
+    for (auto * tracker : {&picked, &next_picked, &waiting})
+        tracker->setOvercommitWaitingTime(WAIT_TIME);
+
+    overcommit_tracker.setCandidate(&picked);
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    auto wait_result = std::async(std::launch::async, [&] { return overcommit_tracker.needToStopQuery(&waiting, 100); });
+    query_selected.wait();
+
+    overcommit_tracker.tryContinueQueryExecutionAfterFree(freed);
+    overcommit_tracker.onQueryStop(&picked);
+    if (pick_next_query)
+    {
+        overcommit_tracker.setCandidate(&next_picked);
+        EXPECT_EQ(overcommit_tracker.needToStopQuery(&next_picked, 100), OvercommitResult::SELECTED);
+    }
+
+    auto result = wait_result.get();
+    overcommit_tracker.onQueryStop(&next_picked);
+    return result;
+}
+
+template <typename T>
+void free_and_query_stop_test(T & overcommit_tracker)
+{
+    /// Rounds share the tracker: a release must not leak into the next round either.
+    for (size_t round = 0; round < 100; ++round)
+    {
+        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, false), OvercommitResult::MEMORY_FREED);
+        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, false), OvercommitResult::NOT_ENOUGH_FREED);
+        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, true), OvercommitResult::MEMORY_FREED);
+    }
+}
+
+TEST(OvercommitTracker, UserFreeAndQueryStop)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest user_overcommit_tracker(&process_list, &user_process_list);
+    free_and_query_stop_test(user_overcommit_tracker);
+}
+
+TEST(OvercommitTracker, GlobalFreeAndQueryStop)
+{
+    ProcessList process_list;
+    GlobalOvercommitTrackerForTest global_overcommit_tracker(&process_list);
+    free_and_query_stop_test(global_overcommit_tracker);
 }
 
 TEST(OvercommitTracker, WaitingTimeKeepsItsSignAndMagnitude)
