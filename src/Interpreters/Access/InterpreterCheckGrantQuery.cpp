@@ -23,8 +23,9 @@ BlockIO InterpreterCheckGrantQuery::execute()
     elements_to_check_grant.replaceEmptyDatabase(current_database);
     elements_to_check_grant.eraseNotGrantable();
 
-    auto current_user_access = getContext()->getAccess();
-    bool is_granted = current_user_access->isGranted(elements_to_check_grant);
+    /// The result is about the grants, so the settings that restrict the session (such as `readonly`) are not applied.
+    auto access_rights = getContext()->getAccess()->getAccessRightsWithImplicit();
+    bool is_granted = access_rights->isGranted(elements_to_check_grant);
 
     BlockIO res;
     res.pipeline = QueryPipeline(
