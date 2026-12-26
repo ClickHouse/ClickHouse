@@ -34,6 +34,7 @@ namespace Setting
     extern const SettingsUInt64 postgresql_connection_pool_retries;
     extern const SettingsUInt64 postgresql_connection_pool_size;
     extern const SettingsUInt64 postgresql_connection_pool_wait_timeout;
+    extern const SettingsBool postgresql_decode_bytea;
 }
 
 namespace ErrorCodes
@@ -157,8 +158,19 @@ BlockIO PostgreSQLDictionarySource::loadIds(const VectorWithMemoryTracking<UInt6
 BlockIO PostgreSQLDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     const auto query = query_builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
+
+    /// The types of the key columns are only known once the source is connected.
+    /// The query to describe has no keys, because the bytes of a `bytea` key can make the whole query invalid.
+    PostgreSQLByteaOptions bytea_options;
+    bytea_options.describe_query = load_all_query;
+    bytea_options.rewrite_query = [builder = query_builder, key_columns, requested_rows](const NameSet & bytea_columns) mutable
+    {
+        builder.bytea_key_columns = bytea_columns;
+        return builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
+    };
+
     BlockIO io;
-    io.pipeline = loadBase(query);
+    io.pipeline = loadBase(query, std::move(bytea_options));
     return io;
 }
 
@@ -182,10 +194,11 @@ String PostgreSQLDictionarySource::getCustomQueryStructureHint() const
 }
 
 
-QueryPipeline PostgreSQLDictionarySource::loadBase(const String & query)
+QueryPipeline PostgreSQLDictionarySource::loadBase(const String & query, PostgreSQLByteaOptions bytea_options)
 {
-    return QueryPipeline(
-        std::make_shared<PostgreSQLSource<>>(pool->get(), query, sample_block, max_block_size, getCustomQueryStructureHint()));
+    bytea_options.decode = configuration.decode_bytea;
+    return QueryPipeline(std::make_shared<PostgreSQLSource<>>(
+        pool->get(), query, sample_block, max_block_size, getCustomQueryStructureHint(), std::move(bytea_options)));
 }
 
 
@@ -319,6 +332,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
+                .decode_bytea = settings[Setting::postgresql_decode_bytea],
             });
 
             bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false);
@@ -356,6 +370,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = config.getString(fmt::format("{}.update_field", settings_config_prefix), ""),
                 .update_lag = config.getUInt64(fmt::format("{}.update_lag", settings_config_prefix), 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
+                .decode_bytea = settings[Setting::postgresql_decode_bytea],
             });
 
             bg_reconnect = config.getBool(fmt::format("{}.background_reconnect", settings_config_prefix), false);
