@@ -1,0 +1,58 @@
+-- https://github.com/ClickHouse/ClickHouse/issues/122994
+-- An array added to a `Nested` structure takes the sizes of an array of the structure that the old parts store,
+-- so the old parts are not sorted by it.
+
+-- Disable force_primary_key_reverse_order: MODIFY ORDER BY cannot change the direction of a kept key column.
+SET force_primary_key_reverse_order = 0;
+
+DROP TABLE IF EXISTS t_arrays;
+DROP TABLE IF EXISTS t_no_stored_array;
+DROP TABLE IF EXISTS t_independent;
+
+SELECT 'an existing array in the structure';
+CREATE TABLE t_arrays (a UInt32, `n.a` Array(UInt32), x UInt32, `d.a.c` Array(UInt32), `l.a` Array(Array(UInt32)), `n.l` Array(UInt32) ALIAS range(x))
+ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_arrays VALUES (1, [1, 2, 3], 1, [1, 2, 3], [[1], [2], [3]]), (1, [1], 2, [1], [[1]]), (1, [], 3, [], []);
+
+ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32) AFTER x, MODIFY ORDER BY (a, length(n.b)); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b.size0); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays ADD COLUMN `d.b` Array(UInt32), MODIFY ORDER BY (a, d.b); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays ADD COLUMN `l.b` Array(Array(UInt32)), MODIFY ORDER BY (a, l.b); -- { serverError BAD_ARGUMENTS }
+
+-- The parts do not store an `ALIAS` either.
+ALTER TABLE t_arrays MODIFY COLUMN `n.l` REMOVE ALIAS, MODIFY ORDER BY (a, n.l); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays DROP COLUMN `n.l`, ADD COLUMN `n.l` Array(UInt32), MODIFY ORDER BY (a, n.l); -- { serverError BAD_ARGUMENTS }
+
+-- The parts keep the array until the mutation.
+ALTER TABLE t_arrays DROP COLUMN `n.a`, ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_arrays MODIFY COLUMN `n.a` String, ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
+
+-- Without the key it can be added, and a column that is not an array can be in the key.
+ALTER TABLE t_arrays ADD COLUMN `n.b` Array(UInt32), ADD COLUMN `n.s` String, MODIFY ORDER BY (a, n.s);
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_arrays';
+SELECT n.b FROM t_arrays ORDER BY x;
+
+SELECT 'no existing array in the structure';
+CREATE TABLE t_no_stored_array (a UInt32, `n.s` String, `n.l` Array(UInt32) ALIAS range(a)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_no_stored_array VALUES (3, 'x'), (1, 'y'), (3, 'z');
+ALTER TABLE t_no_stored_array ADD COLUMN `n.b` Array(UInt32), ADD COLUMN `n.c` Array(UInt32), MODIFY ORDER BY (a, n.b, n.c);
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_no_stored_array';
+INSERT INTO t_no_stored_array VALUES (3, 'u', [2], [1]), (3, 'v', [1, 2], [0, 0]), (1, 'w', [], []);
+SELECT a, n.b, n.c FROM t_no_stored_array ORDER BY a, n.b, n.c;
+OPTIMIZE TABLE t_no_stored_array FINAL;
+SELECT a, n.b, n.c FROM t_no_stored_array ORDER BY a, n.b, n.c;
+
+SELECT 'share_nested_offsets = 0';
+CREATE TABLE t_independent (a UInt32, `n.a` Array(UInt32)) ENGINE = MergeTree ORDER BY a SETTINGS share_nested_offsets = 0;
+INSERT INTO t_independent VALUES (1, [1, 2, 3]), (1, [1]), (1, []);
+ALTER TABLE t_independent ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b);
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_independent';
+INSERT INTO t_independent VALUES (1, [1], [2, 1]), (1, [], [1]);
+SELECT a, n.b FROM t_independent ORDER BY a, n.b;
+OPTIMIZE TABLE t_independent FINAL;
+SELECT a, n.b FROM t_independent ORDER BY a, n.b;
+
+DROP TABLE t_arrays;
+DROP TABLE t_no_stored_array;
+DROP TABLE t_independent;
