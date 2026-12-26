@@ -55,6 +55,17 @@ public:
 
     explicit MergeTreeDataSelectExecutor(const MergeTreeData & data_, ProjectionDescriptionRawPtr projection_ = nullptr);
 
+    /// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
+    /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
+    ///
+    /// With `use_concurrency_control` every thread runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
+    /// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
+    ///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
+    ///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
+    /// - A pool thread is started for each slot granted along the way, and stops once it is preempted.
+    static void processPartsInParallel(
+        size_t num_parts, size_t num_threads, bool use_concurrency_control, const std::function<bool(size_t)> & process_part);
+
     /** When reading, selects a set of parts that covers the desired range of the index.
       * max_blocks_number_to_read - if not nullptr, do not read all the parts whose right border is greater than max_block in partition.
       */
