@@ -5165,7 +5165,10 @@ class QueryResultElement extends HTMLElement
         /// Multi-query results are transient elements that get removed from the DOM
         /// (e.g. via `multiQueryContainer.replaceChildren()`) without going through `clear`,
         /// so revoke the image object URL here to avoid leaking the response blob.
-        this._clearImage();
+        /// Moving a notebook cell with `insertBefore` also calls this callback, but the result
+        /// is already connected again by the time it runs.
+        if (!this.isConnected)
+            this._clearImage();
         /// Removing this result from the DOM (tab close, multi-query re-render) also removes
         /// the hovered link that owns the preview, without any `mouseleave`; dismiss it here.
         hideImagePreviewOwnedBy(this);
