@@ -1,0 +1,46 @@
+no key
+inf	inf
+inf	inf
+-inf	-inf
+inf	inf
+no key, the rows are added in groups of 4, and the last one alone
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+inf	inf
+Nullable, -If, and both: infinity in a row that is added, then in a row that is skipped
+inf	inf
+inf	inf	inf	inf	inf	inf
+63	63	56	56	42	42
+GROUP BY UInt8 and UInt64
+0	166833	166833
+1	166167	166167
+2	inf	inf
+0	166833	166833
+1	166167	166167
+2	inf	inf
+window
+0	inf	inf
+1	inf	inf
+2	3	3
+3	5	5
+merge of states
+inf
+inf
+inf
+the correction of the largest Float64 overflows
+inf
+000000000000F07F0000000000000000
+states that older versions wrote for an infinite sum: the compensation is nan or inf
+inf	inf
+inf	inf
+nan
+nan	nan
+nan	nan
+nan	nan
+nan
+finite
+1

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <type_traits>
@@ -439,6 +440,9 @@ struct AggregateFunctionSumKahanData
     void ALWAYS_INLINE add(T value)
     {
         addImpl(value, sum, compensation);
+        /// A sum that is not finite has no rounding error: the compensation would be `inf - inf`, which is nan.
+        if (!std::isfinite(compensation)) [[unlikely]]
+            compensation = 0;
     }
 
     /// Vectorized version
@@ -452,6 +456,7 @@ struct AggregateFunctionSumKahanData
         T partial_compensations[unroll_count]{};
 
         ptr += start;
+        const auto * begin = ptr;
         size_t count = end - start;
 
         const auto * end_ptr = ptr + count;
@@ -464,12 +469,25 @@ struct AggregateFunctionSumKahanData
             ptr += unroll_count;
         }
 
+        /// The loop above does not check for infinity. The compensation of a sum that was not finite is not finite
+        /// till the end, and then the rows are added again as in `sum`.
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::ranges::all_of(partial_compensations, [](T x) { return std::isfinite(x); })) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.addMany(begin, 0, count);
+                mergeImpl(sum, compensation, uncompensated.get(), 0);
+                return;
+            }
+        }
+
         for (size_t i = 0; i < unroll_count; ++i)
             mergeImpl(sum, compensation, partial_sums[i], partial_compensations[i]);
 
         while (ptr < end_ptr)
         {
-            addImpl(*ptr, sum, compensation);
+            add(static_cast<T>(*ptr));
             ++ptr;
         }
     }
@@ -483,6 +501,8 @@ struct AggregateFunctionSumKahanData
 
         ptr += start;
         condition_map += start;
+        const auto * begin = ptr;
+        const auto * condition_begin = condition_map;
         size_t count = end - start;
 
         const auto * end_ptr = ptr + count;
@@ -497,13 +517,25 @@ struct AggregateFunctionSumKahanData
             condition_map += unroll_count;
         }
 
+        /// As in `addMany`.
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::ranges::all_of(partial_compensations, [](T x) { return std::isfinite(x); })) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.template addManyConditionalInternal<Value, add_if_zero>(begin, condition_begin, 0, count);
+                mergeImpl(sum, compensation, uncompensated.get(), 0);
+                return;
+            }
+        }
+
         for (size_t i = 0; i < unroll_count; ++i)
             mergeImpl(sum, compensation, partial_sums[i], partial_compensations[i]);
 
         while (ptr < end_ptr)
         {
             if ((!*condition_map) == add_if_zero)
-                addImpl(*ptr, sum, compensation);
+                add(static_cast<T>(*ptr));
             ++ptr;
             ++condition_map;
         }
@@ -524,12 +556,19 @@ struct AggregateFunctionSumKahanData
     void ALWAYS_INLINE mergeImpl(T & to_sum, T & to_compensation, T from_sum, T from_compensation)
     {
         auto raw_sum = to_sum + from_sum;
+        if (!std::isfinite(raw_sum)) [[unlikely]]
+        {
+            to_sum = raw_sum;
+            to_compensation = 0;
+            return;
+        }
+
         auto rhs_compensated = raw_sum - to_sum;
         /// Kahan summation is tricky because it depends on non-associativity of float arithmetic.
         /// Do not simplify this expression if you are not sure.
         auto compensations = ((from_sum - rhs_compensated) + (to_sum - (raw_sum - rhs_compensated))) + compensation + from_compensation;
         to_sum = raw_sum + compensations;
-        to_compensation = compensations - (to_sum - raw_sum);
+        to_compensation = std::isfinite(to_sum) ? compensations - (to_sum - raw_sum) : 0;
     }
 
     void merge(const AggregateFunctionSumKahanData & rhs)
