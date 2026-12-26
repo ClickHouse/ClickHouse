@@ -479,7 +479,13 @@
                 "clickstack/deployment/docker-compose",
                 "clickstack/deployment/hyperdx-only",
                 "clickstack/deployment/local-mode-only",
-                "clickstack/deployment/clickhouse-embedded"
+                "clickstack/deployment/clickhouse-embedded",
+                {
+                  "group": "Private",
+                  "pages": [
+                    "clickstack/deployment/private-versions"
+                  ]
+                }
               ]
             },
             "clickstack/features/search",
