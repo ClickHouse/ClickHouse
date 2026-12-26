@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-object-storage, no-replicated-database, no-shared-merge-tree
+# no-fasttest: the test starts an HTTP server, and on macOS it then takes longer than a new test may in the fast test
 # no-shared-merge-tree: custom disk
 
 # A filtered `READ ON URL` grant is matched against the `endpoint` of a `web` disk, and the disk reads below it.
