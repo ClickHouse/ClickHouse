@@ -1,13 +1,16 @@
 -- When the row count of an input of three or more joined relations is unknown because its `MergeTree` table has no column
 -- statistics (a filter outside the primary key, or a join over such tables), the join keeps its written order. Unknown
 -- counts used to cost one row, and the join could then build its hash table from the largest table.
--- Hints, statistics, the primary key and sources that never have statistics do not pin the order.
+-- Hints, statistics, the primary key, row policies and sources that never have statistics do not pin the order, and neither
+-- does an input whose row count would be unknown with statistics as well.
 -- Each case prints the top join with its inputs, `a ⋈ b ⋈ c` is `(a ⋈ b) ⋈ c`. The right input is built.
 -- https://github.com/ClickHouse/ClickHouse/issues/129254
 
 SET explain_query_plan_default = 'pretty'; -- the asserted lines are part of this format
 SET query_plan_optimize_join_order_limit = 10;
-SET query_plan_optimize_join_order_algorithm = 'greedy';
+SET query_plan_optimize_join_order_algorithm = 'dpsub,greedy';
+SET query_plan_optimize_join_order_conflict_detector = 'c';
+SET query_plan_join_order_keep_written_without_statistics = 1;
 SET query_plan_optimize_join_order_randomize = 0;
 SET query_plan_join_swap_table = 'auto';
 SET use_hash_table_stats_for_join_reordering = 0;
@@ -39,12 +42,16 @@ DROP TABLE IF EXISTS nation;
 DROP TABLE IF EXISTS nation_stats;
 DROP TABLE IF EXISTS nation_by_name;
 DROP TABLE IF EXISTS nation_log;
+DROP TABLE IF EXISTS nation_policy;
+DROP TABLE IF EXISTS nation_tags;
 
 CREATE TABLE orders (id UInt64, customer_id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
 CREATE TABLE customer (id UInt64, nation_id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
 CREATE TABLE nation (id UInt64, name String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
 CREATE TABLE nation_stats (id UInt64, name String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE nation_by_name (id UInt64, name String) ENGINE = MergeTree ORDER BY name SETTINGS auto_statistics_types = '', index_granularity = 8, index_granularity_bytes = '10Mi';
+CREATE TABLE nation_policy (id UInt64, name String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE nation_tags (id UInt64, tags Array(String)) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE nation_log (id UInt64, name String) ENGINE = Log;
 
 INSERT INTO orders SELECT number, number % 1000 FROM numbers(50000);
@@ -52,7 +59,11 @@ INSERT INTO customer SELECT number, number % 25 FROM numbers(1000);
 INSERT INTO nation SELECT number, concat('n', toString(number)) FROM numbers(25);
 INSERT INTO nation_stats SELECT number, concat('n', toString(number)) FROM numbers(25);
 INSERT INTO nation_by_name SELECT number, concat('n', toString(number)) FROM numbers(25);
+INSERT INTO nation_policy SELECT number, concat('n', toString(number)) FROM numbers(25);
+INSERT INTO nation_tags SELECT number, ['x', 'y'] FROM numbers(25);
 INSERT INTO nation_log SELECT number, concat('n', toString(number)) FROM numbers(25);
+
+CREATE ROW POLICY OR REPLACE policy_06502 ON nation_policy USING id != 3 TO ALL;
 
 SELECT '-- a filter that the primary key cannot estimate, inner joins: written order';
 SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
@@ -61,11 +72,11 @@ FROM (
 )
 WHERE match(explain, '⋈|⟕|⟖|×') LIMIT 1;
 
-SELECT '-- the same with dpsub: written order';
+SELECT '-- the same with greedy: written order';
 SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
 FROM (
     EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
-    SETTINGS query_plan_optimize_join_order_algorithm = 'dpsub,greedy'
+    SETTINGS query_plan_optimize_join_order_algorithm = 'greedy'
 )
 WHERE match(explain, '⋈|⟕|⟖|×') LIMIT 1;
 
@@ -135,6 +146,156 @@ FROM (
 WHERE match(explain, '⋈|⟕|⟖|×') LIMIT 1;
 SET param__internal_join_table_stat_hints = '';
 
+SELECT '-- LEFT JOIN: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7';
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT JOIN nation AS n ON n.id = c.nation_id AND n.name = 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- two LEFT JOINs: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 LEFT JOIN nation AS n ON n.id = o.id AND n.name != 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 LEFT JOIN nation AS n ON n.id = o.id AND n.name != 'n7';
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 LEFT JOIN nation AS n ON n.id = o.id AND n.name != 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- LEFT JOIN below an inner join: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.nation_id != 3 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.nation_id != 3 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7';
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o LEFT JOIN customer AS c ON c.id = o.customer_id AND c.nation_id != 3 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- FULL JOIN: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = o.id FULL JOIN customer AS c ON c.id = o.customer_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = o.id FULL JOIN customer AS c ON c.id = o.customer_id;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = o.id FULL JOIN customer AS c ON c.id = o.customer_id
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- LEFT SEMI JOIN: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT SEMI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT SEMI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id;
+SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT SEMI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- LEFT ANTI JOIN: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT ANTI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT ANTI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id;
+SELECT count(), sum(o.id), sum(c.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id LEFT ANTI JOIN (SELECT * FROM nation WHERE name != 'n7') AS n ON n.id = c.nation_id
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- LEFT ANTI JOIN below an inner join: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(n.id) FROM orders AS o LEFT ANTI JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(n.id) FROM orders AS o LEFT ANTI JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7';
+SELECT count(), sum(o.id), sum(n.id) FROM orders AS o LEFT ANTI JOIN customer AS c ON c.id = o.customer_id AND c.id > 10 JOIN nation AS n ON n.id = o.id WHERE n.name != 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- a CROSS JOIN between sides that are equal through a later table: written order, without the cross product';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7';
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN customer AS c JOIN customer AS c2 ON c2.id = o.customer_id AND c2.id = c.id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- a CROSS JOIN that only another order avoids: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN nation AS n JOIN customer AS c ON c.id = o.customer_id AND c.nation_id = n.id WHERE n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN nation AS n JOIN customer AS c ON c.id = o.customer_id AND c.nation_id = n.id WHERE n.name = 'n7';
+SELECT count(), sum(o.id), sum(c.id), sum(n.id) FROM orders AS o CROSS JOIN nation AS n JOIN customer AS c ON c.id = o.customer_id AND c.nation_id = n.id WHERE n.name = 'n7'
+SETTINGS query_plan_optimize_join_order_limit = 0;
+
+SELECT '-- a CROSS JOIN that no order avoids: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id CROSS JOIN nation_stats AS s WHERE n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SELECT '-- statistics are not used: written order';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation_stats AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+    SETTINGS use_statistics = 0
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SELECT '-- the setting is off: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+    SETTINGS query_plan_join_order_keep_written_without_statistics = 0
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SET compatibility = '26.12';
+SELECT '-- compatibility with the previous version: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+SET compatibility = '';
+
+SELECT '-- statistics under a row policy are never used: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation_policy AS n ON n.id = c.nation_id WHERE n.name = 'n7'
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SELECT '-- an aggregation over a union, whose row count is unknown with statistics as well: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN (SELECT id, count() AS cnt FROM (SELECT id FROM nation_stats UNION ALL SELECT id FROM nation_stats) GROUP BY id) AS n ON n.id = c.nation_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SELECT '-- the same for a filtered array join, with statistics: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN (SELECT id, tag, count() AS cnt FROM nation_tags ARRAY JOIN tags AS tag WHERE tag = 'x' GROUP BY id, tag) AS n ON n.id = c.nation_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
+SELECT '-- a join that contains such an input: reordered';
+SELECT replaceRegexpAll(extract(explain, '[^│├└─ ].*'), '\\[[^\\]]*\\]', '')
+FROM (
+    EXPLAIN SELECT count() FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN (SELECT a.id AS id FROM nation AS a JOIN (SELECT id FROM nation_stats UNION ALL SELECT id FROM nation_stats) AS b ON a.id = b.id GROUP BY a.id) AS n ON n.id = c.nation_id
+)
+WHERE match(explain, '⋈|⟕|⟖|⟗|⋉|⋊|×') LIMIT 1;
+
 SELECT '-- the results do not depend on the join order';
 SELECT count(), sum(o.id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7';
 SELECT count(), sum(o.id), sum(n.id) FROM orders AS o JOIN customer AS c ON c.id = o.customer_id JOIN nation AS n ON n.id = c.nation_id WHERE n.name = 'n7'
@@ -158,3 +319,6 @@ DROP TABLE nation;
 DROP TABLE nation_stats;
 DROP TABLE nation_by_name;
 DROP TABLE nation_log;
+DROP ROW POLICY policy_06502 ON nation_policy;
+DROP TABLE nation_policy;
+DROP TABLE nation_tags;

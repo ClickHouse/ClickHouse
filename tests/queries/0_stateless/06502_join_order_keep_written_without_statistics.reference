@@ -1,6 +1,6 @@
 -- a filter that the primary key cannot estimate, inner joins: written order
 o ⋈ c ⋈ n
--- the same with dpsub: written order
+-- the same with greedy: written order
 o ⋈ c ⋈ n
 -- the two tables with a row count still swap: orders are not built
 o ⋈ c ⋈ n
@@ -20,6 +20,58 @@ c ⋈ n ⋈ o
 c ⋈ n ⋈ o
 -- a row count hint: reordered
 o ⋈ (c ⋈ n)
+-- LEFT JOIN: written order
+o ⋈ c ⟕ n
+50000	1249975000	24975000	14000
+50000	1249975000	24975000	14000
+-- two LEFT JOINs: written order
+o ⟕ c ⟕ n
+50000	1249975000	24972250	293
+50000	1249975000	24972250	293
+-- LEFT JOIN below an inner join: written order
+o ⟕ c ⋈ n
+24	293	290	293
+24	293	290	293
+-- FULL JOIN: written order
+o ⋈ n ⟗ c
+1000	293	499500	293
+1000	293	499500	293
+-- LEFT SEMI JOIN: written order
+o ⋈ c ⋉ n
+48000	1199986000	23986000
+48000	1199986000	23986000
+-- LEFT ANTI JOIN: written order
+o ⋈ c ⋉̸ n
+2000	49989000	989000
+2000	49989000	989000
+-- LEFT ANTI JOIN below an inner join: written order
+o ⋉̸ c ⋈ n
+10	48	48
+10	48	48
+-- a CROSS JOIN between sides that are equal through a later table: written order, without the cross product
+o ⋈ c ⋈ c2 ⋈ n
+2000	49989000	989000	14000
+2000	49989000	989000	14000
+-- a CROSS JOIN that only another order avoids: reordered
+n ⋈ c ⋈ o
+2000	49989000	989000	14000
+2000	49989000	989000	14000
+-- a CROSS JOIN that no order avoids: written order
+o ⋈ c ⋈ n × s
+-- statistics are not used: written order
+o ⋈ c ⋈ n
+-- the setting is off: reordered
+c ⋈ n ⋈ o
+-- compatibility with the previous version: reordered
+c ⋈ n ⋈ o
+-- statistics under a row policy are never used: reordered
+c ⋈ n ⋈ o
+-- an aggregation over a union, whose row count is unknown with statistics as well: reordered
+c ⋈ n ⋈ o
+-- the same for a filtered array join, with statistics: reordered
+c ⋈ n ⋈ o
+-- a join that contains such an input: reordered
+c ⋈ n ⋈ o
 -- the results do not depend on the join order
 2000	49989000	14000
 2000	49989000	14000
