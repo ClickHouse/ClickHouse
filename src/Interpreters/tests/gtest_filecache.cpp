@@ -6360,9 +6360,8 @@ TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeEfficiency)
 namespace
 {
 
-/// Reads one file of 80 bytes with an ordinary reader and with `ReaderExecutor`, through an outer cache with segments of
-/// 40 bytes and, if `with_inner` is set, an inner cache with segments of 10 bytes. All reads run on one thread, so both
-/// readers have the same caller id.
+/// A file of 80 bytes behind an outer cache with segments of 40 bytes and, if `with_inner` is set, an inner cache with
+/// segments of 10 bytes. All reads run on one thread, so both readers have the same caller id.
 struct ReaderExecutorTakeover
 {
     static FileCachePtr createCache(const std::string & path, size_t max_file_segment_size, size_t max_size, size_t background_download_threads)
@@ -6392,7 +6391,6 @@ struct ReaderExecutorTakeover
         return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
     }
 
-    /// Reads `buffer_size` bytes at a time.
     std::unique_ptr<ReadBufferFromFileBase> openOrdinaryReader(size_t buffer_size) const
     {
         auto open = [=, this](FileCachePtr cache, auto source, bool use_external_buffer)
@@ -6408,7 +6406,6 @@ struct ReaderExecutorTakeover
         return open(outer, [=, this] { return open(inner, open_source, /*use_external_buffer=*/true); }, /*use_external_buffer=*/false);
     }
 
-    /// Reads and fetches `[begin, end)` only.
     std::string readWithExecutor(size_t begin, size_t end) const
     {
         ReaderExecutor::Options options;
