@@ -69,8 +69,8 @@ SELECT 'no statistics', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', 
 FROM (EXPLAIN SELECT r.order_number FROM returns_06070 AS r, (SELECT s1.order_number FROM sales_06070 AS s1, sales_06070 AS s2 WHERE s1.order_number = s2.order_number AND s1.warehouse != s2.warehouse) AS p WHERE r.order_number = p.order_number SETTINGS use_statistics = 0)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
--- A `HAVING` above an aggregation is not a condition of the join. The `WHERE` directly above the join does not change
--- that: the join is filtered by both.
+-- A `HAVING` above an aggregation is not a condition of the join: it drops groups. The estimate is the number of groups,
+-- 100 thousand, so the hash table is built from `returns_06070`.
 SELECT 'HAVING', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
 FROM (EXPLAIN SELECT r.order_number FROM returns_06070 AS r, (SELECT s1.order_number AS order_number FROM sales_06070 AS s1, sales_06070 AS s2 WHERE s1.order_number = s2.order_number AND s1.warehouse != s2.warehouse GROUP BY s1.order_number HAVING count() > 99) AS p WHERE r.order_number = p.order_number)
 WHERE explain LIKE '%⋈%' LIMIT 1;

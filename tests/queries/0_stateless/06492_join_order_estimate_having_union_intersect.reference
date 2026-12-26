@@ -1,0 +1,75 @@
+-- HAVING above a join
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.sales)
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
+          Filter (HAVING)
+            Aggregating
+              Expression ((Before GROUP BY + Post Join Actions))
+                Join (JOIN FillRightFirst)
+                  Expression ((Left Pre Join Actions + Change column names to column identifiers))
+                    ReadFromMergeTree (default.items)
+                  Expression ((Right Pre Join Actions + Change column names to column identifiers))
+                    ReadFromMergeTree (default.items)
+40000
+-- UNION ALL
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.sales)
+        Expression (Right Pre Join Actions)
+          Union
+            Expression ((Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))
+              ReadFromMergeTree (default.items)
+            Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
+              ReadFromMergeTree (default.items)
+200000
+-- INTERSECT ALL
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.sales)
+        Expression ((Right Pre Join Actions + Change column names to column identifiers))
+          IntersectOrExcept
+            Expression ((Project names + (Projection + Change column names to column identifiers)))
+              ReadFromMergeTree (default.sales)
+            Expression ((Conversion before UNION + (Project names + (Projection + Change column names to column identifiers))))
+              ReadFromMergeTree (default.items)
+100000
+-- EXCEPT ALL
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.sales)
+        Expression ((Right Pre Join Actions + Change column names to column identifiers))
+          IntersectOrExcept
+            Expression ((Project names + (Projection + Change column names to column identifiers)))
+              ReadFromMergeTree (default.items)
+            Expression ((Conversion before UNION + (Project names + (Projection + Change column names to column identifiers))))
+              ReadFromMergeTree (default.items)
+99000
+-- HAVING without statistics
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + Post Join Actions))
+      Join (JOIN FillRightFirst)
+        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
+          Filter (HAVING)
+            Aggregating
+              Expression ((Before GROUP BY + Post Join Actions))
+                Join (JOIN FillRightFirst)
+                  Expression ((Left Pre Join Actions + Change column names to column identifiers))
+                    ReadFromMergeTree (default.items_without_statistics)
+                  Expression ((Right Pre Join Actions + Change column names to column identifiers))
+                    ReadFromMergeTree (default.items_without_statistics)
+        Expression ((Right Pre Join Actions + Change column names to column identifiers))
+          ReadFromMergeTree (default.sales)
