@@ -144,6 +144,8 @@ namespace FailPoints
 {
     extern const char mt_mutate_task_pause_in_prepare[];
     extern const char mt_mutate_task_pause_after_ttl_mode_selection[];
+    extern const char mt_mutate_task_pause_after_pipeline_cancel_hook[];
+    extern const char mt_mutate_task_pause_in_pipeline_cancel_hook[];
     extern const char mutate_task_random_sleep_in_prepare[];
     extern const char merge_task_projection_stage_pause[];
     extern const char mt_mutate_task_can_skip_conversion_to_nullable_force_null_column_desc[];
@@ -3133,7 +3135,6 @@ static void finalizeMutatedPart(
 
 }
 
-
 struct MutationContext
 {
     MergeTreeData * data{};
@@ -3141,6 +3142,15 @@ struct MutationContext
     PartitionActionBlocker * merges_blocker{};
     TableLockHolder * holder{};
     MergeListEntry * mutate_entry{};
+    /// The `PipelineCancelState` this context registered its cancellation hook with, kept as a
+    /// `shared_ptr` so the teardown helpers (`clearPipelineCancelHook`, `resetMutatingPipeline`,
+    /// `cancelMutatingExecutor`) do not depend on the merge list entry still being alive. Holding the
+    /// state directly makes the entry lifetime non-load-bearing. The hook captures only this state,
+    /// never the context, so a delayed cancellation callback cannot extend the context lifetime past
+    /// the owning task and its table lock. Initialized once in the `MutateTask` constructor (before
+    /// the task becomes externally cancellable), so the member is never written or read from two
+    /// threads without synchronization.
+    PipelineCancelStatePtr cancel_state;
 
     LoggerPtr log{getLogger("MutateTask")};
 
@@ -3257,12 +3267,93 @@ struct MutationContext
 
     bool checkOperationIsNotCanceled() const
     {
-        if (merges_blocker->isCancelledForPartition(future_part->part_info.getPartitionId()) || (*mutate_entry)->is_cancelled)
+        bool blocker_cancelled = merges_blocker->isCancelledForPartition(future_part->part_info.getPartitionId());
+        if (blocker_cancelled || (*mutate_entry)->is_cancelled)
         {
             throw Exception(ErrorCodes::ABORTED, "Cancelled mutating parts");
         }
 
         return true;
+    }
+
+    /// Register a hook that cancels the running mutation pipeline when the merge list entry
+    /// is cancelled (e.g. KILL MUTATION). The hook captures the cancel state by value (not the
+    /// context or the merge list entry), so it can be invoked from another thread even after the
+    /// task and its table have been destroyed, and it locks only the state's own mutex. The
+    /// executor is reached through `state->cancel_executor`, which `resetMutatingPipeline()`
+    /// clears under the same mutex before destroying the executor. Uses the context's own
+    /// `cancel_state` copy (initialized in the constructor), which is never written again, so
+    /// `cancel_state` observes the state without any synchronization.
+    void setPipelineCancelHook() const
+    {
+        auto state = cancel_state;
+        {
+            std::lock_guard lock{state->mutex};
+            chassert(mutating_executor);
+            state->cancel_executor = [executor = mutating_executor.get()] { executor->cancel(); };
+            state->hook = [state]()
+            {
+                FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_in_pipeline_cancel_hook);
+                std::lock_guard hook_lock{state->mutex};
+                if (state->cancel_executor)
+                    state->cancel_executor();
+            };
+        }
+        FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_after_pipeline_cancel_hook);
+    }
+
+    void clearPipelineCancelHook() const
+    {
+        if (cancel_state)
+        {
+            std::lock_guard lock{cancel_state->mutex};
+            cancel_state->hook = {};
+            cancel_state->cancel_executor = {};
+        }
+    }
+
+    /// Releases the mutation pipeline. Must run under the same mutex that protects the hook slot,
+    /// so a concurrent `cancelPartMutations` (KILL MUTATION) either cancels a still valid executor
+    /// or observes a null one, never a destroyed one.
+    void resetMutatingPipeline()
+    {
+        if (cancel_state)
+        {
+            std::lock_guard lock{cancel_state->mutex};
+            cancel_state->cancel_executor = {};
+            mutating_executor.reset();
+            mutating_pipeline.reset();
+        }
+    }
+
+    /// Cancels the running mutation pipeline, guarded by the same mutex that protects the hook slot,
+    /// so it cannot race with `resetMutatingPipeline()`. Uses the context's own `cancel_state` copy
+    /// (not the merge list entry), so it is safe even after the entry has been destroyed. Also used
+    /// by the `cancel()` overrides, which can be reached from another thread while the mutation thread
+    /// is finalizing (e.g. `MergeTreeBackgroundExecutor::removeTasksCorrespondingToStorage`).
+    void cancelMutatingExecutor() const
+    {
+        if (cancel_state)
+        {
+            std::lock_guard lock{cancel_state->mutex};
+            if (mutating_executor)
+                mutating_executor->cancel();
+        }
+    }
+
+    /// The hook installed in `setPipelineCancelHook` captures the `PipelineCancelState` by value
+    /// (so it can outlive the task and be invoked from another thread); because the hook is stored
+    /// inside that very state, it forms a reference cycle. On the success path the cycle is broken
+    /// by `finalize()` clearing the hook, but on the cancel/kill/shutdown paths it is not, and the
+    /// state would leak. This destructor clears the hook and releases the pipeline on every teardown
+    /// path, using the context's own `cancel_state` member rather than the raw `mutate_entry`, so it
+    /// stays safe even when a concurrent teardown has already destroyed the entry. It must run while
+    /// the owning task still holds its table lock (the task destroys its context before releasing
+    /// that lock), because `temporary_directory_lock` borrows the table.
+    ~MutationContext()
+    {
+        clearPipelineCancelHook();
+        resetMutatingPipeline();
     }
 
     /// Whether we need to count lightweight delete rows in this mutation
@@ -3462,6 +3553,11 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
 
         if (!ctx->checkOperationIsNotCanceled() || !ctx->mutating_executor->pull(cur_block))
         {
+            /// If the pipeline ended early, the mutation may have been cancelled while pulling
+            /// (KILL MUTATION). Detect this and abort, otherwise an empty or partial part would
+            /// be committed in place of the original.
+            ctx->checkOperationIsNotCanceled();
+
             /// Before the merge subtasks: `MergeTextIndexesTask` writes the marks of the text index
             /// from the granularity of the part, whose last granule must have its actual number of rows.
             if (ctx->out)
@@ -3946,6 +4042,8 @@ public:
 
         if (part_merger_writer_task)
             part_merger_writer_task->cancel();
+
+        ctx->cancelMutatingExecutor();
     }
 
 private:
@@ -4296,6 +4394,16 @@ private:
         /// Is calculated inside MergeProgressCallback.
         ctx->mutating_pipeline.disableProfileEventUpdate();
         ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline);
+        /// Create the inner `PipelineExecutor` now, before the cancellation hook (`setPipelineCancelHook`)
+        /// publishes this pipeline as externally cancellable. `PullingPipelineExecutor::pull` would
+        /// otherwise create it lazily on this same thread only at the first pull, racing with a concurrent
+        /// `KILL MUTATION` that calls `cancelMutatingExecutor` -> `PullingPipelineExecutor::cancel` from
+        /// another thread: that race is both UB on the `executor` member and can miss the only path that
+        /// propagates cancellation into `CheckSortedTransform`. Publishing it here happens-before the hook
+        /// is set (both lock `cancel_state->mutex`), and cancelling a not-yet-started `PipelineExecutor` is
+        /// explicitly allowed.
+        ctx->mutating_executor->ensureExecutor();
+        ctx->setPipelineCancelHook();
 
         /// `finalizePart` replaces the checksums of the part with `all_gathered_data`.
         part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->all_gathered_data.checksums);
@@ -4306,8 +4414,8 @@ private:
         bool noop = false;
         ctx->new_data_part->setMinMaxIndex(std::move(ctx->minmax_idx));
         ctx->new_data_part->loadProjections(false, false, noop, true /* if_not_loaded */);
-        ctx->mutating_executor.reset();
-        ctx->mutating_pipeline.reset();
+        ctx->clearPipelineCancelHook();
+        ctx->resetMutatingPipeline();
 
         auto out_mut = static_pointer_cast<MergedBlockOutputStream>(ctx->out);
         out_mut->finalizePart(ctx->new_data_part, ctx->all_gathered_data, ctx->need_sync, nullptr);
@@ -4381,6 +4489,8 @@ public:
 
         if (part_merger_writer_task)
             part_merger_writer_task->cancel();
+
+        ctx->cancelMutatingExecutor();
     }
 
 private:
@@ -4725,6 +4835,10 @@ private:
             /// Is calculated inside MergeProgressCallback.
             ctx->mutating_pipeline.disableProfileEventUpdate();
             ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline);
+            /// See the comment at the analogous non-replicated site: create the inner `PipelineExecutor`
+            /// before the cancellation hook makes the pipeline externally cancellable.
+            ctx->mutating_executor->ensureExecutor();
+            ctx->setPipelineCancelHook();
 
             ctx->projections_to_build = std::vector<ProjectionDescriptionRawPtr>{ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end()};
 
@@ -4740,8 +4854,8 @@ private:
 
         if (ctx->mutating_executor)
         {
-            ctx->mutating_executor.reset();
-            ctx->mutating_pipeline.reset();
+            ctx->clearPipelineCancelHook();
+            ctx->resetMutatingPipeline();
         }
 
         if (ctx->out)
@@ -4987,6 +5101,7 @@ MutateTask::MutateTask(
     ctx->merges_blocker = &merges_blocker_;
     ctx->holder = &table_lock_holder_;
     ctx->mutate_entry = mutate_entry_;
+    ctx->cancel_state = (*mutate_entry_)->pipeline_cancel_state;
     ctx->commands = commands_;
     ctx->context = context_;
     ctx->time_of_mutation = time_of_mutation_;
@@ -5047,6 +5162,13 @@ bool MutateTask::execute()
 
             if (task->executeStep())
                 return true;
+
+            // Re-check after the final `executeStep()`: a `KILL MUTATION` can race in
+            // during that step (for example after the pipeline hook is cleared on
+            // finalize), so a cancelled mutation must not hand its completed temporary
+            // part over to be committed. The thrown exception propagates up to the
+            // caller, which reports the mutation as failed and removes the temp part.
+            ctx->checkOperationIsNotCanceled();
 
             // The `new_data_part` is a shared pointer and must be moved to allow
             // part deletion in case it is needed in `MutateFromLogEntryTask::finalize`.

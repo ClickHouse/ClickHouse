@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/PartLog.h>
 #include <Parsers/SyncReplicaMode.h>
@@ -649,7 +650,11 @@ private:
                                              Coordination::Requests & ops, size_t & num_check_ops);
 
     /// Accepts a PreActive part, atomically checks its checksums with ones on other replicas and commit the part
-    DataPartsVector checkPartChecksumsAndCommit(Transaction & transaction, const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files = {}, bool replace_zero_copy_lock=false);
+    /// If `cancel_check` is set, it is invoked under the parts lock before the ZooKeeper `multi`
+    /// publishes the part, so a mutation killed before publication aborts without leaving a part
+    /// node in ZooKeeper. Once the ZooKeeper `multi` succeeds, the local commit is non-cancellable:
+    /// aborting it then would leave ZooKeeper advertising a part this replica rolled back.
+    DataPartsVector checkPartChecksumsAndCommit(Transaction & transaction, const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files = {}, bool replace_zero_copy_lock=false, std::function<void()> cancel_check = {});
 
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
 

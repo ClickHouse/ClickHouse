@@ -123,6 +123,87 @@ def test_failpoint_confirmed_oom():
     assert slow_query_error is not None and "QUERY_WAS_CANCELLED" in str(slow_query_error), slow_query_error
 
 
+def test_cancel_mutation_and_drop_table_during_cancel_hook():
+    node = node_enabled
+    table = "t_oom_canary_mutation_lifetime"
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (id UInt64, value UInt64) "
+        "ENGINE = MergeTree ORDER BY id"
+    )
+    node.query(
+        f"INSERT INTO {table} SELECT number, number FROM numbers(100000)"
+    )
+
+    # Pause the mutation right after it publishes its cancellation hook.
+    node.query(
+        "SYSTEM ENABLE FAILPOINT mt_mutate_task_pause_after_pipeline_cancel_hook"
+    )
+    node.query(
+        f"ALTER TABLE {table} DELETE WHERE id > 50000 "
+        "SETTINGS mutations_sync = 0"
+    )
+    assert_eq_with_retry(
+        node,
+        "SELECT paused FROM system.fail_points "
+        "WHERE name = 'mt_mutate_task_pause_after_pipeline_cancel_hook'",
+        "1",
+    )
+
+    # Pause the OOM canary's cancellation hook. The canary calls
+    # MergeList::cancelCurrent() without holding the storage, so the table can be
+    # dropped while the hook is still in flight.
+    node.query(
+        "SYSTEM ENABLE FAILPOINT mt_mutate_task_pause_in_pipeline_cancel_hook"
+    )
+    canary = find_canary(node)
+    assert canary is not None
+    node.query("SYSTEM ENABLE FAILPOINT oom_canary_force_oom_evidence")
+    node.exec_in_container(["kill", "-9", str(canary.pid)])
+
+    # killAllQueries() runs before cancelCurrent(), so polling queries may be
+    # cancelled while the OOM response is in progress; retry until the canary
+    # thread is paused inside the cancellation hook.
+    paused = "0"
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            paused = node.query(
+                "SELECT paused FROM system.fail_points "
+                "WHERE name = 'mt_mutate_task_pause_in_pipeline_cancel_hook'"
+            ).strip()
+            if paused == "1":
+                break
+        except Exception:
+            pass
+        time.sleep(0.1)
+    assert paused == "1", "OOM canary thread did not pause inside the cancellation hook"
+
+    # Let the mutation observe cancellation and destroy its task while the
+    # cancellation hook is still paused.
+    node.query(
+        "SYSTEM DISABLE FAILPOINT mt_mutate_task_pause_after_pipeline_cancel_hook"
+    )
+    assert_eq_with_retry(
+        node,
+        f"SELECT count() FROM system.merges WHERE table = '{table}'",
+        "0",
+    )
+
+    # Drop the table while the cancellation hook is paused. With the hook
+    # retaining the mutation context, resuming it below would run the
+    # temporary-directory guard callback against the freed table.
+    node.query(f"DROP TABLE {table} SYNC")
+
+    # Resuming the hook must not touch the freed mutation context/table, and the
+    # server must stay alive.
+    node.query(
+        "SYSTEM DISABLE FAILPOINT mt_mutate_task_pause_in_pipeline_cancel_hook"
+    )
+    wait_for_relaunch(node, canary)
+    assert node.query("SELECT 1").strip() == "1"
+
+
 def test_manual_sigkill_no_evidence():
     node = node_enabled
     crash_log_oom_count_before = crash_log_oom_count(node)

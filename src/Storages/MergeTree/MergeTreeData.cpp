@@ -15341,13 +15341,13 @@ void MergeTreeData::Transaction::renameParts()
     precommitted_parts_need_rename.clear();
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refresh)
+MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refresh, std::function<void()> cancel_check)
 {
     auto lock = data.lockParts();
-    return commit(lock, is_refresh);
+    return commit(lock, is_refresh, std::move(cancel_check));
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock & acquired_parts_lock, bool is_refresh)
+MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock & acquired_parts_lock, bool is_refresh, std::function<void()> cancel_check)
 {
     /// Refresh-path commits (`loadNewlyAppearedParts`) only add parts that already exist on
     /// shared storage to the local in-memory index; they do not produce new data. Followers
@@ -15364,6 +15364,12 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Parts had not been renamed");
 
         auto settings = data.getSettings();
+
+        /// Abort early if the caller's cancellation check fires, before any precommitted part
+        /// storage is committed or any covered part is touched. Runs under `acquired_parts_lock`
+        /// and outside `NOEXCEPT_SCOPE`, so it may throw (e.g. `ABORTED` for a killed mutation).
+        if (cancel_check)
+            cancel_check();
 
         for (const auto & part : precommitted_parts)
             if (part->getDataPartStorage().hasActiveTransaction())
@@ -15437,6 +15443,19 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
                         data.shared_from_this(), part, covered_parts_for_commit[idx], txn, LockKind::REMOVAL, &removal_locks);
                 ++idx;
             }
+
+            /// Final cancellation re-check at the publication handoff, under the parts lock and
+            /// after all locking/preparation work, immediately before `removal_locks.store()` makes
+            /// the covered parts permanently hidden and the `NOEXCEPT_SCOPE` below promotes the
+            /// precommitted parts to Active. `removal_locks.store()` is irreversible (no rollback
+            /// clears a stored non-transactional removal TID), so this is the last point where an
+            /// abort can safely throw: if it throws here, `removal_locks`' destructor releases the
+            /// locks and the transaction rolls back without publishing anything. A cancellation
+            /// racing with this check is ordered either before it (observed, commit aborts) or after
+            /// it (commit already committed to publish); it cannot leave a half-published state.
+            if (cancel_check)
+                cancel_check();
+
             removal_locks.store();
         }
 

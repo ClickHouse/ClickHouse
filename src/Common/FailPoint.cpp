@@ -432,6 +432,8 @@ namespace DB
     ONCE(database_replicated_restore_table_created_by_other_replica) \
     PAUSEABLE_ONCE(mt_mutate_task_pause_in_prepare) \
     PAUSEABLE_ONCE(mt_mutate_task_pause_after_ttl_mode_selection) \
+    PAUSEABLE(mt_mutate_task_pause_after_pipeline_cancel_hook) \
+    PAUSEABLE(mt_mutate_task_pause_in_pipeline_cancel_hook) \
     PAUSEABLE(mt_mutate_task_pause_before_rename_part) \
     PAUSEABLE_ONCE(merge_task_pause_after_reserving_tmp_dir) \
     ONCE(merge_checkpoint_abort_before_last_column) \
@@ -632,6 +634,8 @@ namespace DB
     PAUSEABLE_ONCE(limit_by_transform_after_loop_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_mid_loop_pause) \
     PAUSEABLE_ONCE(limit_by_transform_mid_loop_pause) \
+    PAUSEABLE_ONCE(check_sorted_transform_pause) \
+    PAUSEABLE_ONCE(check_sorted_transform_after_loop_pause) \
     PAUSEABLE(merge_sorting_transform_remerge_pause) \
     PAUSEABLE(merge_sorter_cancel_pause) \
     PAUSEABLE_ONCE(totals_having_transform_pause) \

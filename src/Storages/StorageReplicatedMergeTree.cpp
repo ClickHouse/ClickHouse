@@ -3,6 +3,7 @@
 #include <Core/Defines.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <ranges>
 #include <chrono>
@@ -2546,7 +2547,8 @@ bool StorageReplicatedMergeTree::getOpsToCheckPartChecksumsAndCommit(const ZooKe
 
 
 MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAndCommit(Transaction & transaction,
-    const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files, bool replace_zero_copy_lock)
+    const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files, bool replace_zero_copy_lock,
+    std::function<void()> cancel_check)
 {
     auto zookeeper = std::make_shared<ZooKeeperWithFaultInjection>(getZooKeeper());
 
@@ -2572,6 +2574,13 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
         size_t num_check_ops = 0;
         getOpsToCheckPartChecksumsAndCommit(zookeeper, part, hardlinked_files, replace_zero_copy_lock, ops, num_check_ops);
 
+        /// Last cancellation gate before this replica publishes the part in ZooKeeper. Once the
+        /// `tryMulti` below succeeds, other replicas can see the part, so the subsequent local
+        /// `transaction.commit()` must not abort on cancellation anymore: that would leave
+        /// ZooKeeper advertising a part this replica rolled back.
+        if (cancel_check)
+            cancel_check();
+
         Coordination::Responses responses;
         Coordination::Error e{};
         {
@@ -2584,6 +2593,7 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
         if (e == Coordination::Error::ZOK)
         {
             LOG_DEBUG(log, "Part {} committed to zookeeper", part->name);
+            /// The part is already published in ZooKeeper; commit it locally unconditionally.
             return transaction.commit();
         }
 

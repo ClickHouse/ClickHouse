@@ -1,9 +1,13 @@
 #include <Processors/Transforms/CheckSortedTransform.h>
 #include <Columns/IColumn.h>
+#include <Common/FailPoint.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/InlinedVectorWithMemoryTracking.h>
+#include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/SortDescription.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -14,8 +18,14 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
+namespace FailPoints
+{
+extern const char check_sorted_transform_pause[];
+extern const char check_sorted_transform_after_loop_pause[];
+}
+
 CheckSortedTransform::CheckSortedTransform(SharedHeader header, const SortDescription & sort_description)
-    : ISimpleTransform(header, header, false)
+    : ISimpleTransform(header, header, true)
 {
     for (const auto & column_description : sort_description)
         sort_description_map.emplace_back(column_description, header->getPositionByName(column_description.column_name));
@@ -65,6 +75,16 @@ void CheckSortedTransform::transform(Chunk & chunk)
 
     ++rows_read;
 
+    if (isCancelled())
+    {
+        LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled before processing chunk");
+        stopReading();
+        chunk.clear();
+        return;
+    }
+
+    FailPointInjection::pauseFailPoint(FailPoints::check_sorted_transform_pause);
+
     if (!last_row.empty())
         check(last_row, 0, chunk_columns, 0);
 
@@ -78,17 +98,40 @@ void CheckSortedTransform::transform(Chunk & chunk)
     for (const auto & elem : sort_description_map)
         key_columns.push_back({chunk_columns[elem.column_number].get(), elem.base.direction, elem.base.nulls_direction});
 
-    for (size_t i = 1; i < num_rows; ++i)
+    /// Nothing to validate when there is no sorting key (e.g. `ORDER BY tuple()`): skip the row
+    /// loop entirely so a mutation over a large part pays nothing for this transform.
+    if (!key_columns.empty())
     {
-        for (const auto & key : key_columns)
+        constexpr size_t cancellation_poll_interval = 4096;
+        for (size_t block_begin = 1; block_begin < num_rows; block_begin += cancellation_poll_interval)
         {
-            int res = key.direction * key.column->compareAt(i - 1, i, *key.column, key.nulls_direction);
-            if (res < 0)
-                break;
-            if (res > 0)
+            /// Poll cancellation once per block instead of on every row: a per-row condition
+            /// prevents the compiler from eliminating the row loop when `key_columns` is empty
+            /// (e.g. a mutation on a table with an empty sorting key) and shows up as a measurable
+            /// slowdown on large mutations.
+            if (isCancelled())
             {
-                rows_read += i;
-                check(chunk_columns, i - 1, chunk_columns, i);
+                LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled during row processing");
+                stopReading();
+                chunk.clear();
+                return;
+            }
+
+            size_t block_end = std::min(block_begin + cancellation_poll_interval, num_rows);
+
+            for (size_t i = block_begin; i < block_end; ++i)
+            {
+                for (const auto & key : key_columns)
+                {
+                    int res = key.direction * key.column->compareAt(i - 1, i, *key.column, key.nulls_direction);
+                    if (res < 0)
+                        break;
+                    if (res > 0)
+                    {
+                        rows_read += i;
+                        check(chunk_columns, i - 1, chunk_columns, i);
+                    }
+                }
             }
         }
     }
@@ -100,6 +143,16 @@ void CheckSortedTransform::transform(Chunk & chunk)
         auto column = chunk_column->cloneEmpty();
         column->insertFrom(*chunk_column, num_rows - 1);
         last_row.emplace_back(std::move(column));
+    }
+
+    FailPointInjection::pauseFailPoint(FailPoints::check_sorted_transform_after_loop_pause);
+
+    if (isCancelled())
+    {
+        LOG_TEST(getLogger("CheckSortedTransform"), "Cancelled after processing chunk");
+        stopReading();
+        chunk.clear();
+        return;
     }
 
     ++chunk_num;
