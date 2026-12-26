@@ -38,6 +38,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -1482,6 +1483,11 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
 
         /// We must be able to find the database now (either because it has been just created or because it existed before this RESTORE).
         StoragePtr storage = database->getTable(resolved_id.table_name, context);
+
+        /// `MergeTreeData` looks itself up in `tables_with_same_definition` by address when restoring parts.
+        /// Leave the table unloaded if we only restore its definition.
+        if (restore_settings.shouldRestoreTableData())
+            storage = resolveStorageProxyLoading(storage);
 
         /// We will keep the table lock until this RESTORE finishes.
         auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
