@@ -33,6 +33,7 @@ namespace FailPoints
 {
     extern const char mt_mutate_task_pause_before_rename_part[];
     extern const char unique_key_merge_pause_before_commit[];
+    extern const char mt_mutate_task_pause_before_merge_list[];
 }
 
 
@@ -86,6 +87,8 @@ void MutatePlainMergeTreeTask::onCompleted()
 
 void MutatePlainMergeTreeTask::prepare()
 {
+    FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_merge_list);
+
     /// The mutation has been listed in `system.merges` since it was assigned; its execution starts now.
     (*merge_list_entry)->onExecutionStart();
 

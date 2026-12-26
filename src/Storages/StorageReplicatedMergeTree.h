@@ -171,6 +171,7 @@ public:
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytesUncompressed(const Settings & settings) const override;
     MutationCounters getMutationCounters() const override;
+    bool isMutationRegistered(const String & partition_id, Int64 mutation_version) const override;
 
 protected:
     DataPartsVector getActivePartsForColumnDefaultnessStats(ContextPtr query_context) const override;

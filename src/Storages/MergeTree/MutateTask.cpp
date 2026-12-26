@@ -5537,6 +5537,13 @@ bool MutateTask::prepare()
     };
 
     auto mutations_snapshot = ctx->data->getMutationsSnapshot(params);
+
+    /// The commands predate this snapshot: if their RENAME was killed in between, the snapshot has no conversion for it.
+    const auto & new_part_info = ctx->future_part->part_info;
+    if (std::ranges::any_of(*ctx->commands, [](const MutationCommand & command) { return command.type == MutationCommand::RENAME_COLUMN; })
+        && !ctx->data->isMutationRegistered(new_part_info.getPartitionId(), new_part_info.mutation))
+        throw Exception(ErrorCodes::ABORTED, "Cancelled mutating part {}: mutation {} was killed", ctx->source_part->name, new_part_info.mutation);
+
     auto alter_conversions = MergeTreeData::getAlterConversionsForPart(ctx->source_part, mutations_snapshot, ctx->context
 #if CLICKHOUSE_CLOUD
         , nullptr
