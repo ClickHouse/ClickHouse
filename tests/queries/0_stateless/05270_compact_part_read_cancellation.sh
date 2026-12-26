@@ -156,9 +156,10 @@ rm -f "$timeout_err"
 # with BAD_ARGUMENTS once the writer runs, squash_consecutive_ms after that row arrives. The other
 # branch is one stream, so both branches run at once. Retried with a longer delay until the cancel
 # lands inside the read, as the timeout arm does.
+# merge_tree_min_read_task_size = 100000: as in the timeout ladder.
 pretty_err="${CLICKHOUSE_TMP}/05270_pretty_err.txt"
 for squash_ms in 50 100 200 400 800 1600; do
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&output_format_float_precision=101&output_format_pretty_squash_consecutive_ms=${squash_ms}&max_threads=2&max_streams_for_merge_tree_reading=1&max_block_size=100000000&preferred_block_size_bytes=0" \
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&output_format_float_precision=101&output_format_pretty_squash_consecutive_ms=${squash_ms}&max_threads=2&max_streams_for_merge_tree_reading=1&max_block_size=100000000&preferred_block_size_bytes=0&merge_tree_min_read_task_size=100000" \
         -d "SELECT 1.5 AS x UNION ALL SELECT toFloat64(sum(length(a)+length(b)+length(c)+length(d)+length(e)+length(f)+length(g)+length(h)+length(i))) FROM t_compact_read_cancel FORMAT Pretty" \
         > "$pretty_err" 2>&1
     grep -qF 'While reading part' "$pretty_err" && break
