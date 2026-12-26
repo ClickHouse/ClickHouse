@@ -301,7 +301,7 @@ bool fieldHasStringWithDialectSpecificEscaping(const Field & field)
     }
 }
 
-/// SQLite parses ClickHouse's unquoted `inf` and `nan` spellings as identifiers rather than
+/// SQLite and PostgreSQL parse ClickHouse's unquoted `inf` and `nan` spellings as identifiers rather than
 /// numeric literals. Keep predicates containing non-finite floating-point values local.
 bool fieldHasNonFiniteFloatingPointValue(const Field & field)
 {
@@ -1031,7 +1031,8 @@ bool isCompatible(
         if (require_dialect_neutral_literals && fieldHasStringWithDialectSpecificEscaping(literal->value))
             return false;
 
-        if (literal_escaping_style == LiteralEscapingStyle::SQLite && fieldHasNonFiniteFloatingPointValue(literal->value))
+        if ((literal_escaping_style == LiteralEscapingStyle::PostgreSQL || literal_escaping_style == LiteralEscapingStyle::SQLite)
+            && fieldHasNonFiniteFloatingPointValue(literal->value))
             return false;
 
         if (literal_escaping_style == LiteralEscapingStyle::MSSQL && !fieldIsRepresentableInMSSQL(literal->value))
