@@ -104,6 +104,10 @@ void registerStorageNATS(StorageFactory & factory);
 void registerStorageEmbeddedRocksDB(StorageFactory & factory);
 #endif
 
+#if USE_MAXMINDDB
+void registerStorageMMDB(StorageFactory & factory);
+#endif
+
 #if USE_LIBPQXX
 void registerStoragePostgreSQL(StorageFactory & factory);
 void registerStorageMaterializedPostgreSQL(StorageFactory & factory);
@@ -223,6 +227,10 @@ void registerStorages()
 
 #if USE_ROCKSDB
     registerStorageEmbeddedRocksDB(factory);
+#endif
+
+#if USE_MAXMINDDB
+    registerStorageMMDB(factory);
 #endif
 
 #if USE_LIBPQXX
