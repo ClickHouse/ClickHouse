@@ -609,7 +609,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
             }
             if (pos.has_value())
             {
-                if (node.requested || node.inside_skipped_map_element)
+                if (node.requested || node.inside_skipped_element)
                     throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Requested column {} is part of another requested column", node.getNameForLogging());
 
                 node.requested = true;
@@ -1671,6 +1671,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         }
 
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
+        const bool omitted_element = node.requested && !idx_in_output_tuple.has_value();
         const bool element_requested = node.requested && !skip_tuple && idx_in_output_tuple.has_value() && !skip_map_element;
 
         DataTypePtr element_type_hint;
@@ -1679,7 +1680,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
 
         TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, element_type_hint, canLendPath(node));
         subnode.requested = element_requested;
-        subnode.inside_skipped_map_element |= skip_map_element;
+        subnode.inside_skipped_element |= skip_map_element || omitted_element;
         /// Nothing of the table is in the field that the file has in the place of the key or the value, even if the map is not requested.
         if (absent_field)
         {
