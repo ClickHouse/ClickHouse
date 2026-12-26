@@ -1,5 +1,7 @@
 #include <Analyzer/Passes/CrossToInnerJoinPass.h>
 
+#include <Columns/ColumnConst.h>
+
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -15,7 +17,11 @@
 
 #include <Interpreters/JoinUtils.h>
 
+#include <Processors/QueryPlan/FilterStep.h>
+
 #include <Core/Settings.h>
+#include <Common/typeid_cast.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -35,9 +41,52 @@ namespace ErrorCodes
 namespace
 {
 
-void extractJoinConditions(const QueryTreeNodePtr & node, QueryTreeNodes & equi_conditions, QueryTreeNodes & other)
+using ConditionPositions = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t>;
+
+bool conditionCanBeMovedToTheFrontOfAndChain(const QueryTreeNodePtr & condition)
+{
+    QueryTreeNodes nodes_to_visit = {condition};
+    while (!nodes_to_visit.empty())
+    {
+        auto current = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        auto current_type = current->getNodeType();
+        if (current_type == QueryTreeNodeType::QUERY || current_type == QueryTreeNodeType::UNION)
+            continue;
+
+        if (const auto * function_node = current->as<FunctionNode>())
+        {
+            auto function_base = function_node->getFunction();
+            if (!function_base)
+                return false;
+
+            DataTypesWithConstInfo arguments;
+            for (const auto & argument : function_node->getArgumentColumns())
+                arguments.push_back({argument.type, argument.column != nullptr, typeid_cast<const ColumnConst *>(argument.column.get())});
+
+            if (!canFunctionBeMovedToTheFrontOfAndChain(*function_base, arguments))
+                return false;
+        }
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_visit.push_back(child);
+    }
+
+    return true;
+}
+
+void extractJoinConditions(
+    const QueryTreeNodePtr & node,
+    QueryTreeNodes & equi_conditions,
+    QueryTreeNodes & other,
+    ConditionPositions & positions)
 {
     auto * func = node->as<FunctionNode>();
+    if (!func || func->getFunctionName() != "and")
+        positions.emplace(node.get(), positions.size());
+
     if (!func)
     {
         other.push_back(node);
@@ -48,12 +97,22 @@ void extractJoinConditions(const QueryTreeNodePtr & node, QueryTreeNodes & equi_
 
     if (args.size() == 2 && func->getFunctionName() == "equals")
     {
-        equi_conditions.push_back(node);
+        /// A JOIN key is computed on every row of its table, ahead of the conditions written before it.
+        bool is_first = equi_conditions.empty()
+            && std::ranges::all_of(other, [](const auto & condition) { return condition->getNodeType() == QueryTreeNodeType::CONSTANT; });
+        if (is_first || conditionCanBeMovedToTheFrontOfAndChain(node))
+        {
+            equi_conditions.push_back(node);
+        }
+        else
+        {
+            other.push_back(node);
+        }
     }
     else if (func->getFunctionName() == "and")
     {
         for (const auto & arg : args)
-            extractJoinConditions(arg, equi_conditions, other);
+            extractJoinConditions(arg, equi_conditions, other, positions);
     }
     else
     {
@@ -163,7 +222,12 @@ public:
         std::list<Edge> edges;
     };
 
-    JoinGraph buildJoinGraph(const QueryTreeNodes & table_nodes, const CrossJoinNode::JoinTypes & join_types, QueryTreeNodes & equi_conditions, QueryTreeNodes & other_conditions)
+    JoinGraph buildJoinGraph(
+        const QueryTreeNodes & table_nodes,
+        const CrossJoinNode::JoinTypes & join_types,
+        QueryTreeNodes & equi_conditions,
+        QueryTreeNodes & other_conditions,
+        ConditionPositions & positions)
     {
         JoinGraph graph;
 
@@ -230,7 +294,11 @@ public:
                         /// Such a key matches pairs `equals` rejects, so WHERE keeps the condition too.
                         if (JoinCommon::keyMatchesValuesEqualsRejects(lhs_equi_argument->getResultType())
                             || JoinCommon::keyMatchesValuesEqualsRejects(rhs_equi_argument->getResultType()))
-                            other_conditions.push_back(condition->clone());
+                        {
+                            auto condition_copy = condition->clone();
+                            positions.emplace(condition_copy.get(), positions.at(condition.get()));
+                            other_conditions.push_back(std::move(condition_copy));
+                        }
 
                         edge->equi_conditions.push_back(std::move(condition));
                     }
@@ -369,14 +437,16 @@ public:
 
         QueryTreeNodes equi_conditions;
         QueryTreeNodes other_conditions;
-        extractJoinConditions(where_node, equi_conditions, other_conditions);
+        ConditionPositions positions;
+        extractJoinConditions(where_node, equi_conditions, other_conditions, positions);
         if (equi_conditions.empty())
         {
             checkNotRewritten(cross_join_node.getJoinTypes(), join_tree_node);
             return;
         }
 
-        auto join_graph = buildJoinGraph(cross_join_node.getTableExpressions(), cross_join_node.getJoinTypes(), equi_conditions, other_conditions);
+        auto join_graph = buildJoinGraph(
+            cross_join_node.getTableExpressions(), cross_join_node.getJoinTypes(), equi_conditions, other_conditions, positions);
         if (join_graph.edges.empty())
         {
             checkNotRewritten(cross_join_node.getJoinTypes(), join_tree_node);
@@ -387,6 +457,8 @@ public:
         auto table_node = rebuildJoins(tables_with_conditions);
         query_node->getJoinTreeNode() = table_node;
 
+        /// WHERE keeps the written order of its conditions, so each one still filters the rows the later ones see.
+        std::ranges::stable_sort(other_conditions, {}, [&](const auto & condition) { return positions.at(condition.get()); });
         where_node = makeConjunction(other_conditions);
     }
 
