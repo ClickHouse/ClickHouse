@@ -5,7 +5,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Port.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
-#include <Common/PaddedSpan.h>
 
 
 namespace DB
@@ -27,7 +26,7 @@ struct ILazyMaterializingRows
 
     /// Called once, after the main branch is fully read, with the sorted and deduplicated
     /// `__global_row_index` values of the rows that survived the LIMIT.
-    virtual void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) = 0;
+    virtual void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) = 0;
 };
 
 using ILazyMaterializingRowsPtr = std::shared_ptr<ILazyMaterializingRows>;
@@ -36,7 +35,7 @@ struct LazyMaterializingRows : public ILazyMaterializingRows
 {
     using PartOffsetInDataPart = PaddedPODArray<UInt64>;
     /// part_index_in_query -> row numbers
-    using RowsInParts = MapWithMemoryTracking<size_t, PartOffsetInDataPart>;
+    using RowsInParts = std::map<size_t, PartOffsetInDataPart>;
 
     RowsInParts rows_in_parts;
 
@@ -63,7 +62,7 @@ struct LazyMaterializingRows : public ILazyMaterializingRows
     /// the whole parent part is.
     void addPartsOfMainRead(const RangesInDataParts & parts, const StorageSnapshotPtr & storage_snapshot);
 
-    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
+    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
 };
 
 using LazyMaterializingRowsPtr = std::shared_ptr<LazyMaterializingRows>;

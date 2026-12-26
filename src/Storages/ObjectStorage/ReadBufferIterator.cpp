@@ -75,30 +75,18 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
     for (auto it = begin; it < end; ++it)
     {
         const auto & object_info = (*it);
-        /// A cached schema is served without reading the object, so a hit is authorized first (once per object, as the
-        /// callback runs only on a hit), see `authorizeObjectRead`.
-        bool needs_read_authorization = true;
         auto get_last_mod_time = [&] -> std::optional<time_t>
         {
             const auto & path = object_info->isArchive() ? object_info->getPathToArchive() : object_info->getPath();
-            if (needs_read_authorization && object_info->getObjectMetadata())
+            if (!object_info->getObjectMetadata())
             {
-                needs_read_authorization = false;
-                auto metadata_object = object_info->relative_path_with_metadata;
-                metadata_object.relative_path = path;
-                if (!authorizeObjectRead(*object_storage, metadata_object, /* must_exist */ false))
-                    return std::nullopt;
-            }
-            else if (!object_info->getObjectMetadata())
-            {
-                needs_read_authorization = false;
                 /// Probe through the `RelativePathWithMetadata` overload (mirroring `createReader`) so that
                 /// `read_source_index` is preserved. For web URL shards the same archive path can be served
                 /// from different URL options, and the schema-cache key includes that shard identity; the
                 /// plain string overload would drop it and could validate one shard using another's metadata.
                 auto metadata_object = object_info->relative_path_with_metadata;
                 metadata_object.relative_path = path;
-                auto meta = tryGetObjectMetadataForRead(*object_storage, metadata_object, /*with_tags=*/ false);
+                auto meta = object_storage->tryGetObjectMetadata(metadata_object, /*with_tags=*/ false);
                 if (meta)
                     object_info->setObjectMetadata(*meta);
             }
@@ -142,19 +130,14 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
 void ReadBufferIterator::setNumRowsToLastFile(size_t num_rows)
 {
     /// Same as `StorageObjectStorageSource::addNumRowsToCache`: the key does not include the compression method.
-    /// A file of `sftp` is read only up to its size at the listing, see `ObjectInfo::read_bounded_by_listed_size`.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
-        && object_storage->getType() != ObjectStorageType::SFTP)
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
         schema_cache.addNumRows(getKeyForSchemaCache(*current_object_info, *format), num_rows);
 }
 
 void ReadBufferIterator::setSchemaToLastFile(const ColumnsDescription & columns)
 {
-    /// See `tryGetColumnsFromCache`. As for row counts, a file of `sftp` is read only up to its size at the listing:
-    /// if it grew in the meantime, the schema was inferred from a prefix, and an entry registered after the append
-    /// would still be considered valid against the file's modification time.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
-        && object_storage->getType() != ObjectStorageType::SFTP)
+    /// See `tryGetColumnsFromCache`.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
         schema_cache.addColumns(getKeyForSchemaCache(*current_object_info, *format), columns);
 }
 

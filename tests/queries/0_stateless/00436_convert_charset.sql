@@ -1,8 +1,5 @@
 -- Tags: no-fasttest
 
--- The mojibake below has C1 controls; keep control characters raw to preserve the reference.
-SET output_format_pretty_display_control_characters = 0;
-
 SELECT
     'абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ' AS orig,
     hex(convertCharset(orig, 'utf-8', 'cp1251') AS cp1251) AS cp1251_hex,

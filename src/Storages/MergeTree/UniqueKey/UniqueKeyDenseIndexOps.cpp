@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 
 #include <Core/Settings.h>
-#include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -78,11 +77,12 @@ enum class DenseIndexSSTStatus
 /// row and rejects Nullable UK columns, so an entry-count mismatch flags exactly
 /// that stale case.
 /// `reason` is filled for the log/exception message.
-DenseIndexSSTStatus classifyDenseIndexSST(const DataPartStoragePtr & storage, UInt64 expected_rows, String & reason)
+DenseIndexSSTStatus classifyDenseIndexSST(
+    const DataPartStoragePtr & storage, UInt64 expected_rows, const ReadSettings & read_settings, String & reason)
 {
     try
     {
-        auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+        auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME, read_settings);
 
         auto verify_status = reader->verifyChecksum();
         if (!verify_status.ok())
@@ -163,7 +163,8 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
         /// validity/generation marker written alongside it, so an unchanged file
         /// loads without a full re-read.
         String reason;
-        switch (classifyDenseIndexSST(part->getDataPartStoragePtr(), part->rows_count, reason))
+        switch (classifyDenseIndexSST(
+            part->getDataPartStoragePtr(), part->rows_count, data.getContext()->getReadSettings(), reason))
         {
             case DenseIndexSSTStatus::Valid:
                 return;
@@ -226,12 +227,11 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 #if USE_ROCKSDB
         Stopwatch rebuild_watch;
         Block accumulated = readUniqueKeyColumns(data, part, metadata_snapshot, uk_names);
-        /// A merge checks each source's entry count against `rows_count`, so the index must hold every row.
-        if (accumulated.rows() != part->rows_count)
+        if (accumulated.rows() == 0)
             throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded {} rows; "
+                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded 0 rows; "
                 "cannot rebuild dense index",
-                part->name, part->rows_count, accumulated.rows());
+                part->name, part->rows_count);
 
         const UInt64 rows = accumulated.rows();
         /// Densify the accumulated UK columns: chunk columns are densified in
@@ -294,16 +294,6 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 }
 
 
-void UniqueKeyDenseIndexOps::copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync)
-{
-    auto in = source.readFile(SSTIndexWriter::FILE_NAME, getReadSettings(), std::nullopt);
-    auto out = destination.writeFile(SSTIndexWriter::FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, {});
-    copyData(*in, *out);
-    out->finalize();
-    if (fsync)
-        out->sync();
-}
-
 void UniqueKeyDenseIndexOps::onPartAttach(MutableDataPartPtr & part) const
 {
     if (!part)
@@ -327,12 +317,6 @@ Block UniqueKeyDenseIndexOps::readUniqueKeyColumns(
     /// lightweight-delete filter out (deadness is tracked by the DeleteBitmap).
     auto context = Context::createCopy(data.getContext());
     context->setSetting("apply_deleted_mask", false);
-    /// The rebuild reads the whole part, so the profile's read limits and index requirements must not apply.
-    context->setSetting("force_index_by_date", false);
-    context->setSetting("force_primary_key", false);
-    for (const auto * name : {"max_rows_to_read", "max_bytes_to_read", "max_rows_to_read_leaf", "max_bytes_to_read_leaf"})
-        context->setSetting(name, Field(UInt64(0)));
-    context->resetSettingsToDefaultValue({"force_data_skipping_indices", "force_optimize_projection", "force_optimize_projection_name"});
     auto mutations_snapshot = data.getMutationsSnapshot({});
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(
         std::const_pointer_cast<const IMergeTreeDataPart>(part), mutations_snapshot);

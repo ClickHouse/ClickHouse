@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 #include <base/types.h>
 
@@ -12,6 +11,7 @@
 namespace DB
 {
 
+class IProcessor;
 class ISpillable;
 class ReadProgressCallback;
 class StepProfiler;
@@ -29,8 +29,8 @@ private:
     std::mutex mutex;
     bool wake_flag = false;
 
-    /// The node of the currently processing processor.
-    ExecutingGraph::Node * node = nullptr;
+    /// Currently processing processor.
+    IProcessor * processor = nullptr;
 
     /// Exception from executing thread itself.
     std::exception_ptr exception;
@@ -69,14 +69,15 @@ public:
     void wakeUp();
 
     /// Methods to access/change currently executing task.
-    [[nodiscard]] bool hasTask() const { return node != nullptr; }
-    void setTask(ExecutingGraph::Node * task) { node = task; }
-    [[nodiscard]] ExecutingGraph::Node * getTask() const { return node; }
-    ExecutingGraph::Node * popTask() { return std::exchange(node, nullptr); }
+    bool hasTask() const { return processor != nullptr; }
+    void setTask(IProcessor * task) { processor = task; }
+    IProcessor * getTask() const { return processor; }
+    IProcessor * popTask() { return std::exchange(processor, nullptr); }
     bool executeTask(ISpillable * spill_target = nullptr);
 
     void setException(std::exception_ptr exception_);
     std::exception_ptr getException();
+    void rethrowExceptionIfHas();
 
     /// Hands the recorded intervals to the profiler; called once, after the thread finished.
     void flushWorkIntervals();
