@@ -1,0 +1,12 @@
+queued_wait: [('up','api')]	1
+several_blocks: [('up','0'),('up','1'),('up','2'),('up','api')]	4
+deduplicated: [('down','api'),('up','0'),('up','1'),('up','2'),('up','api')]	5
+reads_target: [('copy','api'),('down','api'),('up','0'),('up','1'),('up','2'),('up','api')]	6
+target_has_view: [('copy','api'),('down','api'),('up','0'),('up','1'),('up','2'),('up','api'),('viewed','api')]	7
+rows in the view: 1
+-- route of each query
+queued_wait	1
+several_blocks	0
+deduplicated	0
+reads_target	0
+target_has_view	0
