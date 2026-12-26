@@ -4708,7 +4708,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     if (skip_ranges_analysis)
     {
         if (indexes->use_skip_indexes)
-            MergeTreeDataSelectExecutor::checkForcedSkipIndexes(indexes->skip_indexes, settings);
+            MergeTreeDataSelectExecutor::checkForcedSkipIndexes(indexes->skip_indexes, data, context_);
         LOG_DEBUG(log, "Skipping the analysis of ranges to read: the query takes no row from this read");
         result.total_parts = total_parts;
         result.parts_before_pk = parts_before_pk;
@@ -4747,6 +4747,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
     {
+        .data = data,
         .metadata_snapshot = metadata_snapshot,
         .mutations_snapshot = mutations_snapshot,
         .query_info = query_info_,
