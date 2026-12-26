@@ -67,6 +67,7 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
+#include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1032,21 +1033,98 @@ void ClientBase::adjustQueryEnd(
 }
 
 
+/// `EXPLAIN` must resolve the same sources and destination as the statement it explains.
+static const IAST * unwrapExplain(const IAST * query)
+{
+    while (const auto * explain = query->as<ASTExplainQuery>())
+    {
+        if (!explain->getExplainedQuery())
+            break;
+        query = explain->getExplainedQuery().get();
+    }
+    return query;
+}
+
+
+/// An uploaded table takes precedence over an unqualified destination on the server.
+/// `CREATE TABLE` qualifies its destination with the current database, except for temporary tables.
+static String getUnqualifiedWriteTarget(const IAST & query, const NameToNameMap & parameters)
+{
+    const auto * statement = unwrapExplain(&query);
+    ASTPtr target;
+    if (const auto * insert = statement->as<ASTInsertQuery>())
+    {
+        if (insert->table_id)
+            return insert->table_id.hasDatabase() ? String{} : insert->table_id.table_name;
+        if (!insert->database)
+            target = insert->table;
+    }
+    else if (const auto * create = statement->as<ASTCreateQuery>(); create && create->isTemporary())
+        target = create->table;
+
+    if (!target)
+        return {};
+    if (!target->as<ASTIdentifier &>().isParam())
+        return getIdentifierName(target);
+
+    /// Substitute on a copy of the whole query, as on the server. `SETTINGS param_*` on the
+    /// statement or an enclosing `EXPLAIN` can override the destination for this query only.
+    auto resolved = query.clone();
+    ReplaceQueryParameterVisitor(parameters).visit(resolved);
+    const auto * resolved_statement = unwrapExplain(resolved.get());
+    if (const auto * insert = resolved_statement->as<ASTInsertQuery>())
+        return insert->getTable();
+    return resolved_statement->as<const ASTCreateQuery &>().getTable();
+}
+
+
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
-    const auto * select = parsed_query->as<ASTSelectWithUnionQuery>();
-    bool has_external_data = !external_tables.empty() || !external_scalars.empty();
-    if (!select && has_external_data)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "External tables could be sent only with select query");
+    ExternalTablesData tables;
+    if (external_tables.empty() && external_scalars.empty())
+    {
+        connection->sendExternalTablesData(tables);
+        return;
+    }
 
-    if (isEmbeeddedClient() && has_external_data)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded more");
+    if (isEmbeeddedClient())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded mode");
+
+    const auto * statement = unwrapExplain(parsed_query.get());
+    const auto * insert = statement->as<ASTInsertQuery>();
+    const auto * create = statement->as<ASTCreateQuery>();
+    const bool can_use_external_data = statement->as<ASTSelectWithUnionQuery>()
+        || statement->as<ASTDescribeQuery>()
+        || (insert && insert->select)
+        || (create && create->select && !create->attach && !create->isView());
+
+    if (!can_use_external_data)
+    {
+        if (!is_interactive)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "External data requires SELECT, DESCRIBE, INSERT SELECT, CREATE TABLE AS SELECT or EXPLAIN of such a query");
+
+        /// The server still expects the end of external data, even for a query such as `SET`.
+        connection->sendExternalTablesData(tables);
+        return;
+    }
+
+    const auto target = external_tables.empty() ? String{} : getUnqualifiedWriteTarget(*parsed_query, query_parameters);
+    for (auto & table : external_tables)
+    {
+        if (!target.empty() && table.name == target)
+        {
+            if (!is_interactive)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "External table {} would shadow the destination table. Qualify the destination with its database or rename the external table",
+                    backQuoteIfNeed(target));
+            continue;
+        }
+        tables.emplace_back(table.getData(client_context));
+    }
 
     Scalars scalars;
-    std::vector<ExternalTableDataPtr> tables;
-    for (auto & table : external_tables)
-        tables.emplace_back(table.getData(client_context));
     for (auto & table : external_scalars)
         scalars[table.name] = table.getScalar(client_context);
 
