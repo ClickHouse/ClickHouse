@@ -5,6 +5,7 @@
 #include <Core/ServerUUID.h>
 #include <IO/ReadPipeline.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
@@ -1184,7 +1185,7 @@ catch (...)
 }
 
 
-TEST(ReadPipeline, DecryptionBoundHeaderReadWithCacheCanBeCleared)
+TEST(ReadPipeline, DecryptionBoundHeaderReadWithCacheLiftsHeaderBound)
 try
 {
     const SecretString inner_key("0123456789abcdef");
@@ -1227,15 +1228,28 @@ try
         [inner_key](UInt128, const String &) { return SecretString(inner_key); });
     pipeline.boundEncryptionHeaderRead();
 
-    auto buf = pipeline.build();
-    ASSERT_TRUE(buf != nullptr);
+    /// Both `read_bounds` and `read_until_position` set for reading the headers must be lifted
+    /// once `build` returns, so the caller can read immediately without calling `setReadUntilEnd`.
+    {
+        auto buf = pipeline.build();
+        ASSERT_TRUE(buf != nullptr);
 
-    /// Header read bounded the source to `2 * Header::kSize` (0 plaintext bytes).
-    /// Calling `setReadUntilEnd()` must clear that header-only bound across both layers.
-    buf->setReadUntilEnd();
-    String full;
-    readStringUntilEOF(full, *buf);
-    EXPECT_EQ(full, plaintext);
+        String full;
+        readStringUntilEOF(full, *buf);
+        EXPECT_EQ(full, plaintext);
+    }
+
+    /// An empty `ReadBufferFromFileView` slice at a non-zero offset does not call
+    /// `setReadUntilPosition` on the wrapped buffer before seeking to `left_bound`.
+    /// Lifting the header-only right bound ensures that seek is not clamped to 0.
+    {
+        auto buf = pipeline.build();
+        ASSERT_TRUE(buf != nullptr);
+
+        ReadBufferFromFileView empty_view(std::move(buf), "empty_member", 100, 100);
+        EXPECT_EQ(empty_view.seek(0, SEEK_SET), 0);
+        EXPECT_TRUE(empty_view.eof());
+    }
 }
 catch (...)
 {
