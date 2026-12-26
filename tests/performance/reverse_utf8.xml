@@ -1,0 +1,68 @@
+<!-- Each column is one kind of text, built from hashes of the row number, so that it is the same in each run and not periodic.
+     `french` has about 6% of accents, 1 row of 100 in `url` is not ASCII, 1 row of 100 in `russian_cut` ends in the
+     middle of a character, and `french_latin1` is `french` in Latin-1, so nearly all its rows are not valid UTF-8. -->
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>russian</value>
+                <value>russian_short</value>
+                <value>chinese</value>
+                <value>emoji</value>
+                <value>french</value>
+                <value>url</value>
+                <value>russian_cut</value>
+                <value>random_bytes</value>
+                <value>french_latin1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE reverse_utf8
+        (
+            russian String,
+            russian_short String,
+            chinese String,
+            emoji String,
+            french String,
+            url String,
+            russian_cut String,
+            random_bytes String,
+            french_latin1 String
+        ) ENGINE = Memory
+    </create_query>
+
+    <fill_query>
+        INSERT INTO reverse_utf8
+        SELECT
+            translateUTF8(substring(digits, 1, 20 + hash % 40), '0123456789ABCDEF', '  аеинтослрвкмдп') AS russian,
+            translateUTF8(substring(digits, 1, 3 + hash % 8), '0123456789ABCDEF', 'аеинтослрвкмдпуя'),
+            translateUTF8(substring(digits, 1, 15 + hash % 30), '0123456789ABCDEF', '的一是不了人我在有他这为之大来以'),
+            translateUTF8(substring(digits, 1, 10 + hash % 20), '0123456789ABCDEF', '😀😁😂😃😄😅😆😇😈😉😊😋😌😍😎😏'),
+            translateUTF8(substring(digits, 1, 30 + hash % 60), '0123456789ABCDEF', 'éabcdefgilmnoprs') AS french,
+            concat('https://example.com/', lower(substring(digits, 1, 20 + hash % 60)), if(cityHash64(number, 1) % 100 = 0, 'ж', '')),
+            concat(russian, if(cityHash64(number, 1) % 100 = 0, '\xD0', '')),
+            substring(bytes, 1, hash % 48),
+            replaceAll(french, 'é', '\xE9')
+        FROM
+        (
+            SELECT
+                number,
+                cityHash64(number) AS hash,
+                concat(sipHash128(number, 1), sipHash128(number, 2), sipHash128(number, 3)) AS bytes,
+                hex(bytes) AS digits
+            FROM numbers(3000000)
+        )
+    </fill_query>
+
+    <query>SELECT reverseUTF8({column}) FROM reverse_utf8 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS reverse_utf8</drop_query>
+</test>

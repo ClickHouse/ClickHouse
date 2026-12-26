@@ -144,7 +144,10 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            FormattedData = 15,             /// A part of the data of the query encoded in the input format (compressed or not), sent
+            DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
+                                            /// sent by the initiator to each replica along with the query.
+
+            FormattedData = 16,             /// A part of the data of the query encoded in the input format (compressed or not), sent
                                             /// after `FormattedDataRequest`. The parts are not aligned to rows. An empty one ends the data.
 
             MAX = FormattedData,

@@ -187,6 +187,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool enable_json_ast_dialect;
     extern const SettingsBool enable_polyglot_dialect;
@@ -204,7 +205,7 @@ namespace Setting
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsSetOperationMode except_default_mode;
-    extern const SettingsString framing_output_format;
+    extern const SettingsFramingOutputFormat framing_output_format;
     extern const SettingsBool implicit_transaction;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsSetOperationMode intersect_default_mode;
@@ -2402,6 +2403,7 @@ void wrapPerArmConstructionSettings(
 static void applyQueryConstructionSettings(
     ASTPtr & ast,
     ContextMutablePtr context,
+    QueryProcessingStage::Enum stage,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks)
@@ -2421,7 +2423,7 @@ static void applyQueryConstructionSettings(
         if (const ASTPtr & explained = explain_query->getExplainedQuery())
         {
             ASTPtr wrapped = explained;
-            applyQueryConstructionSettings(wrapped, context, max_query_size, max_parser_depth, max_parser_backtracks);
+            applyQueryConstructionSettings(wrapped, context, stage, max_query_size, max_parser_depth, max_parser_backtracks);
             if (wrapped != explained)
                 explain_query->replaceExplainedQuery(wrapped);
         }
@@ -2489,8 +2491,14 @@ static void applyQueryConstructionSettings(
     const Float64 limit_setting = settings[Setting::limit];
     const Float64 offset_setting = settings[Setting::offset];
 
+    /// The planner applies `additional_result_filter` to each `SELECT` of a set operation, using that `SELECT`'s own column names.
+    /// A subquery is always planned to the `Complete` stage, so the wrap would ignore a requested intermediate stage.
+    const bool wrap_set_operation_for_result_filter = stage == QueryProcessingStage::Complete
+        && !settings[Setting::additional_result_filter].value.empty()
+        && base_select->list_of_selects->children.size() > 1;
+
     if (select_expr.empty() && filter_expr.empty() && order_expr.empty() && sort_expr.empty()
-        && limit_setting == 0 && offset_setting == 0)
+        && limit_setting == 0 && offset_setting == 0 && !wrap_set_operation_for_result_filter)
         return;
 
     if (!sort_expr.empty() && !order_expr.empty())
@@ -3377,7 +3385,7 @@ static BlockIO executeQueryImpl(
             const auto client_interface = context->getClientInfo().interface;
 
             if (client_interface == ClientInfo::Interface::HTTP
-                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+                && settings[Setting::framing_output_format] != FramingOutputFormat::None)
             {
                 const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
                 if (query_with_output && query_with_output->out_file)
@@ -3468,7 +3476,7 @@ static BlockIO executeQueryImpl(
             /// every protocol (HTTP URL parameters, an in-query `SETTINGS` clause, the native TCP
             /// protocol). The HTTP-only `compression` setting (response-body shaping) is the only one
             /// that is still consumed before execution by `HTTPHandler`.
-            applyQueryConstructionSettings(out_ast, context,
+            applyQueryConstructionSettings(out_ast, context, stage,
                 max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
             /// A subquery's OWN `SETTINGS` clause (e.g. `… FROM (SELECT … SETTINGS filter = 'a > 0',
@@ -5033,8 +5041,8 @@ FramingFormatPtr createFramingFormatIfApplicable(
     if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
         return nullptr;
 
-    const String & framing_name = context->getSettingsRef()[Setting::framing_output_format].value;
-    if (boost::iequals(framing_name, "None"))
+    const FramingOutputFormat framing_format = context->getSettingsRef()[Setting::framing_output_format];
+    if (framing_format == FramingOutputFormat::None)
         return nullptr;
 
     FormatSettings format_settings = output_format_settings ? *output_format_settings : getFormatSettings(context);
@@ -5054,7 +5062,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     }
 
     auto framing = createFramingFormat(
-        framing_name, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
+        framing_format, ostr, format_settings, {.is_http = true, .binary_payload = binary_payload});
 
     /// A text framing embeds the output bytes as UTF-8 text, so an output format that can produce
     /// non-textual output would corrupt the stream. `EventStream` handles this by base64-encoding
@@ -5123,7 +5131,7 @@ void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQue
         return;
 
     const Settings & settings = context->getSettingsRef();
-    const bool framing_enabled = !boost::iequals(settings[Setting::framing_output_format].value, "None");
+    const bool framing_enabled = settings[Setting::framing_output_format] != FramingOutputFormat::None;
 
     const auto client_logs_level = settings[Setting::send_logs_level];
     if (framing_enabled && client_logs_level != LogsLevel::none)
@@ -5432,7 +5440,7 @@ void executeQuery(
         /// back to a plain HTTP error body.
         const bool unusable_for_framed_exception = output_format && !output_format->getFraming()
             && context->getClientInfo().interface == ClientInfo::Interface::HTTP
-            && !boost::iequals(context->getSettingsRef()[Setting::framing_output_format].value, "None");
+            && context->getSettingsRef()[Setting::framing_output_format] != FramingOutputFormat::None;
 
         if (!output_format || unusable_for_framed_exception)
         {

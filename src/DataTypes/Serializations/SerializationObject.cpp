@@ -29,6 +29,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_ARRAY_SIZE;
@@ -575,7 +576,7 @@ void SerializationObject::checkPathIsNotTyped(const String & path, bool native_f
     /// Such a path would be stored in the column twice, giving the object two values under one key.
     if (typed_paths_serializations.contains(path))
         throw Exception(
-            native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+            native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
             "Path {} of an Object column is stored as a dynamic path, but it is a typed path in the type of the column",
             path);
 }
@@ -831,7 +832,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
             /// A duplicate would leave the column with fewer dynamic paths than the data has.
             if (structure_state->dynamic_paths.size() != structure_state->sorted_dynamic_paths->size())
                 throw Exception(
-                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
                     "Duplicate path in the list of dynamic paths of an Object column");
 
             /// If we have V3 Object serialization, read shared data serialization version.
@@ -1155,7 +1156,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
 
             if (typed_paths[path]->size() != prev_num_rows + limit)
                 throw Exception(
-                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
                     "Unexpected size of typed path {} in flattened Object column: {}. Expected size {}",
                     path,
                     typed_paths[path]->size() - prev_num_rows,
@@ -1174,7 +1175,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
 
             if (flattened_paths_columns.back()->size() != limit)
                 throw Exception(
-                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
+                    settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
                     "Unexpected size of flattened path {} in flattened Object column: {}. Expected size {}",
                     path,
                     flattened_paths_columns.back()->size(),
@@ -1234,13 +1235,13 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
     for (const auto & [path, path_column] : typed_paths)
     {
         if (path_column->size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of typed path {}: {}. Expected size {}", path, path_column->size(), expected_size);
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA, "Unexpected size of typed path {}: {}. Expected size {}", path, path_column->size(), expected_size);
     }
 
     for (const auto & [path, path_column] : dynamic_paths)
     {
         if (path_column->size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {}. Expected size {}", path, path_column->size(), expected_size);
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA, "Unexpected size of dynamic path {}: {}. Expected size {}", path, path_column->size(), expected_size);
     }
 
     if (settings.native_format)
