@@ -503,14 +503,16 @@ void validateColumnsAgainstVirtuals(
 }
 
 
-void checkStorageSettingNames(const StorageFactory::Arguments & args)
+void checkStorageSettingNames(const StorageFactory::Arguments & args, bool engine_rejects_unknown_changes)
 {
     if (!args.storage_def || !args.storage_def->settings)
         return;
 
     const auto local_context = args.getLocalContext();
 
-    if (isReplayedTableDefinition(args.mode, args.query, local_context))
+    /// A refreshable materialized view re-creating its target from the view's own stored definition is not a
+    /// replay in the sense of `isReplayedTableDefinition`, but its setting names were already judged when stored.
+    if (isReplayedTableDefinition(args.mode, args.query, local_context) || local_context->isStorageSettingsFromStoredMetadata())
         return;
 
     /// A name that is neither a setting of this engine nor a query setting of this context is no setting at
@@ -520,10 +522,10 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args)
     chassert(features.has_builtin_setting_fn != nullptr);
     const Settings & query_settings = local_context->getSettingsRef();
     const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
-    auto check = [&](std::string_view name)
+    auto reject = [&](std::string_view name, bool can_be_ignored)
     {
-        if (features.has_builtin_setting_fn(name) || query_settings.has(name))
-            return;
+        if (!can_be_ignored)
+            throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for storage {}", name, args.engine_name);
 
         if (throw_on_unknown)
             throw Exception(
@@ -536,15 +538,20 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args)
             "Ignoring unknown setting '{}' for storage {} of table {}, because `throw_on_unknown_storage_setting` is disabled",
             name, args.engine_name, args.table_id.getNameForLogs());
     };
+    auto check = [&](std::string_view name, bool can_be_ignored)
+    {
+        if (!features.has_builtin_setting_fn(name) && !query_settings.has(name))
+            reject(name, can_be_ignored);
+    };
 
     for (const auto & change : args.storage_def->settings->changes)
-        check(change.name);
+        check(change.name, /* can_be_ignored */ !engine_rejects_unknown_changes);
     /// `name = DEFAULT` is parsed into `default_settings`, not `changes`, and is serialized back into the stored definition.
     for (const auto & name : args.storage_def->settings->default_settings)
-        check(name);
-    /// `param_x = ...` lands in `query_parameters` with the prefix stripped, and only a standalone `SET` reads that payload.
+        check(name, /* can_be_ignored */ true);
+    /// `param_x = ...` lands in `query_parameters` with the prefix stripped, and nothing hoists a name out of it.
     for (const auto & parameter : args.storage_def->settings->query_parameters)
-        check(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
+        reject(QUERY_PARAMETER_NAME_PREFIX + parameter.first, /* can_be_ignored */ true);
 }
 
 
