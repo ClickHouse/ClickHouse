@@ -194,7 +194,7 @@ PipelineExecutor::PipelineExecutor(std::shared_ptr<Processors> processors, Query
     try
     {
         graph = std::make_unique<ExecutingGraph>(
-            processors, profile_processors, process_list_element ? process_list_element->getMemoryReservation() : nullptr);
+            processors, profile_processors, process_list_element ? process_list_element->getMemoryReservationForSpilling() : nullptr);
     }
     catch (Exception & exception)
     {
@@ -226,7 +226,7 @@ PipelineExecutor::~PipelineExecutor()
 
 void PipelineExecutor::detachSpillables()
 {
-    if (auto * reservation = process_list_element ? process_list_element->getMemoryReservation() : nullptr)
+    if (auto * reservation = process_list_element ? process_list_element->getMemoryReservationForSpilling() : nullptr)
         reservation->removeSpillListener(tasks);
     graph->detachSpillables();
 }
@@ -714,7 +714,7 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
     tasks.init(num_threads, 1, cpu_slots, profile_processors, trace_processors,
         read_progress_callback.get(), step_profiler.get(), process_list_element.get());
     const size_t initial_parallel = tasks.fill(queue, async_queue);
-    if (auto * reservation = process_list_element ? process_list_element->getMemoryReservation() : nullptr)
+    if (auto * reservation = process_list_element ? process_list_element->getMemoryReservationForSpilling() : nullptr)
         reservation->addSpillListener(tasks);
 
     /// For multi-source pipelines (e.g. UNION ALL of N subqueries) this prevents the pipeline from being

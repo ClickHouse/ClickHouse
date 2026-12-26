@@ -293,6 +293,9 @@ public:
         return memory_reservation.get();
     }
 
+    /// The memory reservation if the workload scheduler can ask the query to spill, otherwise nullptr.
+    MemoryReservation * getMemoryReservationForSpilling() const;
+
     bool hasThreadGroup() const
     {
         return bool(thread_group);

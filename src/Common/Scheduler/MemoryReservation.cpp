@@ -285,9 +285,6 @@ void MemoryReservation::notifySpillRequested()
 
 ResourceCost MemoryReservation::updateReclaimable(const ISpillable * spillable, bool report)
 {
-    if (!spilling_enabled)
-        return 0;
-
     ResourceCost total_bytes = 0;
     {
         std::lock_guard report_lock(spillable->report_mutex);
@@ -356,7 +353,7 @@ ResourceCost MemoryReservation::takeSpillRequest(
     if (entry.scheduled_owner != scheduled_owner)
         return 0;
     entry.scheduled_owner = nullptr;
-    if (!spilling_enabled || spillable_bytes <= 0 || spillable_bytes < min_bytes_to_spill)
+    if (spillable_bytes <= 0 || spillable_bytes < min_bytes_to_spill)
         return 0;
 
     if (kill_reason || fail_reason || removed || enqueued_spill <= 0)

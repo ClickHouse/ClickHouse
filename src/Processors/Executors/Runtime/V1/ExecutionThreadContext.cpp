@@ -97,13 +97,15 @@ static bool checkCanAddAdditionalInfoToException(const DB::Exception & exception
            && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
-static void executeJob(IProcessor & processor, ReadProgressCallback * read_progress_callback,
+static void executeJob(ExecutingGraph::Node & node, ReadProgressCallback * read_progress_callback,
     QueryStatus * process_list_element, ISpillable * spill_target)
 {
+    IProcessor & processor = *node.processor();
     try
     {
-        auto components = processor.getSpillables();
-        MemoryReservation * reservation = !components.empty() && process_list_element ? process_list_element->getMemoryReservation() : nullptr;
+        /// Empty unless the workload scheduler can ask the query to spill.
+        const auto & components = node.registered_spillables;
+        MemoryReservation * reservation = components.empty() ? nullptr : process_list_element->getMemoryReservation();
         for (auto * spillable : components)
         {
             if (spill_target && spillable != spill_target)
@@ -225,7 +227,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     bool success = true;
     try
     {
-        executeJob(*processor, read_progress_callback, process_list_element, spill_target);
+        executeJob(*node, read_progress_callback, process_list_element, spill_target);
         if (!spill_target)
             ++processor->num_executed_jobs;
     }

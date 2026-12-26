@@ -4,7 +4,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Common/CurrentThread.h>
-#include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 
 namespace DB
@@ -28,10 +27,7 @@ bool isSpillingDrivenByWorkload(const Settings & settings)
     if (!query_context)
         return false;
     const auto query_status = query_context->getProcessListElement();
-    if (!query_status)
-        return false;
-    const auto * reservation = query_status->getMemoryReservation();
-    return reservation && reservation->isSpillingEnabled();
+    return query_status && query_status->getMemoryReservationForSpilling();
 }
 
 }

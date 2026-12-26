@@ -2,7 +2,6 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Common/Scheduler/MemoryReservation.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 namespace DB
@@ -50,10 +49,7 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
 {
-    if (!process_list_element || !temp_data_on_disk)
-        return false;
-    const auto * reservation = process_list_element->getMemoryReservation();
-    return reservation && reservation->isSpillingEnabled();
+    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservationForSpilling();
 }
 
 }

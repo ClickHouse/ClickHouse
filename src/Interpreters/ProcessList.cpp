@@ -647,6 +647,12 @@ void QueryStatus::releaseQuerySlot()
     query_slot.reset();
 }
 
+MemoryReservation * QueryStatus::getMemoryReservationForSpilling() const
+{
+    std::lock_guard lock(memory_reservation_mutex);
+    return memory_reservation && memory_reservation->isSpillingEnabled() ? memory_reservation.get() : nullptr;
+}
+
 void QueryStatus::releaseMemoryReservation()
 {
     MemoryReservationPtr delete_memory_reservation;
