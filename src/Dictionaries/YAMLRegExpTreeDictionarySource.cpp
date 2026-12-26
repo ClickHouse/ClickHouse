@@ -60,19 +60,20 @@ namespace ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_PARSE_YAML;
     extern const int INVALID_CONFIG_PARAMETER;
+    extern const int PATH_ACCESS_DENIED;
 }
 
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory);
 void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 {
-    auto create_table_source = [=](const String & /* name */,
-                                   const DictionaryStructure & dict_struct,
-                                   const Poco::Util::AbstractConfiguration & config,
-                                   const String & config_prefix,
+    auto create_table_source = [=]([[maybe_unused]] const String & name,
+                                   [[maybe_unused]] const DictionaryStructure & dict_struct,
+                                   [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
+                                   [[maybe_unused]] const String & config_prefix,
                                    Block & ,
-                                   ContextPtr global_context,
+                                   [[maybe_unused]] ContextPtr global_context,
                                    const String &,
-                                   bool created_from_ddl) -> DictionarySourcePtr
+                                   [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr
     {
 #if USE_YAML_CPP
         if (dict_struct.has_expressions)
@@ -94,7 +95,6 @@ void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 
         return std::make_unique<YAMLRegExpTreeDictionarySource>(filepath, dict_struct, context, created_from_ddl);
 #else
-        UNUSED(dict_struct, config, config_prefix, global_context, created_from_ddl);
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `{}` is disabled because ClickHouse was built without yaml_cpp support",
@@ -367,8 +367,12 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(
 {
     key_name = (*structure.key)[0].name;
 
-    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
-        checkDictionarySourcePathIsInsideUserFiles(filepath_, context->getUserFilesPath());
+    const auto user_files_path = context->getUserFilesPath();
+
+    if (created_from_ddl && !fileOrSymlinkPathStartsWith(filepath_, user_files_path))
+    {
+        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File {} is not inside {}", filepath_, user_files_path);
+    }
 }
 
 YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(const YAMLRegExpTreeDictionarySource & other)

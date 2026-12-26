@@ -13,7 +13,7 @@
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
-#include <algorithm>
+#include <boost/range/algorithm/sort.hpp>
 
 
 namespace DB

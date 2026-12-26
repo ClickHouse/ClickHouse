@@ -4,10 +4,9 @@
 With idx_b (minmax, hypothetical):
 --- drop/recreate: new table does NOT see old index ---
 (none):
---- drop/recreate: the index of the dropped table is gone ---
+--- drop/recreate: stale entry is removable by name ---
 0
-Hypothetical index 'idx_b' does not exist
-drop if exists ok
+0
 --- drop/recreate: re-creating the index purges the stale entry ---
 1
 --- IF NOT EXISTS / DROP IF EXISTS edge cases ---

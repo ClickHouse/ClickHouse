@@ -66,7 +66,7 @@ public:
 
     [[nodiscard]] String getName() const override { return "deltaSumTimestamp"; }
 
-    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<ValueType>>(); }
+    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<ValueType>>(); }
 
     void NO_SANITIZE_UNDEFINED ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

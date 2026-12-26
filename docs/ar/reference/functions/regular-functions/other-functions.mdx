@@ -24,17 +24,15 @@ import { DeprecatedBadge } from "/snippets/ar/components/DeprecatedBadge/Depreca
 
 ## FQDN {#FQDN}
 
-أُضيف في: v20.1.0
+قُدِّم في: v20.1.0
 
 تعيد اسم النطاق المؤهل بالكامل لخادم ClickHouse.
-إذا نُفِّذت الدالة في سياق جدول موزّع، فإنها تُنشئ عمودًا عاديًا يحتوي على قيم خاصة بكل مقطع.
-وإلا فإنها تُعيد قيمة ثابتة.
 
 <Note>
   هذه الدالة غير حتمية: يمكن أن تعيد نتائج مختلفة للوسائط نفسها.
 </Note>
 
-**الصيغة**
+**الصياغة**
 
 ```sql
 FQDN()
@@ -2657,26 +2655,25 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 
 ## getMacro {#getMacro}
 
-أُضيف: v20.1.0
+أُضيف في: v20.1.0
 
 يعيد قيمة ماكرو من ملف تهيئة الخادم.
 تُعرَّف وحدات الماكرو في قسم [`<macros>`](/ar/reference/settings/server-settings/settings/other#macros) من ملف التهيئة، ويمكن استخدامها لتمييز الخوادم بأسماء مناسبة حتى لو كانت أسماء المضيفين الخاصة بها معقدة.
-إذا نُفِّذت الدالة في سياق جدول موزّع، فإنها تُنشئ عمودًا عاديًا بقيم مرتبطة بكل مقطع.
+إذا نُفِّذت الدالة في سياق جدول موزّع، فإنها تُنشئ عمودًا عاديًا بقيم مرتبطة بكل shard.
 
 يتطلب صلاحية `SELECT` على `system.macros`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
-ويتطلب أيضًا ألّا تكون هناك سياسة صفوف على `system.macros`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد الخطأ `ACCESS_DENIED`.
 
 <Note>
-  هذه الدالة غير حتمية: قد تُرجِع نتائج مختلفة للوسيطات نفسها.
+  هذه الدالة غير حتمية: قد تُرجِع نتائج مختلفة للمعاملات نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
 getMacro(name)
 ```
 
-**وسيطات**
+**وسيطات الدالة**
 
 * `name` — اسم الماكرو المطلوب استرجاعه. [`const String`](/ar/reference/data-types/string)
 
@@ -2734,24 +2731,23 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 ## getMergeTreeSetting {#getMergeTreeSetting}
 
-أُضيف: v25.6.0
+أُضيفت في: v25.6.0
 
 تُرجع القيمة الحالية لأحد إعدادات MergeTree.
 
 تتطلب صلاحية `SELECT` على `system.merge_tree_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
-وتتطلب ألّا تكون هناك أي سياسة صفوف على `system.merge_tree_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>
-  هذه الدالة غير حتمية: يمكنها إرجاع نتائج مختلفة للوسيطات نفسها.
+  هذه الدالة غير حتمية: يمكنها إرجاع نتائج مختلفة للوسائط نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
 getMergeTreeSetting(setting_name)
 ```
 
-**وسيطات**
+**وسيطات الدالة**
 
 * `setting_name` — اسم الإعداد. [`String`](/ar/reference/data-types/string)
 
@@ -2851,24 +2847,23 @@ SELECT getServerPort('tcp_port');
 
 ## getServerSetting {#getServerSetting}
 
-أُضيف: v25.6.0
+أُضيف في: v25.6.0
 
 يعيد القيمة المعينة حاليًا عند تزويده باسم إعداد الخادم.
 
 يتطلب صلاحية `SELECT` على `system.server_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
-يتطلب ألا تكون هناك سياسة صفوف على `system.server_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>
-  هذه الدالة غير حتمية: يمكن أن تُرجع نتائج مختلفة للوسيطات نفسها.
+  هذه الدالة غير حتمية: يمكن أن تُرجع نتائج مختلفة للوسائط نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
 getServerSetting(setting_name')
 ```
 
-**وسيطات**
+**وسيطات الدالة**
 
 * `setting_name` — اسم إعداد الخادم. [`String`](/ar/reference/data-types/string)
 
@@ -3778,73 +3773,6 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 │                          0 │ AggregateFunction(sum, UInt8) │
 │                          1 │ AggregateFunction(sum, UInt8) │
 └────────────────────────────┴───────────────────────────────┘
-```
-
-## intersectAggregations {#intersectAggregations}
-
-أُضيف في: v26.12.0
-
-تأخذ عدة حالات للدالة التجميعية نفسها وتُعيد الحالة التي كانت الدالة ستصل إليها
-لو جرى تجميع القيم الموجودة فيها جميعًا فقط، أي التقاطع بين مجموعات القيم المُجمَّعة.
-
-وهي تعمّم [`bitmapAnd`](/ar/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
-و[`uniqThetaIntersect`](/ar/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
-لتشمل كل دالة تجميعية تدعم تقاطع الحالات:
-
-* تحتفظ [`uniqExact`](/ar/reference/functions/aggregate-functions/uniqExact) و[`groupUniqArray`](/ar/reference/functions/aggregate-functions/groupUniqArray) (من دون المعلمة `max_size`) و[`groupBitmap`](/ar/reference/functions/aggregate-functions/groupBitmap) بمجموعة القيم كما هي بدقة، لذا تكون النتيجة دقيقة؛
-* تحتفظ [`uniq`](/ar/reference/functions/aggregate-functions/uniq) بعينة حتمية من قيم التجزئة الخاصة بالقيم، ويُجرى التقاطع على قيم التجزئة لا على القيم نفسها. وتُحسب النتيجة وفق أخذ العينات الأقل دقة بين الحالتين، لذا قد تكون أقل دقة من حالة مُجمَّعة من التقاطع مباشرةً. كما تُعَدّ القيم المختلفة التي تشترك في قيمة التجزئة نفسها ذات 32 بت قيمًا مشتركة، لذا قد تُظهر النتيجة تداخلًا طفيفًا بين مجموعات لا تشترك في أي قيمة: فمجموعتان منفصلتان تضم كل منهما 60 ألف قيمة تعطيان تطابقًا خاطئًا واحدًا تقريبًا، ومجموعتان منفصلتان تضم كل منهما مليون قيمة تعطيان بضع مئات. ولا يُعتمد على التقدير عندما يكون التقاطع صغيرًا مقارنةً بالمدخلات، لذا استخدم `uniqExact` أو `uniqTheta` في هذه الحالة؛
-* تطبّق [`uniqTheta`](/ar/reference/functions/aggregate-functions/uniqthetasketch) تقاطع ملخصات Theta.
-
-يمكن إنتاج الحالات باستخدام مُعدِّلات دوال التجميع التي تحتفظ بحالة الدالة المتداخلة، مثل `-If` أو `-Array`،
-أو باستخدام وسيطات `Nullable`. ولا يمكن إجراء تقاطع لحالات [`uniqCombined`](/ar/reference/functions/aggregate-functions/uniqCombined)
-و[`uniqHLL12`](/ar/reference/functions/aggregate-functions/uniqHLL12)،
-إذ لا يستطيع رسم HyperLogLog تحديد القيم التي يحتويها.
-
-**الصيغة**
-
-```sql
-intersectAggregations(state1[, state2, ...])
-```
-
-**الوسيطات**
-
-* `state1[, state2, ...]` — حالات الدالة التجميعية نفسها، أو حالات دوال تشترك في تمثيل الحالة نفسه، مثل `uniqState` و`uniqIfState` على الأنواع نفسها. [`AggregateFunction`](/ar/reference/data-types/aggregatefunction)
-
-**القيمة المُعادة**
-
-تُعيد حالة التقاطع، وتكون من نوع الوسيطة الأولى نفسه. [`AggregateFunction`](/ar/reference/data-types/aggregatefunction)
-
-**أمثلة**
-
-**التقاطع الدقيق**
-
-```sql title=Query
-SELECT finalizeAggregation(intersectAggregations(
-    uniqExactStateIf(number, number % 2 = 0),
-    uniqExactStateIf(number, number % 3 = 0),
-    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
-FROM numbers(1000);
-```
-
-```response title=Response
-┌─divisible_by_30─┐
-│              34 │
-└─────────────────┘
-```
-
-**تقاطع مجموعات القيم**
-
-```sql title=Query
-SELECT arraySort(finalizeAggregation(intersectAggregations(
-    groupUniqArrayStateIf(number % 10, number < 50),
-    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
-FROM numbers(100);
-```
-
-```response title=Response
-┌─res─────────┐
-│ [0,2,4,6,8] │
-└─────────────┘
 ```
 
 ## isConstant {#isConstant}
@@ -5171,73 +5099,6 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
-
-أُضيف في: v26.12.0
-
-تعرض خطة تنفيذ الاستعلام، كما هي مكتوبة في عمود `query_plan` ضمن [`system.query_log`](/ar/reference/system-tables/query_log) عندما يكون الإعداد [`log_query_plans`](/ar/reference/settings/session-settings/log-query#log_query_plans) مفعّلًا، في صورة الشجرة النصية التي يطبعها `EXPLAIN ANALYZE`.
-
-يجري التصيير بأفضل جهد ممكن، إذ يعرض ما تتضمنه الخطة من خطوات وتفاصيلها، والفهارس، والإسقاطات، والإحصاءات الخاصة بكل خطوة. وتُعرض الإسقاطات دائمًا، كما هو الحال مع `EXPLAIN ANALYZE projections = 1`. أما ملخص الاستعلام الذي يطبعه `EXPLAIN ANALYZE` فوق الشجرة فلا يُعرض، لأن وقت التخطيط وعدد الصفوف والبايتات المقروءة وذروة استخدام الذاكرة ليست جزءًا من الخطة، بل توجد في أعمدة أخرى من `system.query_log`.
-
-تُصيَّر الخطة الفارغة، مثل خطة صف `QueryStart`، في صورة سلسلة فارغة. أما الخطة التي تعذّر تسجيلها فتُصيَّر في صورة `Error: ` متبوعةً بالسبب، وكذلك الخطة الصادرة عن إصدار لا يستطيع هذا الخادم قراءته، وذلك حتى لا يتسبب صف واحد من هذا النوع في فشل استعلام يشمل صفوفًا كثيرة.
-
-**الصيغة**
-
-```sql
-planToASCII(query_plan)
-```
-
-**الوسيطات**
-
-* `query_plan` — خطة تنفيذ الاستعلام بتنسيق JSON، بالصيغة المخزَّنة بها في column `query_plan` ضمن `system.query_log`. [`JSON`](/ar/reference/data-types/newjson) أو [`String`](/ar/reference/data-types/string)
-
-**القيمة المعادة**
-
-خطة تنفيذ الاستعلام في صورة شجرة نصية. [`String`](/ar/reference/data-types/string)
-
-**أمثلة**
-
-**تصيير خطة آخر استعلام سُجِّلت له خطة**
-
-```sql title=Query
-SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
-SYSTEM FLUSH LOGS query_log;
-
-SELECT planToASCII(query_plan)
-FROM system.query_log
-WHERE type = 'QueryFinish' AND query_plan::String != '{}'
-ORDER BY event_time_microseconds DESC
-LIMIT 1
-FORMAT TSVRaw
-```
-
-```response title=Response
-Output: count()
-
-Expression ((Project names + Projection))
-│  I/O: rows 1 → 1 · 8 B → 8 B
-│    time 1.15 us (0.27%) · parallelism 0.95/1
-└──Aggregating
-   │  Keys:
-   │  Aggregates: count()
-   │  Skip merging: 0
-   │  Memory: bytes 4.10 KB
-   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
-   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
-   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
-   └──Expression (Before GROUP BY)
-      │  I/O: rows 334 → 334
-      │    time 1.09 us (0.26%) · parallelism 0.95/1
-      └──Filter ((WHERE + Change column names to column identifiers))
-         │  Filter column: number MOD 3 = 0
-         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
-         │    time 13.05 us (3.07%) · parallelism 0.99/1
-         └──ReadFromSystemNumbers
-               Output: number
-               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
-                 time 17.52 us (4.12%) · parallelism 0.99/1
-```
-
 ## queryID {#queryID}
 
 قُدِّمت في: v21.9.0
@@ -6105,67 +5966,6 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
-## timeAttribute {#timeAttribute}
-
-أُضيف في: v26.12.0
-
-تُعيد سمة الوقت للصف الحالي من الدفق، أي وقت الحدث الخاص به.
-
-بالنسبة إلى صف من جدول يُقرأ باستخدام `STREAM ... WATERMARK FOR column AS expression`، تكون القيمة المُعادة هي قيمة ذلك العمود.
-لا تُعدّ هذه القيمة عمودًا من أعمدة الجدول، ولذلك لا يمكن استخدام الدالة في `PREWHERE`.
-
-<Note>
-  هذه الدالة غير حتمية: قد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
-</Note>
-
-**الصيغة**
-
-```sql
-timeAttribute()
-```
-
-**الأسماء البديلة**: `rowTime`
-
-**الوسيطات**
-
-* لا يوجد.
-
-**القيمة المُعادة**
-
-تُعيد سمة الوقت للصف الحالي، بنوع العمود `WATERMARK FOR`. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
-
-**أمثلة**
-
-**وقت كل صف في الدفق**
-
-```sql title=Query
-SET enable_streaming_queries = 1;
-
-CREATE TABLE events
-(
-    ts DateTime,
-    x UInt64
-)
-ENGINE = MergeTree
-ORDER BY ts
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
-
-INSERT INTO events VALUES
-    ('2025-01-01 00:00:10', 1),
-    ('2025-01-01 00:00:20', 2);
-
-SELECT x, timeAttribute()
-FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
-ORDER BY x;
-```
-
-```response title=Response
-┌─x─┬─────timeAttribute()─┐
-│ 1 │ 2025-01-01 00:00:10 │
-│ 2 │ 2025-01-01 00:00:20 │
-└───┴─────────────────────┘
-```
-
 ## toColumnTypeName {#toColumnTypeName}
 
 أُضيف في: v1.1.0
@@ -6544,9 +6344,9 @@ LIMIT 10
 
 ## uniqThetaIntersect {#uniqThetaIntersect}
 
-أُضيف في: v22.9.0
+طُرح في: v22.9.0
 
-يُستخدم كائنان من نوع uniqThetaSketch لإجراء عملية التقاطع (عملية على المجموعات ∩)، وتكون النتيجة كائن uniqThetaSketch جديدًا.
+يُستخدم كائنان من نوع uniqThetaSketch لإجراء عملية التقاطع (عملية المجموعات ∩)، وتكون النتيجة كائن uniqThetaSketch جديدًا.
 
 **الصيغة**
 
@@ -6556,11 +6356,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **الوسيطات**
 
-* `uniqThetaSketch` — كائن uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — كائن uniqThetaSketch. [`Tuple`](/ar/reference/data-types/tuple) أو [`Array`](/ar/reference/data-types/array) أو [`Date`](/ar/reference/data-types/date) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`String`](/ar/reference/data-types/string) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Decimal`](/ar/reference/data-types/decimal)
 
 **القيمة المُعادة**
 
-كائن uniqThetaSketch جديد يحتوي على ناتج التقاطع. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+كائن uniqThetaSketch جديد يحتوي على ناتج التقاطع. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
@@ -6580,7 +6380,7 @@ FROM
 
 ## uniqThetaNot {#uniqThetaNot}
 
-أُضيف في: v22.9.0
+قُدِّم في: v22.9.0
 
 كائنان من نوع uniqThetaSketch لإجراء العملية الحسابية a&#95;not&#95;b (عملية على المجموعات ×)، وتكون النتيجة كائن uniqThetaSketch جديدًا.
 
@@ -6592,15 +6392,15 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **الوسيطات**
 
-* `uniqThetaSketch` — كائن uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — كائن uniqThetaSketch. [`Tuple`](/ar/reference/data-types/tuple) أو [`Array`](/ar/reference/data-types/array) أو [`Date`](/ar/reference/data-types/date) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`String`](/ar/reference/data-types/string) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Decimal`](/ar/reference/data-types/decimal)
 
 **القيمة المُعادة**
 
-يعيد كائن uniqThetaSketch جديدًا يحتوي على نتيجة a&#95;not&#95;b. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+يعيد كائن uniqThetaSketch جديدًا يحتوي على نتيجة a&#95;not&#95;b. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
-**مثال على الاستخدام**
+**مثال للاستخدام**
 
 ```sql title=Query
 SELECT finalizeAggregation(uniqThetaNot(a, b)) AS a_not_b, finalizeAggregation(a) AS a_cardinality, finalizeAggregation(b) AS b_cardinality
@@ -6618,7 +6418,7 @@ FROM
 
 أُضيف في: v22.9.0
 
-كائنان من نوع `uniqThetaSketch` لإجراء عملية الاتحاد (عملية على المجموعات ∪)، وتكون النتيجة `uniqThetaSketch` جديدًا.
+كائنان من نوع `uniqThetaSketch` لإجراء عملية الاتحاد (عملية مجموعات ∪)، وتكون النتيجة `uniqThetaSketch` جديدًا.
 
 **الصيغة**
 
@@ -6628,11 +6428,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **الوسيطات**
 
-* `uniqThetaSketch` — كائن uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — كائن uniqThetaSketch. [`Tuple`](/ar/reference/data-types/tuple) أو [`Array`](/ar/reference/data-types/array) أو [`Date`](/ar/reference/data-types/date) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`String`](/ar/reference/data-types/string) أو [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`Decimal`](/ar/reference/data-types/decimal)
 
 **القيمة المعادة**
 
-يُرجع كائن uniqThetaSketch جديدًا يحتوي على نتيجة الاتحاد. [`AggregateFunction(uniqTheta, T)`](/ar/reference/data-types/aggregatefunction)
+يُرجع كائن uniqThetaSketch جديدًا يحتوي على نتيجة الاتحاد. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
