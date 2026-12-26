@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-random-settings, no-random-merge-tree-settings, no-parallel-replicas, no-ordinary-database
+# Tags: long, no-random-settings, no-random-merge-tree-settings, no-parallel-replicas, no-ordinary-database, no-shared-merge-tree
 #
 # no-random-settings: the read-speed family (local_filesystem_read_method, max_read_buffer_size,
 # enable_filesystem_cache, use_page_cache_for_local_disks,
@@ -18,6 +18,10 @@
 # walk over every mark, and a finished range delivers rows before the cancel.
 # no-ordinary-database: a table there has a nil UUID, so the columns cache is not used and the cache
 # arm reads through the plain loop.
+# no-shared-merge-tree: the table is ReplicatedMergeTree because its broken_part_callback queues a
+# part check, which the 'part checks' assertion observes; SharedMergeTree has no such check, and on
+# its remote read path the Pretty arm's writer error does not stop the single-task read under the
+# load of the flaky check, so every retry runs until the curl timeout.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
