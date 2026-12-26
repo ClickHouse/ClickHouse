@@ -25,7 +25,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int ARGUMENT_OUT_OF_BOUND;
-extern const int CORRUPTED_DATA;
+extern const int INCORRECT_DATA;
 }
 
 /// Common (count + maps) state layout.
@@ -109,13 +109,13 @@ struct CrossTabCountsState
         {
             if (value == 0)
                 throw Exception(
-                    ErrorCodes::CORRUPTED_DATA,
+                    ErrorCodes::INCORRECT_DATA,
                     "Corrupted aggregate function state: the joint count of the value pair with hashes ({}, {}) is zero",
                     key.items[UInt128::_impl::little(0)],
                     key.items[UInt128::_impl::little(1)]);
 
             if (common::addOverflow(total, value, total))
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted aggregate function state: the sum of joint counts overflows UInt64");
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted aggregate function state: the sum of joint counts overflows UInt64");
 
             /// The marginal sums cannot overflow if the total sum does not: each of them is bounded by `total`.
             marginal_a[key.items[UInt128::_impl::little(0)]] += value;
@@ -124,7 +124,7 @@ struct CrossTabCountsState
 
         if (total != count)
             throw Exception(
-                ErrorCodes::CORRUPTED_DATA,
+                ErrorCodes::INCORRECT_DATA,
                 "Corrupted aggregate function state: the joint counts sum up to {}, while the total count is {}",
                 total,
                 count);
@@ -133,7 +133,7 @@ struct CrossTabCountsState
         {
             if (expected.size() != stored.size())
                 throw Exception(
-                    ErrorCodes::CORRUPTED_DATA,
+                    ErrorCodes::INCORRECT_DATA,
                     "Corrupted aggregate function state: there are {} distinct values of the {} argument, "
                     "while the joint counts imply {}",
                     stored.size(),
@@ -145,7 +145,7 @@ struct CrossTabCountsState
                 const auto * it = stored.find(key);
                 if (it == stored.end())
                     throw Exception(
-                        ErrorCodes::CORRUPTED_DATA,
+                        ErrorCodes::INCORRECT_DATA,
                         "Corrupted aggregate function state: the value with hash {} of the {} argument is present "
                         "in the joint counts but has no marginal count",
                         key,
@@ -153,7 +153,7 @@ struct CrossTabCountsState
 
                 if (it->getMapped() != value)
                     throw Exception(
-                        ErrorCodes::CORRUPTED_DATA,
+                        ErrorCodes::INCORRECT_DATA,
                         "Corrupted aggregate function state: the marginal count of the value with hash {} "
                         "of the {} argument is {}, while its joint counts sum up to {}",
                         key,
