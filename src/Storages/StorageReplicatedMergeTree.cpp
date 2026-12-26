@@ -8167,7 +8167,7 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
         loaded_parts[i]->info.level = 0;
         loaded_parts[i]->info.use_legacy_max_level = false;
 
-        output.writeExistingPart(loaded_parts[i], deduplicate_part);
+        output.writeExistingPart(loaded_parts[i], deduplicate_part, renamed_parts.old_and_new_names[i].old_dir);
 
         renamed_parts.old_and_new_names[i].old_dir.clear();
 
