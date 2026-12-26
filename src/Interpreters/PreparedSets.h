@@ -14,7 +14,7 @@
 #include <Interpreters/FutureSetSettings.h>
 #include <Interpreters/SetKeys.h>
 #include <Interpreters/SetSpillable.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -76,8 +76,8 @@ public:
     virtual SetPtr buildOrderedSetInplace(const ContextPtr & context) = 0;
 
     /// The same, but never runs the subquery that fills the set: returns null if it is not built yet.
-    /// Its only caller is `ConditionSelectivityEstimator`, which wants a single selectivity number;
-    /// every other caller consumes the elements to prune or read data and so is entitled to build.
+    /// For consult-only callers, e.g. `ConditionSelectivityEstimator`, which wants a single selectivity number,
+    /// and the `NOT IN` atoms of a minmax skip index, which can skip only a granule that holds one value.
     /// A cost model that executes a subquery gives planning a side effect of unbounded cost, for a
     /// result the plan may end up not needing at all, so any further consult-only caller belongs here.
     SetPtr getOrderedSetIfAlreadyBuilt(const ContextPtr & context);
@@ -350,6 +350,11 @@ public:
     [[nodiscard]] FutureSetFromStoragePtr findStorage(const Hash & key) const;
     [[nodiscard]] FutureSetFromSubqueryPtr findSubquery(const Hash & key) const;
 
+    /// After this, `findSubquery` returns the set of the subquery with `key` for `alias` as well.
+    /// It is for a subquery that gives the name to a set and is not the one the set is built from:
+    /// see `RemoveUnusedProjectionColumnsPass::removeDeferred`.
+    void addSubqueryAlias(const Hash & alias, const Hash & key);
+
     using Subqueries = std::vector<FutureSetFromSubqueryPtr>;
     [[nodiscard]] Subqueries getSubqueries() const;
     [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
@@ -362,6 +367,7 @@ private:
     SetsFromTuple sets_from_tuple;
     SetsFromStorage sets_from_storage;
     SetsFromSubqueries sets_from_subqueries;
+    UnorderedMapWithMemoryTracking<Hash, Hash, Hashing> subquery_aliases;
 };
 
 using PreparedSetsPtr = std::shared_ptr<PreparedSets>;
