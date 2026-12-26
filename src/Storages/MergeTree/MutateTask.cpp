@@ -2905,6 +2905,7 @@ static void finalizeMutatedPart(
     MergeTreeData::MutableDataPartPtr new_data_part,
     const IMergedBlockOutputStream::GatheredData & all_gathered_data,
     ExecuteTTLType execute_ttl_type,
+    bool ttl_infos_renamed,
     const CompressionCodecPtr & codec,
     ContextPtr context,
     StorageMetadataPtr metadata_snapshot,
@@ -2924,7 +2925,7 @@ static void finalizeMutatedPart(
         written_files.push_back(std::move(out));
     }
 
-    if (execute_ttl_type != ExecuteTTLType::NONE)
+    if (execute_ttl_type != ExecuteTTLType::NONE || ttl_infos_renamed)
     {
         /// Write a file with ttl infos in json format.
         auto out_ttl = new_data_part->getDataPartStorage().writeFile("ttl.txt", 4096, context->getWriteSettings());
@@ -3245,6 +3246,7 @@ struct MutationContext
     bool commit_records_removal = false;
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
+    bool ttl_infos_renamed = false;
     bool recalculate_ttl_only = false;
     /// The mutation removes `_block_number` and `_block_offset` from the source part, see `hasClearOfBlockColumns`.
     bool clears_block_columns = false;
@@ -4412,7 +4414,7 @@ private:
                 ctx->statistics_to_build.emplace(stat_name, it->second);
         }
 
-        if (ctx->execute_ttl_type != ExecuteTTLType::NONE)
+        if (ctx->execute_ttl_type != ExecuteTTLType::NONE || ctx->ttl_infos_renamed)
             ctx->files_to_skip.insert("ttl.txt");
 
         ctx->new_data_part->getDataPartStorage().createDirectories();
@@ -4855,6 +4857,7 @@ private:
             ctx->new_data_part,
             ctx->all_gathered_data,
             ctx->execute_ttl_type,
+            ctx->ttl_infos_renamed,
             ctx->compression_codec,
             ctx->context,
             ctx->metadata_snapshot,
@@ -5907,6 +5910,7 @@ bool MutateTask::prepare()
     ctx->new_data_part->uuid = ctx->future_part->uuid;
     ctx->new_data_part->is_temp = true;
     ctx->new_data_part->ttl_infos = ctx->source_part->ttl_infos;
+    ctx->ttl_infos_renamed = ctx->new_data_part->ttl_infos.applyColumnRenames(*alter_conversions);
 
     /// Keep the source granularity properties while the part type survives the mutation (e.g. a
     /// legacy part with non-adaptive granularity must stay non-adaptive). When the mutation
@@ -5964,7 +5968,8 @@ bool MutateTask::prepare()
 
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
-    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times]
+        && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE || ctx->ttl_infos_renamed))
     {
         ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
         ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
