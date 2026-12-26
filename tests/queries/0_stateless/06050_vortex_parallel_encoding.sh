@@ -14,7 +14,7 @@ WORKING_DIR="${USER_FILES_PATH%/}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "${WORKING_DIR}"
 
 # Enough rows for many chunks of every column, so that there is compression work to share.
-QUERY="SELECT number AS n, sin(number * 0.37) * 1e6 AS f, concat('user-', toString(intHash32(number) % 50000), '@example.com') AS s FROM numbers(300000)"
+QUERY="SELECT number AS n, (intHash32(number) % 2000000 - 1000000) / 3.7 AS f, concat('user-', toString(intHash32(number) % 50000), '@example.com') AS s FROM numbers(300000)"
 
 echo "expected: $($CLICKHOUSE_LOCAL -q "SELECT count(), sum(cityHash64(n, f, s)) FROM ($QUERY)")"
 for compression in default compact; do
