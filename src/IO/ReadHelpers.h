@@ -507,7 +507,8 @@ template <typename Vector, bool include_quotes = false, bool allow_throw = true>
 void readCSVStringInto(Vector & s, ReadBuffer & buf, const CSVFormatSettings & settings);
 
 /// ReturnType is either bool or void. If bool, the function will return false instead of throwing an exception.
-template <typename Vector, typename ReturnType = void>
+/// With bool, a bad escape sequence is skipped unless fail_on_bad_escape_sequence is set, then false is returned.
+template <typename Vector, typename ReturnType = void, bool fail_on_bad_escape_sequence = false>
 ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const JSONFormatSettings & settings);
 
 template <typename Vector>
