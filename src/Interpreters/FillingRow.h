@@ -82,6 +82,8 @@ private:
     /// by `checkFillingTowardsConstraintFitsColumnType`, so that the check runs once per walk, not once per step.
     Row checked_walk_cursor;
     Row checked_walk_constraint;
+    /// Whether the staleness border of each column was derived from an infinite value, see `next`.
+    std::vector<bool> infinite_staleness_base;
     SortDescription sort_description;
 };
 
