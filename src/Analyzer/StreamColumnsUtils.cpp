@@ -12,6 +12,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
 
+#include <Interpreters/Streaming/Utils.h>
+
 #include <Storages/StorageSnapshot.h>
 
 #include <Common/Exception.h>
@@ -37,12 +39,11 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfTable(const TableExpres
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
     const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-    if (stream_column == StreamColumn::TimeAttribute && modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark)
+    if (stream_column == StreamColumn::TimeAttribute && modifiers && modifiers->hasStream())
     {
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
-        const auto & watermark = *modifiers->getStreamSettings()->watermark;
-
-        return storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
+        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
+            return NameAndTypePair{getStreamColumnName(stream_column), type};
     }
 
     return std::nullopt;

@@ -6,27 +6,27 @@ namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-WatermarkSettingsPtr WatermarkSettings::clone() const
+TimeSettingsPtr TimeSettings::clone() const
 {
-    auto result = std::make_shared<WatermarkSettings>(*this);
-    if (result->expression)
-        result->expression = result->expression->clone();
+    auto result = std::make_shared<TimeSettings>(*this);
+    if (result->watermark_expression)
+        result->watermark_expression = result->watermark_expression->clone();
 
     return result;
 }
 
-bool WatermarkSettings::operator==(const WatermarkSettings & rhs) const
+bool TimeSettings::operator==(const TimeSettings & rhs) const
 {
-    if (time_attribute_column != rhs.time_attribute_column)
+    if (event_time_column != rhs.event_time_column)
         return false;
 
     if (idle_timeout != rhs.idle_timeout)
         return false;
 
-    if ((expression == nullptr) != (rhs.expression == nullptr))
+    if ((watermark_expression == nullptr) != (rhs.watermark_expression == nullptr))
         return false;
 
-    return !expression || expression->getTreeHash(/*ignore_aliases=*/false) == rhs.expression->getTreeHash(/*ignore_aliases=*/false);
+    return !watermark_expression || watermark_expression->getTreeHash(/*ignore_aliases=*/false) == rhs.watermark_expression->getTreeHash(/*ignore_aliases=*/false);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -48,8 +48,8 @@ StreamSettingsPtr StreamSettings::clone() const
     if (result->cursor)
         result->cursor = result->cursor->clone();
 
-    if (result->watermark)
-        result->watermark = result->watermark->clone();
+    if (result->time)
+        result->time = result->time->clone();
 
     if (result->window)
         result->window = result->window->clone();
@@ -78,13 +78,13 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
                 return false;
     }
 
-    /// Compare watermarks
+    /// Compare time settings
     {
-        if ((watermark == nullptr) != (rhs.watermark == nullptr))
+        if ((time == nullptr) != (rhs.time == nullptr))
             return false;
 
-        if (watermark)
-            if (*watermark != *rhs.watermark)
+        if (time)
+            if (*time != *rhs.time)
                 return false;
     }
 

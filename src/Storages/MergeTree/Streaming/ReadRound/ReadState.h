@@ -21,7 +21,7 @@ struct ClassifiedPartitions;
 class ReadState
 {
 public:
-    explicit ReadState(const StreamSettings & stream_settings);
+    explicit ReadState(const StreamSettings & stream_settings_);
 
     void startReadRound(const ClassifiedPartitions & partitions);
     void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);
@@ -32,16 +32,18 @@ public:
     void updatePartitionSet(const ClassifiedPartitions & partitions);
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
-    [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
+    [[nodiscard]] int64_t calculateTimeToNextIdle() const;
     [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;
     [[nodiscard]] const std::map<std::string, PartitionCursor> & getPartitionCursors() const;
     [[nodiscard]] Field getPartitionWatermark(const std::string & partition) const;
     [[nodiscard]] Field getGlobalWatermark() const;
-    [[nodiscard]] bool isPartitionIdle(const std::string & partition, const StreamSettings & stream_settings) const;
+    [[nodiscard]] bool isPartitionIdle(const std::string & partition) const;
 
 private:
+    const StreamSettings stream_settings;
+
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;
 

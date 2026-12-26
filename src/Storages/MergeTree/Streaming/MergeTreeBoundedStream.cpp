@@ -155,7 +155,7 @@ void MergeTreeBoundedStream::work()
     if (!is_subscription_updated)
         return;
 
-    const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto partitions = classifyPartitions(read_state, safe_block_numbers);
     read_state.updatePartitionSet(partitions);
 
     round = read_manager.buildReadRound(read_state, partitions, safe_block_numbers);

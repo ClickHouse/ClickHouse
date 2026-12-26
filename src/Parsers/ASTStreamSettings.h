@@ -20,7 +20,7 @@ struct ASTStreamSettings : public IAST
     bool unordered = false;
     bool tail = false;
     CursorTreeNodePtr cursor;
-    WatermarkSettingsPtr watermark;
+    TimeSettingsPtr time;
     WindowSettingsPtr window;
 
 public:
@@ -33,7 +33,7 @@ public:
     void setUnordered(bool unordered_);
     void setTail(bool tail_);
     void setCursor(CursorTreeNodePtr cursor_);
-    void setWatermark(WatermarkSettingsPtr watermark_);
+    void setTime(TimeSettingsPtr time_);
     void setWindow(WindowSettingsPtr window_);
 
 protected:

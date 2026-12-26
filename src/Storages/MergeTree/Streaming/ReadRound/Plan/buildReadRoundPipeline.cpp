@@ -51,10 +51,10 @@ Names metadataStreamColumns(const StreamSettings & stream_settings, const Storag
 {
     Names columns{PartitionIdColumn::name, BlockNumberColumn::name, BlockOffsetColumn::name};
 
-    if (!std::ranges::contains(columns, stream_settings.watermark->time_attribute_column))
-        columns.push_back(stream_settings.watermark->time_attribute_column);
+    if (!std::ranges::contains(columns, stream_settings.time->event_time_column))
+        columns.push_back(stream_settings.time->event_time_column);
 
-    const auto source_columns = collectWatermarkSourceColumns(stream_settings.watermark->expression, metadata->getColumns().getAllPhysical(), context);
+    const auto source_columns = collectWatermarkSourceColumns(stream_settings.time->watermark_expression, metadata->getColumns().getAllPhysical(), context);
     for (const auto & source_column : source_columns)
         if (!std::ranges::contains(columns, source_column))
             columns.push_back(source_column);
@@ -117,9 +117,9 @@ ActionsDAG makeOutputActions(const Block & header, const Block & output_header, 
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
 
-    if (stream_settings.watermark)
+    if (stream_settings.time)
     {
-        const auto & time_attribute = actions.findInOutputs(stream_settings.watermark->time_attribute_column);
+        const auto & time_attribute = actions.findInOutputs(stream_settings.time->event_time_column);
         actions.getOutputs().push_back(&actions.addAlias(time_attribute, getStreamColumnName(StreamColumn::TimeAttribute)));
     }
 
@@ -158,12 +158,12 @@ Pipe buildPartitionReadingPipeline(
     plan->addStep(std::make_unique<StampPartitionCursorsStep>(plan->getCurrentHeader(), partition_id, stream_settings.unordered));
 
     /// The watermarks are computed on the unfiltered metadata stream and aligned with data stream.
-    if (stream_settings.watermark)
+    if (stream_settings.time)
     {
         const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
         auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns);
         metadata_plan->addStep(std::make_unique<StampPartitionCursorsStep>(metadata_plan->getCurrentHeader(), partition_id, stream_settings.unordered));
-        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.watermark, state.getPartitionWatermark(partition_id), context));
+        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.time, state.getPartitionWatermark(partition_id), context));
 
         auto align_step = std::make_unique<AlignStreamsStep>(metadata_plan->getCurrentHeader(), plan->getCurrentHeader(), partition_id, state.getPartitionWatermark(partition_id));
 
@@ -207,36 +207,43 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const auto & stream_settings = reading_context.stream_settings;
     const auto & context = reading_context.context;
     const auto & output_header = reading_context.output_header;
-    const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
-    const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
-    const QueryPlanOptimizationSettings opt_settings(context);
 
     ReadRoundPipeline result;
     Pipes pipes;
 
-    for (const auto & partition_id : partitions.pending_partitions)
+    if (!partitions.pending_partitions.empty())
     {
-        auto pipe = buildPartitionReadingPipeline(
-            reading_context,
-            state,
-            partition_id,
-            end_block_numbers.at(partition_id),
-            storage_snapshot,
-            opt_settings,
-            result.resources);
+        const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
+        const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
+        const QueryPlanOptimizationSettings opt_settings(context);
 
-        if (!pipe.empty())
-            pipes.emplace_back(std::move(pipe));
+        for (const auto & partition_id : partitions.pending_partitions)
+        {
+            auto pipe = buildPartitionReadingPipeline(
+                reading_context,
+                state,
+                partition_id,
+                end_block_numbers.at(partition_id),
+                storage_snapshot,
+                opt_settings,
+                result.resources);
+
+            if (!pipe.empty())
+                pipes.emplace_back(std::move(pipe));
+        }
     }
 
-    if (stream_settings.watermark)
+    if (stream_settings.time)
     {
+        /// Caught-up partitions have nothing to read but are active, so they hold the watermark of the source.
         for (const auto & partition_id : partitions.caught_up_partitions)
             pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
 
+        /// Idle partitions are left out of the watermark.
         for (const auto & partition_id : partitions.idle_partitions)
             pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/true));
 
+        /// A source with no partitions is idle, so it does not hold the sources that have some.
         const bool is_global_idle = partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty() && partitions.idle_partitions.empty();
         if (is_global_idle)
             pipes.emplace_back(makePlaceholderPipe(output_header, Field{}, /*is_idle=*/true));
@@ -248,7 +255,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     result.pipe = Pipe::unitePipes(std::move(pipes));
 
     const bool is_bounded_read = !stream_settings.subscribe_for_updates;
-    if (stream_settings.watermark)
+    if (stream_settings.time)
         result.pipe.addTransform(std::make_shared<CalibrateWatermarksProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1, state.getGlobalWatermark(), state.isSourceIdle(), is_bounded_read));
     else
         result.pipe.addTransform(std::make_shared<ResizeProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1));

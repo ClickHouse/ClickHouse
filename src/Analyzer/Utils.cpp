@@ -641,8 +641,8 @@ static ASTPtr convertIntoTableExpressionAST(
             ast_stream_settings->setTail(stream_settings->tail);
             if (stream_settings->cursor)
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
-            if (stream_settings->watermark)
-                ast_stream_settings->setWatermark(stream_settings->watermark->clone());
+            if (stream_settings->time)
+                ast_stream_settings->setTime(stream_settings->time->clone());
             if (stream_settings->window)
                 ast_stream_settings->setWindow(stream_settings->window->clone());
 
