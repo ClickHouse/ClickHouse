@@ -35,7 +35,10 @@ CursorTreeNodePtr getStreamCursor(const QuerySnapshot & snapshot)
     if (snapshot.steps.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a query snapshot of one stream read, got {} steps", snapshot.steps.size());
 
-    return typeid_cast<const StreamFromMergeTreeSnapshot &>(*snapshot.steps.begin()->second).cursor;
+    const auto * stream_snapshot = dynamic_cast<const IStreamStepSnapshot *>(snapshot.steps.begin()->second.get());
+    if (!stream_snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a query snapshot of a stream read");
+    return stream_snapshot->cursor;
 }
 
 }

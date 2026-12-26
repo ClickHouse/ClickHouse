@@ -41,6 +41,12 @@ void LocalQuerySnapshotParticipant::registerProcessor(const String & step_id)
     steps.at(step_id).expected_processors += 1;
 }
 
+bool LocalQuerySnapshotParticipant::hasProcessors()
+{
+    std::lock_guard lock(mutex);
+    return std::ranges::any_of(steps, [](const auto & id_and_step) { return id_and_step.second.expected_processors > 0; });
+}
+
 void LocalQuerySnapshotParticipant::addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot)
 {
     StepSnapshots step_snapshots;

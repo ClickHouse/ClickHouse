@@ -8,9 +8,14 @@
 namespace DB
 {
 
-struct StreamFromMergeTreeSnapshot final : public IStepSnapshot
+/// The snapshot of a step that reads a stream: the cursor the read advanced to.
+struct IStreamStepSnapshot : public IStepSnapshot
 {
     CursorTreeNodePtr cursor;
+};
+
+struct StreamFromMergeTreeSnapshot final : public IStreamStepSnapshot
+{
 
     void addProcessorSnapshot(std::shared_ptr<const IProcessorSnapshot> snapshot) override;
     void mergeStepSnapshot(const IStepSnapshot & other) override;

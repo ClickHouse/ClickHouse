@@ -47,6 +47,8 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
+#include <Processors/Transforms/WaitForQuerySnapshotTransform.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
@@ -739,6 +741,20 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
     /// Reached only when the async route was never eligible: build the ordinary synchronous
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// A query that takes a snapshot (an incremental refresh): the target gets its input finished only after the snapshot
+    /// is committed, i.e. every streaming read of the query gave its cursor. Without the processors that give a snapshot
+    /// it is never committed, and the commit of the target fails instead of waiting forever.
+    if (query_snapshot_store && query_snapshot_participant && query_snapshot_participant->hasProcessors())
+    {
+        pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
+        {
+            return std::make_shared<WaitForQuerySnapshotTransform>(in_header, query_snapshot_store);
+        });
+    }
+#endif
+
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
         auto counting = std::make_shared<CountingTransform>(

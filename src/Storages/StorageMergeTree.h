@@ -63,6 +63,7 @@ public:
     std::string getName() const override { return merging_params.getModeName() + "MergeTree"; }
 
     bool supportsStreaming() const override { return true; }
+    bool reportsStreamingCursor() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
 

@@ -63,6 +63,10 @@ public:
     /// The check is delayed to the read method. It checks the support of the tables used.
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
+    /// Every table is read with STREAM; it is checked when reading.
+    bool supportsStreaming() const override { return true; }
+    /// Every table reports its cursor; it is checked when reading.
+    bool reportsStreamingCursor() const override { return true; }
     bool supportsSubcolumns() const override { return true; }
     /// Fails closed: a Merge over a child that opts out (e.g. Distributed) must not let the
     /// initiator rewrite functions to subcolumns, or a skip index on the shard would be missed.
@@ -316,6 +320,13 @@ private:
 
     using Aliases = std::vector<AliasData>;
 
+    /// Give a child of a streaming read its part of the cursor. For an incremental refresh, returns the path of the cursor
+    /// of the child in the cursor of the `Merge` table, under which the child gives its cursor in the snapshot of the query.
+    std::optional<Strings> setStreamForChild(
+        SelectQueryInfo & modified_query_info,
+        const ContextMutablePtr & modified_context,
+        const StorageWithLockAndName & storage_with_lock_and_name) const;
+
     SelectQueryInfo getModifiedQueryInfo(const ContextMutablePtr & modified_context,
         const StorageWithLockAndName & storage_with_lock_and_name,
         const StorageSnapshotPtr & storage_snapshot,
@@ -378,6 +389,9 @@ private:
         bool applies_row_policy = false;
         /// The child's own record of the objects of the initiator it resolved, see `getChildPlanOptimizationSettings`.
         std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object = nullptr;
+        /// Set for a streaming read of an incremental refresh: the path of the cursor of the child in the cursor of the
+        /// `Merge` table, under which the child gives its cursor in the snapshot of the query, see `setStreamForChild`.
+        std::optional<Strings> stream_cursor_path = std::nullopt;
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first
@@ -414,7 +428,8 @@ private:
 
     QueryPipelineBuilderPtr buildPipeline(
         ChildPlan & child,
-        QueryProcessingStage::Enum processed_stage) const;
+        QueryProcessingStage::Enum processed_stage,
+        const QuerySnapshotParticipantPtr & query_snapshot_participant) const;
 
     static void convertAndFilterSourceStream(
         const Block & header,

@@ -28,6 +28,9 @@ public:
     /// Adds a processor of the step to those that give a snapshot.
     virtual void registerProcessor(const String & step_id) = 0;
 
+    /// Whether some processor is registered, so that a snapshot can be completed at all.
+    virtual bool hasProcessors() = 0;
+
     /// A processor of the step gives what it saved for the snapshot.
     virtual void addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot) = 0;
 };

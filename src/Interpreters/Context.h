@@ -886,6 +886,9 @@ protected:
 
     ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
 
+    /// Whether the query is an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`), see `setIncrementalRefresh`.
+    bool is_incremental_refresh = false;
+
     QueryExecutionStartedCallback query_execution_started_callback;
 
     /// Use copy constructor or createGlobal() instead
@@ -1598,6 +1601,11 @@ public:
 
     std::shared_ptr<BackupsInMemoryHolder> getBackupsInMemory();
     std::shared_ptr<const BackupsInMemoryHolder> getBackupsInMemory() const;
+
+    /// The query is an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`). Its streaming reads
+    /// give their cursors in the snapshot of the query, and a `Merge` source keys the cursors of its tables by UUID.
+    void setIncrementalRefresh(bool value) { is_incremental_refresh = value; }
+    bool isIncrementalRefresh() const { return is_incremental_refresh; }
 
     /// I/O formats.
     /// The overloads without FormatSettings exist so that this header does not need its definition.

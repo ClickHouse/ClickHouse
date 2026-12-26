@@ -32,6 +32,7 @@ public:
     std::optional<String> getRequestedSnapshotId() override;
     void registerStep(const String & step_id, StepSnapshotFactoryPtr step_snapshot_factory) override;
     void registerProcessor(const String & step_id) override;
+    bool hasProcessors() override;
     void addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot) override;
 
 private:

@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <ranges>
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/split.hpp>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -28,6 +31,9 @@
 #include <Columns/getLeastSuperColumn.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
+#include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
+#include <Core/Streaming/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -80,6 +86,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/ISource.h>
 #include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -98,6 +105,9 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
+#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
@@ -111,6 +121,7 @@
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -159,6 +170,7 @@ extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
 extern const int TOO_DEEP_RECURSION;
+extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -170,6 +182,157 @@ namespace
     throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
         "A Merge table reads from itself through its source tables, for example through two Merge tables that match each other");
 }
+
+/// The processor snapshot of a read of a child of a `Merge` table, with the path of its cursor in the cursor of the `Merge` table.
+/// A snapshot without `snapshot` comes from `MergeEmptyStreamSnapshotSource`, a read that matched no children.
+struct MergeChildStreamSnapshot final : public IProcessorSnapshot
+{
+    Strings path;
+    ProcessorSnapshotPtr snapshot;
+};
+
+/// The snapshot of a streaming read from a `Merge` table: the cursor of the `Merge` table, a map from the path of a child
+/// to the cursor of the child.
+///
+/// It starts from the cursor the read started from, so that a child that is not read this time (e.g. a table that does not
+/// match the `Merge` table for a while) keeps its position. The first cursor given under a path replaces the cursor of the
+/// child there (the parallel streams of one child are merged together), so the entries that the read no longer has (e.g.
+/// dropped partitions) are retired instead of accumulating forever. The trees are merged in the form they are persisted
+/// in, where a key with a dot is split into a path.
+struct MergeStreamSnapshot final : public IStreamStepSnapshot
+{
+    SetWithMemoryTracking<Strings> replaced_paths;
+
+    void addProcessorSnapshot(std::shared_ptr<const IProcessorSnapshot> processor_snapshot) override
+    {
+        const auto & child = typeid_cast<const MergeChildStreamSnapshot &>(*processor_snapshot);
+        /// No child is read: the cursor stays the one the read started from.
+        if (!child.snapshot)
+            return;
+
+        auto wrapped = typeid_cast<const MergeTreeCommitOrderSourceSnapshot &>(*child.snapshot).cursor;
+        for (const auto & key : child.path | std::views::reverse)
+        {
+            auto node = std::make_shared<CursorTreeNode>();
+            node->setSubtree(key, std::move(wrapped));
+            wrapped = std::move(node);
+        }
+        auto canonical = buildCursorTree(cursorTreeToMap(wrapped));
+
+        Strings canonical_path;
+        for (const auto & key : child.path)
+        {
+            Strings parts;
+            boost::split(parts, key, boost::is_any_of("."));
+            canonical_path.insert(canonical_path.end(), parts.begin(), parts.end());
+        }
+
+        if (replaced_paths.insert(canonical_path).second)
+        {
+            if (canonical_path.empty())
+            {
+                cursor = std::make_shared<CursorTreeNode>();
+            }
+            else
+            {
+                CursorTreeNode * node = cursor.get();
+                for (size_t i = 0; i + 1 < canonical_path.size() && node; ++i)
+                    node = node->hasSubtree(canonical_path[i]) ? node->getSubtree(canonical_path[i]).get() : nullptr;
+                if (node && node->hasSubtree(canonical_path.back()))
+                    node->setSubtree(canonical_path.back(), std::make_shared<CursorTreeNode>());
+            }
+        }
+
+        mergeCursors(cursor, canonical);
+    }
+
+    void mergeStepSnapshot(const IStepSnapshot & other) override
+    {
+        mergeCursors(cursor, typeid_cast<const MergeStreamSnapshot &>(other).cursor);
+    }
+};
+
+class MergeStreamSnapshotFactory final : public IStepSnapshotFactory
+{
+public:
+    explicit MergeStreamSnapshotFactory(CursorTreeNodePtr initial_cursor_) : initial_cursor(std::move(initial_cursor_)) {}
+
+    [[nodiscard]] std::shared_ptr<IStepSnapshot> createStepSnapshot() const override
+    {
+        auto snapshot = std::make_shared<MergeStreamSnapshot>();
+        /// A copy, as the snapshot changes its cursor in place.
+        snapshot->cursor = initial_cursor ? buildCursorTree(cursorTreeToMap(initial_cursor)) : std::make_shared<CursorTreeNode>();
+        return snapshot;
+    }
+
+private:
+    const CursorTreeNodePtr initial_cursor;
+};
+
+/// The source of a streaming read of an incremental refresh from a `Merge` table that matches no tables (e.g. before the
+/// first table is created, or during a gap in a rotation of tables). It gives the snapshot of the step, so that the snapshot
+/// of the query is completed and the refresh commits, keeping the cursor the read started from.
+class MergeEmptyStreamSnapshotSource final : public ISource
+{
+public:
+    MergeEmptyStreamSnapshotSource(SharedHeader header, QuerySnapshotParticipantPtr participant_, String step_id_)
+        : ISource(std::move(header)), participant(std::move(participant_)), step_id(std::move(step_id_))
+    {
+        participant->registerProcessor(step_id);
+    }
+
+    String getName() const override { return "MergeEmptyStreamSnapshotSource"; }
+
+protected:
+    Chunk generate() override
+    {
+        if (const auto snapshot_id = participant->getRequestedSnapshotId())
+            participant->addProcessorSnapshot(*snapshot_id, step_id, std::make_shared<MergeChildStreamSnapshot>());
+        return {};
+    }
+
+private:
+    const QuerySnapshotParticipantPtr participant;
+    const String step_id;
+};
+
+/// The participant in the snapshot of the query for the read of a child of a `Merge` table: the steps of the child give
+/// their cursors to the one step of the `Merge` table, under the path of the child, see `MergeStreamSnapshot`.
+class MergeChildQuerySnapshotParticipant final : public IQuerySnapshotParticipant
+{
+public:
+    MergeChildQuerySnapshotParticipant(QuerySnapshotParticipantPtr parent_, String step_id_, Strings path_)
+        : parent(std::move(parent_)), step_id(std::move(step_id_)), path(std::move(path_))
+    {
+    }
+
+    void requestSnapshot(const String &) override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A snapshot is requested from the participant of a child of a Merge table");
+    }
+
+    std::optional<String> getRequestedSnapshotId() override { return parent->getRequestedSnapshotId(); }
+
+    /// The steps of the child give their cursors to the step of the `Merge` table.
+    void registerStep(const String &, StepSnapshotFactoryPtr) override {}
+
+    void registerProcessor(const String &) override { parent->registerProcessor(step_id); }
+
+    bool hasProcessors() override { return parent->hasProcessors(); }
+
+    void addProcessorSnapshot(const String & snapshot_id, const String &, ProcessorSnapshotPtr snapshot) override
+    {
+        auto child_snapshot = std::make_shared<MergeChildStreamSnapshot>();
+        child_snapshot->path = path;
+        child_snapshot->snapshot = std::move(snapshot);
+        parent->addProcessorSnapshot(snapshot_id, step_id, std::move(child_snapshot));
+    }
+
+private:
+    const QuerySnapshotParticipantPtr parent;
+    const String step_id;
+    const Strings path;
+};
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
 {
@@ -1386,13 +1549,30 @@ static void reconcileSiblingPipelineHeaders(
     }
 }
 
-void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     filterTablesAndCreateChildrenPlans();
 
+    /// A streaming read of an incremental refresh: the reads of the children give their cursors in one step of the
+    /// snapshot of the query, each under its own path, see `MergeStreamSnapshot`.
+    const String step_id = getUniqID();
+    const bool takes_snapshot = settings.query_snapshot_participant && query_info.isStream();
+    if (takes_snapshot)
+        settings.query_snapshot_participant->registerStep(
+            step_id, std::make_shared<MergeStreamSnapshotFactory>(query_info.table_expression_modifiers->getStreamSettings()->cursor));
+
+    /// No child is read. A read that takes a snapshot still has to give it, see `MergeEmptyStreamSnapshotSource`.
+    auto init_empty_pipeline = [&]
+    {
+        if (takes_snapshot)
+            pipeline.init(Pipe(std::make_shared<MergeEmptyStreamSnapshotSource>(output_header, settings.query_snapshot_participant, step_id)));
+        else
+            pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+    };
+
     if (selected_tables.empty())
     {
-        pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+        init_empty_pipeline();
         return;
     }
 
@@ -1410,7 +1590,17 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         const bool concat_streams = concat_max_bytes_to_prefetch && child_plan.plan.isInitialized()
             && QueryPlanOptimizations::givesConsecutiveRangesOfOnePart(*child_plan.plan.getRootNode());
 
-        auto source_pipeline = buildPipeline(child_plan, common_processed_stage);
+        QuerySnapshotParticipantPtr child_participant;
+        if (takes_snapshot)
+        {
+            if (!child_plan.stream_cursor_path)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The child of a streaming read from {} has no path of its cursor",
+                    storage_merge->getStorageID().getNameForLogs());
+            child_participant = std::make_shared<MergeChildQuerySnapshotParticipant>(
+                settings.query_snapshot_participant, step_id, *child_plan.stream_cursor_path);
+        }
+
+        auto source_pipeline = buildPipeline(child_plan, common_processed_stage, child_participant);
 
         if (source_pipeline && source_pipeline->initialized())
         {
@@ -1432,7 +1622,7 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
 
     if (pipelines.empty())
     {
-        pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+        init_empty_pipeline();
         return;
     }
 
@@ -1470,7 +1660,9 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         && context->getSettingsRef()[Setting::distributed_aggregation_memory_efficient]
         && common_processed_stage == QueryProcessingStage::Enum::WithMergeableState;
 
+    /// Narrowing concatenates the streams of the children, while a streaming read of a child never finishes.
     const bool should_not_narrow = query_info.input_order_info
+        || query_info.isStream()
         || children_produce_sorted_streams
         || memory_efficient_aggregation;
     if (!should_not_narrow)
@@ -1783,7 +1975,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// The cache key includes the database name because getModifiedQueryInfo injects
             /// a _database constant into the query tree (analyzer path), so tables in
             /// different databases must not share cached entries.
+            /// A streaming read gives every child its own part of the cursor, so the children cannot share the query info.
             bool can_cache = query_info.table_expression
+                && !query_info.isStream()
                 && !row_policy_data_opt
                 && common_processed_stage == QueryProcessingStage::FetchColumns
                 && !storage->readRequiresAnalyzedQuery()
@@ -1858,6 +2052,10 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 }
             }
 
+            std::optional<Strings> stream_cursor_path;
+            if (query_info.isStream())
+                stream_cursor_path = setStreamForChild(modified_query_info, modified_context, table);
+
             /// Filter DAGs can be modified by optimizations, so each child must own its own copy:
             /// otherwise optimizing one child's plan invalidates the sibling headers that were
             /// derived from the shared object.
@@ -1923,6 +2121,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             child.plan.addInterpreterContext(modified_context);
             child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
+            child.stream_cursor_path = std::move(stream_cursor_path);
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -2174,6 +2373,82 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
     return modified_query;
 }
 
+}
+
+std::optional<Strings> ReadFromMerge::setStreamForChild(
+    SelectQueryInfo & modified_query_info,
+    const ContextMutablePtr & modified_context,
+    const StorageWithLockAndName & storage_with_lock_and_name) const
+{
+    const auto & [database_name, storage, _, table_name, metadata_snapshot] = storage_with_lock_and_name;
+
+    if (!storage->supportsStreaming())
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Table {} of {} doesn't support STREAM (engine {})",
+            storage->getStorageID().getNameForLogs(), storage_merge->getStorageID().getNameForLogs(), storage->getName());
+
+    /// The `_database` and `_table` virtual columns of a nested `Merge` table identify the table it reads and not
+    /// the nested `Merge` table itself, so the cursor could not be reconstructed from the result.
+    if (std::dynamic_pointer_cast<StorageMerge>(storage))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "STREAM from {} is not supported, because its table {} has engine Merge",
+            storage_merge->getStorageID().getNameForLogs(), storage->getStorageID().getNameForLogs());
+
+    const auto & modifiers = *query_info.table_expression_modifiers;
+    StreamSettings stream_settings = *modifiers.getStreamSettings();
+    if (stream_settings.watermark)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Merge");
+
+    /// The cursor of a `Merge` table is a map: database -> table -> the cursor of the table.
+    /// A table without an entry is read from the beginning. The keys of the cursor tree of a query are split by dots,
+    /// so the subtree of a name with dots is found by its parts.
+    Strings path;
+
+    /// An incremental refresh of a materialized view: the bounded read of every table gives its cursor in the snapshot
+    /// of the refresh, see `initializePipeline`. The tables matching the `Merge` table may change, so they are checked
+    /// on every refresh.
+    const bool incremental_refresh = modified_context->isIncrementalRefresh();
+    if (incremental_refresh)
+    {
+        StorageMaterializedView::validateIncrementalRefreshSource(storage);
+
+        /// The cursor persisted by the refresh is a map from the UUID of the table to the cursor of the table, regardless
+        /// of its name: a table that is renamed keeps its data and its position (also when it still matches the `Merge`
+        /// table under the new name), while a table that is dropped and created again under the same name has its blocks
+        /// numbered from the beginning, so it must be read from the beginning instead of resuming from the cursor of its
+        /// predecessor.
+        const auto uuid = storage->getStorageID().uuid;
+        if (uuid == UUIDHelpers::Nil)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} of {} has no UUID, so it cannot be the source of an incremental refresh of a materialized view",
+                storage->getStorageID().getNameForLogs(), storage_merge->getStorageID().getNameForLogs());
+        path.push_back(toString(uuid));
+    }
+    else
+    {
+        for (const auto & part_name : {database_name, table_name})
+        {
+            Strings parts;
+            boost::split(parts, part_name, boost::is_any_of("."));
+            path.insert(path.end(), parts.begin(), parts.end());
+        }
+    }
+
+    CursorTreeNodePtr table_cursor = stream_settings.cursor;
+    for (const auto & key : path)
+        table_cursor = table_cursor && table_cursor->hasSubtree(key) ? table_cursor->getSubtree(key) : nullptr;
+    stream_settings.cursor = std::move(table_cursor);
+
+    TableExpressionModifiers child_modifiers(
+        modifiers.hasFinal(), modifiers.getSampleSizeRatio(), modifiers.getSampleOffsetRatio(), std::move(stream_settings));
+    modified_query_info.table_expression_modifiers = child_modifiers;
+
+    if (auto * table_node = modified_query_info.table_expression ? modified_query_info.table_expression->as<TableNode>() : nullptr)
+        table_node->setTableExpressionModifiers(child_modifiers);
+
+    if (incremental_refresh)
+        return path;
+    return std::nullopt;
 }
 
 SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & modified_context,
@@ -2540,7 +2815,8 @@ static bool sortingKeysSharePrefix(const KeyDescription & lhs, const KeyDescript
 
 QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     ChildPlan & child,
-    QueryProcessingStage::Enum processed_stage) const
+    QueryProcessingStage::Enum processed_stage,
+    const QuerySnapshotParticipantPtr & query_snapshot_participant) const
 {
     if (!child.plan.isInitialized())
         return nullptr;
@@ -2552,7 +2828,9 @@ QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
     /// All optimizations will be done at plans creation
     optimization_settings.optimize_plan = false;
-    auto builder = child.plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
+    BuildQueryPipelineSettings build_pipeline_settings(context);
+    build_pipeline_settings.query_snapshot_participant = query_snapshot_participant;
+    auto builder = child.plan.buildQueryPipeline(optimization_settings, build_pipeline_settings);
 
     if (!builder->initialized())
         return builder;
@@ -3788,6 +4066,13 @@ std::vector<StorageID> ReadFromMerge::computeExpandableReads(
     /// `MergeTree` reads. This tells the caller whether that is possible, and which tables the union would
     /// read, without touching the plan - so that the decision to distribute can be taken before anything is
     /// rewritten.
+
+    /// A streaming read is never expanded: the union would concatenate the streams of the children, while a
+    /// streaming read of a child never finishes (see `initializePipeline`), and a streaming read cannot be
+    /// shipped to the replicas anyway.
+    if (query_info.isStream())
+        return {};
+
     filterTablesAndCreateChildrenPlans();
 
     if (selected_tables.empty() || child_plans->empty())
@@ -4219,6 +4504,17 @@ SELECT * FROM WatchLog;
 │ 2018-01-02 │      2 │ hit       │   3 │
 └────────────┴────────┴───────────┴─────┘
 ```
+
+## Streaming queries {#streaming-queries}
+
+A streaming query (`SELECT ... FROM merge_table STREAM`, an experimental feature enabled by `enable_streaming_queries`) reads every underlying table with `STREAM`, so all of them must support it. The cursor of a `Merge` table is a map from the database name to a map from the table name to the cursor of the table, and can be reconstructed from the `_database` and `_table` virtual columns and the cursor virtual columns of the tables:
+
+```sql
+SELECT _table, _block_number, _block_offset, * FROM merge_table
+STREAM CURSOR {'db': {'t1': {'all': {'block_number': 5, 'block_offset': 99}}}}
+```
+
+A table without an entry in the cursor is read from the beginning. The set of tables is determined at the start of the query. If all the tables can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`), so can the `Merge` table; the tables are checked on every refresh, and a table that starts matching later, or is dropped and created again, is read from the beginning by the next refresh, while a table that is renamed keeps its position (the refresh tracks the tables by UUID). `WATERMARK` and nested `Merge` tables are not supported.
 
 ## Virtual columns {#virtual-columns}
 
