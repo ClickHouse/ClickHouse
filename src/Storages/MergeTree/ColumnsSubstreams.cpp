@@ -6,6 +6,8 @@
 
 #include <xxhash.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -203,6 +205,55 @@ ColumnsSubstreams ColumnsSubstreams::merge(const ColumnsSubstreams & left, const
     }
 
     return merged;
+}
+
+void ColumnsSubstreams::removeSubstreams(const NameSet & substreams_to_remove)
+{
+    if (substreams_to_remove.empty())
+        return;
+
+    /// Rebuild from scratch to keep the position book-keeping correct. Entries that lose no
+    /// substreams are reused as is (they may be shared), the others are replaced by new ones.
+    std::vector<ColumnEntryPtr> new_columns_substreams;
+    new_columns_substreams.reserve(columns_substreams.size());
+    std::vector<UInt32> new_first_substream_positions;
+    new_first_substream_positions.reserve(columns_substreams.size());
+    size_t new_total = 0;
+
+    for (const auto & entry : columns_substreams)
+    {
+        new_first_substream_positions.push_back(static_cast<UInt32>(new_total));
+
+        bool has_removed = std::any_of(entry->substreams.begin(), entry->substreams.end(),
+            [&](const String & substream) { return substreams_to_remove.contains(substream); });
+
+        if (!has_removed)
+        {
+            new_columns_substreams.push_back(entry);
+            new_total += entry->substreams.size();
+            continue;
+        }
+
+        /// Always keep the column entry even if it has no substreams left - the column metadata
+        /// is required for the file format invariant ("N columns:"). (In practice subfield pruning
+        /// always leaves at least one substream because `removeEmptyColumnsFromPart` promotes
+        /// fully-pruned columns to whole-column removals before we get here.)
+        auto new_entry = std::make_shared<ColumnEntry>();
+        new_entry->column = entry->column;
+        for (const auto & substream : entry->substreams)
+        {
+            if (substreams_to_remove.contains(substream))
+                continue;
+            new_entry->substream_to_local_position[substream] = new_entry->substreams.size();
+            new_entry->substreams.push_back(substream);
+        }
+        new_total += new_entry->substreams.size();
+        new_columns_substreams.push_back(std::move(new_entry));
+    }
+
+    columns_substreams = std::move(new_columns_substreams);
+    first_substream_positions = std::move(new_first_substream_positions);
+    total_substreams = new_total;
 }
 
 void ColumnsSubstreams::writeText(WriteBuffer & buf) const

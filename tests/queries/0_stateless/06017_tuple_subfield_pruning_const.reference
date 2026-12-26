@@ -1,0 +1,4 @@
+x	Tuple(a UInt64)
+y	Tuple(a UInt64, n Tuple(p UInt64))
+(1,0)	(2,(3,0))	0	0
+(1,0)	(2,(3,0))	0	0
