@@ -271,7 +271,7 @@ static Plan getPlan(
     /// A snapshot's manifest list also lists the manifests of the earlier snapshots.
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
     std::unordered_set<String> seen_position_delete_files;
-    std::optional<Iceberg::IcebergPathFromMetadata> live_equality_delete_file;
+    bool has_live_equality_delete_file = false;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, size_t> data_manifest_indexes;
     std::unordered_map<Int64, std::unordered_set<String>> snapshot_id_to_live_files;
     for (const auto & snapshot : snapshots_info)
@@ -304,12 +304,8 @@ static Plan getPlan(
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
                 new_data_manifest = &plan.data_manifests.emplace_back(ManifestFilePlan{.path = manifest_file.manifest_file_path, .entries = {}});
             auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
-            if (!live_equality_delete_file)
-            {
-                const auto & equality_delete_files = files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE);
-                if (!equality_delete_files.empty())
-                    live_equality_delete_file = equality_delete_files.front()->parsed_entry->file_path_key;
-            }
+            if (!has_live_equality_delete_file)
+                has_live_equality_delete_file = !files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty();
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
             {
                 auto identity = resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key);
@@ -440,12 +436,11 @@ static Plan getPlan(
     /// manifest, so the rows removed by a live equality delete file would reappear in the rewritten table, while the
     /// original files are removed. The snapshot summaries cannot prove the absence of such files (e.g. after the snapshot
     /// which added one was expired), so check the manifest entries themselves and fail before anything is written.
-    if (plan.need_optimize && live_equality_delete_file)
+    if (plan.need_optimize && has_live_equality_delete_file)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Iceberg compaction does not support equality deletes, but the table has a live equality delete file {}. "
-            "The table is left unchanged.",
-            live_equality_delete_file->serialize());
+            "Iceberg compaction does not support equality deletes, but the table has a live equality delete file. "
+            "The table is left unchanged.");
     return plan;
 }
 
