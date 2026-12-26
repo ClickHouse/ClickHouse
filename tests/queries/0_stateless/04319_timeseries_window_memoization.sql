@@ -1,11 +1,11 @@
--- Tests the memoization in the recompute path (`AggregateFunctionTimeseriesSlidingSum::getCurrentSum`, driven
--- from `AggregateFunctionTimeseriesBase::doInsertResultInto`): the merged window aggregate is reused across
--- consecutive grid points that cover the same set of populated buckets. Here `buckets_per_window` = 10, below
--- `BPW_TO_FORCE_TWO_STACKS` (12), and the sparse data (5 populated of 21 buckets) keeps the average populated
--- buckets per window at 2, below `AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS` (4), so even `timeSeriesDerivToGrid`
--- (the only function here that could use two-stacks) stays on recompute; the other functions always recompute.
+-- Tests that `AggregateFunctionTimeseriesSlidingSum::getCurrentSum` (driven from
+-- `AggregateFunctionTimeseriesBase::doInsertResultInto`) reuses the sum of the window across consecutive grid points
+-- that cover the same set of populated buckets. Here `buckets_per_window` = 10, and the sparse data populates up to
+-- 5 buckets of a window. `timeSeriesDerivToGrid` is the only function here with the two strategies of the sliding
+-- sum: it adds the window up again while the window holds at most 3 populated buckets, and keeps it in two stacks
+-- after that. The other functions keep a running value of the window.
 -- A window (1000) much wider than the data extent (300..700) makes a run of grid points share the identical full
--- bucket set (memo hits), while the edges (buckets entering/leaving) force recomputes.
+-- bucket set (the sum is reused), while the edges (buckets entering/leaving) change it.
 SET allow_experimental_time_series_aggregate_functions = 1;
 SET allow_experimental_ts_to_grid_aggregate_function = 1;
 
@@ -14,7 +14,7 @@ CREATE TABLE ts_memo (timestamp DateTime, value Float64) ENGINE = MergeTree ORDE
 INSERT INTO ts_memo VALUES
     (300, 1), (350, 2), (400, 3), (450, 2), (500, 5), (550, 5), (600, 8), (650, 7), (700, 9);
 
-SELECT 'window=1000, step=100 (buckets_per_window=10 -> recompute + memoization):';
+SELECT 'window=1000, step=100 (buckets_per_window=10, the sum of the window is reused):';
 SELECT timeSeriesChangesToGrid(0, 2000, 100, 1000)(timestamp, value) FROM ts_memo;
 SELECT timeSeriesResetsToGrid(0, 2000, 100, 1000)(timestamp, value) FROM ts_memo;
 SELECT timeSeriesLastToGrid(0, 2000, 100, 1000)(timestamp, value) FROM ts_memo;

@@ -102,8 +102,8 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
-        /// `Summary::merge` is order-dependent (not commutative), so it must take the invertible running-sum path,
-        /// not the two-stacks path which combines values out of time order.
+        /// `Summary::merge` depends on the order, so it needs the running sum which the sliding sum keeps for a summary
+        /// with `unmerge`: only there the values are merged in time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
         GridScaleIntervalType window;
@@ -251,7 +251,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesExtrapolatedValue, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    Aggregator createAggregator() const
     {
         return Aggregator{Base::window, Base::grid_ticks_per_second, Base::column_to_grid_multiplier};
     }

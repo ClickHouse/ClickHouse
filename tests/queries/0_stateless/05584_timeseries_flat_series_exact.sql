@@ -11,8 +11,8 @@ SELECT timeSeriesPredictLinearToGrid(90, 150, 30, 60, 0)(
     arrayMap(i -> toUInt32(i * 10), range(1, 31)),
     arrayMap(i -> 0.1, range(1, 31)));
 
--- A window with a single populated bucket merges into the empty accumulator too (the recompute
--- path resets the accumulator per grid point), so the prediction is off even though deriv stays 0.
+-- A window with a single populated bucket takes the summary of that bucket as it is,
+-- so the prediction is exactly the constant here too.
 SELECT timeSeriesPredictLinearToGrid(90, 150, 30, 60, 0)(
     arrayMap(i -> toUInt32(i * 10), range(10, 13)),
     arrayMap(i -> 0.1, range(10, 13)));
