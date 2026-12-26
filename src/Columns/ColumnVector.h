@@ -267,26 +267,6 @@ public:
         bool src_false_is_const,
         IColumn::FilterView condition) override;
 
-    void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override
-    {
-        size_t length = 0;
-        for (const auto & range : ranges)
-            length += range.length;
-
-        const size_t old_size = data.size();
-        data.resize(old_size + length);
-        T * dst = data.data() + old_size;
-        for (const auto & range : ranges)
-        {
-            const T * src = assert_cast<const Self &>(*range.column).getData().data() + range.start;
-            if (range.length == 1)
-                *dst = *src;
-            else
-                memcpy(dst, src, range.length * sizeof(T));
-            dst += range.length;
-        }
-    }
-
     [[nodiscard]] ColumnPtr filter(IColumn::FilterView filt, ssize_t result_size_hint) const override;
 
     void filter(IColumn::FilterView filt) override;

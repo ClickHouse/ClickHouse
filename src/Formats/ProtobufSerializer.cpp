@@ -1,6 +1,5 @@
 #include <Formats/ProtobufSerializer.h>
 #include <Common/Arena.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <base/sanitizer_defs.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -53,7 +52,8 @@
 #    include <boost/algorithm/string.hpp>
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
-#    include <algorithm>
+#    include <boost/numeric/conversion/cast.hpp>
+#    include <boost/range/algorithm.hpp>
 #    include <memory>
 #    include <google/protobuf/descriptor.h>
 #    include <google/protobuf/descriptor.pb.h>
@@ -451,11 +451,6 @@ namespace
         Int64 readSInt() { return reader->readSInt(); }
         UInt64 readUInt() { return reader->readUInt(); }
 
-        /// A 32-bit field keeps the low 32 bits of the varint, as Protobuf parsers do.
-        Int32 readInt32() { return static_cast<Int32>(reader->readUInt()); }
-        Int32 readSInt32() { return decodeZigZag32(static_cast<UInt32>(reader->readUInt())); }
-        UInt32 readUInt32() { return static_cast<UInt32>(reader->readUInt()); }
-
         template <typename FieldType>
         FieldType readFixed()
         {
@@ -478,11 +473,7 @@ namespace
             {
                 DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
-                if constexpr (is_integer<DestType>)
-                    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(result, buf);
-                else
-                    readText(result, buf);
-                assertEOF(buf);
+                readText(result, buf);
                 return result;
             }
             catch (const Exception &)
@@ -496,48 +487,20 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            else
+            DestType result{};
+            try
             {
-                DestType result{};
-                if (!tryCastNumber(value, result))
-                    cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
-                return result;
+                /// TODO: use accurate::convertNumeric() maybe?
+                if constexpr (std::is_same_v<SrcType, IPv4>)
+                    result = boost::numeric_cast<DestType>(value.toUnderType());
+                else
+                    result = boost::numeric_cast<DestType>(value);
             }
-        }
-
-        /// Like `accurate::convertNumeric`, but a float is accepted when its integer part fits, as a cast truncates it.
-        template <typename DestType, typename SrcType>
-        static bool tryCastNumber(SrcType value, DestType & result)
-        {
-            if constexpr (std::is_same_v<SrcType, IPv4>)
-                return tryCastNumber(value.toUnderType(), result);
-            else if constexpr (std::is_same_v<DestType, IPv4>)
+            catch (boost::numeric::bad_numeric_cast &)
             {
-                if constexpr (std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
-                {
-                    /// Signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
-                    if (value < 0)
-                    {
-                        Int32 address{};
-                        if (!accurate::convertNumeric<SrcType, Int32, /* strict= */ false>(value, address))
-                            return false;
-                        result = IPv4(static_cast<IPv4::UnderlyingType>(address));
-                        return true;
-                    }
-                }
-                IPv4::UnderlyingType address{};
-                if (!tryCastNumber(value, address))
-                    return false;
-                result = IPv4(address);
-                return true;
+                cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
             }
-            else if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
-            {
-                /// Not `convertNumeric` alone: it orders a `Float32` infinity below the largest 256- and 512-bit integers.
-                return isFinite(value) && accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(std::trunc(value), result);
-            }
-            else
-                return accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(value, result);
+            return result;
         }
 
         [[noreturn]] void incompatibleColumnType(std::string_view column_type) const
@@ -627,24 +590,24 @@ namespace
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](NumberType value) { writeInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
+                    write_function = [this](NumberType value) { writeInt(value); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](NumberType value) { writeSInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt32()); };
+                    write_function = [this](NumberType value) { writeSInt(value); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](NumberType value) { writeUInt(castNumber<UInt32>(castNumber<UInt64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt32()); };
+                    write_function = [this](NumberType value) { writeUInt(value); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -779,7 +742,7 @@ namespace
                         writeInt(number);
                     };
 
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -953,51 +916,37 @@ namespace
         }
 
     private:
-        /// ColumnFixedString::getDataAt returns all N bytes, including the trailing zero padding.
-        /// Drop the padding before parsing a number, like CAST does (FunctionsConversion.h), so that
-        /// a short FixedString value is not rejected as trailing garbage.
-        template <typename DestType>
-        DestType parseNumberFromStr(std::string_view str) const
-        {
-            if constexpr (is_fixed_string)
-            {
-                while (!str.empty() && str.back() == 0)
-                    str.remove_suffix(1);
-            }
-            return parseFromStr<DestType>(str);
-        }
-
         void setFunctions()
         {
             switch (field_typeid)
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt32(), str); };
+                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt32(), str); };
+                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt32(), str); };
+                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_INT64:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -1005,7 +954,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT64:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -1013,7 +962,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT64:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -1021,7 +970,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseNumberFromStr<UInt32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseFromStr<UInt32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
@@ -1029,7 +978,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseNumberFromStr<Int32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseFromStr<Int32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
@@ -1037,7 +986,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseNumberFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -1045,7 +994,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseNumberFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -1053,7 +1002,7 @@ namespace
 
                 case FieldTypeId::TYPE_FLOAT:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseNumberFromStr<Float32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseFromStr<Float32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_float()); };
                     break;
@@ -1061,7 +1010,7 @@ namespace
 
                 case FieldTypeId::TYPE_DOUBLE:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseNumberFromStr<Float64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseFromStr<Float64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_double()); };
                     break;
@@ -1275,7 +1224,7 @@ namespace
                 case FieldTypeId::TYPE_ENUM:
                 {
                     this->write_function = [this](NumberType value) { writeInt(enumDataTypeValueToProtobufEnumValue(value)); };
-                    this->read_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(static_cast<int>(readInt())); };
+                    this->read_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(static_cast<NumberType>(readInt())); };
                     this->default_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(this->field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -1447,7 +1396,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt32()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1455,7 +1404,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeSInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt32()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1463,7 +1412,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeUInt(decimalToNumber<UInt32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt32()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -1828,24 +1777,14 @@ namespace
         {
             switch (field_typeid)
             {
-                /// An address is written to a signed 32-bit field as the `Int32` with the same bits, and read back from it.
                 case FieldTypeId::TYPE_INT32:
-                    setSigned32BitFunctions([this](Int32 value) { writeInt(value); }, [this] { return readInt(); });
-                    break;
-
                 case FieldTypeId::TYPE_SINT32:
-                    setSigned32BitFunctions([this](Int32 value) { writeSInt(value); }, [this] { return readSInt(); });
-                    break;
-
-                case FieldTypeId::TYPE_SFIXED32:
-                    setSigned32BitFunctions([this](Int32 value) { writeFixed<Int32>(value); }, [this] { return readFixed<Int32>(); });
-                    break;
-
                 case FieldTypeId::TYPE_UINT32:
                 case FieldTypeId::TYPE_INT64:
                 case FieldTypeId::TYPE_SINT64:
                 case FieldTypeId::TYPE_UINT64:
                 case FieldTypeId::TYPE_FIXED32:
+                case FieldTypeId::TYPE_SFIXED32:
                 case FieldTypeId::TYPE_FIXED64:
                 case FieldTypeId::TYPE_SFIXED64:
                 case FieldTypeId::TYPE_FLOAT:
@@ -1874,14 +1813,6 @@ namespace
                 default:
                     incompatibleColumnType("IPv4");
             }
-        }
-
-        template <typename WriteFunction, typename ReadFunction>
-        void setSigned32BitFunctions(WriteFunction write, ReadFunction read)
-        {
-            write_function = [write](IPv4 value) { write(static_cast<Int32>(value.toUnderType())); };
-            read_function = [read]() -> IPv4 { return IPv4(static_cast<UInt32>(static_cast<Int32>(read()))); };
-            default_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(field_descriptor.default_value_int32())); };
         }
 
         static void ipv4ToString(IPv4 value, String & str)
@@ -2217,7 +2148,7 @@ namespace
         void dataToString(ConstAggregateDataPtr data, String & str) const
         {
             WriteBufferFromString buf{str};
-            aggregate_function->serialize(data, buf, aggregate_function_data_type->getVersion());
+            aggregate_function->serialize(data, buf);
         }
 
         AggregateDataPtr stringToData(const String & str, Arena & arena) const
@@ -2228,13 +2159,7 @@ namespace
             try
             {
                 ReadBufferFromMemory buf(str.data(), str.length());
-                aggregate_function->deserialize(data, buf, aggregate_function_data_type->getVersion(), &arena);
-                if (!buf.eof())
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "AggregateFunction state for `{}` has {} trailing byte(s) after deserialization",
-                        aggregate_function->getName(),
-                        buf.available());
+                aggregate_function->deserialize(data, buf, std::nullopt, &arena);
                 return data;
             }
             catch (...)
@@ -2335,18 +2260,6 @@ namespace
                 nested_serializer->resetState();
         }
 
-        void throwPendingErrors() override
-        {
-            if (nested_serializer)
-                nested_serializer->throwPendingErrors();
-        }
-
-        void setPendingErrorsFlag(bool * flag) override
-        {
-            if (nested_serializer)
-                nested_serializer->setPendingErrorsFlag(flag);
-        }
-
         /// The presence tag is published before the selected branch payload is read. If the nested
         /// step throws, take the tag back so the presence column does not run one row ahead of the
         /// branch columns (the same row-level rollback the `Nullable` and array serializers do).
@@ -2428,34 +2341,7 @@ namespace
             auto & null_map = null_map_column.getData();
             size_t old_size = null_map.size();
 
-            /// A NULL `Tuple` row holds defaults of the column, not read data,
-            /// so a later read of the message or repeated field goes into a new row, as the first read does.
-            bool null_row_removed = false;
-            if (row_num < old_size && null_map[row_num] && isTuple(nested_type))
-            {
-                if (row_num + 1 != old_size)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot replace an element in the middle of ColumnNullable");
-                popBackBorrowed(column_nullable, 1);
-                old_size = row_num;
-                null_row_removed = true;
-            }
-
-            try
-            {
-                nested_serializer->readRow(row_num);
-            }
-            catch (...)
-            {
-                if (null_row_removed)
-                {
-                    /// Put the NULL row back: the enclosing message rolls back to the size at the start of its occurrence.
-                    LockMemoryExceptionInThread lock(VariableContext::Global);
-                    if (nested_column.size() > row_num)
-                        popBackBorrowed(nested_column, nested_column.size() - row_num);
-                    insertDefaults(row_num);
-                }
-                throw;
-            }
+            nested_serializer->readRow(row_num);
 
             if (row_num < old_size)
             {
@@ -2536,9 +2422,6 @@ namespace
         {
             nested_serializer->resetState();
         }
-
-        void throwPendingErrors() override { nested_serializer->throwPendingErrors(); }
-        void setPendingErrorsFlag(bool * flag) override { nested_serializer->setPendingErrorsFlag(flag); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -2666,11 +2549,11 @@ namespace
 
             if (!default_value_column)
             {
-                auto value_column = column_lc.getDictionary().getNestedColumn()->cloneEmpty();
-                read_value_column_set = false;
-                nested_serializer->setColumns(&value_column, 1);
+                ColumnPtr nested_column = column_lc.getDictionary().getNestedColumn();
+                default_value_column = nested_column->cloneEmpty();
+                nested_serializer->setColumns(&default_value_column, 1);
                 nested_serializer->insertDefaults(0);
-                default_value_column = std::move(value_column);
+                read_value_column_set = false;
             }
 
             column_lc.insertFromFullColumn(*default_value_column, 0);
@@ -2867,6 +2750,8 @@ namespace
             if (row_num >= old_size)
                 current_element_index = 0;
 
+            insertDefaults(row_num);
+
             if (current_element_index >= tuple_size)
             {
                 throw Exception(
@@ -2878,20 +2763,7 @@ namespace
                     tuple_data_type->getName());
             }
 
-            /// A singular field supplies the only tuple element. Converting its default first can fail
-            /// even when the value on the wire fits the column (e.g. an empty string versus `"2"` for `UInt64`).
-            if (field_descriptor.is_repeated() || tuple_size != 1)
-                insertDefaults(row_num);
-
-            try
-            {
-                element_serializers[current_element_index]->readRow(row_num);
-            }
-            catch (...)
-            {
-                popRowsAddedSince(old_size);
-                throw;
-            }
+            element_serializers[current_element_index]->readRow(row_num);
             ++current_element_index;
         }
 
@@ -2899,19 +2771,9 @@ namespace
         {
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
             size_t old_size = column_tuple.size();
-            if (row_num >= old_size)
-                current_element_index = 0;
 
             if (row_num > old_size)
                 return;
-
-            /// A tuple without elements has no element serializers to add its rows.
-            if (tuple_size == 0)
-            {
-                if (row_num == old_size)
-                    insertDefaultBorrowed(column_tuple);
-                return;
-            }
 
             try
             {
@@ -2920,7 +2782,12 @@ namespace
             }
             catch (...)
             {
-                popRowsAddedSince(old_size);
+                for (size_t i : collections::range(tuple_size))
+                {
+                    auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
+                    if (element_column.size() > old_size)
+                        popBackBorrowed(element_column, element_column.size() - old_size);
+                }
                 throw;
             }
         }
@@ -2941,17 +2808,6 @@ namespace
         }
 
     private:
-        void popRowsAddedSince(size_t old_size)
-        {
-            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
-            for (size_t i : collections::range(tuple_size))
-            {
-                auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
-                if (element_column.size() > old_size)
-                    popBackBorrowed(element_column, element_column.size() - old_size);
-            }
-        }
-
         const String column_name;
         const boost::intrusive_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
@@ -2998,8 +2854,6 @@ namespace
 
             for (size_t i : collections::range(field_infos.size()))
                 field_index_by_field_tag.emplace(field_infos[i].field_tag, i);
-
-            ProtobufSerializerMessage::setPendingErrorsFlag(&own_tree_has_pending_errors);
         }
 
         void setHasEnvelopeAsParent()
@@ -3115,7 +2969,6 @@ namespace
                 {
                     last_field_index = 0;
                     last_field_tag = field_infos[0].field_tag;
-                    const bool row_exists = row_num < old_size;
 
                     int field_tag = 0;
                     while (reader->readFieldNumber(field_tag))
@@ -3123,15 +2976,9 @@ namespace
                         size_t field_index = findFieldIndexByFieldTag(field_tag);
                         if (field_index == static_cast<size_t>(-1))
                             continue;
-                        auto & info = field_infos[field_index];
-                        /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
-                        if ((info.field_read || row_exists) && info.keeps_last_occurrence)
-                        {
-                            popFieldRows(info, row_num);
-                            info.pending_error = nullptr;
-                        }
-                        keepConversionError(info, [&] { info.field_serializer->readRow(row_num); });
-                        info.field_read = true;
+                        auto * field_serializer = field_infos[field_index].field_serializer.get();
+                        field_serializer->readRow(row_num);
+                        field_infos[field_index].field_read = true;
                     }
 
                     for (auto & info : field_infos)
@@ -3153,10 +3000,6 @@ namespace
                                 else
                                     info.field_serializer->insertDefaults(row_num);
                             }
-                            else if (info.keeps_last_occurrence)
-                            {
-                                keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
-                            }
                             else
                             {
                                 info.field_serializer->insertDefaults(row_num);
@@ -3171,24 +3014,10 @@ namespace
                     reader->endMessage(false);
 
                 addDefaultsToMissingColumns(row_num);
-
-                /// A later occurrence of a singular parent message can still replace the values.
-                if (*tree_has_pending_errors && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
-                {
-                    throwPendingErrors();
-                    own_tree_has_pending_errors = false;
-                }
             }
             catch (...)
             {
                 popRowsAddedSince(old_size);
-                if (row_num < old_size)
-                {
-                    LockMemoryExceptionInThread lock(VariableContext::Global);
-                    for (auto & column : mutable_columns)
-                        if (column->size() < old_size)
-                            insertDefaultBorrowed(*column);
-                }
                 resetState();
                 throw;
             }
@@ -3199,7 +3028,7 @@ namespace
             size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
             try
             {
-                for (FieldInfo & info : field_infos)
+                for (const FieldInfo & info : field_infos)
                 {
                     if (!info.field_serializer)
                         continue;
@@ -3210,8 +3039,6 @@ namespace
                         : nullptr;
                     if (nullable_ser)
                         nullable_ser->insertNestedDefaults(row_num, emptyWrapperDefault(*info.field_descriptor), /* is_null = */ true);
-                    else if (info.keeps_last_occurrence && parent_field_descriptor && !parent_field_descriptor->is_repeated())
-                        keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
                     else
                         info.field_serializer->insertDefaults(row_num);
                 }
@@ -3230,33 +3057,12 @@ namespace
             for (auto & info : field_infos)
             {
                 info.field_read = false;
-                info.pending_error = nullptr;
                 if (info.field_serializer)
                     info.field_serializer->resetState();
             }
 
-            own_tree_has_pending_errors = false;
             last_field_tag = 0;
             last_field_index = static_cast<size_t>(-1);
-        }
-
-        void throwPendingErrors() override
-        {
-            for (auto & info : field_infos)
-            {
-                if (info.pending_error)
-                    std::rethrow_exception(info.pending_error);
-                if (info.field_serializer)
-                    info.field_serializer->throwPendingErrors();
-            }
-        }
-
-        void setPendingErrorsFlag(bool * flag) override
-        {
-            tree_has_pending_errors = flag;
-            for (auto & info : field_infos)
-                if (info.field_serializer)
-                    info.field_serializer->setPendingErrorsFlag(flag);
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -3358,8 +3164,6 @@ namespace
                 , field_tag(field_descriptor_ ? field_descriptor_->number() : -1)
                 , should_pack_repeated(field_descriptor_ ? shouldPackRepeated(*field_descriptor_) : false)
                 , field_serializer(std::move(field_serializer_))
-                , keeps_last_occurrence(field_descriptor && !field_descriptor->is_repeated() && !field_descriptor->message_type()
-                    && !dynamic_cast<const ProtobufSerializerOneOf *>(field_serializer.get()))
             {
             }
             VectorWithMemoryTracking<size_t> column_indices;
@@ -3367,40 +3171,8 @@ namespace
             int field_tag;
             bool should_pack_repeated;
             std::unique_ptr<ProtobufSerializer> field_serializer;
-            bool keeps_last_occurrence;
-            std::exception_ptr pending_error;
             bool field_read = false;
         };
-
-        void popFieldRows(const FieldInfo & info, size_t row_num)
-        {
-            for (size_t column_index : info.column_indices)
-            {
-                auto & column = *mutable_columns[column_index];
-                if (column.size() > row_num)
-                    popBackBorrowed(column, column.size() - row_num);
-            }
-        }
-
-        /// For a field that keeps its last occurrence, a value that does not fit fails the row only if no later
-        /// occurrence of the field replaces it. Until then the row holds the column's default, which is never seen.
-        template <typename Func>
-        void keepConversionError(FieldInfo & info, Func && func)
-        {
-            try
-            {
-                func();
-            }
-            catch (...)
-            {
-                if (!info.keeps_last_occurrence || getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
-                    throw;
-                info.pending_error = std::current_exception();
-                *tree_has_pending_errors = true;
-                for (size_t column_index : info.column_indices)
-                    insertDefaultBorrowed(*mutable_columns[column_index]);
-            }
-        }
 
         const FieldDescriptor * const parent_field_descriptor;
         bool has_envelope_as_parent = false;
@@ -3414,10 +3186,6 @@ namespace
         UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
-        /// Set when a message of this tree keeps an error, so that a row scans the tree for it only then.
-        /// The outermost message passes its own flag down to every message below it.
-        bool * tree_has_pending_errors = &own_tree_has_pending_errors;
-        bool own_tree_has_pending_errors = false;
         int last_field_tag = 0;
         size_t last_field_index = static_cast<size_t>(-1);
     };
@@ -3556,8 +3324,6 @@ namespace
         void readRow(size_t row_num) override { message_serializer->readRow(row_num); }
         void insertDefaults(size_t row_num) override { message_serializer->insertDefaults(row_num); }
         void resetState() override { message_serializer->resetState(); }
-        void throwPendingErrors() override { message_serializer->throwPendingErrors(); }
-        void setPendingErrorsFlag(bool * flag) override { message_serializer->setPendingErrorsFlag(flag); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -3792,7 +3558,7 @@ namespace
             missing_column_indices.reserve(column_names.size() - used_column_indices.size());
             auto used_column_indices_sorted = std::move(used_column_indices);
             ::sort(used_column_indices_sorted.begin(), used_column_indices_sorted.end());
-            std::ranges::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
+            boost::range::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
                                          std::back_inserter(missing_column_indices));
 
             if (!with_envelope)
@@ -3873,34 +3639,6 @@ namespace
         }
 
 
-        /// Checks if the column's name starts with the field's name in the same case, with '.' taken for '_'.
-        static bool startsWithSameCase(std::string_view column_name, std::string_view field_name)
-        {
-            return column_name.size() >= field_name.size()
-                && std::equal(field_name.begin(), field_name.end(), column_name.begin(),
-                    [](char f, char c) { return f == c || ((f == '.' || f == '_') && (c == '.' || c == '_')); });
-        }
-
-        /// Checks if the column's name starts with the name of `field_descriptor` only case-insensitively,
-        /// while another field of the message with the same name in another case starts it in the same case.
-        static bool otherFieldMatchesWithSameCase(
-            std::string_view column_name, const FieldDescriptor & field_descriptor, const MessageDescriptor & message_descriptor)
-        {
-            if (startsWithSameCase(column_name, std::string_view{field_descriptor.name()}))
-                return false;
-
-            for (int i : collections::range(message_descriptor.field_count()))
-            {
-                const auto & other_field_descriptor = *message_descriptor.field(i);
-                std::string_view suffix;
-                if (&other_field_descriptor != &field_descriptor && other_field_descriptor.name().length() == field_descriptor.name().length()
-                    && startsWithSameCase(column_name, std::string_view{other_field_descriptor.name()})
-                    && columnNameStartsWithFieldName(column_name, other_field_descriptor, suffix))
-                    return true;
-            }
-            return false;
-        }
-
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3913,25 +3651,19 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find a field which has the same name as column's name (case-insensitively, a field with the same case wins);
-            /// i.e. we're checking field_name == column_name.
+            /// Find all fields which have the same name as column's name (case-insensitively); i.e. we're checking
+            /// field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 if (columnNameEqualsToFieldName(column_name, field_descriptor))
                 {
-                    bool same_case = column_name.size() == field_descriptor.name().size()
-                        && startsWithSameCase(column_name, std::string_view{field_descriptor.name()});
-                    if (!same_case && !out_field_descriptors_with_suffixes.empty())
-                        continue;
                     std::string_view suffix =
                         google_wrappers_special_treatment && isGoogleWrapperField(field_descriptor)
                         ? googleWrapperColumnName(field_descriptor)
                         : "";
-                    out_field_descriptors_with_suffixes.clear();
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
-                    if (same_case)
-                        break;
+                    break;
                 }
             }
 
@@ -3944,8 +3676,7 @@ namespace
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
-                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix)
-                    && !otherFieldMatchesWithSameCase(column_name, field_descriptor, message_descriptor))
+                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix))
                 {
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
                 }
@@ -4173,15 +3904,13 @@ namespace
                     throw_incompatible_oneof(oneof_name);
             };
 
-            /// presence_column_idx is the position of the presence column among the columns the wrapper receives.
             auto maybe_add_oneof_wrapper = [&](std::unique_ptr<ProtobufSerializer> & serializer_ptr_ref,
                                                const OneofDescriptor * oneof_descriptor,
                                                int field_tag,
                                                size_t num_columns_,
                                                const std::string_view * column_names_,
                                                const DataTypePtr * data_types_,
-                                               VectorWithMemoryTracking<size_t> & used_columns_for_field,
-                                               size_t presence_column_idx) -> bool
+                                               VectorWithMemoryTracking<size_t> & used_columns_for_field) -> bool
             {
                 if (oneof_presence && oneof_descriptor)
                 {
@@ -4210,7 +3939,7 @@ namespace
                                 check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
 
                             serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
-                                std::move(serializer_ptr_ref), oneof_descriptor->name(), presence_column_idx, oneof_presence_value);
+                                std::move(serializer_ptr_ref), oneof_descriptor->name(), used_columns_for_field.size(), oneof_presence_value);
 
                             used_columns_for_field.push_back(idx);
                             return true;
@@ -4222,7 +3951,6 @@ namespace
             };
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
-            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> other_field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -4254,8 +3982,7 @@ namespace
                             num_columns,
                             column_names,
                             data_types,
-                            idxs,
-                            /* presence_column_idx = */ idxs.size());
+                            idxs);
 
                         add_field_serializer(column_name, std::move(idxs), field_descriptor, std::move(field_serializer));
                         continue;
@@ -4280,13 +4007,7 @@ namespace
                         if (used_column_indices_sorted.contains(j))
                             continue;
                         std::string_view other_suffix;
-                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
-                            || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
-                            continue;
-                        /// Skip a column which exactly matches another field, it's read from that field.
-                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
-                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
-                                [&](const auto & other) { return other.first == field_descriptor; }))
+                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);
@@ -4345,8 +4066,7 @@ namespace
                             num_columns,
                             column_names,
                             data_types,
-                            nested_column_indices,
-                            /* presence_column_idx = */ used_column_indices_in_nested.size()
+                            nested_column_indices
                         );
                         if (wrapped)
                         {
@@ -4459,8 +4179,7 @@ namespace
                     std::unique_ptr<ProtobufSerializer> field_serializer;
                     VectorWithMemoryTracking<size_t> idxs;
                     bool wrapped = maybe_add_oneof_wrapper(
-                        field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs,
-                        /* presence_column_idx = */ idxs.size());
+                        field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs);
 
                     if (wrapped)
                         add_field_serializer(field_descriptor.name(), std::move(idxs), field_descriptor, std::move(field_serializer));
@@ -4790,25 +4509,7 @@ namespace
         for (int i = 0; i != enum_descriptor->value_count(); ++i)
         {
             const auto * enum_value_descriptor = enum_descriptor->value(i);
-            /// With `allow_alias` several names share a number: keep the first one, as `FindValueByNumber` does.
-            if (enum_descriptor->FindValueByNumber(enum_value_descriptor->number()) != enum_value_descriptor)
-                continue;
             values.emplace_back(enum_value_descriptor->name(), enum_value_descriptor->number());
-        }
-        return make_intrusive<DataTypeEnum<Type>>(std::move(values));
-    }
-
-    template <typename Type>
-    DataTypePtr getOneofPresenceDataType(const OneofDescriptor * oneof_descriptor)
-    {
-        typename EnumValues<Type>::Values values;
-        values.emplace_back("omitted", 0);
-
-        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
-        {
-            /// collect set of values with their tags
-            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
-            values.emplace_back(field_descriptor->name(), field_descriptor->number());
         }
         return make_intrusive<DataTypeEnum<Type>>(std::move(values));
     }
@@ -4892,16 +4593,12 @@ namespace
                         return std::nullopt;
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty enum field");
                 }
-                int min_number = enum_descriptor->value(0)->number();
-                int max_number = min_number;
+                int max_abs = std::abs(enum_descriptor->value(0)->number());
                 for (int i = 1; i != enum_descriptor->value_count(); ++i)
-                {
-                    min_number = std::min(enum_descriptor->value(i)->number(), min_number);
-                    max_number = std::max(enum_descriptor->value(i)->number(), max_number);
-                }
-                if (min_number >= std::numeric_limits<Int8>::min() && max_number <= std::numeric_limits<Int8>::max())
+                    max_abs = std::max(std::abs(enum_descriptor->value(i)->number()), max_abs);
+                if (max_abs < 128)
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int8>(enum_descriptor)};
-                if (min_number >= std::numeric_limits<Int16>::min() && max_number <= std::numeric_limits<Int16>::max())
+                if (max_abs < 32768)
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int16>(enum_descriptor)};
 
                 if (skip_unsupported_fields)
@@ -5038,19 +4735,16 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
         if (known_oneofs.contains(oneof_descriptor->name()))
             return;
 
-        int max_number = 0;
-        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
-            max_number = std::max(oneof_descriptor->field(fnum)->number(), max_number);
+        EnumValues<Int8>::Values values;
+        values.emplace_back("omitted", 0);
 
-        if (max_number <= std::numeric_limits<Int8>::max())
-            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int8>(oneof_descriptor)});
-        else if (max_number <= std::numeric_limits<Int16>::max())
-            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int16>(oneof_descriptor)});
-        else if (!skip_unsupported_fields)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Cannot infer the presence column of oneof '{}': field tag {} does not fit in Enum16",
-                oneof_descriptor->name(), max_number);
+        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
+        {
+            /// collect set of values with their tags
+            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
+            values.emplace_back(field_descriptor->name(), field_descriptor->number());
+        }
+        oneofs.push_back({String(oneof_descriptor->name()), make_intrusive<DataTypeEnum<Int8>>(std::move(values))});
         known_oneofs.insert(oneof_descriptor->name());
     };
 

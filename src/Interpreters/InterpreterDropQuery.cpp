@@ -10,15 +10,9 @@
 #include <Interpreters/QueryLog.h>
 #include <IO/SharedThreadPools.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Storages/IStorage.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Storages/MergeTree/MergeTreeSettingsDisks.h>
-#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTableFunction.h>
 #include <Storages/StorageTableProxy.h>
@@ -49,8 +43,6 @@ namespace DB
 namespace FailPoints
 {
     extern const char drop_database_before_exclusive_ddl_lock[];
-    extern const char drop_table_fail_before_metadata_drop[];
-    extern const char drop_table_fail_after_metadata_drop[];
 }
 
 namespace Setting
@@ -60,12 +52,6 @@ namespace Setting
     extern const SettingsBool database_atomic_wait_for_drop_and_detach_synchronously;
     extern const SettingsFloat ignore_drop_queries_probability;
     extern const SettingsSeconds lock_acquire_timeout;
-    extern const SettingsUInt64 max_table_size_to_drop;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool table_disk;
 }
 
 namespace ErrorCodes
@@ -77,10 +63,8 @@ namespace ErrorCodes
     extern const int INCORRECT_QUERY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TABLE_NOT_EMPTY;
-    extern const int FAULT_INJECTED;
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int ASYNC_LOAD_CANCELED;
-    extern const int TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT;
 }
 
 namespace ActionLocks
@@ -96,58 +80,6 @@ namespace FailPoints
 static DatabasePtr tryGetDatabase(const String & database_name, bool if_exists)
 {
     return if_exists ? DatabaseCatalog::instance().tryGetDatabase(database_name) : DatabaseCatalog::instance().getDatabase(database_name);
-}
-
-static bool isTableWithEngine(const ASTCreateQuery & create)
-{
-    return !create.isView() && !create.is_dictionary && !create.as_table_function && create.storage && create.storage->engine;
-}
-
-/// Whether a table that failed to load can be dropped by its definition, i.e. its DROP involves only its own data directory.
-static bool canBeDroppedWithoutLoading(const ASTCreateQuery & create, const ContextPtr & context)
-{
-    if (!isTableWithEngine(create))
-        return false;
-
-    const auto & storages = StorageFactory::instance().getAllStorages();
-    auto it = storages.find(create.storage->engine->name);
-    if (it == storages.end() || !it->second.features.supports_drop_without_loading)
-        return false;
-
-    /// A `table_disk` table lives at the root of its disk, not under `store/<uuid>`.
-    if (create.storage->engine->name.ends_with("MergeTree"))
-    {
-        auto table_disk = create.storage->settings ? getTableDiskSetting(create.storage->settings->changes) : std::nullopt;
-        if (table_disk.value_or(context->getMergeTreeSettings()[MergeTreeSetting::table_disk]))
-            return false;
-
-        /// The disk of an inline `disk(...)` definition can be unregistered while the table is not loaded, and the cleanup would miss its data.
-        if (create.storage->settings)
-        {
-            for (const auto & change : create.storage->settings->changes)
-            {
-                if (change.name == "disk" && change.value.getType() != Field::Types::String)
-                    return false;
-            }
-        }
-    }
-
-    return true;
-}
-
-/// Whether the database still has the table among those that failed to load, i.e. a failed DROP left it in place.
-static bool hasTableFailedToLoad(const IDatabase & database, const String & table_name)
-{
-    try
-    {
-        return database.tryGetCreateQueryOfTableFailedToLoad(table_name) != nullptr;
-    }
-    catch (...)
-    {
-        /// It throws only after finding the table, when its metadata cannot be read.
-        tryLogCurrentException(getLogger("InterpreterDropQuery"));
-        return true;
-    }
 }
 
 
@@ -269,28 +201,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
     auto ddl_guard = (!query.no_ddl_lock ? DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, nullptr) : nullptr);
 
-    bool is_drop = query.kind == ASTDropQuery::Kind::Drop && !query.if_empty;
-    if ((is_drop || query.kind == ASTDropQuery::Kind::Detach) && !context_->getCurrentTransaction())
-    {
-        if (auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name))
-        {
-            auto create_query = database->tryGetCreateQueryOfTableFailedToLoad(table_id.table_name);
-            if (create_query)
-            {
-                const auto & create = create_query->as<const ASTCreateQuery &>();
-                /// DETACH does not touch the data, so it needs no support from the engine.
-                if (is_drop ? canBeDroppedWithoutLoading(create, getContext()) : isTableWithEngine(create))
-                    return executeToTableFailedToLoad(context_, query, database, create, db, uuid_to_wait);
-            }
-        }
-    }
-
     /// If table was already dropped by anyone, an exception will be thrown
     auto [database, table] = query.if_exists ? DatabaseCatalog::instance().tryGetDatabaseAndTable(table_id, context_)
                                              : DatabaseCatalog::instance().getDatabaseAndTable(table_id, context_);
 
     if (database && table)
     {
+        const auto & settings = getContext()->getSettingsRef();
         if (query.if_empty)
             checkTableIsEmpty(table, table_id.table_name, getContext());
 
@@ -328,6 +245,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 "Table {} is not a Dictionary",
                 table_id.getNameForLogs());
 
+        bool secondary_query = getContext()->isDDLOrOnClusterInternal();
+
         /// Don't ignore DROP for refreshable materialized views: TRUNCATE doesn't stop
         /// the periodic refresh task, so the orphaned view would keep refreshing indefinitely,
         /// consuming background pool threads and potentially overwhelming the server.
@@ -337,7 +256,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
         /// Prevents recursive drop from drop database query. The original query must specify a table.
         bool is_drop_or_detach_database = !current_query_ptr->as<ASTDropQuery>()->table;
 
-        if (!is_refreshable_view && isDropIgnoredRandomly(ast_drop_query, is_drop_or_detach_database))
+        /// Don't ignore DROP when it's part of DROP DATABASE: selectively ignoring individual
+        /// table drops can break dependency invariants (e.g., a dependent table's drop is ignored
+        /// while the table it depends on is dropped, since DROP DATABASE skips same-database
+        /// dependency checks), leaving orphaned tables that prevent server restart.
+        if (!secondary_query && !internal && !is_refreshable_view && !is_drop_or_detach_database
+            && settings[Setting::ignore_drop_queries_probability] != 0 && ast_drop_query.kind == ASTDropQuery::Kind::Drop
+            && std::uniform_real_distribution<>(0.0, 1.0)(thread_local_rng) <= static_cast<double>(settings[Setting::ignore_drop_queries_probability]))
         {
             ast_drop_query.sync = false;
             /// A real DROP of an object storage, table function or non-truncatable table does not delete its data, so do not TRUNCATE it.
@@ -520,61 +445,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             if (database->getUUID() == UUIDHelpers::Nil)
                 table_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-            auto [removed_ref_deps, removed_loading_deps, removed_view_deps]
-                = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+            DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+            NamedCollectionFactory::instance().removeDependencies(table_id);
+            database->dropTable(context_, table_id.table_name, query.sync);
 
-            /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
-            auto on_table_gone = [&]
-            {
-                /// Only once the table is gone: a `dropTable` that throws before that leaves the table on disk, and
-                /// it is attached again at the next start, so it must keep blocking `DROP NAMED COLLECTION`.
-                NamedCollectionFactory::instance().removeDependencies(table_id);
-
-                /// We have to clear mmapio cache when dropping table from Ordinary database
-                /// to avoid reading old data if new table with the same name is created
-                if (database->getUUID() == UUIDHelpers::Nil)
-                    context_->clearMMappedFileCache();
-            };
-
-            try
-            {
-                if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
-                    fiu_do_on(FailPoints::drop_table_fail_before_metadata_drop,
-                    {
-                        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before dropping the metadata of table {}", table_id.getNameForLogs());
-                    });
-                database->dropTable(context_, table_id.table_name, query.sync);
-                if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
-                    fiu_do_on(FailPoints::drop_table_fail_after_metadata_drop,
-                    {
-                        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault after dropping the metadata of table {}", table_id.getNameForLogs());
-                    });
-            }
-            catch (...)
-            {
-                /// An exception does not tell whether the table survived: `dropTable` can also throw once the
-                /// table is irreversibly gone, while cleaning up after it (`DatabaseOnDisk::dropTable` removes
-                /// the data directories only after the metadata is renamed away and the table is detached).
-                /// So look at the table itself: a database marks a table as detached when it takes the table out,
-                /// and clears the mark when it puts the table back to undo a failed drop. The mark is used
-                /// instead of a lookup in the database, because a lookup may have to ask a remote service.
-                if (!table->is_detached)
-                {
-                    /// The table keeps its metadata and is attached again at the next start, so it must keep its
-                    /// dependencies: without them a table it depends on can be dropped while it still needs it.
-                    /// Its named-collection dependencies are still registered.
-                    DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
-                }
-                else
-                {
-                    /// The table is gone, so restoring its dependencies would make a table that does not exist
-                    /// block the drop of the tables it depended on. The same for the named collections:
-                    /// a dependency that is not keyed by UUID would be inherited by the next table with this name.
-                    on_table_gone();
-                }
-                throw;
-            }
-            on_table_gone();
+            /// We have to clear mmapio cache when dropping table from Ordinary database
+            /// to avoid reading old data if new table with the same name is created
+            if (database->getUUID() == UUIDHelpers::Nil)
+                context_->clearMMappedFileCache();
         }
 
         db = database;
@@ -583,125 +461,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             uuid_to_wait = table_id.uuid;
     }
 
-    return {};
-}
-
-bool InterpreterDropQuery::isDropIgnoredRandomly(const ASTDropQuery & query, bool is_drop_or_detach_database) const
-{
-    const auto & settings = getContext()->getSettingsRef();
-    bool secondary_query = getContext()->isDDLOrOnClusterInternal();
-
-    /// Don't ignore DROP when it's part of DROP DATABASE: selectively ignoring individual
-    /// table drops can break dependency invariants (e.g., a dependent table's drop is ignored
-    /// while the table it depends on is dropped, since DROP DATABASE skips same-database
-    /// dependency checks), leaving orphaned tables that prevent server restart.
-    return !secondary_query && !internal && !is_drop_or_detach_database
-        && settings[Setting::ignore_drop_queries_probability] != 0 && query.kind == ASTDropQuery::Kind::Drop
-        && std::uniform_real_distribution<>(0.0, 1.0)(thread_local_rng) <= static_cast<double>(settings[Setting::ignore_drop_queries_probability]);
-}
-
-BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
-    const ContextPtr & context_,
-    const ASTDropQuery & query,
-    const DatabasePtr & database,
-    const ASTCreateQuery & create,
-    DatabasePtr & db,
-    UUID & uuid_to_wait)
-{
-    StorageID table_id(database->getDatabaseName(), query.getTable(), create.uuid);
-
-    if (query.is_view)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table_id.getNameForLogs());
-
-    if (query.is_dictionary)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a Dictionary", table_id.getNameForLogs());
-
-    if (!query.no_access_check)
-        context_->checkAccess(AccessType::DROP_TABLE, table_id);
-
-    bool is_drop_or_detach_database = !current_query_ptr->as<ASTDropQuery>()->table;
-    if (isDropIgnoredRandomly(query, is_drop_or_detach_database))
-    {
-        LOG_TEST(getLogger("InterpreterDropQuery"), "Ignore DROP TABLE query for table {} that failed to load", table_id.getNameForLogs());
-        return {};
-    }
-
-    const auto & settings = getContext()->getSettingsRef();
-
-    if (query.kind == ASTDropQuery::Kind::Drop && create.storage->engine->name.ends_with("MergeTree"))
-    {
-        size_t max_table_size_to_drop = settings[Setting::max_table_size_to_drop].changed ? settings[Setting::max_table_size_to_drop].value
-                                                                                            : getContext()->getMaxTableSizeToDrop();
-        if (max_table_size_to_drop)
-            throw Exception(
-                ErrorCodes::TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT,
-                "The size of table {} cannot be checked against max_table_size_to_drop ({}) because the table failed to load. "
-                "To drop it, set max_table_size_to_drop = 0 for this query",
-                table_id.getNameForLogs(),
-                max_table_size_to_drop);
-    }
-
-    bool removes_table = query.kind == ASTDropQuery::Kind::Drop || query.permanently;
-    bool check_ref_deps = removes_table && settings[Setting::check_referential_table_dependencies];
-    bool check_loading_deps = removes_table && !check_ref_deps && settings[Setting::check_table_dependencies];
-    if (removes_table)
-    {
-        DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-        StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
-    }
-
-    context_->onQueryExecutionStarted();
-    std::vector<StorageID> removed_ref_deps;
-    std::vector<StorageID> removed_loading_deps;
-    std::vector<StorageID> removed_view_deps;
-    if (removes_table)
-        std::tie(removed_ref_deps, removed_loading_deps, removed_view_deps)
-            = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-
-    try
-    {
-        if (query.kind == ASTDropQuery::Kind::Detach)
-        {
-            database->detachTableFailedToLoad(context_, table_id.table_name, query.permanently);
-        }
-        else
-        {
-            if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
-                fiu_do_on(FailPoints::drop_table_fail_before_metadata_drop,
-                {
-                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before dropping the metadata of table {}", table_id.getNameForLogs());
-                });
-            database->dropTableFailedToLoad(context_, table_id.table_name, query.sync);
-            if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
-                fiu_do_on(FailPoints::drop_table_fail_after_metadata_drop,
-                {
-                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault after dropping the metadata of table {}", table_id.getNameForLogs());
-                });
-        }
-    }
-    catch (...)
-    {
-        if (removes_table)
-        {
-            /// A table that keeps its metadata is loaded again at the next start, so it keeps its dependencies.
-            /// A failed DETACH PERMANENTLY never leaves the `.detached` flag, so it always keeps them.
-            if (query.kind == ASTDropQuery::Kind::Detach || hasTableFailedToLoad(*database, table_id.table_name))
-                DatabaseCatalog::instance().addDependencies(
-                    StorageID{table_id.getQualifiedName()}, removed_ref_deps, removed_loading_deps, removed_view_deps);
-            else
-                NamedCollectionFactory::instance().removeDependencies(table_id);
-        }
-        throw;
-    }
-
-    if (removes_table)
-        NamedCollectionFactory::instance().removeDependencies(table_id);
-
-    if (query.kind == ASTDropQuery::Kind::Detach)
-        return {};
-
-    db = database;
-    uuid_to_wait = table_id.uuid;
     return {};
 }
 
@@ -798,9 +557,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);
-    /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.
-    if (database && query.uuid != UUIDHelpers::Nil && database->getUUID() != query.uuid)
-        return {};
     if (!database)
         return {};
 

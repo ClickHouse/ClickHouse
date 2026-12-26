@@ -10,7 +10,7 @@
 #include <Processors/Transforms/ExtremesOnlyTransform.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Chain.h>
@@ -859,7 +859,7 @@ void Pipe::calibrateWatermarks(size_t num_streams, const Field & initial_waterma
     if (output_ports.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot calibrate watermarks of an empty Pipe");
 
-    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark, /*initial_idle=*/false, /*ended_input_is_idle_=*/true));
+    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark));
 }
 
 void Pipe::setSinks(const Pipe::ProcessorGetterSharedHeaderWithStreamKind & getter)

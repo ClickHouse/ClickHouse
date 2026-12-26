@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1823,8 +1823,6 @@ struct SystemLogElementInfo
     bool alias_columns_are_required = false;
     /// The element of the `bucketed` schema of `system.metric_log`: its union table has other columns.
     bool is_bucketed_metric_log = false;
-    /// The element of `system.trace_log`: its saving thread must not generate `MemorySample` traces.
-    bool is_trace_log = false;
 };
 
 /// A system log without the type of the log element: see `SystemLog` below.
@@ -1932,7 +1930,7 @@ private:
     void savingThreadFunction() override;
 
     /// flushImpl can be executed only in saving_thread.
-    void flushImpl(SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
+    void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
     ASTPtr getCreateTableQuery();
     ASTPtr getCreateUnionTableQuery();
 

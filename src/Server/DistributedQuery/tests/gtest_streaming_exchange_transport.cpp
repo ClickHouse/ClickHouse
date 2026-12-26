@@ -19,7 +19,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentMetrics.h>
@@ -32,9 +31,9 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
@@ -92,6 +91,7 @@ namespace DB::ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int EXCHANGE_PEER_DISCONNECTED;
+    extern const int PROTOCOL_VERSION_MISMATCH;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
 
@@ -177,13 +177,11 @@ struct LoopbackExchange
     LoopbackExchange() { server.start(); }
 };
 
-/// Runs `pipeline` to the end, or until `should_cancel` returns true; returns the code it threw with, if any.
-std::optional<int> run(QueryPipeline & pipeline, size_t threads, const std::function<bool()> & should_cancel = {})
+/// Runs `pipeline` to the end; returns the code it threw with, if any.
+std::optional<int> run(QueryPipeline & pipeline, size_t threads)
 {
     pipeline.setNumThreads(threads);
     CompletedPipelineExecutor executor(pipeline);
-    if (should_cancel)
-        executor.setCancelCallback(should_cancel, /*interactive_timeout_ms_=*/ 10);
     try
     {
         executor.execute();
@@ -202,9 +200,7 @@ QueryPipeline makeSendingPipeline(
     std::vector<Chunks> chunks_per_stream,
     FutureConnectionPtr connection,
     bool advisory = false,
-    size_t max_held_state_packet_bytes = 0,
-    CompressionCodecPtr codec = CompressionCodecFactory::instance().getDefaultCodec(),
-    size_t packet_target_bytes = StreamingExchangeProtocol::TARGET_DATA_PACKET_BODY_BYTES)
+    size_t max_held_state_packet_bytes = 0)
 {
     Pipes pipes;
     for (auto & chunks : chunks_per_stream)
@@ -215,13 +211,12 @@ QueryPipeline makeSendingPipeline(
     builder.addSimpleTransform([&](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, codec, max_held_state_packet_bytes, StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES,
-            advisory, packet_target_bytes);
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, max_held_state_packet_bytes);
     });
     builder.resize(1);
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, connection, "stream", advisory);
+        return std::make_shared<StreamingExchangeSink>(stream_header, connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, advisory);
     });
     return QueryPipelineBuilder::getPipeline(std::move(builder));
 }
@@ -249,6 +244,7 @@ QueryPipeline makeReceivingPipeline(
         "127.0.0.1",
         port,
         /*cancellation_=*/ nullptr,
+        DBMS_DISTRIBUTED_PLAN_FORMATS,
         /*auth_token_=*/ String{},
         source_hands_packets,
         advisory);
@@ -258,7 +254,7 @@ QueryPipeline makeReceivingPipeline(
     if (source_hands_packets)
         builder.addSimpleTransform([&](const SharedHeader &)
         {
-            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange");
+            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange", DBMS_DISTRIBUTED_PLAN_FORMATS);
         });
     if (limit_rows)
         builder.addTransform(std::make_shared<LimitTransform>(header, *limit_rows, /*offset_=*/ 0));
@@ -549,11 +545,11 @@ TEST(StreamingExchangeTransport, EmptyChunkIsDataOnAColumnlessStream)
         QueryPipelineBuilder builder;
         builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks))));
         builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<EmptyOneRowChunks>(stream_header); });
-        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0); });
+        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0); });
         auto future_connection = exchange.connections->getConnection("query", "stream");
         builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
         {
-            return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", /*advisory*/ false);
+            return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
         });
         auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
 
@@ -595,11 +591,11 @@ TEST(StreamingExchangeTransport, SenderStallsAtThePendingCapAndResumes)
 
     QueryPipelineBuilder builder;
     builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(input))));
-    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0); });
+    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0); });
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", /*advisory*/ false);
+        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
     });
     auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
 
@@ -691,7 +687,7 @@ TEST(StreamingExchangeTransport, SinkSurvivesALostPeerOnlyWhenAdvisory)
         Poco::Net::StreamSocket peer_socket;
         peer_socket.connect(listener.address());
         auto connection = std::make_shared<FutureConnection>();
-        connection->setSocket(listener.acceptConnection());
+        connection->setSocket(listener.acceptConnection(), DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
 
         /// The peer reads a little and disconnects without `NoMoreDataNeeded`, as a task torn down
         /// in the middle of the delivery does.
@@ -734,7 +730,7 @@ TEST(StreamingExchangeTransport, AdvisorySinkCountsNoErrorWhenThePeerClosesFirst
         Poco::Net::StreamSocket peer_socket;
         peer_socket.connect(listener.address());
         auto connection = std::make_shared<FutureConnection>();
-        connection->setSocket(listener.acceptConnection());
+        connection->setSocket(listener.acceptConnection(), DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
         peer_socket.shutdown();
         peer_socket.close();
 
@@ -821,7 +817,7 @@ ExchangeLookupPtr makeLookup(ExchangeConnectionsPtr connections, const ExchangeS
         /*cancellation=*/ nullptr,
         /*auth_token=*/ String{},
         CompressionCodecFactory::instance().getDefaultCodec(),
-        StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES,
+        DBMS_DISTRIBUTED_PLAN_FORMATS,
         /*max_held_state_packet_bytes=*/ 0);
 }
 
@@ -879,7 +875,7 @@ TEST(StreamingExchangeTransport, SourceRejectsMalformedPackets)
             EXPECT_EQ(receiveFrom(peer, source_hands_packets).first, ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT) << "an unknown packet type";
         }
         {
-            ExchangeTest::FakePeer peer(sendAfterHandshake(rawHeader(StreamingExchangeProtocol::PacketType::Data, StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES + 1)));
+            ExchangeTest::FakePeer peer(sendAfterHandshake(rawHeader(StreamingExchangeProtocol::PacketType::Data, StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES + 1)));
             EXPECT_EQ(receiveFrom(peer, source_hands_packets).first, ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT) << "an oversized body";
         }
         {
@@ -890,8 +886,9 @@ TEST(StreamingExchangeTransport, SourceRejectsMalformedPackets)
         {
             WriteBufferFromOwnString packets;
             const auto header = makeHeader();
-            const size_t first = StreamingExchangeProtocol::writeDataPacket(makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec());
-            const size_t marker = StreamingExchangeProtocol::writeEndOfStreamPacket(packets);
+            const size_t first = StreamingExchangeProtocol::writeDataPacket(
+                makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS);
+            const size_t marker = StreamingExchangeProtocol::writeEndOfStreamPacket(packets, DBMS_DISTRIBUTED_PLAN_FORMATS);
             packets.finalize();
             std::string bytes = packets.str();
             StreamingExchangeProtocol::finishDataPacket(bytes.data() + first, marker - first);
@@ -973,7 +970,8 @@ SerializedOutput serializeChunks(const SharedHeader & header, Chunks chunks, siz
     builder.addSimpleTransform([&](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), max_held_state_packet_bytes);
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS,
+            max_held_state_packet_bytes);
     });
     std::shared_ptr<CollectingSink> sink;
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
@@ -1207,12 +1205,12 @@ TEST(StreamingExchangeTransport, OnlyTheEmptyEndOfStreamMarkerIsAccepted)
     };
     auto prefix_of = [](const String & body)
     {
-        return StreamingExchangeProtocol::readDataPacketPrefix(body.data(), body.size(), "test stream");
+        return StreamingExchangeProtocol::readDataPacketPrefix(body.data(), body.size(), "test stream", DBMS_DISTRIBUTED_PLAN_FORMATS);
     };
     auto packet_of = [](const String & body)
     {
         ReadBufferFromMemory in(body.data(), body.size());
-        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream");
+        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream", DBMS_DISTRIBUTED_PLAN_FORMATS);
     };
     auto expect_rejected = [](auto && read, const char * what, const char * reader)
     {
@@ -1423,7 +1421,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     builder.addSimpleTransform([](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0);
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0);
     });
     if (!hold)
     {
@@ -1434,7 +1432,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", /*advisory*/ false);
+        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
     });
     auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
     auto receiving = makeReceivingPipeline(
@@ -1642,7 +1640,7 @@ Chunk makePartialChunk(size_t keys)
     filter.boundExactSetByKeyBytes();
     filter.insert(makeChunk(0, keys).getColumns().front());
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     auto column = ColumnString::create();
     column->insertData(out.str().data(), out.str().size());
     return Chunk(Columns{std::move(column)}, 1);
@@ -1706,7 +1704,7 @@ QueryPipeline makeBuildTaskPipeline(LoopbackExchange & exchange, const ExchangeS
     auto lookup = makeLookup(exchange.connections, ExchangeStreamSources{});
     QueryPipelineBuilder builder;
     builder.init(Pipe(std::make_shared<SourceFromSingleChunk>(runtimeFilterPartialsHeader(), makePartialChunk(10))));
-    builder.addSimpleTransform([&](const SharedHeader & header) { return lookup->createSerializer(header, stream.exchange_id, /*advisory=*/ true); });
+    builder.addSimpleTransform([&](const SharedHeader & header) { return lookup->createSerializer(header, stream.exchange_id); });
     builder.setSinks([&](const SharedHeader & header, Pipe::StreamType) { return lookup->createSink(header, stream, /*advisory=*/ true); });
     return QueryPipelineBuilder::getPipeline(std::move(builder));
 }
@@ -1807,128 +1805,34 @@ TEST(RuntimeFilterMergeTask, AReceiverThatNeverConnectsDoesNotHoldBackTheOthers)
     EXPECT_EQ(merge.cancel(), std::nullopt);
 }
 
-/// A chunk much larger than one packet should be is sent as several packets, each with a part of its rows,
-/// so that neither end holds the whole chunk serialized. The values arrive complete and in order.
-TEST(StreamingExchangeTransport, LargeChunkIsSentAsSeveralPackets)
+
+/// The packets of a stream are written in the protocol version of its task's formats, so a consumer that asked for another
+/// version in `SourceHello` is refused before anything is sent. The same consumer at the stream's version is the control.
+TEST(StreamingExchangeTransport, SinkRefusesAConsumerOfAnotherProtocolVersion)
 {
     MainThreadStatus::getInstance();
+    (void)std::signal(SIGPIPE, SIG_IGN);
 
-    /// 40 MiB of values that do not compress.
-    constexpr size_t rows = 5 * 1024 * 1024;
-
-    for (bool source_hands_packets : {false, true})
+    for (const UInt64 consumer_version : {DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version - 1, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version})
     {
-        SCOPED_TRACE(fmt::format("source_hands_packets={}", source_hands_packets));
+        SCOPED_TRACE(fmt::format("consumer_version={}", consumer_version));
 
-        UInt64 state = 42;
-        Chunk chunk = makeIncompressibleChunk(rows, state);
-        const auto expected = chunk.getColumns().front();
+        Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
+        Poco::Net::StreamSocket peer_socket;
+        peer_socket.connect(listener.address());
+        auto connection = std::make_shared<FutureConnection>();
+        connection->setSocket(listener.acceptConnection(), consumer_version);
 
         std::vector<Chunks> chunks_per_stream_list(1);
-        chunks_per_stream_list[0].push_back(std::move(chunk));
+        chunks_per_stream_list[0].push_back(makeChunk(0, 3));
+        auto sending = makeSendingPipeline(makeHeader(), std::move(chunks_per_stream_list), connection);
+        const auto code = run(sending, 1);
 
-        auto header = makeHeader();
-        LoopbackExchange exchange;
-        auto sending = makeSendingPipeline(header, std::move(chunks_per_stream_list), exchange);
-        auto sink = std::make_shared<CollectingSink>(header);
-        auto receiving = makeReceivingPipeline(header, exchange.server.port(), source_hands_packets, sink);
-
-        std::optional<int> sending_code;
-        std::thread sender([&] { sending_code = run(sending, 1); });
-        const auto receiving_code = run(receiving, 1);
-        sender.join();
-
-        EXPECT_EQ(sending_code, std::nullopt);
-        EXPECT_EQ(receiving_code, std::nullopt);
-
-        size_t data_chunks = 0;
-        size_t received_rows = 0;
-        bool same_values = true;
-        const auto & expected_values = assert_cast<const ColumnUInt64 &>(*expected).getData();
-        for (const auto & received : sink->chunks)
-        {
-            if (received.getNumRows() == 0)
-                continue;
-            ++data_chunks;
-            const auto & values = assert_cast<const ColumnUInt64 &>(*received.getColumns().front()).getData();
-            for (size_t row = 0; row < values.size() && same_values; ++row)
-                same_values = received_rows + row < expected_values.size() && values[row] == expected_values[received_rows + row];
-            received_rows += values.size();
-        }
-
-        EXPECT_GE(data_chunks, 2u);
-        EXPECT_EQ(received_rows, rows);
-        EXPECT_TRUE(same_values);
+        if (consumer_version == DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version)
+            EXPECT_EQ(code, std::nullopt);
+        else
+            EXPECT_EQ(code, ErrorCodes::PROTOCOL_VERSION_MISMATCH);
     }
-}
-
-/// A column compressed in memory reports its compressed size, so the chunk looks small enough for one
-/// packet. When the packet turns out too large, the chunk is decompressed before it is cut into pieces.
-TEST(StreamingExchangeTransport, CompressedColumnThatIsLargerThanItsSizeIsSplit)
-{
-    MainThreadStatus::getInstance();
-
-    constexpr size_t rows = 4;
-    constexpr size_t value_bytes = 1024 * 1024;
-    constexpr size_t packet_target_bytes = value_bytes;
-
-    auto type = make_intrusive<DataTypeString>();
-    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, "s")});
-
-    auto strings = ColumnString::create();
-    for (size_t row = 0; row < rows; ++row)
-        strings->insert(Field(std::string(value_bytes, static_cast<char>('a' + row))));
-    const ColumnPtr expected = std::move(strings);
-    const ColumnPtr compressed = expected->compress(/*force_compression=*/ true);
-    ASSERT_TRUE(typeid_cast<const ColumnCompressed *>(compressed.get()));
-    ASSERT_LT(compressed->byteSize(), packet_target_bytes);
-
-    std::vector<Chunks> chunks_per_stream_list(1);
-    chunks_per_stream_list[0].push_back(Chunk(Columns{compressed}, rows));
-
-    LoopbackExchange exchange;
-    auto sending = makeSendingPipeline(
-        header,
-        std::move(chunks_per_stream_list),
-        exchange.connections->getConnection("query", "stream"),
-        /*advisory=*/ false,
-        /*max_held_state_packet_bytes=*/ 0,
-        CompressionCodecFactory::instance().get("NONE", {}),
-        packet_target_bytes);
-    auto sink = std::make_shared<CollectingSink>(header);
-    auto receiving = makeReceivingPipeline(header, exchange.server.port(), /*source_hands_packets=*/ false, sink);
-
-    /// Without the cancel, the receiver would wait for the rest of the stream after the sender fails.
-    std::optional<int> sending_code;
-    std::atomic<bool> sending_failed = false;
-    std::thread sender([&]
-    {
-        sending_code = run(sending, 1);
-        sending_failed = sending_code.has_value();
-    });
-    const auto receiving_code = run(receiving, 1, [&] { return sending_failed.load(); });
-    sender.join();
-
-    EXPECT_EQ(sending_code, std::nullopt);
-    EXPECT_EQ(receiving_code, std::nullopt);
-
-    size_t data_chunks = 0;
-    size_t received_rows = 0;
-    bool same_values = true;
-    for (const auto & received : sink->chunks)
-    {
-        if (received.getNumRows() == 0)
-            continue;
-        ++data_chunks;
-        const auto & values = *received.getColumns().front();
-        for (size_t row = 0; row < values.size() && same_values; ++row)
-            same_values = received_rows + row < rows && values.getDataAt(row) == expected->getDataAt(received_rows + row);
-        received_rows += values.size();
-    }
-
-    EXPECT_GE(data_chunks, 2u);
-    EXPECT_EQ(received_rows, rows);
-    EXPECT_TRUE(same_values);
 }
 
 #endif

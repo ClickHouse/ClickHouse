@@ -1172,46 +1172,4 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
 }
 
-VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
-{
-    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
-    for (const auto & node : dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
-            && node.children.size() >= 2)
-            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
-                calls.emplace_back(&node, label->getDataAt(0));
-    return calls;
-}
-
-static bool containsCompiledFunction(const ActionsDAG::Node * node, const NameSet * compiled_inputs)
-{
-    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
-        return true;
-
-    if (node->type == ActionsDAG::ActionType::INPUT)
-        return compiled_inputs && compiled_inputs->contains(node->result_name);
-
-    const auto & children = node->children;
-    if (children.empty())
-        return false;
-
-    bool result = false;
-    for (const auto & child : children)
-        result |= containsCompiledFunction(child, compiled_inputs);
-    return result;
-}
-
-NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs)
-{
-    NameSet result;
-    for (const auto * node : actions_dag.getOutputs())
-    {
-        if (containsCompiledFunction(node, compiled_inputs))
-        {
-            result.insert(node->result_name);
-        }
-    }
-    return result;
-}
-
 }

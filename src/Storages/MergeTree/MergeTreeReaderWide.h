@@ -24,7 +24,7 @@ class MergeTreeReaderWide : public IMergeTreeReader
 public:
     MergeTreeReaderWide(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-        const NamesAndTypesList & columns_,
+        NamesAndTypesList columns_,
         const VirtualFields & virtual_fields_,
         const StorageSnapshotPtr & storage_snapshot_,
         const MergeTreeSettingsPtr & storage_settings_,
@@ -32,9 +32,9 @@ public:
         ColumnsCache * columns_cache_,
         MarkCache * mark_cache_,
         DeserializationPrefixesCache * deserialization_prefixes_cache_,
-        const MarkRanges & mark_ranges_,
-        const MergeTreeReaderSettings & settings_,
-        const ValueSizeMap & avg_value_size_hints_ = {},
+        MarkRanges mark_ranges_,
+        MergeTreeReaderSettings settings_,
+        ValueSizeMap avg_value_size_hints_ = {},
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_ = {},
         clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE);
 
@@ -93,10 +93,7 @@ private:
         void forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const;
 
         bool isPrefetched(const String & stream_name) const;
-        /// Whether the prefetch seeked the stream to the mark of the read. Columns can share a stream (a column and its
-        /// subcolumn), and one that continues reading prefetches the stream where it stands.
-        bool isPositionedByPrefetch(const String & stream_name) const;
-        void markPrefetched(const String & stream_name, bool positioned);
+        void markPrefetched(const String & stream_name);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
 
@@ -113,7 +110,7 @@ private:
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
-        UnorderedMapWithMemoryTracking<String, bool> prefetched TSA_GUARDED_BY(mutex);
+        std::unordered_set<String> prefetched;
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
         /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
         VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);

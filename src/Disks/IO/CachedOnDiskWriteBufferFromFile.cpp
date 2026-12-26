@@ -559,7 +559,9 @@ void CachedOnDiskWriteBufferFromFile::cacheData(char * data, size_t size, bool t
     }
     catch (ErrnoException & e)
     {
-        if (!is_distributed_cache && isNoSpaceLeftOnDevice(e.getErrno()))
+        int code = e.getErrno();
+        if (!is_distributed_cache
+            && (code == /* No space left on device */28 || code == /* Quota exceeded */122))
         {
             LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
             ProfileEvents::increment(ProfileEvents::CachedWriteBufferCacheWriteStopped);

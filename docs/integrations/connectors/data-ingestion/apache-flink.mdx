@@ -16,7 +16,7 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 
 This is the official [Apache Flink Sink Connector](https://github.com/ClickHouse/flink-connector-clickhouse) supported by ClickHouse. It is built using Flink's [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) and the official ClickHouse [java client](https://github.com/ClickHouse/clickhouse-java).
 
-The connector supports Apache Flink's DataStream API and, from version 0.3.0, the Table API and Flink SQL (insert-only). From version 0.4.0, DataStream sinks can authenticate to ClickHouse Cloud with [delegation tokens](#delegation-tokens).
+The connector supports Apache Flink's DataStream API and, from version 0.3.0, the Table API and Flink SQL (insert-only).
 
 ## Requirements {#requirements}
 
@@ -29,13 +29,13 @@ The connector is split into two artifacts to support both Flink 1.17+ and Flink 
 
 | Flink Version | Artifact                         | ClickHouse Java Client Version | Required Java |
 |---------------|----------------------------------|--------------------------------|---------------|
-| latest        | flink-connector-clickhouse-2.0.0 | 0.11.1                         | Java 17+      |
-| 2.0.1         | flink-connector-clickhouse-2.0.0 | 0.11.1                         | Java 17+      |
-| 2.0.0         | flink-connector-clickhouse-2.0.0 | 0.11.1                         | Java 17+      |
-| 1.20.2        | flink-connector-clickhouse-1.17  | 0.11.1                         | Java 11+      |
-| 1.19.3        | flink-connector-clickhouse-1.17  | 0.11.1                         | Java 11+      |
-| 1.18.1        | flink-connector-clickhouse-1.17  | 0.11.1                         | Java 11+      |
-| 1.17.2        | flink-connector-clickhouse-1.17  | 0.11.1                         | Java 11+      |
+| latest        | flink-connector-clickhouse-2.0.0 | 0.9.5                          | Java 17+      |
+| 2.0.1         | flink-connector-clickhouse-2.0.0 | 0.9.5                          | Java 17+      |
+| 2.0.0         | flink-connector-clickhouse-2.0.0 | 0.9.5                          | Java 17+      |
+| 1.20.2        | flink-connector-clickhouse-1.17  | 0.9.5                          | Java 11+      |
+| 1.19.3        | flink-connector-clickhouse-1.17  | 0.9.5                          | Java 11+      |
+| 1.18.1        | flink-connector-clickhouse-1.17  | 0.9.5                          | Java 11+      |
+| 1.17.2        | flink-connector-clickhouse-1.17  | 0.9.5                          | Java 11+      |
 
 <Note>
 The connector has not been tested against Flink versions earlier than 1.17.2
@@ -245,34 +245,6 @@ The following options come directly from Flink's `AsyncSinkBase`:
 | `maxBatchSizeInBytes`  | The maximum size (in bytes) a batch may become. All batches sent will be smaller than or equal to this size | N/A           | Yes      |
 | `maxTimeInBufferMS`    | The maximum time a record may stay in the sink before being flushed                                         | N/A           | Yes      |
 | `maxRecordSizeInBytes` | The maximum record size that the sink will accept, records larger than this will be automatically rejected  | N/A           | Yes      |
-
-### Delegation tokens (ClickHouse Cloud) {#delegation-tokens}
-
-From version 0.4.0, the DataStream sink can authenticate to ClickHouse Cloud with short-lived JWTs instead of a password, using [Flink's delegation token framework](https://nightlies.apache.org/flink/flink-docs-master/docs/deployment/security/security-delegation-token/). The JobManager requests tokens from your identity provider (OAuth2 client credentials, for example Entra ID, Okta, Auth0 or Keycloak), and Flink distributes and renews them on every TaskManager.
-
-Requirements: ClickHouse Cloud Enterprise, service version 26.4 or newer, [JWT authentication](/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup) configured on the service, and a machine-to-machine (client-credentials) app in your identity provider.
-
-1. Copy `flink-connector-clickhouse-token-${stable_version}.jar` from [Maven Central](https://repo1.maven.org/maven2/com/clickhouse/flink/flink-connector-clickhouse-token/) into `lib/` on every JobManager and TaskManager. Use the same version as the connector.
-2. Configure the provider in the Flink configuration:
-
-   ```yaml
-   security.delegation.token.provider.clickhouse.oauth.token-endpoint: https://<identity-provider>/oauth2/token
-   security.delegation.token.provider.clickhouse.oauth.client-id: <client-id>
-   security.delegation.token.provider.clickhouse.oauth.client-secret: <client-secret>
-   security.delegation.token.provider.clickhouse.oauth.scope: <scope>          # optional
-   security.delegation.token.provider.clickhouse.oauth.audience: <audience>    # optional
-   ```
-
-3. In the job, create the client configuration without a username or password:
-
-   ```java
-   ClickHouseClientConfig config = ClickHouseClientConfig.forDelegationToken(
-           "https://<service>:8443/", "<database>", "<table>");
-   ```
-
-<Note>
-Delegation tokens are supported by the DataStream sink only. Enable Flink [internal SSL](https://nightlies.apache.org/flink/flink-docs-master/docs/deployment/security/security-ssl/) so tokens aren't sent over plaintext RPC. See the [connector README](https://github.com/ClickHouse/flink-connector-clickhouse#delegation-tokens-short-lived-jwts-for-clickhouse-cloud) for all options and identity provider setup.
-</Note>
 
 ## Using the Table API and Flink SQL {#using-the-table-api}
 

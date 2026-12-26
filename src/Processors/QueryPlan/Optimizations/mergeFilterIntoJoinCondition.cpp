@@ -12,11 +12,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
-#include <Functions/FunctionDynamicAdaptor.h>
-#include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -287,21 +284,6 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
     return conjuncts;
 }
 
-/// Plan optimizations see the top-level query's settings; the comparison captured the setting of its own query.
-bool comparesVariantValues(const IFunctionBase & equals)
-{
-    if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
-        return true;
-    if (const auto * adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&equals))
-    {
-        if (const auto * resolver = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&adaptor->getFunctionOverloadResolver()))
-            return resolver->useDefaultImplementationForVariant();
-    }
-    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&equals))
-        return adaptor->getFunction()->useDefaultImplementationForVariant();
-    return true;
-}
-
 std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     ActionsDAG & filter_dag,
     const std::string & filter_name,
@@ -328,7 +310,6 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
     /// Extract all conjuncts from filter expression
     auto conjuncts_list = getConjunctsList(predicate);
-    const auto written_conjuncts = getConjunctsInWrittenOrder(predicate);
 
     JoinConditionParts result;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> conjuncts_to_replace;
@@ -356,13 +337,6 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
                 continue;
             }
 
-            /// `equals` matches `Variant` values held by different alternatives, which a JOIN key does not.
-            if ((hasVariantType(lhs->result_type) || hasVariantType(rhs->result_type)) && comparesVariantValues(*conjunct->function_base))
-            {
-                rejected_conjuncts.push_back(conjunct);
-                continue;
-            }
-
             /// We can't push equality condition into JOIN if types do not have a common super type.
             if (!lhs->result_type->equals(*rhs->result_type)
                 && !tryGetLeastSupertype(DataTypes{lhs->result_type, rhs->result_type}))
@@ -378,32 +352,16 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
             if ((lhs_side == ExpressionSide::LEFT && rhs_side == ExpressionSide::RIGHT)
              || (lhs_side == ExpressionSide::RIGHT && rhs_side == ExpressionSide::LEFT))
             {
-                /// A JOIN key is computed on every input row, ahead of the conjuncts written before it.
-                if (conjunct != written_conjuncts.front() && !canBeMovedToTheFrontOfAndChain(conjunct))
-                {
-                    rejected_conjuncts.push_back(conjunct);
-                    continue;
-                }
-
-                auto condition = ActionsDAG::cloneSubDAG({ conjunct }, true);
-
-                /// the filter keeps its array join, so a copy in the join keys expands the rows twice
-                if (condition.hasArrayJoin())
-                {
-                    rejected_conjuncts.push_back(conjunct);
-                    continue;
-                }
-
                 /// Such a key matches pairs `equals` rejects, so the condition also stays in the filter.
                 if (JoinCommon::keyMatchesValuesEqualsRejects(lhs->result_type) || JoinCommon::keyMatchesValuesEqualsRejects(rhs->result_type))
                 {
                     if (join_condition_names.insert(conjunct->result_name).second)
-                        result.emplace_back(std::move(condition));
+                        result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
                     rejected_conjuncts.push_back(conjunct);
                     continue;
                 }
 
-                result.emplace_back(std::move(condition));
+                result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
                 conjuncts_to_replace.insert(conjunct);
                 continue;
             }
@@ -440,7 +398,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
             ActionsDAG::NodeRawConstPtrs ordered_conjuncts;
             ordered_conjuncts.reserve(rejected_conjuncts.size());
-            for (const auto * conjunct : written_conjuncts)
+            for (const auto * conjunct : getConjunctsInWrittenOrder(predicate))
             {
                 auto it = remaining_occurrences.find(conjunct);
                 if (it != remaining_occurrences.end() && it->second != 0)

@@ -13,7 +13,7 @@
 #include <Access/Quota.h>
 #include <Access/Common/AccessFlags.h>
 #include <base/range.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 
 
 namespace DB

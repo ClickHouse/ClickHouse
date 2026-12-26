@@ -140,8 +140,6 @@ class FunctionUnaryArithmetic : public IFunction
     static constexpr bool is_bit_count = IsUnaryOperation<Op>::bit_count;
     static constexpr bool is_sign_function = IsUnaryOperation<Op>::sign;
 
-    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
-
     ContextPtr context;
 
     template <typename F>
@@ -274,8 +272,11 @@ public:
                 /// the sum of `bitCount` apply to each chars.
                 else
                 {
+                    /// UInt16 can save bitCount of FixedString less than 8192,
+                    /// it's should enough for almost all cases, and the setting
+                    /// `allow_suspicious_fixed_string_types` is disabled by default.
                     if constexpr (is_bit_count)
-                        result = make_intrusive<DataTypeUInt32>();
+                        result = make_intrusive<DataTypeUInt16>();
                     else
                         result = make_intrusive<DataType>(type.getN());
                 }
@@ -342,7 +343,7 @@ public:
                         {
                             auto size = col->size();
 
-                            auto col_res = ColumnUInt32::create(size);
+                            auto col_res = ColumnUInt16::create(size);
                             auto & vec_res = col_res->getData();
                             vec_res.resize(col->size());
 
@@ -350,7 +351,7 @@ public:
                             auto n = col->getN();
                             for (size_t i = 0; i < size; ++i)
                             {
-                                vec_res[i] = static_cast<UInt32>(
+                                vec_res[i] = static_cast<UInt16>(
                                     StringUnaryOperationReduceImpl<Op<UInt8>>::vector(chars.data() + n * i, chars.data() + n * (i + 1)));
                             }
                             result_column = std::move(col_res);

@@ -6,9 +6,9 @@
 namespace DB
 {
 
-/// Largest serialized filter state a receiver accepts, for every kind of exchange. A streaming exchange
-/// also has its own packet limit (`distributed_plan_exchange_max_packet_bytes`): a state that does not
-/// fit in one packet is not sent, and the receiver does without the filter.
+/// Largest serialized filter state a receiver accepts. Equal to the streaming exchange packet limit
+/// (a `static_assert` in `DistributedPlanExecutor.cpp` checks it); persisted and in-memory exchanges
+/// have no limit of their own, so this one applies to them.
 constexpr UInt64 MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES = 256ULL * 1024 * 1024;
 
 /// Header of the stream carrying serialized partial runtime filters between tasks.
@@ -50,6 +50,7 @@ public:
         const DataTypePtr & filter_column_target_type_,
         const RuntimeFilterGeometry & geometry_,
         RuntimeFilterLookupPtr filter_lookup_,
+        UInt64 native_revision_,
         size_t num_forward_destinations_ = 1,
         UInt64 max_received_state_bytes_ = MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES);
 
@@ -71,6 +72,8 @@ private:
     const DataTypePtr filter_column_target_type;
     const RuntimeFilterGeometry geometry;
     RuntimeFilterLookupPtr filter_lookup;
+    /// The revision of the exact sets in the states it reads and sends (see `DistributedPlanFormats`).
+    const UInt64 native_revision;
     /// How many destination streams the forwarded union feeds (after the CopyTransform outside);
     /// used only for the sent-state counters.
     const size_t num_forward_destinations;

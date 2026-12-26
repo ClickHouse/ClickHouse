@@ -106,7 +106,8 @@ void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
 
     if (profile_counters)
     {
-        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
+        auto * column = columns[i++].get();
+        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {

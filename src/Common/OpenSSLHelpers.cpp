@@ -14,7 +14,6 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
-#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <base/scope_guard.h>
@@ -234,7 +233,7 @@ std::vector<uint8_t, NoDumpAllocator<uint8_t>> pbkdf2SHA256(std::string_view pas
     return derived_key;
 }
 
-std::string generateCSR(const std::vector<std::string> & domain_names, EVP_PKEY * key)
+std::string generateCSR(const std::vector<std::string> domain_names, EVP_PKEY * key)
 {
     if (domain_names.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No domain names provided");
@@ -331,20 +330,6 @@ String getOpenSSLErrors()
         out.append(str, len);
         return 1;
     }, &res);
-    return res;
-}
-
-TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
-{
-    if (!ssl || !SSL_is_init_finished(ssl))
-        return {};
-
-    TLSConnectionParameters res;
-    res.version = SSL_get_version(ssl);
-    if (const SSL_CIPHER * cipher = SSL_get_current_cipher(ssl))
-        res.cipher = SSL_CIPHER_get_name(cipher);
-    if (const char * group = SSL_get0_group_name(ssl))
-        res.group = group;
     return res;
 }
 

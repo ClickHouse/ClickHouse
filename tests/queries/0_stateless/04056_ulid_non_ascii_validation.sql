@@ -1,3 +1,4 @@
+-- Tags: no-fasttest
 -- Test that ULIDStringToDateTime rejects non-ASCII characters.
 -- This is a regression test for a global-buffer-overflow in ulid_decode
 -- where signed char values > 127 caused out-of-bounds reads into the
