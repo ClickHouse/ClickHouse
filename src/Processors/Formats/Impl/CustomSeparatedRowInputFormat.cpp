@@ -1,4 +1,5 @@
 #include <Common/assert_cast.h>
+#include <base/scope_guard.h>
 #include <Processors/Formats/Impl/CustomSeparatedRowInputFormat.h>
 #include <Processors/Formats/Impl/TemplateRowInputFormat.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -57,7 +58,7 @@ CustomSeparatedRowInputFormat::CustomSeparatedRowInputFormat(
         with_names_,
         with_types_,
         format_settings_,
-        std::make_unique<CustomSeparatedFormatReader>(*buf_, ignore_spaces_, format_settings_),
+        std::make_unique<CustomSeparatedFormatReader>(*buf_, ignore_spaces_, format_settings_, /* allow_isodate_wrapper_in_header_detection_ = */ true),
         format_settings_.custom.try_detect_header,
         format_settings_.custom.allow_variable_number_of_columns)
     , buf(std::move(buf_)), ignore_spaces(ignore_spaces_)
@@ -118,9 +119,25 @@ void CustomSeparatedRowInputFormat::resetReadBuffer()
 }
 
 CustomSeparatedFormatReader::CustomSeparatedFormatReader(
-    PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_)
-    : FormatWithNamesAndTypesReader(buf_, format_settings_), buf(&buf_), ignore_spaces(ignore_spaces_), default_csv_delimiter(format_settings_.csv.delimiter)
+    PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_, bool allow_isodate_wrapper_in_header_detection_)
+    : FormatWithNamesAndTypesReader(buf_, format_settings_)
+    , buf(&buf_)
+    , ignore_spaces(ignore_spaces_)
+    , default_csv_delimiter(format_settings_.csv.delimiter)
+    , allow_isodate_wrapper_in_header_detection(allow_isodate_wrapper_in_header_detection_)
 {
+}
+
+VectorWithMemoryTracking<String> CustomSeparatedFormatReader::readRowForHeaderDetection()
+{
+    if (!allow_isodate_wrapper_in_header_detection || format_settings.json.allow_mongodb_isodate_wrapper)
+        return readRowImpl<ReadFieldMode::AS_POSSIBLE_STRING>();
+
+    /// The row may be a data row with a value of a declared `DateTime64` in the `ISODate("...")` wrapper,
+    /// which the data rows accept, so header detection must be able to tokenize it as well.
+    format_settings.json.allow_mongodb_isodate_wrapper = true;
+    SCOPE_EXIT({ format_settings.json.allow_mongodb_isodate_wrapper = false; });
+    return readRowImpl<ReadFieldMode::AS_POSSIBLE_STRING>();
 }
 
 void CustomSeparatedFormatReader::skipPrefixBeforeHeader()

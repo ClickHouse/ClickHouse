@@ -44,7 +44,8 @@ private:
 class CustomSeparatedFormatReader final : public FormatWithNamesAndTypesReader
 {
 public:
-    CustomSeparatedFormatReader(PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_);
+    CustomSeparatedFormatReader(
+        PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_, bool allow_isodate_wrapper_in_header_detection_ = false);
 
     using EscapingRule = FormatSettings::EscapingRule;
 
@@ -78,7 +79,7 @@ public:
 
     VectorWithMemoryTracking<String> readRow() { return readRowImpl<ReadFieldMode::AS_FIELD>(); }
 
-    VectorWithMemoryTracking<String> readRowForHeaderDetection() override { return readRowImpl<ReadFieldMode::AS_POSSIBLE_STRING>(); }
+    VectorWithMemoryTracking<String> readRowForHeaderDetection() override;
 
     bool checkForEndOfRow() override;
 
@@ -109,6 +110,10 @@ private:
     bool ignore_spaces;
     size_t columns = 0;
     const char default_csv_delimiter;
+    /// Whether header detection tokenizes the MongoDB shell `ISODate("...")` wrapper with the `JSON` escaping rule.
+    /// Enabled for reading with a known structure, where a declared `DateTime64` accepts the wrapper in the data rows,
+    /// and disabled for schema inference, which stays strict.
+    const bool allow_isodate_wrapper_in_header_detection;
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
