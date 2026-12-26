@@ -7,6 +7,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ProcessList.h>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
@@ -28,18 +29,25 @@
 #include <Columns/IColumn.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
+#include <Common/FailPoint.h>
 #include <Common/SipHash.h>
 #include <Common/TTLCachePolicy.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
+#include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
+#include <future>
 #include <base/defines.h> /// chassert
+#include <base/scope_guard.h>
 
 
 namespace ProfileEvents
 {
     extern const Event QueryCacheHits;
     extern const Event QueryCacheMisses;
+    extern const Event QueryCacheWaits;
     extern const Event QueryCacheOnDiskHits;
     extern const Event QueryCacheOnDiskMisses;
     extern const Event QueryCacheOnDiskReadBytes;
@@ -61,13 +69,24 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_writes_to_query_cache;
+    extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
     extern const SettingsQueryResultCacheNondeterministicFunctionHandling query_cache_nondeterministic_function_handling;
     extern const SettingsQueryResultCacheSystemTableHandling query_cache_system_table_handling;
+    extern const SettingsSeconds query_cache_herd_wait_timeout;
+    extern const SettingsMilliseconds query_cache_min_query_duration;
+    extern const SettingsUInt64 query_cache_min_query_runs;
+    extern const SettingsString query_cache_on_disk_cache_name;
+    extern const SettingsBool query_cache_share_between_users;
     extern const SettingsString query_cache_tag;
+}
+
+namespace FailPoints
+{
+    extern const char query_result_cache_before_buffer[];
 }
 
 namespace ErrorCodes
@@ -814,6 +833,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     /// that is ever finalized on the successful in-place build path - buffer the whole result just to
     /// discard it in `finalizeWrite`.
     , skip_insert(other.skip_insert.load())
+    , insert_token(other.insert_token)
 {
 }
 
@@ -821,6 +841,11 @@ void QueryResultCacheWriter::buffer(Chunk && chunk, ChunkType chunk_type)
 {
     if (skip_insert)
         return;
+
+    fiu_do_on(FailPoints::query_result_cache_before_buffer,
+    {
+        FailPointInjection::notifyPauseAndWaitForResume(FailPoints::query_result_cache_before_buffer);
+    });
 
     /// Reading from the query result cache is implemented using processor `SourceFromChunks` which inherits from `ISource`. The latter has
     /// logic which finishes processing (= calls `.finish()` on the output port + returns `Status::Finished`) when the derived class returns
@@ -870,17 +895,21 @@ void QueryResultCacheWriter::markResultIncomplete()
 
 void QueryResultCacheWriter::finalizeWrite()
 {
-    if (skip_insert)
-        return;
-
-    /// Multiple StreamInQueryResultCacheTransform instances (for Main/Totals/Extremes streams) share
-    /// the same writer. The first call finalizes; subsequent calls are no-ops. This is correct because
-    /// all transforms buffer into the same query_result before any of them calls finalizeWrite.
-    /// Early-exit paths below (min_query_runtime, duplicate key, max size) are intentional rejections
-    /// that should not be retried by another transform.
+    /// The main, totals and extremes streams share a writer. All chunks are buffered before
+    /// the first call to `finalizeWrite`, which attempts the insert once for all streams.
     if (was_finalized.exchange(true))
         return;
 
+    /// Release only after the existing pipeline finalization path has attempted the write.
+    /// If the pipeline fails or is discarded, destruction of the last token reports failure.
+    if (!skip_insert)
+        finalizeWriteImpl();
+    if (insert_token)
+        insert_token->finish(true);
+}
+
+void QueryResultCacheWriter::finalizeWriteImpl()
+{
     std::lock_guard lock(mutex);
 
     /// Check some reasons why the entry must not be cached:
@@ -1298,6 +1327,158 @@ QueryResultCacheWriter QueryResultCache::createWriter(
         write_to_memory_cache, on_disk_cache);
 }
 
+struct QueryResultCache::InsertToken::State
+{
+    String subquery_owner;
+    std::promise<bool> result;
+    std::shared_future<bool> completed = result.get_future().share();
+};
+
+void QueryResultCache::InsertToken::finish(bool success) noexcept
+{
+    if (!cache)
+        return;
+    std::lock_guard lock(cache->mutex);
+    if (!state)
+        return;
+
+    /// A clear may have detached this computation and a new query may already own the same key.
+    if (auto it = cache->pending_inserts.find(id); it != cache->pending_inserts.end() && it->second == state)
+        cache->pending_inserts.erase(it);
+    if (!state->subquery_owner.empty())
+    {
+        auto it = cache->subquery_inserts_by_query.find(state->subquery_owner);
+        chassert(it != cache->subquery_inserts_by_query.end() && it->second > 0);
+        if (--it->second == 0)
+            cache->subquery_inserts_by_query.erase(it);
+    }
+    state->result.set_value(success);
+    state.reset();
+}
+
+bool QueryResultCache::waitForInsert(
+    const Key & key, const ASTPtr & ast, const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache,
+    std::shared_ptr<InsertToken> & owner)
+{
+    const auto & settings = context->getSettingsRef();
+    /// Run-count and duration thresholds can prevent a write. In particular, each run must still count toward the threshold.
+    const auto timeout = saturatedMicroseconds(settings[Setting::query_cache_herd_wait_timeout].totalMicroseconds());
+    if (timeout.count() == 0 || settings[Setting::query_cache_min_query_runs] != 0
+        || settings[Setting::query_cache_min_query_duration].totalMilliseconds() != 0)
+        return false;
+
+    const auto query_context = key.is_subquery && context->hasQueryContext() ? context->getQueryContext() : context;
+    const auto process = query_context->getProcessListElement();
+    const auto & query_id = query_context->getClientInfo().current_query_id;
+    if (key.is_subquery)
+    {
+        /// Plans built for `EXPLAIN` and `DESCRIBE` do not execute the subquery. Only the initial query
+        /// thread can poll the client for cancellation while planning.
+        const auto group = CurrentThread::getGroup();
+        if (!process || process->getQueryKind() != IAST::QueryKind::Select || query_id.empty()
+            || !group || group->master_thread_id != CurrentThread::get().thread_id)
+            return false;
+    }
+
+    /// Only wait for an execution that can populate a backend we read from.
+    const bool memory = settings[Setting::enable_reads_from_query_cache] && canWriteToQueryResultCacheInMemory(context);
+    const bool disk = on_disk_cache && on_disk_cache->readsEnabled() && canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
+    if (!memory && !disk)
+        return false;
+
+    /// Skip queries known to be uncacheable. Leave errors to `checkCanWriteQueryResultCache` after planning.
+    if (settings[Setting::query_cache_nondeterministic_function_handling] != QueryResultCacheNondeterministicFunctionHandling::Save
+        && astContainsNonDeterministicFunctions(ast, context))
+        return false;
+    if (settings[Setting::query_cache_system_table_handling] != QueryResultCacheSystemTableHandling::Save
+        && astContainsSystemTables(ast, context))
+        return false;
+
+    /// The result hash omits the backend and access metadata. Keep unrelated misses independent.
+    SipHash hash;
+    hash.update(key.ast_hash.low64);
+    hash.update(key.ast_hash.high64);
+    hash.update(key.is_subquery);
+    hash.update(memory);
+    hash.update(disk);
+    const bool shared = settings[Setting::query_cache_share_between_users];
+    hash.update(shared);
+    if (!shared)
+    {
+        hash.update(key.user_id.has_value());
+        if (key.user_id)
+            hash.update(*key.user_id);
+        hash.update(key.current_user_roles.size());
+        for (const auto & role : key.current_user_roles)
+            hash.update(role);
+    }
+    if (disk)
+        hash.update(settings[Setting::query_cache_on_disk_cache_name].value);
+    const auto id = hash.get128();
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto connected = query_context->getClientConnectedCallback();
+    const auto cancel = query_context->getInteractiveCancelCallback();
+    auto self = context->getQueryResultCache();
+    chassert(self.get() == this && !owner);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        std::shared_future<bool> completed;
+        {
+            std::lock_guard lock(mutex);
+            auto it = pending_inserts.find(id);
+            if (it == pending_inserts.end())
+            {
+                owner = std::make_shared<InsertToken>();
+                owner->id = id;
+                owner->state = std::make_shared<InsertToken::State>();
+                pending_inserts.emplace(id, owner->state);
+                if (key.is_subquery)
+                {
+                    auto rollback = make_scope_fail([&] TSA_REQUIRES(mutex)
+                    {
+                        pending_inserts.erase(id);
+                    });
+                    owner->state->subquery_owner = query_id;
+                    ++subquery_inserts_by_query[query_id];
+                }
+                /// Arm cleanup only after the last potentially throwing allocation.
+                owner->cache = std::move(self);
+                return true;
+            }
+            /// Planning cannot finish if we wait on ourselves, or if two queries plan the same
+            /// subqueries in opposite orders and each waits for the other's first subquery.
+            if (key.is_subquery && subquery_inserts_by_query.contains(query_id))
+                return false;
+            completed = it->second->completed;
+        }
+
+        ProfileEvents::increment(ProfileEvents::QueryCacheWaits);
+        while (true)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return false;
+            const auto status = completed.wait_until(std::min(deadline, now + std::chrono::milliseconds(100)));
+
+            /// Native cancellation packets and HTTP disconnects need polling even before the pipeline starts.
+            if (connected && !connected())
+                query_context->killCurrentQuery();
+            if (process && !process->checkTimeLimit())
+                return false;
+            if (cancel && cancel())
+                return false;
+            if (status == std::future_status::ready)
+                break;
+        }
+        /// Retry ownership only after failure. A successful but uncacheable result (e.g. too large)
+        /// would otherwise serialize the waiters behind executions that cannot populate the cache.
+        if (completed.get())
+            return true;
+    }
+    return false;
+}
+
 void QueryResultCache::clear(const std::optional<String> & tag)
 {
     if (tag)
@@ -1312,6 +1493,9 @@ void QueryResultCache::clear(const std::optional<String> & tag)
 
     std::lock_guard lock(mutex);
     times_executed.clear();
+    /// Existing waiters retain their state and the owners must still avoid circular waits.
+    /// The tokens themselves remove their counts from `subquery_inserts_by_query` on completion.
+    pending_inserts.clear();
 }
 
 bool QueryResultCache::canStoreEntries() const

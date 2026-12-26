@@ -13,6 +13,7 @@
 #include <Common/ErrorCodes.h>
 #include <Common/ErrorCodesList.h>
 #include <Common/Exception.h>
+#include <Common/ServerOwnedMemory.h>
 
 /// The code of ErrorCodes.h. The list of error codes is in ErrorCodes.cpp.
 
@@ -58,13 +59,19 @@ public:
     {
         /// Intentionally leaked: an error can be reported at any point of the shutdown, after the destructors
         /// of the objects with static storage duration have run.
-        static ErrorRegistry & registry = *new ErrorRegistry;
+        static ErrorRegistry & registry = []() -> ErrorRegistry &
+        {
+            /// Lives as long as the process, not the query that first reports an error.
+            ServerOwnedMemoryScope not_charged_to_the_query;
+            return *new ErrorRegistry;
+        }();
         return registry;
     }
 
-    ErrorPairHolder & operator[]([[maybe_unused]] ErrorCode error_code)
+    ErrorPairHolder & operator[](ErrorCode error_code)
     {
 #if defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+        UNUSED(error_code);
         /** A standalone build of the parser needs the names of error codes only, and never counts errors,
           * so it does not pay for the counters of the whole table.
           */

@@ -107,8 +107,8 @@ void CustomSeparatedRowInputFormat::syncAfterError()
 
 void CustomSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithNamesAndTypes::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void CustomSeparatedRowInputFormat::resetReadBuffer()
@@ -332,11 +332,20 @@ void CustomSeparatedFormatReader::updateFormatSettings(bool is_last_column)
     }
 }
 
-bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t /*column_index*/)
+void CustomSeparatedFormatReader::setDataTypes(const DataTypes & types)
+{
+    null_as_default_for_field.resize(types.size());
+    for (size_t i = 0; i != types.size(); ++i)
+        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+}
+
+bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t column_index)
 {
     skipSpaces();
     updateFormatSettings(is_last_file_column);
-    return deserializeFieldByEscapingRule(type, serialization, column, *buf, format_settings.custom.escaping_rule, format_settings);
+    chassert(column_index < null_as_default_for_field.size());
+    return deserializeFieldByEscapingRule(
+        type, serialization, column, *buf, format_settings.custom.escaping_rule, format_settings, format_settings.null_as_default && null_as_default_for_field[column_index]);
 }
 
 bool CustomSeparatedFormatReader::checkForSuffixImpl(bool check_eof)
@@ -498,6 +507,7 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
             {
                 return std::make_shared<CustomSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, params, with_names, with_types, ignore_spaces, settings);
             }, /*supports_reset_parser=*/ true);
+            factory.markInputFormatIsText(format_name);
         };
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);
         markFormatWithNamesAndTypesSupportsSamplingColumns(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", factory);

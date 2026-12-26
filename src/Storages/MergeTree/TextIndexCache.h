@@ -159,16 +159,14 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
-    FlatList = 3, /// a whole posting list without a block index, a sorted array of row ids
     /// Flat postings of one posting-list block (sorted row ids and per-row term frequencies), decoded for BM25 scoring.
-    ScoringPostings = 4,
+    ScoringPostings = 3,
     /// Weights of one segment of a compressed posting list with scoring, read by the BM25 scoring cursor.
-    SegmentWeights = 5,
+    SegmentWeights = 4,
 };
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - PaddedPODArrayPtr:     a sorted array of row ids of a posting list without a block index;
 ///   - ScoringPostingsPtr:    flat sorted row ids of one posting-list block with their term frequencies (BM25 scoring);
 ///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor);
 ///   - PostingListSegmentWeightsPtr: the weights of one segment of a compressed posting list with scoring (BM25 scoring cursor);
@@ -179,11 +177,6 @@ struct TextIndexPostingsCacheCell
 {
     explicit TextIndexPostingsCacheCell(PostingListPtr postings)
         : value(std::move(postings))
-    {
-    }
-
-    explicit TextIndexPostingsCacheCell(PaddedPODArrayPtr array)
-        : value(std::move(array))
     {
     }
 
@@ -207,7 +200,7 @@ struct TextIndexPostingsCacheCell
     {
     }
 
-    std::variant<PostingListPtr, PaddedPODArrayPtr, ScoringPostingsPtr, PostingListSegmentPtr, PODArrayPtr, PostingListSegmentWeightsPtr> value;
+    std::variant<PostingListPtr, ScoringPostingsPtr, PostingListSegmentPtr, PODArrayPtr, PostingListSegmentWeightsPtr> value;
 };
 
 /// Estimate of the memory usage (bytes) of a posting cache cell
@@ -224,7 +217,7 @@ struct TextIndexPostingsWeightFunction
 
             if constexpr (std::is_same_v<T, PostingListPtr>)
                 return payload->getSizeInBytes();
-            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr> || std::is_same_v<T, PODArrayPtr>)
+            else if constexpr (std::is_same_v<T, PODArrayPtr>)
                 return sizeof(*payload) + payload->allocated_bytes();
             else if constexpr (std::is_same_v<T, ScoringPostingsPtr>)
                 return sizeof(*payload) + payload->row_ids.allocated_bytes() + payload->term_frequencies.allocated_bytes();
@@ -260,6 +253,17 @@ public:
         else
             ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
         return std::move(cache_entry);
+    }
+
+    /// Looks up `key` without loading a missing value.
+    MappedPtr get(UInt128 key)
+    {
+        auto cache_entry = CacheBase::get(key);
+        if (cache_entry)
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
+        else
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheMisses);
+        return cache_entry;
     }
 
     /// The phrase-search result of a chunk without matches, shared by all such chunks, so they allocate nothing.
