@@ -41,7 +41,7 @@
         <pool_size>16</pool_size>
         <send_chunk_header>1</send_chunk_header>
         <command_pipe_capacity>1048576</command_pipe_capacity>
-        <command>echo_pipe_chunked.py</command>
+        <command>echo_pipe_chunked.py 1048576</command>
     </function>
 
     <!-- Shared-memory transport (synchronous). -->

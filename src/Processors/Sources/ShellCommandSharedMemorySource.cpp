@@ -403,7 +403,7 @@ namespace
                             timeout_command_in->cancel();
                             timeout_command_in = nullptr;
                             timeout_command_out.reset();
-                            command->discardWithoutGrace();
+                            command->endTerminationGracePeriod();
                             command.reset();
                             dropRegionAndWorker();
                             query_memory_charge.releaseAll();
@@ -456,6 +456,48 @@ namespace
 
     protected:
         Chunk generate() override
+        {
+            /// A valid control frame can still point at an invalid result. Attach
+            /// diagnostics once, for both protocol and result parsing errors.
+            try
+            {
+                return generateImpl();
+            }
+            catch (Exception & e)
+            {
+                if (borrow.preparing_input)
+                    throw;
+
+                if (timeout_command_out->reachedStdoutEOF() && timeout_command_out->stderrIsObserved())
+                {
+                    /// The worker cannot answer another request. Deliver EOF on stdin so it can
+                    /// finish its cleanup, and collect its diagnostic within the termination timeout.
+                    borrow.command_is_invalid = true;
+                    recordPooledResourceUsageNoThrow();
+                    closeStdinNoThrow(/*keep_stdin_open=*/ false);
+                    try
+                    {
+                        command->waitDrainingOutput({
+                            .stderr_sink = [this](std::string_view bytes) { timeout_command_out->consumeStderrBytes(bytes); },
+                            .check_exit_status = false,
+                            .check_cancelled = CurrentThread::checkIfNotCancelled,
+                            .has_stderr_error = [this] { return timeout_command_out->hasStderr(); },
+                        });
+                    }
+                    catch (...)
+                    {
+                        /// Preserve the original protocol exception.
+                        tryLogCurrentException("ShellCommandSharedMemorySource");
+                    }
+                    timeout_command_out->addBufferedStderrToException(e);
+                }
+                else
+                    timeout_command_out->addPendingStderrToException(e);
+                throw;
+            }
+        }
+
+        Chunk generateImpl()
         {
             try
             {
@@ -544,7 +586,10 @@ namespace
                 /// closing stdin for a worker that is then not reaped - or reaping one whose stdin was
                 /// left open, which makes the blocking wait sit out the whole
                 /// `command_termination_timeout` - is the mismatch to avoid.
-                const bool keep_command = decideWorkerReuse();
+                /// A worker already over the cap must have its exit status and stderr checked
+                /// while they can still fail the query. A discard closes stdin below, ruling out
+                /// reuse in `cleanup`. For a retained worker, recheck the cap at hand-back.
+                const bool keep_command = decideWorkerReuse() && regionIsWithinTheCap() && !pooledWorkerExited(*command);
 
                 /// Reported here, while the command's pipes are still open. The wait below reaps a
                 /// discarded child, and reaping closes `out` and `err` - after which their descriptor
@@ -564,10 +609,6 @@ namespace
                 /// notably on cancellation — so stdin may still be open, and it has to be closed
                 /// before the blocking wait below (see `closeStdinIfNeeded`).
                 closeStdinNoThrow(/*keep_stdin_open=*/ keep_command);
-
-                if (timeout_command_out->hasStderr())
-                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                        "Executable generates stderr: {}", timeout_command_out->getStderr());
 
                 /// Two independent reasons to wait, and either one on its own is enough. One is
                 /// `check_exit_code`: the worker's exit status has to be read. The other is
@@ -605,22 +646,24 @@ namespace
                     /// A worker whose answer was abandoned mid-protocol - the source torn down
                     /// before the response frame arrived, or after an answer that did not parse -
                     /// is waited for within `command_termination_timeout`: a command written for
-                    /// this transport exits on stdin EOF, and its stdout carries only control
-                    /// frames, so closing it after some amount of output - what ends an abandoned
-                    /// producer on the pipe path - would never come. (A pooled worker abandoned
-                    /// after its frame was read in full is kept, not waited for: see
-                    /// `answer_in_region`.)
+                    /// this transport exits on stdin EOF. A pooled worker whose frame was
+                    /// read in full can still be reused (see `answer_in_region`).
                     const bool output_abandoned = !finished
                         && (!configuration.read_fixed_number_of_rows || current_read_rows < configuration.number_of_rows_to_read);
-                    waitForCommandExit(*command, *timeout_command_out, /*close_inputs_first=*/ false,
+                    waitForCommandExit(*command, *timeout_command_out,
                         {
                             .stderr_sink = {},
                             .check_exit_status = check_exit_code,
                             .unbounded_status_wait = !is_pooled && !output_abandoned,
-                            .limit_stdout_drain = output_abandoned,
                             .check_cancelled = CurrentThread::checkIfNotCancelled,
-                        },
-                        {.subject = "The process of an executable UDF", .after = " after its stdin was closed"});
+                        });
+                }
+                else if (timeout_command_out->hasStderr())
+                {
+                    /// A retained worker stays alive. For an exiting worker, `waitForCommandExit`
+                    /// collects the exit status and bounds the wait even for an earlier diagnostic.
+                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+                        "Executable generates stderr: {}", timeout_command_out->getStderr());
                 }
             }
 
@@ -722,7 +765,7 @@ namespace
                 stderr_reaction, configuration.sampler.get(), control_channel_buffer_size);
             timeout_command_in = std::make_unique<TimeoutWriteBufferFromFileDescriptor>(
                 command->in.getFD(), coordinator_configuration.command_write_timeout_milliseconds,
-                configuration.sampler.get(), control_channel_buffer_size);
+                configuration.sampler.get(), control_channel_buffer_size, /*check_cancelled=*/ true);
         }
 
         void setUpInputPipeline(Pipe && input_pipe)
@@ -968,17 +1011,16 @@ namespace
         void growRegionAsRequested()
         {
             const UInt64 requested_size = readResponseVarUInt();
+            if (timeout_command_out->hasStderr())
+                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Executable wrote to stderr while requesting more shared memory");
 
-            /// The frame was read in full, so the worker is at a clean protocol boundary, as
-            /// after the other answers that fail the query without discarding it.
+            /// A non-increasing request violates the protocol. Discard this worker even
+            /// though its entire frame was read, since it may be using a stale mapping.
             if (requested_size <= shared_memory_region->size())
-            {
-                borrow.command_can_be_reused = true;
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
                     "Executable UDF asked for a shared-memory region of {} bytes, which is not larger "
                     "than the current one ({} bytes)",
                     requested_size, shared_memory_region->size());
-            }
 
             try
             {
@@ -1057,38 +1099,7 @@ namespace
                 closeStdinIfNeeded(/*keep_stdin_open=*/ is_pooled);
                 return false;
             }
-            try
-            {
-                exchange(*input_size);
-            }
-            catch (Exception & e)
-            {
-                if (timeout_command_out->reachedStdoutEOF() && timeout_command_out->stderrIsObserved())
-                {
-                    /// The worker cannot answer another request. Deliver EOF on stdin so it can
-                    /// finish its cleanup, and collect its diagnostic within the termination timeout.
-                    borrow.command_is_invalid = true;
-                    recordPooledResourceUsageNoThrow();
-                    closeStdinNoThrow(/*keep_stdin_open=*/ false);
-                    try
-                    {
-                        command->waitDrainingOutput({
-                            .stderr_sink = [this](std::string_view bytes) { timeout_command_out->consumeStderrBytes(bytes); },
-                            .check_exit_status = false,
-                            .check_cancelled = CurrentThread::checkIfNotCancelled,
-                        });
-                    }
-                    catch (...)
-                    {
-                        /// Preserve the original protocol exception.
-                        tryLogCurrentException("ShellCommandSharedMemorySource");
-                    }
-                    timeout_command_out->addBufferedStderrToException(e);
-                }
-                else
-                    timeout_command_out->addPendingStderrToException(e);
-                throw;
-            }
+            exchange(*input_size);
             return true;
         }
 
@@ -1135,7 +1146,7 @@ namespace
         /// Drops a worker `inspectPooledWorkerBeforeTheBorrow` found unfit, together with its region,
         /// after `report` - which reads what the worker left on its pipes and logs it, so it needs the
         /// worker alive. The worker is then killed and reaped at once, without the grace period
-        /// (`ShellCommand::discardWithoutGrace`): nobody is interested in how it exits. The decision
+        /// (`ShellCommand::endTerminationGracePeriod`): nobody is interested in how it exits. The decision
         /// is already made, and the worker has to go whatever happens on the way: the report can
         /// throw (reading, formatting and logging allocate - `MEMORY_LIMIT_EXCEEDED`), and a holder
         /// still holding the process would hand it back to the pool when the constructor unwinds, for
@@ -1205,6 +1216,7 @@ namespace
             try
             {
                 footprint_before = region.refreshFootprint();
+                checkFileLengthForGrowth();
             }
             catch (...)
             {
@@ -1322,10 +1334,10 @@ namespace
 
             /// Unless memory-limit exceptions are blocked right now (see `memory_limit_check_pending`):
             /// the charge for the growth then cannot fail, and a doubling would put a whole region
-            /// size past the limit. Take a modest step instead.
+            /// size past the limit. Bound the growth step without increasing small requests.
             if (LockMemoryExceptionInThread::isBlocked(VariableContext::Process, /*fault_injection=*/ false))
             {
-                new_size = std::max(required, std::min(region.size() + UNENFORCED_GROWTH_STEP, shared_memory_max_size));
+                new_size = std::max(required, std::min(new_size, region.size() + UNENFORCED_GROWTH_STEP));
                 memory_limit_check_pending = true;
             }
 
@@ -1398,6 +1410,15 @@ namespace
             }
         }
 
+        /// A command can extend the file past the exact byte limit without adding a page.
+        void checkFileLengthForGrowth() const
+        {
+            if (shared_memory_region->backingSize() > shared_memory_max_size)
+                throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+                    "Executable UDF extended its shared-memory file to {} bytes, exceeding shared_memory_max_size ({} bytes)",
+                    shared_memory_region->backingSize(), shared_memory_max_size);
+        }
+
         /// The bound a growth is charged and checked against (`SharedMemoryRegion::fillCostUpTo`) is
         /// computed from a footprint read before the growth: it cannot see pages the command commits
         /// after that read, nor a freed page in the one page `reservedSize` ends in, which the growth
@@ -1407,6 +1428,7 @@ namespace
         /// rather than the region being used past the cap for the rest of the borrow.
         void throwIfGrowthWentPastTheCap(size_t footprint_after) const
         {
+            checkFileLengthForGrowth();
             if (footprint_after > shared_memory_max_footprint)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
                     "Growing the shared-memory region of an executable UDF took its footprint to {} bytes, past "
@@ -1675,8 +1697,7 @@ namespace
             }
             catch (...)
             {
-                /// Not at a known boundary, as in `quarantineReusedWorker`: the worker is discarded
-                /// rather than built on, and the query fails.
+                /// Do not return a worker to the pool if its control channel could not be checked.
                 borrow.command_is_invalid = true;
                 throw;
             }
@@ -1735,10 +1756,9 @@ namespace
             if (borrow.channel_found_clean)
                 return true;
 
-            /// Pending stderr disqualifies the worker only under `stderr_reaction` `throw` (see
-            /// the pipe-mode probe for the reasoning): under every other reaction the bytes are
-            /// taken off the pipe here and put through the reaction - logged against this query,
-            /// the one that caused them - and the worker stays at a clean boundary. Under `none`
+            /// Pending stderr disqualifies the worker only under `stderr_reaction` `throw`.
+            /// For the other reactions, drain stderr here so the current query gets its own
+            /// diagnostics and the worker can return to the pool. Under `none`
             /// the drain is also what keeps a chatty command from filling the pipe across borrows
             /// until it blocks in `write` without ever reading the next request.
             /// The drain polls and reads; either can fail, and this function may not throw. A
@@ -1833,8 +1853,6 @@ namespace
                 /// request was answered in full is at the next one, however much of the answer the
                 /// query took out of the region before it stopped.
                 && (!borrow.request_sent || borrow.command_can_be_reused || borrow.answer_in_region)
-                /// The region's size is not asked about here: `cleanup` checks it against the cap
-                /// as late as it can, and discards the worker itself if it is over.
                 && controlChannelIsClean();
 
             borrow.reuse_ruled_out = !reused;
@@ -1857,6 +1875,11 @@ namespace
                 return;
 
             borrow.stdin_closed = true;
+
+            /// A shared-memory response ends at the frame boundary, without the stdout EOF that
+            /// triggers the final `VmHWM` sample on pipes. Take it before stdin EOF lets the child exit.
+            if (!is_pooled && configuration.sampler)
+                configuration.sampler->sampleExecutablePeak(/*is_final=*/ true);
 
             /// The constructor can fail after the command is started and before the write buffer
             /// exists - wrapping the command's pipes, say. The child is already running and blocked in
@@ -2109,6 +2132,11 @@ namespace
 
             finalizeStdinBufferNoThrow();
 
+            /// An invalid response can bypass `prepare`. Once the diagnostic has been
+            /// attached to the exception, cleanup must not start another wait for it.
+            if (!keep_command && command && timeout_command_out && timeout_command_out->hasStderr())
+                command->endTerminationGracePeriod();
+
             /// As in `ShellCommandSource::cleanup`. The pool path was measured above, before the stdin close.
             if (configuration.sampler && !is_pooled && command)
                 recordNonPooledUsage(*configuration.sampler, *command, "ShellCommandSharedMemorySource");
@@ -2236,7 +2264,7 @@ namespace
             /// the worker that wrote it cannot be used again, nothing of it is in flight here: a
             /// query torn down before it parsed the whole answer out of the region - an exception
             /// downstream of the source, a cancellation - leaves the worker at a clean boundary,
-            /// and it goes back to the pool together with its region, which the next borrow scrubs.
+            /// and it goes back to the pool together with its region (see `scrubRegionForBorrower`).
             /// Cleared by the next request. An answer that fails to parse is another matter, a
             /// query that runs out of memory parsing it is not (see the catch-all in `generate`).
             bool answer_in_region = false;

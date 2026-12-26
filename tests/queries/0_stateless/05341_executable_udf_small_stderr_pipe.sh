@@ -22,9 +22,11 @@ shm_functions <<EOF
     <return_type>UInt64</return_type>
     <format>TabSeparated</format>
     <pool_size>1</pool_size>
+    <use_shared_memory>1</use_shared_memory>
+    <shared_memory_size>4096</shared_memory_size>
     <stderr_reaction>log_last</stderr_reaction>
     <command_read_timeout>5000</command_read_timeout>
-    <command>pipe_pool_pid.py --go $GO --after-go stderr-flood --pipe-pages 2 --bytes $BURST_BYTES</command>
+    <command>shm_udf_noisy.py --report-pid --go $GO --after-answer stderr-flood --pipe-pages 2 --bytes $BURST_BYTES</command>
 </function>
 EOF
 

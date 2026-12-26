@@ -29,7 +29,7 @@ ShellCommandHolder::~ShellCommandHolder()
     /// shared-memory worker's process group is sent `SIGKILL` and the worker reaped
     /// (`ShellCommand::Config::own_process_group`), so nothing in it can write into the region
     /// once the charge below is gone.
-    if (returned_command)
+    if (returned_command && shared_memory)
     {
         /// `closeInputs` flushes and closes the pipes and throws on failure; this destructor
         /// must not, and it still has to release the process, the region and its charge.
@@ -55,15 +55,9 @@ std::unique_ptr<ShellCommand> ShellCommandHolder::buildCommand()
     if (returned_command)
         return std::move(returned_command);
 
-    return func(inheritedRegionFds());
-}
-
-std::vector<std::pair<int, int>> ShellCommandHolder::inheritedRegionFds() const // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the type of `ShellCommand::Config::inherited_fds`
-{
-    std::vector<std::pair<int, int>> fds; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the type of `ShellCommand::Config::inherited_fds`
     if (shared_memory)
-        fds.emplace_back(SHARED_MEMORY_CHILD_FD, shared_memory->fd());
-    return fds;
+        return func({{SHARED_MEMORY_CHILD_FD, shared_memory->fd()}});
+    return func({});
 }
 
 SharedMemoryRegionPtr ShellCommandHolder::getOrCreateSharedMemory(size_t size, bool & created)
@@ -94,7 +88,7 @@ void ShellCommandHolder::discardWorkerAndRegion() noexcept
     /// Nobody waits for how a worker that is thrown away exits: it is signalled at once rather
     /// than given `command_termination_timeout`, which whoever drops it would sit out.
     if (returned_command)
-        returned_command->discardWithoutGrace();
+        returned_command->endTerminationGracePeriod();
     returned_command.reset();
     shared_memory.reset();
 

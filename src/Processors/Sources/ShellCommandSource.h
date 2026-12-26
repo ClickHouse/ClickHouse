@@ -68,8 +68,7 @@ struct ShellCommandSourceConfiguration
     size_t number_of_rows_to_read = 0;
     /// Max block size
     size_t max_block_size = DEFAULT_BLOCK_SIZE;
-    /// Optional accumulator for executable_pool UDF resource accounting.
-    /// Only set by the executable_pool UDF factory; other consumers leave it null.
+    /// Resource accounting for both `executable` and `executable_pool` UDFs.
     std::shared_ptr<UDFProcessSubtreeSampler> sampler;
 };
 
@@ -98,10 +97,8 @@ public:
         /// Reaction when external command outputs data to its stderr.
         ExternalCommandStderrReaction stderr_reaction = ExternalCommandStderrReaction::NONE;
 
-        /// Will throw if the command exited with
-        /// non-zero status code.
-        /// NOTE: If executable pool is used, we cannot check exit code,
-        /// which makes this configuration no effect.
+        /// Check the exit status after reading the complete output.
+        /// A worker returned to the pool stays alive and cannot be waited for.
         size_t check_exit_code = false;
 
         /// Pool size valid only if executable_pool = true

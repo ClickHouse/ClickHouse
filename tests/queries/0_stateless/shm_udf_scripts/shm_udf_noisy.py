@@ -21,8 +21,6 @@ from shm_protocol import answer_rows, key_row, pid_row, read_request, respond  #
 # Comfortably past the 64 KiB a Linux pipe holds by default, so the write cannot finish unless
 # somebody reads the pipe.
 PIPES_WORTH = 4 * 1024 * 1024
-# Twice the 64 KiB a Linux pipe holds by default, so the command is provably blocked partway.
-TWO_PIPEFULS = 128 * 1024
 # Enough to be several times the 10 ms tick that `/proc/<pid>/stat` counts CPU in.
 CPU_ITERATIONS = 400000
 
@@ -80,7 +78,7 @@ STDOUT_AFTER_FRAME = {
 
 
 def stderr_flood():
-    # Answers, then writes two pipefuls to stderr before going back to read the next request.
+    # By default, write two pipefuls to stderr before reading the next request.
     #
     # Configured with `stderr_reaction` `none`, which documents that a chatty command never blocks on
     # a full stderr pipe. That promise is easy to keep while a query is running - the read loop drains
@@ -94,17 +92,27 @@ def stderr_flood():
     # loop of the *next* borrow polls stderr alongside stdout and keeps taking bytes off it while it
     # waits for the response, so a command blocked in `write` is unblocked by the very query that is
     # waiting for it.
-    if "--go" not in sys.argv or wait_for_go():
-        write_stderr(b"e" * TWO_PIPEFULS)
+    if not args.go or wait_for_go():
+        capacity = fcntl.fcntl(stderr.fileno(), fcntl.F_GETPIPE_SZ)
+        write_stderr(b"e" * (args.bytes or 2 * capacity))
+        if args.marker:
+            with open(args.marker, "w") as marker:
+                marker.write("ready\n")
 
 
 def last_words():
     # Once the query just served is over (`--go`), complain and go: the worker dies in the pool with
-    # its last words unread, and the next borrow has to report them. See `pipe_pool_pid.py
-    # --after-go last-words` for the pipe counterpart.
+    # its last words unread, and the next borrow has to report them.
     if not wait_for_go():
         sys.exit(0)
     write_stderr(b"last words of the worker\n")
+    os._exit(0)
+
+
+def exit_leaving_pipes_open():
+    # Keep both ends of the protocol open in a descendant until the server closes stdin.
+    if wait_for_go() and os.fork() == 0:
+        sys.stdin.buffer.read()
     os._exit(0)
 
 
@@ -218,6 +226,7 @@ AFTER_ANSWER = {
     "measure-stdout-drain": measure_stdout_drain,
     "stderr-flood": stderr_flood,
     "last-words": last_words,
+    "exit-leaving-pipes-open": exit_leaving_pipes_open,
     "stray-byte": stray_byte,
     "stderr-then-exit": stderr_then_exit,
     "stderr-on-the-way-out": stderr_on_the_way_out,
@@ -247,6 +256,8 @@ parser.add_argument("--stdout-after-frame", choices=STDOUT_AFTER_FRAME)
 parser.add_argument("--after-answer", choices=AFTER_ANSWER)
 parser.add_argument("--go", metavar="PATH")
 parser.add_argument("--marker", metavar="PATH")
+parser.add_argument("--bytes", type=int)
+parser.add_argument("--pipe-pages", type=int)
 args = parser.parse_args()
 
 
@@ -263,6 +274,8 @@ def main():
 
     if args.close_stderr:
         os.close(2)
+    if args.pipe_pages:
+        fcntl.fcntl(stderr.fileno(), fcntl.F_SETPIPE_SZ, args.pipe_pages * os.sysconf("SC_PAGE_SIZE"))
 
     while True:
         request = read_request(stdin)

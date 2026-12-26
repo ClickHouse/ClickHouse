@@ -43,10 +43,6 @@ public:
     /// already (see `getOrCreateSharedMemory`); a returned one inherited it when it was started.
     std::unique_ptr<ShellCommand> buildCommand();
 
-    /// The descriptors a process started now has to inherit: the region under child descriptor
-    /// `SHARED_MEMORY_CHILD_FD`, which is also the number its request names it by.
-    std::vector<std::pair<int, int>> inheritedRegionFds() const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the type of `ShellCommand::Config::inherited_fds`
-
     void returnCommand(std::unique_ptr<ShellCommand> command) { returned_command = std::move(command); }
 
     /// The process that served the previous borrow, still held here, or null if the next
