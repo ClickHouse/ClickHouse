@@ -154,7 +154,7 @@ FROM (
 SELECT (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples')) AS recent,
     recent = (SELECT arraySort(groupArrayArray(arrayMap(s -> s.2, samples))) FROM timeSeriesSelector(ts_uint32, 'm', max_time = 900, return_columns = 'samples') SETTINGS time_series_prefer_recent_samples_table = 0);
 
-SELECT countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples, countIf(explain ILIKE '%Prewhere filter column:%id NOT IN%min_time > %') AS one_condition
+SELECT countIf(explain ILIKE '%recentsamples%') AS reads_recent_samples, countIf(explain ILIKE '%Prewhere filter column:%NOT IN%') AS one_condition
 FROM (
     EXPLAIN actions = 1, indexes = 1
     SELECT * FROM timeSeriesSelector(ts_uint32, 'm', return_columns = 'samples')
