@@ -1659,6 +1659,10 @@ namespace
             }
         }
 
+        /// A cancelled query is killed, but the format still has to write its suffix, e.g. the Parquet footer.
+        std::optional<ThreadStatus::QueryCancellationBlocker> cancellation_blocker;
+        if (cancelled)
+            cancellation_blocker.emplace();
         output_format_processor->finalize();
     }
 
