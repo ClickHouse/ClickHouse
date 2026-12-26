@@ -37,6 +37,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char rename_database_after_dependency_check[];
+    extern const char database_atomic_commit_create_table_failure[];
 }
 
 namespace ErrorCodes
@@ -52,8 +53,8 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
+    extern const int SYSTEM_ERROR;
 }
-
 
 namespace DatabaseMetadataDiskSetting
 {
@@ -526,6 +527,11 @@ void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const Stora
         assertDetachedTableNotInUse(query.uuid);
         chassert(DatabaseCatalog::instance().hasUUIDMapping(query.uuid));
 
+        fiu_do_on(FailPoints::database_atomic_commit_create_table_failure,
+        {
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Injecting failure in Atomic Database commit create table.");
+        });
+
         auto txn = query_context->getZooKeeperMetadataTransaction();
         if (txn && !query_context->isInternalSubquery())
             txn->commit();     /// Commit point (a sort of) for Replicated database
@@ -551,6 +557,26 @@ void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const Stora
     {
         if (!table_metadata_tmp_path.empty())
             db_disk->removeFileIfExists(table_metadata_tmp_path);
+        /// Cleanup table data from disk for CREATE TABLE. For ATTACH TABLE, we
+        /// should not perform this cleanup as the table data directory may contain
+        /// actual data for a table which was detached previously (this can happen,
+        /// for instance, with the "ATTACH TABLE ... UUID <previously detached table uuid> ..."
+        /// query). Storages that manage their data externally (see
+        /// `IStorage::dropSkipsDataDirectoryCleanup`) are skipped as well.
+        /// The loading strictness level is not available here; any form of `ATTACH` may
+        /// find existing data, so checking the flag of the query is the conservative choice.
+        if (!query.attach && !table->dropSkipsDataDirectoryCleanup()) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        {
+            /// Do not let a cleanup failure replace the original exception.
+            try
+            {
+                DatabaseCatalog::instance().removeTableDataFromDisk(table->getStorageID(), table);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot remove data of table {} after failed CREATE", table->getStorageID().getNameForLogs()));
+            }
+        }
         throw;
     }
     if (table->storesDataOnDisk())

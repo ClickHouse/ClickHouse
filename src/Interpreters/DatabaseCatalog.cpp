@@ -2142,16 +2142,8 @@ void DatabaseCatalog::dropTableDataTask()
     rescheduleDropTableTask();
 }
 
-void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
+void DatabaseCatalog::removeTableDataFromDisk(const StorageID & table_id, const StoragePtr & table)
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::dropTableFinally");
-    auto db_disk = table.db_disk;
-
-    if (table.table)
-    {
-        table.table->drop();
-    }
-
     /// Check if we are interested in a particular disk
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
     auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
@@ -2167,6 +2159,29 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 
         return is_disk_eligible;
     };
+
+    /// Even if table is not loaded, try remove its data from disks.
+    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+    {
+        String data_path = pathToGenericString(getStoreDirPath(table_id.uuid));
+        auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Skip);
+        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
+            continue;
+
+        LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table_id.getNameForLogs(), disk_name);
+        disk->removeRecursive(data_path);
+    }
+}
+
+void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseCatalog::dropTableFinally");
+    auto db_disk = table.db_disk;
+
+    if (table.table)
+    {
+        table.table->drop();
+    }
 
     /// Storages whose data lives on shared object storage (for example, `MergeTree`
     /// with `leader_election = 1`) manage cleanup externally. Their own `drop()` has
@@ -2190,17 +2205,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     }
     else
     {
-        /// Even if table is not loaded, try remove its data from disks.
-        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
-        {
-            String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
-            auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
-            if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
-                continue;
-
-            LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
-            disk->removeRecursive(data_path);
-        }
+        removeTableDataFromDisk(table.table_id, table.table);
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
