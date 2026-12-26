@@ -23,6 +23,8 @@ struct ExternalLimitByTraits
     static constexpr const char * transform_name = "ExternalLimitByTransform";
     static constexpr const char * merge_transform_name = "LimitBySortedTransform";
     static constexpr const char * operator_name = "LIMIT BY";
+    /// Query result previews are not supported: they stay dormant upstream of this transform.
+    static constexpr bool supports_query_result_previews = false;
 
     static Filter createFilter(const Block & header, const GroupLimitParams & params, const IProcessor & owner)
     {

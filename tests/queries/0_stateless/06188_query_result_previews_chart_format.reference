@@ -1,0 +1,28 @@
+--- an image: every preview is a complete SVG document
+has previews
+every preview is a complete chart of the intermediate result
+no preview follows the result
+<title>0: 250000</title>
+<title>1: 250000</title>
+<title>2: 250000</title>
+<title>3: 250000</title>
+--- the result is identical with and without previews
+identical
+--- a text: every preview is a complete chart of the requested size
+has previews
+every preview is a complete chart of the intermediate result
+no preview follows the result
+c
+500K ┤
+     │
+     │⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   0 ┤
+     └┬──────────┬──────────┬──────────┬
+      0          1          2          3
+                       k
+--- an empty intermediate result is a chart without data, not an empty packet
+has previews
+every preview is a complete chart of the intermediate result
+no preview follows the result
+--- without a framing format the output is only the chart of the result
+identical

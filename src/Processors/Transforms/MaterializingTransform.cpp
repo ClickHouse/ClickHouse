@@ -1,5 +1,6 @@
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Columns/ColumnSparse.h>
+#include <Processors/QueryResultPreview.h>
 
 
 namespace DB
@@ -12,6 +13,20 @@ MaterializingTransform::MaterializingTransform(SharedHeader header, bool remove_
 }
 
 void MaterializingTransform::transform(Chunk & chunk)
+{
+    /// Materializing a preview can need much more memory than the result does, e.g. for a constant
+    /// next to the interim rows that the result will not have (see `QueryResultPreview.h`).
+    if (isQueryResultPreview(chunk))
+    {
+        if (!tryEvaluateQueryResultPreview(chunk, *this, [&] { materialize(chunk); }))
+            dropOutput();
+        return;
+    }
+
+    materialize(chunk);
+}
+
+void MaterializingTransform::materialize(Chunk & chunk) const
 {
     auto num_rows = chunk.getNumRows();
     auto columns = chunk.detachColumns();

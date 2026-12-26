@@ -1,0 +1,21 @@
+--- only the previews of the Chart format are shown in place of a verbatim output
+1
+--- a live stream shows them
+1
+--- a preview that comes after the first packet of the result is dropped
+1
+--- every preview replaces the previous one
+1
+--- the picture of the result takes the mark of a preview off
+1
+2
+--- the text of the result replaces the text of a preview
+1
+--- an error and an empty preview take the preview off
+1
+--- a stopped query takes the preview off
+1
+--- a stream that ends without a result takes the preview off
+1
+--- the next query does not inherit the mark of a preview
+1
