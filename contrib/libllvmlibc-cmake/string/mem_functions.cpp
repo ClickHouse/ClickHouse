@@ -44,8 +44,12 @@ template <typename T> __attribute__((always_inline)) T splat(uint8_t value);
 // Include the implementation .cpp files so each picks up the attribute override
 // above before its LLVM_LIBC_FUNCTION expansion.
 // NOLINTBEGIN(bugprone-suspicious-include)
+#if defined(__x86_64__)
+#include "x86_64_cmp_functions.cpp"
+#else
 #include "src/strings/bcmp.cpp" // bcmp lives under <strings.h>, not <string.h>
 #include "src/string/memcmp.cpp"
+#endif
 #if defined(__x86_64__)
 #include "x86_64_mem_functions.cpp"
 #elif defined(__aarch64__)
