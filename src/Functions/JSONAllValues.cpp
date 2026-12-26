@@ -112,7 +112,8 @@ private:
             if (global_discr == shared_variant_discriminator)
                 continue;
 
-            /// The same serialization SerializationDynamic::serializeText uses for this variant.
+            /// As in SerializationDynamic::serializeText. ColumnDynamic::VariantInfo has serializations too,
+            /// but the one of DateTime keeps the session_timezone of the query that created the column.
             auto serialization = getDataTypesCache().getSerialization(variant_info.variant_names[global_discr], variant_types[global_discr]);
             if (typeid_cast<const SerializationString *>(serialization.get()))
                 info.variant_string_columns[local_discr] = typeid_cast<const ColumnString *>(&variant_column.getVariantByLocalDiscriminator(local_discr));
