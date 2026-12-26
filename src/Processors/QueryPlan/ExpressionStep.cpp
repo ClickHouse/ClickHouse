@@ -70,7 +70,7 @@ static bool isSameHeader(const Block & lhs, const Block & rhs)
 
 /// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
 /// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
-static bool headerCanChange(const ActionsDAG & actions_dag)
+bool ExpressionStep::headerCanChange(const ActionsDAG & actions_dag)
 {
     for (const auto & node : actions_dag.getNodes())
     {
@@ -87,8 +87,6 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, BoundActions actions_
     , actions(std::move(actions_))
 {
     actions.checkReadByNames(*input_headers.front());
-    if (headerCanChange(actions.dag))
-        output_header = std::make_shared<const Block>(actions.updateHeader(*input_headers.front()));
     chassert(blocksHaveEqualStructure(*output_header, actions.updateHeader(*input_headers.front())));
 }
 

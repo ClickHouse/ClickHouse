@@ -21,6 +21,12 @@ static String mergeStepDescriptions(std::string_view parent, std::string_view ch
     return fmt::format("({} + {})", parent, child);
 }
 
+/// `removeUnusedActions` after the merge turns a node with a known constant result into a constant, while evaluating that node can give a full column.
+static bool hasNodesToFold(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const auto & node) { return node.column && !node.children.empty(); });
+}
+
 size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
 {
     if (parent_node->children.size() != 1)
@@ -55,15 +61,18 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         if (!canMergeBoundActions(child_expr->getBoundExpression(), *input_header, parent_expr->getBoundExpression()))
             return 0;
 
-        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt.
-        const bool parent_reads_child_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader();
+        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt or its header is stale.
+        /// Only the DAGs before the merge show the latter: the merge can remove the nodes that make a header stale.
+        const bool reuse_parent_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader()
+            && !ExpressionStep::headerCanChange(child_actions) && !ExpressionStep::headerCanChange(parent_actions)
+            && !hasNodesToFold(child_actions) && !hasNodesToFold(parent_actions);
         auto parent_output_header = parent_expr->getOutputHeader();
 
         auto merged = mergeBoundActions(child_expr->takeExpression(), *input_header, parent_expr->takeExpression());
         /// Some actions could become unused. Do not drop inputs to preserve the header.
         merged.dag.removeUnusedActions(false);
 
-        auto expr = parent_reads_child_header
+        auto expr = reuse_parent_header
             ? std::make_unique<ExpressionStep>(input_header, std::move(merged), std::move(parent_output_header))
             : std::make_unique<ExpressionStep>(input_header, std::move(merged));
         expr->setStepDescription(mergeStepDescriptions(parent_expr->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);

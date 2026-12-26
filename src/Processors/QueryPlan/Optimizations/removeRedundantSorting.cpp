@@ -1,14 +1,14 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Interpreters/FullSortingMergeJoin.h>
+#include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/FractionalLimitStep.h>
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
-#include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -172,6 +172,10 @@ private:
         chassert(!stack.empty());
         chassert(typeid_cast<const SortingStep *>(stack.back().node->step.get()));
 
+        /// The join above merges its sorted inputs. A local plan of parallel replicas has physical joins here already.
+        if (typeid_cast<const SortingStep &>(*stack.back().node->step).isSortingForMergeJoin())
+            return false;
+
         return checkNodeAffectingOrder(nodes_affect_order.back()) && checkPathFromCurrentSortingNode(nodes_affect_order.back());
     }
 
@@ -259,22 +263,17 @@ private:
             if (typeid_cast<const WindowStep *>(step))
                 return false;
 
-            if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step)
-            {
-                if (typeid_cast<const FullSortingMergeJoin *>(join_step->getJoin().get()))
-                    return false;
-
-                /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
-                if (join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
-                    return false;
-            }
+            /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
+            if (const auto * join_step = typeid_cast<const JoinStep *>(step);
+                join_step && join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
+                return false;
 
             if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step);
                 logical_join && logical_join->getJoinOperator().kind == JoinKind::Paste)
                 return false;
 
-            /// (3) InequalityJoin merges its pre-sorted inputs, its sortings are not redundant
-            if (typeid_cast<const InequalityJoinStep *>(step))
+            /// (3) DISTINCT in order needs its sorted input
+            if (const auto * distinct = typeid_cast<const DistinctStep *>(step); distinct && !distinct->getSortDescription().empty())
                 return false;
         }
 

@@ -2,6 +2,7 @@
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/logger_useful.h>
@@ -55,6 +56,11 @@ static MutableColumns convertBlockStructure(
         if (result_columns.back()->isNullable())
         {
             assert_cast<ColumnNullable *>(result_columns.back().get())->applyNegatedNullMap(null_map);
+        }
+        else if (auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(result_columns.back().get());
+                 low_cardinality && low_cardinality->nestedIsNullable())
+        {
+            low_cardinality->applyNegatedNullMap(null_map);
         }
     }
     return result_columns;

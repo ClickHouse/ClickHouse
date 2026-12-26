@@ -1,0 +1,22 @@
+<test>
+    <!-- Query analysis of expressions with many functions, where the aliases are expanded into large trees.
+         The work on top of resolving the functions must stay small: finding the functions that read GROUP BY keys
+         for the passes, checking that the expressions are made of the keys, hashing the format settings for the
+         functions that read them. -->
+
+    <create_query>CREATE TABLE many_functions_t1 (c1 UInt64, c2 UInt64, c3 String) ENGINE = MergeTree ORDER BY c1</create_query>
+
+    <!-- Large keys, nothing reads them after aggregation. -->
+    <query>WITH xor(c2, 1) AS e0, xor(e0, e0) AS e1, xor(e1, e1) AS e2, xor(e2, e2) AS e3, xor(e3, e3) AS e4, xor(e4, e4) AS e5, xor(e5, e5) AS e6, xor(e6, e6) AS e7, xor(e7, e7) AS e8, xor(e8, e8) AS e9, xor(e9, e9) AS e10, xor(e10, e10) AS e11 SELECT count() AS n FROM many_functions_t1 GROUP BY bitXor(e11, 2), bitXor(e11, 3), bitXor(e11, 4), bitXor(e11, 5), bitXor(e11, 6), bitXor(e11, 7), bitXor(e11, 8), bitXor(e11, 9) FORMAT Null</query>
+
+    <!-- Large keys repeated in SELECT, with a filter. -->
+    <query>WITH xor(c2, 1) AS e0, xor(e0, e0) AS e1, xor(e1, e1) AS e2, xor(e2, e2) AS e3, xor(e3, e3) AS e4, xor(e4, e4) AS e5, xor(e5, e5) AS e6, xor(e6, e6) AS e7, xor(e7, e7) AS e8, xor(e8, e8) AS e9, xor(e9, e9) AS e10, xor(e10, e10) AS e11 SELECT bitXor(e11, 2) AS k1, bitXor(e11, 3) AS k2, bitXor(e11, 4) AS k3, bitXor(e11, 5) AS k4, count() AS n FROM many_functions_t1 WHERE c1 > 0 GROUP BY k1, k2, k3, k4 FORMAT Null</query>
+
+    <!-- A small key read by many functions after aggregation. -->
+    <query>SELECT nullIf(number, 5) AS k, sum(if(k IS NULL, 1, 2)) AS a0, if(k IS NULL, NULL, a0 + a0) AS a1, if(k IS NULL, NULL, a1 + a1) AS a2, if(k IS NULL, NULL, a2 + a2) AS a3, if(k IS NULL, NULL, a3 + a3) AS a4, if(k IS NULL, NULL, a4 + a4) AS a5, if(k IS NULL, NULL, a5 + a5) AS a6, if(k IS NULL, NULL, a6 + a6) AS a7, if(k IS NULL, NULL, a7 + a7) AS a8, if(k IS NULL, NULL, a8 + a8) AS a9, if(k IS NULL, NULL, a9 + a9) AS a10 FROM numbers(1) GROUP BY k FORMAT Null</query>
+
+    <!-- Many functions that read the format settings, in a session with many settings changed by `compatibility`. -->
+    <query>WITH concat(JSONExtractString(c3, 'a'), JSONExtractString(c3, 'b'), JSONExtractString(c3, 'c'), JSONExtractString(c3, 'd'), JSONExtractString(c3, 'e'), JSONExtractString(c3, 'f'), JSONExtractString(c3, 'g'), JSONExtractString(c3, 'h'), JSONExtractString(c3, 'i'), JSONExtractString(c3, 'j'), JSONExtractString(c3, 'k'), JSONExtractString(c3, 'l'), JSONExtractString(c3, 'm'), JSONExtractString(c3, 'n'), JSONExtractString(c3, 'o'), JSONExtractString(c3, 'p')) AS a1, arrayMap(x -> concat(x, a1, a1), [a1]) AS a2, arrayMap(x -> concat(x, a2[1], a2[1]), a2) AS a3, arrayMap(x -> concat(x, a3[1], a3[1]), a3) AS a4, arrayMap(x -> concat(x, a4[1], a4[1]), a4) AS a5, arrayMap(x -> concat(x, a5[1], a5[1]), a5) AS a6, arrayMap(x -> concat(x, a6[1], a6[1]), a6) AS a7 SELECT length(a7) AS r1 FROM many_functions_t1 FORMAT Null SETTINGS compatibility = '25.4'</query>
+
+    <drop_query>DROP TABLE IF EXISTS many_functions_t1</drop_query>
+</test>

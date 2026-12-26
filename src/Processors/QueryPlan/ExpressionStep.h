@@ -23,6 +23,9 @@ public:
     /// `output_header_` must be the header that `actions_` computes from `input_header_`.
     ExpressionStep(SharedHeader input_header_, BoundActions actions_, SharedHeader output_header_);
 
+    /// Whether a header computed from `actions_dag` earlier can differ from a new evaluation.
+    static bool headerCanChange(const ActionsDAG & actions_dag);
+
     ExpressionStep(const ExpressionStep & other)
         : ITransformingStep(other)
         , actions(other.actions.clone())
