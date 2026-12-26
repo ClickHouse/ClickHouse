@@ -260,7 +260,7 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
 {
 }
 
-static size_t getSizeOfColumns(
+size_t MergeTreeReadPoolBase::getSizeOfColumns(
     const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings)
 {
     /// For compact parts we don't know individual column sizes, let's use whole part size as approximation
@@ -357,7 +357,10 @@ static Names getHeaviestSetOfColumnsAmongPrewhereSteps(
     const auto it = std::ranges::max_element(
         prewhere_steps_columns,
         [&](const auto & lhs, const auto & rhs)
-        { return getSizeOfColumns(part, lhs.getNames(), table_columns, settings) < getSizeOfColumns(part, rhs.getNames(), table_columns, settings); });
+        {
+            return MergeTreeReadPoolBase::getSizeOfColumns(part, lhs.getNames(), table_columns, settings)
+                < MergeTreeReadPoolBase::getSizeOfColumns(part, rhs.getNames(), table_columns, settings);
+        });
     return it->getNames();
 }
 
@@ -386,7 +389,7 @@ calculateMinMarksPerTask(
             const auto & columns = settings[Setting::merge_tree_determine_task_size_by_prewhere_columns] && !prewhere_steps_columns.empty()
                 ? getHeaviestSetOfColumnsAmongPrewhereSteps(*part.data_part, prewhere_steps_columns, table_columns, settings)
                 : columns_to_read;
-            const size_t part_compressed_bytes = getSizeOfColumns(*part.data_part, columns, table_columns, settings);
+            const size_t part_compressed_bytes = MergeTreeReadPoolBase::getSizeOfColumns(*part.data_part, columns, table_columns, settings);
 
             avg_mark_bytes = std::max<size_t>(part_compressed_bytes / part_marks_count, 1);
             const auto & min_bytes_per_task = settings[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
@@ -408,7 +411,8 @@ calculateMinMarksPerTask(
         }
         else
         {
-            avg_mark_bytes = std::max<size_t>(getSizeOfColumns(*part.data_part, columns_to_read, table_columns, settings) / part_marks_count, 1);
+            avg_mark_bytes = std::max<size_t>(
+                MergeTreeReadPoolBase::getSizeOfColumns(*part.data_part, columns_to_read, table_columns, settings) / part_marks_count, 1);
         }
     }
 

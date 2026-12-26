@@ -43,6 +43,11 @@ public:
         const size_t total_query_nodes{};
     };
 
+    /// The compressed size of the given columns of the part. The size of a compact part stands for the size of any of its
+    /// columns, and the size of the smallest column stands for columns whose sizes are not known.
+    static size_t getSizeOfColumns(
+        const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings);
+
     MergeTreeReadPoolBase(
         RangesInDataParts && parts_,
         MutationsSnapshotPtr mutations_snapshot_,
