@@ -40,9 +40,11 @@ compare_point() {
     local label=$1; shift
     sample_point bench_pipe_chunk "$@" "$BENCH_WORK/pipe.samples" || return 1
     sample_point bench_shm        "$@" "$BENCH_WORK/shm.samples"  || return 1
-    local pm pq1 pq3 sm sq1 sq3 ratio lo hi
-    read -r pm pq1 pq3 <<< "$("$HERE/stats.py" summary "$BENCH_WORK/pipe.samples")"
-    read -r sm sq1 sq3 ratio lo hi <<< "$("$HERE/stats.py" ratio "$BENCH_WORK/pipe.samples" "$BENCH_WORK/shm.samples")"
+    local pm pq1 pq3 sm sq1 sq3 ratio lo hi stats
+    stats="$("$HERE/stats.py" summary "$BENCH_WORK/pipe.samples")" || return 1
+    read -r pm pq1 pq3 <<< "$stats"
+    stats="$("$HERE/stats.py" ratio "$BENCH_WORK/pipe.samples" "$BENCH_WORK/shm.samples")" || return 1
+    read -r sm sq1 sq3 ratio lo hi <<< "$stats"
     printf "%-18s %8s %-15s %8s %-15s %6sx %-13s\n" "$label" "$pm" "[$pq1-$pq3]" "$sm" "[$sq1-$sq3]" "$ratio" "[$lo-$hi]"
 }
 
@@ -71,6 +73,6 @@ echo
 echo "### 3. Row-size sweep (~200MB total, threads=1, block=65536)"
 header "rows x bytes"
 for pair in "20000000 10" "2000000 100" "200000 1000"; do
-    set -- $pair; rows=$1; rb=$2
+    read -r rows rb <<< "$pair"
     compare_point "${rows}x${rb}" "$rows" "$rb" 65536 1 || exit 1
 done

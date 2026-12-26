@@ -3,23 +3,22 @@
 #include <Processors/Sources/ShellCommandSourceHelpers.h>
 
 #include <Common/CurrentThread.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
-#include <Common/ShellCommand.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/logger_useful.h>
+#include <Common/waitForPid.h>
 #include <Core/Field.h>
 #include <Core/SettingsEnums.h>
 #include <Interpreters/Context.h>
-#include <IO/ReadHelpers.h>
-#include <base/errnoToString.h>
-
-#include <poll.h>
+#include <base/unit.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_WAITPID;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_METHOD;
 }
@@ -54,12 +53,6 @@ void logDirtyChannelDiscard(
         advice,
         leftover_stderr.empty() ? "" : " Stderr: ",
         leftover_stderr);
-}
-
-String readLeftoverStderrOfExitedProcess(const ShellCommand & process)
-{
-    static constexpr size_t max_reported = 4_KiB;
-    return readWhatThePipeHolds(process.err.getFD(), max_reported);
 }
 
 ContextMutablePtr makeContextForReadingCommandOutput(const ContextPtr & context, bool read_fixed_number_of_rows)
@@ -126,48 +119,24 @@ void recordNonPooledUsage(UDFProcessSubtreeSampler & sampler, ShellCommand & com
         sampler.recordExecutableFinished(command.getChildUserTimeMicroseconds(), command.getChildSystemTimeMicroseconds());
 }
 
-bool restoreBlockingInputs(ShellCommand & command) noexcept
-{
-    bool restored = tryMakeFdBlocking(command.in.getFD());
-    for (auto & [_, write_buffer] : command.write_fds)
-        restored = tryMakeFdBlocking(write_buffer.getFD()) && restored;
-    if (!restored)
-    {
-        try
-        {
-            LOG_WARNING(getLogger("ShellCommandSource"), "Cannot restore the blocking mode of an input of a pooled command: {}", errnoToString());
-        }
-        catch (...) // NOLINT(bugprone-empty-catch) Ok: a log line that cannot be written must not fail a noexcept function
-        {
-        }
-    }
-    return restored;
-}
-
 void waitForCommandExit(
     ShellCommand & command,
     TimeoutReadBufferFromFileDescriptor & output,
-    bool close_inputs_first,
-    ShellCommand::WaitDrainingOptions options,
-    CommandThatDidNotExit what_happened)
+    ShellCommand::WaitDrainingOptions options)
 {
     options.stderr_sink = [&output](std::string_view str) { output.consumeStderrBytes(str); };
     if (output.stderrThrows())
         options.has_stderr_error = [&output] { return output.hasStderr(); };
     try
     {
-        /// Inside: closing flushes, and a failure there is a failure of this wait like any other,
-        /// reported with what the command said on stderr.
-        if (close_inputs_first)
-            command.closeInputs();
-
         const bool reaped = command.waitDrainingOutput(options);
         if (!reaped && options.check_exit_status && !output.hasStderr())
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-                "{} did not exit within command_termination_timeout ({} seconds){}, so its exit code could not be "
-                "checked; it will be signalled. Give it a longer command_termination_timeout, or set check_exit_code "
-                "to 0 for a command that is not expected to exit on its own",
-                what_happened.subject, command.terminationTimeoutSeconds(), what_happened.after);
+                "The process of an executable UDF did not exit within command_termination_timeout ({} seconds) "
+                "after its stdin was closed, so its exit code could not be checked; it will be signalled. "
+                "Give it a longer command_termination_timeout, or set check_exit_code to 0 for a command "
+                "that is not expected to exit on its own",
+                command.terminationTimeoutSeconds());
     }
     catch (Exception & e)
     {
@@ -187,39 +156,27 @@ void waitForCommandExit(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Executable generates stderr: {}", output.getStderr());
 }
 
-TimeoutReadBufferFromFileDescriptor::ChannelState pooledPipeState(ShellCommand & worker, bool stderr_throws, bool autonomous)
+bool pooledWorkerExited(const ShellCommand & worker)
 {
-    if (autonomous)
-    {
-        /// A counted text result can leave whitespace after its last row. It is not another result.
-        auto & out = worker.out;
-        while (out.hasPendingData() && isWhitespaceASCII(*out.position()))
-            ++out.position();
-
-        if (!out.hasPendingData())
-        {
-            /// With all writers closed, reading any queued separators cannot wait for more output.
-            /// Keep the next count in the worker's buffer if there is another result.
-            constexpr Int16 readable_hangup = POLLIN | POLLHUP;
-            const Int16 events = ShellCommand::pendingEvents(out.getFD());
-            if ((events & (readable_hangup | POLLERR | POLLNVAL)) == readable_hangup)
-                skipWhitespaceIfAny(out);
-        }
-    }
-
-    return TimeoutReadBufferFromFileDescriptor::probeChannel(
-        worker.out.getFD(), worker.err.getFD(), stderr_throws, autonomous && worker.out.hasPendingData(), autonomous);
+    /// Leave the status and the process group for the normal exit path.
+    const auto child = peekChildState(worker.getPid(), /*blocking=*/ false);
+    if (child == ChildState::UNKNOWN)
+        throw ErrnoException(ErrorCodes::CANNOT_WAITPID, "Cannot check pooled command pid {}", worker.getPid());
+    return child != ChildState::RUNNING;
 }
 
-UnfitReusedWorker inspectReusedWorker(ShellCommand & worker, bool stderr_throws, bool autonomous)
+UnfitReusedWorker inspectReusedWorker(const ShellCommand & worker, bool stderr_throws)
 {
-    const auto state = pooledPipeState(worker, stderr_throws, autonomous);
+    const auto state = TimeoutReadBufferFromFileDescriptor::probeChannel(
+        worker.out.getFD(), worker.err.getFD(), stderr_throws, /*buffered_stdout=*/ false);
     if (state.stdout_has_unread_output)
         return UnfitReusedWorker::STRAY_STDOUT;
     if (state.stdout_hung_up)
         return UnfitReusedWorker::EXITED;
     if (state.stderr_has_unread_output)
         return UnfitReusedWorker::STRAY_STDERR;
+    if (pooledWorkerExited(worker))
+        return UnfitReusedWorker::EXITED;
     return UnfitReusedWorker::NONE;
 }
 
@@ -231,7 +188,9 @@ void reportUnfitReusedWorker(
     std::string_view subject,
     std::string_view with)
 {
-    const String leftover_stderr = stderr_reaction == ExternalCommandStderrReaction::NONE ? String{} : readLeftoverStderrOfExitedProcess(worker);
+    static constexpr size_t max_reported = 4_KiB;
+    const String leftover_stderr = stderr_reaction == ExternalCommandStderrReaction::NONE
+        ? String{} : readWhatThePipeHolds(worker.err.getFD(), max_reported);
     /// An idle worker's diagnostics belong to the previous invocation.
     CurrentThread::BlockClientLogForwarding hide_logs(!leftover_stderr.empty());
     const auto log = getLogger(log_name);

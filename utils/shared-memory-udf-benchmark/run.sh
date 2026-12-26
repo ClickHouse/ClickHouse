@@ -18,7 +18,7 @@ export LC_ALL=C
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-CLICKHOUSE="${CLICKHOUSE:-}"
+CLICKHOUSE="${CLICKHOUSE:-$HERE/../../build/programs/clickhouse}"
 ROWS=1000000
 ROW_BYTES=100
 ITERS=7
@@ -40,12 +40,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "$CLICKHOUSE" ]]; then
-    for c in clickhouse "$HERE/../../build/programs/clickhouse"; do
-        if command -v "$c" >/dev/null 2>&1 || [[ -x "$c" ]]; then CLICKHOUSE="$c"; break; fi
-    done
-fi
-[[ -n "$CLICKHOUSE" ]] || { echo "clickhouse binary not found; pass --clickhouse PATH" >&2; exit 1; }
+command -v "$CLICKHOUSE" >/dev/null || { echo "clickhouse not found at $CLICKHOUSE (pass --clickhouse PATH)" >&2; exit 1; }
 
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
@@ -87,10 +82,12 @@ for fn in bench_pipe_chunk bench_pipe_stream bench_pipe_chunk_1m bench_shm bench
         *)                baseline="bench_pipe_chunk" ;;
     esac
     if [[ -z "$baseline" ]]; then
-        read -r med q1 q3 <<< "$("$HERE/stats.py" summary "$BENCH_WORK/$fn.samples")"
+        stats="$("$HERE/stats.py" summary "$BENCH_WORK/$fn.samples")" || exit 1
+        read -r med q1 q3 <<< "$stats"
         speedup="1 (baseline)"
     else
-        read -r med q1 q3 ratio lo hi <<< "$("$HERE/stats.py" ratio "$BENCH_WORK/$baseline.samples" "$BENCH_WORK/$fn.samples")"
+        stats="$("$HERE/stats.py" ratio "$BENCH_WORK/$baseline.samples" "$BENCH_WORK/$fn.samples")" || exit 1
+        read -r med q1 q3 ratio lo hi <<< "$stats"
         speedup="${ratio}x [$lo-$hi]"
     fi
     io="$(bench_syscall_io "$(query_for "$fn")")" || exit 1

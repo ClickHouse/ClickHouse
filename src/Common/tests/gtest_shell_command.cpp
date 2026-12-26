@@ -423,7 +423,6 @@ TEST(ShellCommand, WaitDrainingOutputKeepsStderrWrittenJustBeforeExit)
         .stderr_sink = [&](std::string_view chunk) { collected += chunk; },
         .check_exit_status = true,
         .unbounded_status_wait = false,
-        .limit_stdout_drain = false,
         .check_cancelled = {},
     }));
     EXPECT_EQ(collected, "boom-boom-boom");
@@ -444,7 +443,6 @@ TEST(ShellCommand, WaitDrainingOutputKeepsStderrWithoutCheckingTheExitStatus)
         .stderr_sink = [&](std::string_view chunk) { collected += chunk; },
         .check_exit_status = false,
         .unbounded_status_wait = false,
-        .limit_stdout_drain = false,
         .check_cancelled = {},
     }));
     EXPECT_EQ(collected, "boom");
@@ -466,7 +464,6 @@ TEST(ShellCommand, WaitDrainingOutputKeepsStderrOfASignalledChild)
             .stderr_sink = [&](std::string_view chunk) { collected += chunk; },
             .check_exit_status = true,
             .unbounded_status_wait = false,
-            .limit_stdout_drain = false,
             .check_cancelled = {},
         }),
         DB::Exception);
@@ -489,7 +486,6 @@ TEST(ShellCommand, ZeroTerminationTimeoutProbesOnceAfterOutputCloses)
         .stderr_sink = {},
         .check_exit_status = true,
         .unbounded_status_wait = false,
-        .limit_stdout_drain = false,
         .check_cancelled = [&] { ++probes; },
     }));
     EXPECT_EQ(probes, 1);
@@ -515,7 +511,6 @@ TEST(ShellCommand, WaitDrainingOutputCanCancelAfterOutputCloses)
             .stderr_sink = {},
             .check_exit_status = true,
             .unbounded_status_wait = true,
-            .limit_stdout_drain = false,
             .check_cancelled = [&]
             {
                 if (++checks == 3)

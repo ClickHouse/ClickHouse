@@ -26,23 +26,11 @@ namespace DB
 class UDFProcessSubtreeSampler;
 class Exception;
 
-bool tryMakeFdNonBlocking(int fd);
-
-void makeFdNonBlocking(int fd);
-
-bool tryMakeFdBlocking(int fd);
-
-void makeFdBlocking(int fd);
-
-int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds);
-
 /// What the pipe `fd` holds at this moment, up to `max_size` bytes: exactly the bytes that are there
 /// (`FIONREAD`), so the read never waits, whatever the mode of the descriptor, and a writer that
 /// keeps the pipe busy - a descendant of a dead command that inherited its write end - cannot hold
 /// the reader. Nothing for a closed descriptor (-1). Throws if the pipe cannot be measured.
 String readWhatThePipeHolds(int fd, size_t max_size);
-
-bool pollFd(int fd, size_t timeout_milliseconds, int events);
 
 class TimeoutReadBufferFromFileDescriptor : public BufferWithOwnMemory<ReadBuffer>
 {
@@ -72,7 +60,7 @@ public:
 
     /// Apply the stderr reaction to pending bytes and include diagnostics retained by `throw`,
     /// `log_first` or `log_last` in the exchange error.
-    void addPendingStderrToException(Exception & exception, bool wait_after_stdout_eof = false);
+    void addPendingStderrToException(Exception & exception);
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor
@@ -108,8 +96,7 @@ public:
     /// Includes unread bytes of this reader when checking a shared-memory response frame.
     [[nodiscard]] ChannelState channelState() const noexcept;
 
-    /// A pipe with an autonomous producer may hold the next result even after the writer exits.
-    static ChannelState probeChannel(int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout, bool autonomous) noexcept;
+    static ChannelState probeChannel(int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout) noexcept;
 
     /// The same read as `consumePendingStderr`, without putting what it finds through the reaction.
     /// For a caller that has to clear the pipe of somebody else's output - see
@@ -154,7 +141,7 @@ public:
     ///
     /// With `with_reaction` false the bytes are dropped whatever the reaction is. That is for a
     /// borrow that clears the pipe of a *previous* borrow's output before sending its own request
-    /// (`quarantineReusedWorker`, `canReuseAfterIdleStderr`): those bytes are the
+    /// (`canReuseAfterIdleStderr`): those bytes are the
     /// earlier query's, and putting them through this query's `stderr_reaction` would fail this
     /// query, under `throw`, for a diagnostic it did not cause. The caller has already read and
     /// reported what it could of them (`consumePendingStderrWithoutReaction`, which is capped);
@@ -169,7 +156,7 @@ public:
 
     /// Under `throw`, leave idle diagnostics for the discard report and tell the caller to replace
     /// the worker. Other reactions drain the pipe before this query sends a request.
-    [[nodiscard]] bool canReuseAfterIdleStderr(const char * log_name, bool autonomous = false);
+    [[nodiscard]] bool canReuseAfterIdleStderr(const char * log_name);
 
     /// For a caller that reads the command's stderr itself and needs those bytes to go through the
     /// configured reaction all the same - the bounded wait that reaps a command drains both pipes,
@@ -228,7 +215,6 @@ private:
     /// A discarded worker's leftover stderr goes into a log line, so keep it to a readable size.
     static constexpr size_t MAX_PENDING_STDERR_SIZE = 4_KiB;
     pollfd pfds[2]{};
-    static constexpr size_t num_pfds = 2;
     /// Set once stderr has reached EOF or failed for good; `pfds[1]` is then out of the poll set.
     bool stderr_is_done = false;
     std::unique_ptr<char[]> stderr_read_buf;
@@ -240,12 +226,13 @@ class TimeoutWriteBufferFromFileDescriptor : public BufferWithOwnMemory<WriteBuf
 {
 public:
     explicit TimeoutWriteBufferFromFileDescriptor(
-        int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_, size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE);
+        int fd_,
+        size_t timeout_milliseconds_,
+        UDFProcessSubtreeSampler * sampler_,
+        size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE,
+        bool check_cancelled_ = false);
 
     void nextImpl() override;
-
-    /// A pooled worker can be replaced while its input tasks are prepared, before they execute.
-    void setFD(int new_fd);
 
     /// Restore blocking mode before the command is returned to the process pool.
     /// Safe only while the fd is provably open (the send-data task calls this right
@@ -257,6 +244,9 @@ private:
     int fd;
     size_t timeout_milliseconds;
     UDFProcessSubtreeSampler * sampler;
+    /// The shared-memory source sends control frames synchronously. Ordinary pipe senders
+    /// must finish writing and close stdin before the source waits for the child.
+    bool check_cancelled;
 };
 
 }

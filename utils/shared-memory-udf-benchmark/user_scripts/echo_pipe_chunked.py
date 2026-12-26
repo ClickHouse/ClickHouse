@@ -13,6 +13,7 @@
 # Both clients therefore do one bulk read and one bulk write per chunk, and the measured difference
 # stays attributable to the transport.
 
+import fcntl
 import os
 import sys
 
@@ -32,6 +33,14 @@ def end_of_chunk(buffer, num_rows, newlines):
 
 
 def main():
+    # The kernel can decline a pipe enlargement. Verify both data pipes once per worker.
+    if len(sys.argv) > 1:
+        expected = int(sys.argv[1])
+        for stream in (sys.stdin, sys.stdout):
+            capacity = fcntl.fcntl(stream.fileno(), fcntl.F_GETPIPE_SZ)
+            if capacity != expected:
+                sys.exit(f"Expected a {expected}-byte pipe on {stream.name}, got {capacity} bytes")
+
     # `os.read` hands over whatever has already arrived, while a buffered `read(n)` waits for the
     # full n bytes - and the server is waiting for this chunk's answer, so that wait never ends.
     stdin = sys.stdin.fileno()

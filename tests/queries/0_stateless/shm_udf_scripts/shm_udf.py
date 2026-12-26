@@ -76,6 +76,9 @@ def main():
     serve(answer)
 
     if args.linger is not None:
+        # Leave only the process exit to wait for.
+        os.close(1)
+        os.close(2)
         time.sleep(args.linger)
 
 

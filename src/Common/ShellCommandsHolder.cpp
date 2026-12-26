@@ -60,9 +60,12 @@ void ShellCommandsHolder::addCommand(std::unique_ptr<ShellCommand> command)
         return;
     }
 
-    auto [iterator, is_inserted] = shell_commands.try_emplace(command_pid, std::move(command));
+    /// Rehashing can throw after construction of the node. Move the command only once
+    /// insertion has succeeded, so rollback cannot run its destructor under `mutex`.
+    auto [iterator, is_inserted] = shell_commands.try_emplace(command_pid);
     if (is_inserted)
     {
+        iterator->second = std::move(command);
         LOG_TRACE(log, "Inserted the command with pid {}", command_pid);
         return;
     }

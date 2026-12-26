@@ -10,7 +10,6 @@
 #include <Columns/ColumnArray.h>
 #include <Interpreters/Context.h>
 #include <Common/ExternalLoaderStatus.h>
-#include <Core/SettingsEnums.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunction.h>
 #include <Processors/Sources/ShellCommandSource.h>
@@ -85,15 +84,6 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
             "Reload interval in seconds. 0 means reload is disabled."},
         {"deterministic", make_intrusive<DataTypeUInt8>(),
             "Whether function returns the same result for the same arguments (boolean)."},
-        {"stderr_reaction", makeNullable(make_intrusive<DataTypeString>()),
-            "What is done with the command's stderr output: 'none', 'log', 'log_first', 'log_last' or 'throw'. "
-            "`NULL` when no successfully loaded configuration is available."},
-        {"check_exit_code", makeNullable(make_intrusive<DataTypeUInt8>()),
-            "Whether the exit status of the command is held against the query (boolean). A non-zero "
-            "exit code fails it. An `executable` command is waited for until it exits; an `executable_pool` "
-            "worker that is discarded is waited for up to `command_termination_timeout` seconds, and one "
-            "that has not exited by then fails the query and is signalled. "
-            "`NULL` when no successfully loaded configuration is available."},
         {"use_shared_memory", makeNullable(make_intrusive<DataTypeUInt8>()),
             "Whether the data is exchanged with the command through a shared-memory file instead of "
             "the `stdin`/`stdout` pipes (boolean). Linux only: a function that asks for it fails to load "
@@ -105,10 +95,6 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
         {"shared_memory_max_size", makeNullable(make_intrusive<DataTypeUInt64>()),
             "Size in bytes the shared-memory region may grow to on demand. Equal to `shared_memory_size` "
             "when the region may not grow; 0 when `use_shared_memory` is disabled. "
-            "`NULL` when no successfully loaded configuration is available."},
-        {"command_pipe_capacity", makeNullable(make_intrusive<DataTypeUInt64>()),
-            "Capacity in bytes asked of the pipes to the command. 0 keeps the kernel's default. Linux only: "
-            "elsewhere it has no effect. "
             "`NULL` when no successfully loaded configuration is available."}
     };
 }
@@ -201,19 +187,10 @@ void StorageSystemUserDefinedFunctions::fillData(
 
             res_columns[i++]->insert(config.is_deterministic ? 1 : 0);
 
-            res_columns[i++]->insert(SettingFieldExternalCommandStderrReactionTraits::toString(exec_config.stderr_reaction));
-            res_columns[i++]->insert(exec_config.check_exit_code ? 1 : 0);
-
-            /// Reported as the loader resolved them, not as they were written: with the transport
-            /// off every one of these is at its own zero, because the loader refuses a
-            /// configuration that spells any of them out without `use_shared_memory`. With it on,
-            /// `shared_memory_max_size` is already pinned to `shared_memory_size` when the region
-            /// is not allowed to grow, so this column answers "how large can it get" rather than
-            /// repeating the raw `0` that means "it cannot".
+            /// The loader resolves a zero maximum to the initial size for a fixed-size region.
             res_columns[i++]->insert(exec_config.use_shared_memory ? 1 : 0);
             res_columns[i++]->insert(exec_config.shared_memory_size);
             res_columns[i++]->insert(exec_config.shared_memory_max_size);
-            res_columns[i++]->insert(exec_config.command_pipe_capacity);
         }
         else
         {

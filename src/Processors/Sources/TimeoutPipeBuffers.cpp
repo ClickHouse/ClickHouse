@@ -17,6 +17,7 @@
 #include <sys/filio.h>  // illumos defines FIONREAD in sys/filio.h, not sys/ioctl.h
 #endif
 
+#include <limits>
 #include <ranges>
 #include <span>
 
@@ -30,95 +31,56 @@ namespace ErrorCodes
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int UNSUPPORTED_METHOD;
 }
 
-bool tryMakeFdNonBlocking(int fd)
+static void makeFdNonBlocking(int fd)
 {
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (-1 == flags)
-        return false;
-    if (-1 == fcntl(fd, F_SETFL, flags | O_NONBLOCK))
-        return false;
-
-    return true;
-}
-
-void makeFdNonBlocking(int fd)
-{
-    bool result = tryMakeFdNonBlocking(fd);
-    if (!result)
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot set non-blocking mode of pipe");
 }
 
-bool tryMakeFdBlocking(int fd)
+static void makeFdBlocking(int fd)
 {
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (-1 == flags)
-        return false;
-
-    if (-1 == fcntl(fd, F_SETFL, flags & (~O_NONBLOCK)))
-        return false;
-
-    return true;
-}
-
-void makeFdBlocking(int fd)
-{
-    bool result = tryMakeFdBlocking(fd);
-    if (!result)
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot set blocking mode of pipe");
 }
 
-int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds)
+static int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds, bool check_cancelled)
 {
     auto logger = getLogger("TimeoutReadBufferFromFileDescriptor");
     auto describe_fd = [](const auto & pollfd) { return fmt::format("(fd={}, flags={})", pollfd.fd, fcntl(pollfd.fd, F_GETFL)); };
 
     int res = 0;
 
-    /// Account against one anchor in microseconds: the per-iteration millisecond stopwatch this
-    /// replaces truncated a sub-millisecond interruption to 0, so a signal arriving faster than once
-    /// per millisecond - the query profiler under load - left the budget untouched and the poll never
-    /// expired. Same accounting as `ReadBufferFromFileDescriptor::poll` and `Epoll::getManyReady`.
-    /// Clamp before scaling: `timeout_milliseconds` comes from the unrestricted `command_read_timeout` /
-    /// `command_write_timeout` settings, so a huge value would wrap in the multiplication and could then
-    /// round a non-zero remainder down to zero.
-    const UInt64 timeout_microseconds
-        = std::min<UInt64>(timeout_milliseconds, std::numeric_limits<UInt64>::max() / 1000) * 1000;
-    UInt64 remaining_microseconds = timeout_microseconds;
-    Stopwatch watch;
+    /// A stalled command must not hold a cancelled query until `command_read_timeout` or
+    /// `command_write_timeout`. Charge each cancellation check and each `EINTR` to the same deadline.
+    const UInt64 poll_step_ms = check_cancelled ? 100 : std::numeric_limits<int>::max();
+    const UInt64 deadline_ns = monotonicDeadlineNs(timeout_milliseconds);
+    UInt64 remaining_ms = timeout_milliseconds;
 
     while (true)
     {
         LOG_TEST(logger, "Polling descriptors: {}", fmt::join(std::span(pfds, pfds + num) | std::views::transform(describe_fd), ", "));
 
-        res = poll(
-            pfds,
-            static_cast<nfds_t>(num),
-            static_cast<int>(std::min<UInt64>(
-                (remaining_microseconds + 999) / 1000, static_cast<UInt64>(std::numeric_limits<int>::max()))));
+        res = poll(pfds, static_cast<nfds_t>(num), static_cast<int>(std::min(remaining_ms, poll_step_ms)));
+        if (res > 0 || (res == 0 && remaining_ms <= poll_step_ms))
+            break;
+        if (res < 0 && errno != EINTR)
+            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll");
 
-        if (res < 0)
+        /// A signal interrupting a non-blocking probe says nothing about readiness.
+        if (timeout_milliseconds == 0)
+            continue;
+
+        if (check_cancelled)
+            CurrentThread::checkIfNotCancelled();
+        remaining_ms = millisecondsUntil(deadline_ns);
+        if (!remaining_ms)
         {
-            if (errno != EINTR)
-                throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll");
-
-            /// A zero timeout is a non-blocking readiness probe, so there is no deadline to exhaust:
-            /// retry it rather than letting a signal report the descriptor as not ready.
-            if (timeout_microseconds == 0)
-                continue;
-
-            const UInt64 elapsed_microseconds = watch.elapsedMicroseconds();
-            if (elapsed_microseconds >= timeout_microseconds)
-            {
-                LOG_TEST(logger, "Timeout exceeded: elapsed={}us, timeout={}us", elapsed_microseconds, timeout_microseconds);
-                res = 0;
-                break;
-            }
-            remaining_microseconds = timeout_microseconds - elapsed_microseconds;
-        }
-        else
-        {
+            res = 0;
             break;
         }
     }
@@ -174,16 +136,6 @@ String readWhatThePipeHolds(int fd, size_t max_size)
     return result;
 }
 
-bool pollFd(int fd, size_t timeout_milliseconds, int events)
-{
-    pollfd pfd{};
-    pfd.fd = fd;
-    pfd.events = static_cast<int16_t>(events);
-    pfd.revents = 0;
-
-    return pollWithTimeout(&pfd, 1, timeout_milliseconds) > 0;
-}
-
 TimeoutReadBufferFromFileDescriptor::TimeoutReadBufferFromFileDescriptor(
     int stdout_fd_,
     int stderr_fd_,
@@ -198,7 +150,7 @@ TimeoutReadBufferFromFileDescriptor::TimeoutReadBufferFromFileDescriptor(
     , stderr_reaction(stderr_reaction_)
     , sampler(sampler_)
     /// Allocated up front rather than on first use: the first use may be from a `noexcept`
-    /// probe on a cleanup path (`controlChannelIsClean`, `pipeWorkerIsAtACleanBoundary`),
+    /// probe on a cleanup path (`controlChannelIsClean`),
     /// where an allocation refused by the memory limit would terminate the server.
     , stderr_read_buf(new char[BUFFER_SIZE])
 {
@@ -209,14 +161,6 @@ TimeoutReadBufferFromFileDescriptor::TimeoutReadBufferFromFileDescriptor(
     pfds[0].events = POLLIN;
     pfds[1].fd = stderr_fd;
     pfds[1].events = POLLIN;
-
-    /// Both descriptors are polled even under `ExternalCommandStderrReaction::NONE`. "None"
-    /// says what to do with the command's stderr - nothing - not that the pipe may be left
-    /// unread: a pipe nobody reads fills up, and the command then blocks in `write` with its
-    /// answer unfinished. That is a hang for a single-shot command and worse for a pooled one,
-    /// where the bytes accumulate across borrows until some later query is the one that stalls.
-    /// So the bytes are read and thrown away here (`nextImpl` matches no reaction for `NONE`),
-    /// which is what "ignore this output" has to mean for a pipe.
 }
 
 bool TimeoutReadBufferFromFileDescriptor::nextImpl()
@@ -224,25 +168,24 @@ bool TimeoutReadBufferFromFileDescriptor::nextImpl()
     if (stdout_is_done)
         return false;
 
+    /// A shared-memory response has one deadline across all reads, including wake-ups
+    /// caused by stderr. Ordinary pipe formats use a separate timeout for each poll.
+    const bool reading_control_frame = frame_deadline_ns != 0;
+    if (reading_control_frame && count() != 0)
+        CurrentThread::checkIfNotCancelled();
+
     size_t bytes_read = 0;
 
-    /// One budget for the whole call rather than one per wake-up. `command_read_timeout` says
-    /// how long this read may wait for the command to say something on its stdout, and this
-    /// loop is woken by things that are not that: stderr the command drips out, a stderr pipe
-    /// that has hung up, an interrupted read. Restarting the timeout at each of them would let
-    /// a command that never answers hold the query for as long as it keeps making noise on the
-    /// other pipe - which is the same unbounded wait, only reached the long way round.
-    ///
-    /// And not even one per call while a frame deadline is armed (`armFrameDeadline`): each
-    /// call returns as soon as anything arrives, so a command that drips its answer out a
-    /// byte at a time would otherwise get a fresh budget for every byte.
-    const UInt64 deadline_ns = frame_deadline_ns ? frame_deadline_ns : readDeadlineNs();
+    /// While waiting for a shared-memory reply, drain even ignored stderr so a full pipe
+    /// cannot prevent the worker from sending its control frame.
+    const size_t num_pfds = reading_control_frame || stderrIsObserved() ? 2 : 1;
 
     while (!bytes_read)
     {
         pfds[0].revents = 0;
         pfds[1].revents = 0;
-        int num_events = pollWithTimeout(pfds, num_pfds, remainingMs(deadline_ns));
+        const size_t timeout = reading_control_frame ? remainingMs(frame_deadline_ns) : timeout_milliseconds;
+        int num_events = pollWithTimeout(pfds, num_pfds, timeout, reading_control_frame);
         if (num_events <= 0)
             throwReadTimeout();
 
@@ -261,9 +204,17 @@ bool TimeoutReadBufferFromFileDescriptor::nextImpl()
 
             if (res == 0)
             {
-                /// Late diagnostics are handled by `waitDrainingOutput` with the command's
-                /// termination budget. Repeated EOF probes must not wait for future stderr.
                 stdout_is_done = true;
+                /// Pipe formats collect the tail of stderr at EOF. A shared-memory control frame
+                /// has its own deadline and its caller drains late diagnostics when waiting for exit.
+                if (!reading_control_frame && stderrIsObserved() && stderr_reaction != ExternalCommandStderrReaction::LOG)
+                {
+                    while (!stderr_is_done && pollWithTimeout(&pfds[1], 1, 100, /*check_cancelled=*/ false) > 0)
+                    {
+                        if (!readStderrOnce() || (hasStderr() && getStderr().size() >= MAX_STDERR_SIZE))
+                            break;
+                    }
+                }
                 break;
             }
 
@@ -281,16 +232,15 @@ bool TimeoutReadBufferFromFileDescriptor::nextImpl()
             }
         }
 
-        /// Checked after the wake-up, not before it, so that a `command_read_timeout` of zero
-        /// keeps meaning "probe once" rather than "fail without looking".
-        ///
-        /// It has to be checked at all because an exhausted budget turns the poll above into a
-        /// readiness probe rather than a wait, and a probe is satisfied by anything pending -
-        /// including stderr the command is flooding out while never answering on stdout. Left
-        /// to the poll alone, that loop would spin at full speed for as long as the command
-        /// kept writing, and `command_read_timeout` would never be reached.
-        if (!bytes_read && remainingMs(deadline_ns) == 0)
-            throwReadTimeout();
+        /// Even a zero timeout permits one readiness probe. A busy stderr pipe can
+        /// keep that probe ready indefinitely without delivering any response bytes.
+        if (reading_control_frame && !bytes_read)
+        {
+            if (remainingMs(frame_deadline_ns) == 0)
+                throwReadTimeout();
+            /// A command continuously writing to stderr can keep every `poll` ready.
+            CurrentThread::checkIfNotCancelled();
+        }
     }
 
     if (bytes_read > 0)
@@ -360,7 +310,7 @@ String TimeoutReadBufferFromFileDescriptor::consumeBufferedStderr()
 TimeoutReadBufferFromFileDescriptor::ChannelState
 TimeoutReadBufferFromFileDescriptor::channelState() const noexcept
 {
-    return probeChannel(stdout_fd, stderr_fd, stderrThrows(), hasPendingData(), /*autonomous=*/ false);
+    return probeChannel(stdout_fd, stderr_fd, stderrThrows(), hasPendingData());
 }
 
 static bool stderrPipeHasUnreadOutput(int fd) noexcept
@@ -381,24 +331,18 @@ bool TimeoutReadBufferFromFileDescriptor::stderrHasPendingOutput() const noexcep
 }
 
 TimeoutReadBufferFromFileDescriptor::ChannelState TimeoutReadBufferFromFileDescriptor::probeChannel(
-    int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout, bool autonomous) noexcept
+    int stdout_fd, int stderr_fd, bool stderr_throws, bool buffered_stdout) noexcept
 {
     const Int16 stdout_events = ShellCommand::pendingEvents(stdout_fd);
-    /// An autonomous producer that closed stdout can still have queued results. Check for actual
-    /// bytes when `poll` reports both readable and hung up, since the read may only reach EOF.
-    const bool has_output = buffered_stdout || ((stdout_events & POLLIN) != 0
-        && ((stdout_events & POLLHUP) == 0 || tryGetBytesInPipe(stdout_fd) > 0));
-
     ChannelState state;
-    state.stdout_has_unread_output = has_output && !autonomous;
-    state.stdout_hung_up = (stdout_events & (POLLERR | POLLNVAL)) != 0
-        || ((stdout_events & POLLHUP) != 0 && !(autonomous && has_output));
+    state.stdout_has_unread_output = buffered_stdout || ((stdout_events & POLLIN) != 0
+        && ((stdout_events & POLLHUP) == 0 || tryGetBytesInPipe(stdout_fd) > 0));
+    state.stdout_hung_up = (stdout_events & (POLLERR | POLLNVAL | POLLHUP)) != 0;
 
     /// Asked only under `ExternalCommandStderrReaction::THROW`, the one reaction under which
     /// stderr that reaches the wrong query is a wrong verdict rather than a log line in the
     /// wrong place. Under every other one the next borrow takes what is left off the pipe
-    /// without the reaction and logs it against the worker (`quarantineReusedWorker`,
-    /// `canReuseAfterIdleStderr`), and a command that keeps logging is not worth
+    /// without the reaction and logs it against the worker (`canReuseAfterIdleStderr`), and a command that keeps logging is not worth
     /// a process per call.
     if (stderr_throws)
         state.stderr_has_unread_output = stderrPipeHasUnreadOutput(stderr_fd);
@@ -416,26 +360,13 @@ String TimeoutReadBufferFromFileDescriptor::consumePendingStderr()
     return result;
 }
 
-void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception, bool wait_after_stdout_eof)
+void TimeoutReadBufferFromFileDescriptor::addPendingStderrToException(Exception & exception)
 {
     if (!stderrIsObserved())
         return;
 
     try
     {
-        if (wait_after_stdout_eof && stdout_is_done)
-        {
-            /// A format can fail at EOF before the command writes its explanation to stderr.
-            /// Bound the whole drain, including for a descendant that keeps the pipe open.
-            const UInt64 deadline_ns = monotonicDeadlineNs(100);
-            while (!stderr_is_done)
-            {
-                const UInt64 remaining_ms = remainingMs(deadline_ns);
-                if (!remaining_ms || !pollFd(stderr_fd, remaining_ms, POLLIN))
-                    break;
-                readStderrOnce();
-            }
-        }
         /// Stdout may reach EOF with bytes still queued on stderr. Take one snapshot so
         /// `log_last` includes its tail even if the command keeps writing.
         size_t remaining = bytesInPipe(stderr_fd);
@@ -500,8 +431,9 @@ bool TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_millise
     /// that is what is looked for before every read, until it is seen once. The bytes consumed
     /// for the borrow's diagnostic count as well: the pipe held them too.
     static constexpr size_t wait_for_writer_ms = 20;
-    bool writer_may_be_blocked = false;
-    size_t read_before = bytes_already_read;
+    /// The diagnostic may already have emptied the pipe. Check before the first poll so
+    /// that a writer woken by that read has a chance to finish the same write.
+    bool writer_may_be_blocked = bytes_already_read && stderrPipeIsNearlyFull(bytes_already_read);
 
     while (!stderr_is_done)
     {
@@ -511,11 +443,11 @@ bool TimeoutReadBufferFromFileDescriptor::drainStderrFully(size_t budget_millise
 
         pfds[1].revents = 0;
         const size_t wait_ms = writer_may_be_blocked ? std::min(remaining_ms, wait_for_writer_ms) : 0;
-        if (pollWithTimeout(&pfds[1], 1, wait_ms) <= 0 || pfds[1].revents == 0)
+        if (pollWithTimeout(&pfds[1], 1, wait_ms, /*check_cancelled=*/ true) <= 0 || pfds[1].revents == 0)
             return !writer_may_be_blocked || remaining_ms >= wait_for_writer_ms;
 
         if (!writer_may_be_blocked)
-            writer_may_be_blocked = stderrPipeIsNearlyFull(std::exchange(read_before, 0));
+            writer_may_be_blocked = stderrPipeIsNearlyFull(0);
         readStderrOnce(with_reaction);
     }
     return true;
@@ -535,7 +467,7 @@ bool TimeoutReadBufferFromFileDescriptor::stderrPipeIsNearlyFull(size_t bytes_al
 #endif
 }
 
-bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * log_name, bool autonomous)
+bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * log_name)
 {
     /// The usual case, a quiet pipe, answered with one `poll`.
     if (!stderrHasPendingOutput())
@@ -556,14 +488,7 @@ bool TimeoutReadBufferFromFileDescriptor::canReuseAfterIdleStderr(const char * l
             "this query, which did not cause it. Stderr: {}",
             leftover);
     }
-    if (!stderrIsObserved() || (drained && !stderrHasPendingOutput()))
-        return true;
-
-    /// A producer without inputs may already have published the next result on stdout.
-    /// Keep it, and discard the tail of the unfinished diagnostic burst during this borrow.
-    if (autonomous)
-        stderr_reaction = ExternalCommandStderrReaction::NONE;
-    return autonomous;
+    return !stderrIsObserved() || (drained && !stderrHasPendingOutput());
 }
 
 void TimeoutReadBufferFromFileDescriptor::consumeStderrChunk(std::string_view str)
@@ -607,7 +532,14 @@ void TimeoutReadBufferFromFileDescriptor::accumulateStderrForThrow(std::string_v
         return;
 
     if (!stderr_full_output)
+    {
         stderr_full_output.emplace();
+        /// Under `throw` the query has already failed. Allow a short interval for
+        /// the accompanying response, as in `ShellCommand::waitDrainingOutput`.
+        /// More diagnostics must not extend the wait for a control frame.
+        if (frame_deadline_ns)
+            frame_deadline_ns = std::min(frame_deadline_ns, monotonicDeadlineNs(100));
+    }
 
     stderr_full_output->append(str.substr(0, MAX_STDERR_SIZE - current_size));
 }
@@ -639,12 +571,18 @@ void TimeoutReadBufferFromFileDescriptor::stopPollingStderr() noexcept
 
 void TimeoutReadBufferFromFileDescriptor::throwReadTimeout() const
 {
+    if (frame_deadline_ns && hasStderr())
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Executable wrote to stderr without completing its response");
     throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe read timeout exceeded {} milliseconds", timeout_milliseconds);
 }
 
 TimeoutWriteBufferFromFileDescriptor::TimeoutWriteBufferFromFileDescriptor(
-    int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_, size_t buffer_size)
-    : BufferWithOwnMemory<WriteBuffer>(buffer_size), fd(fd_), timeout_milliseconds(timeout_milliseconds_), sampler(sampler_)
+    int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_, size_t buffer_size, bool check_cancelled_)
+    : BufferWithOwnMemory<WriteBuffer>(buffer_size)
+    , fd(fd_)
+    , timeout_milliseconds(timeout_milliseconds_)
+    , sampler(sampler_)
+    , check_cancelled(check_cancelled_)
 {
     makeFdNonBlocking(fd);
 }
@@ -655,10 +593,11 @@ void TimeoutWriteBufferFromFileDescriptor::nextImpl()
         return;
 
     size_t bytes_written = 0;
+    pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
 
     while (bytes_written != offset())
     {
-        if (!pollFd(fd, timeout_milliseconds, POLLOUT))
+        if (!pollWithTimeout(&pfd, 1, timeout_milliseconds, check_cancelled))
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe write timeout exceeded {} milliseconds", timeout_milliseconds);
 
         ssize_t res = ::write(fd, working_buffer.begin() + bytes_written, offset() - bytes_written);
@@ -678,13 +617,10 @@ void TimeoutWriteBufferFromFileDescriptor::nextImpl()
                 sampler->sampleExecutablePeak();
             }
         }
-    }
-}
 
-void TimeoutWriteBufferFromFileDescriptor::setFD(int new_fd)
-{
-    makeFdNonBlocking(new_fd);
-    fd = new_fd;
+        if (check_cancelled && bytes_written != offset())
+            CurrentThread::checkIfNotCancelled();
+    }
 }
 
 void TimeoutWriteBufferFromFileDescriptor::reset() const

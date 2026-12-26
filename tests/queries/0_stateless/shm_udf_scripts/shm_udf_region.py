@@ -25,6 +25,9 @@ parser = argparse.ArgumentParser()
 # a page holds one either way; with `page` the point is whether the cap is on the pages or on the
 # length.
 parser.add_argument("--extend", choices=["double", "page"])
+parser.add_argument("--fail-on-eof", action="store_true")
+parser.add_argument("--request-current-size", action="store_true")
+parser.add_argument("--request-size", type=int)
 # Commits pages past the end of the file before any response goes out - the answer, or a request for a
 # larger region - so that the pages are there by the time the server acts on it: twice the file's
 # length of them, right past its end. The file's length does not change, so a server that measured its
@@ -157,14 +160,23 @@ def peek(input_data, region):
     return answer_rows(lambda row: verdict + b"\n")(input_data, region)
 
 
+def request_size(_input_data, region):
+    raise NeedMoreSpace(len(region) if args.request_current_size else args.request_size)
+
+
 def main():
-    if args.report_size is not None:
+    if args.request_current_size or args.request_size is not None:
+        answer = request_size
+    elif args.report_size is not None:
         answer = report_size
     elif args.peek:
         answer = peek
     else:
         answer = answer_rows(key_row)
     serve(answer, before_mapping, after_answer)
+    if args.fail_on_eof:
+        print("worker cleanup failed", file=sys.stderr)
+        sys.exit(42)
 
 
 if __name__ == "__main__":

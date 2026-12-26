@@ -110,11 +110,13 @@ extern char ** environ;
 #include <base/sleep.h>
 #include <Common/logger_useful.h>
 #include <base/errnoToString.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ShellCommand.h>
 #include <Common/ShellCommandsHolder.h>
+#include <Common/ThreadStatus.h>
 #include <Common/UDFProcessRegistry.h>
 #include <Common/PipeFDs.h>
 #include <IO/WriteHelpers.h>
@@ -180,22 +182,6 @@ namespace
         _exit(127);
     }
 #endif
-
-    /// Whether the command died of a write into a stdout that was closed under it: killed by
-    /// `SIGPIPE`, or exited with `128 + SIGPIPE`, which is how a shell reports a command of its
-    /// own that was (a script running `yes` without `exec`).
-    /// The exit code is ambiguous: a command may also exit with 141 for its own reasons, and nothing
-    /// the server can observe tells the two apart - not even whether the command was still writing,
-    /// since a slow producer may pause past the close and only then die on its next write. The
-    /// ambiguity is resolved in favour of the consumer: once the server has closed an abandoned
-    /// stdout, 141 is taken for the `SIGPIPE` that close causes, so that a `LIMIT` over a command
-    /// behind a shell does not fail depending on timing. A command that wants its own failure
-    /// reported under `check_exit_code` has to use another exit code.
-    bool diedOfSigpipe(int status)
-    {
-        return (WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE)
-            || (WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGPIPE);
-    }
 }
 
 namespace ProfileEvents
@@ -250,12 +236,6 @@ void ShellCommand::endTerminationGracePeriod() noexcept
     termination_deadline_ns = clock_gettime_ns();
 }
 
-void ShellCommand::discardWithoutGrace() noexcept
-{
-    endTerminationGracePeriod();
-    reap_on_destruction = true;
-}
-
 ShellCommand::~ShellCommand()
 {
     /// The child was never started, or its start failed and it was reaped already.
@@ -271,7 +251,7 @@ ShellCommand::~ShellCommand()
     /// child that exited was reaped only after its group got `SIGKILL` (`killGroupOfExitedChild`).
     SCOPE_EXIT({
         if (config.own_process_group)
-            killAndReapNoThrow(/*whole_group=*/ true);
+            killAndReapNoThrow();
     });
 
     /// Reaped already, or a bounded wait ran out with the child alive: nothing but the end of its
@@ -295,24 +275,7 @@ ShellCommand::~ShellCommand()
     if (config.own_process_group)
         return;
 
-    /// A discarded command is killed, and reaped, so that it leaves no zombie behind - and no
-    /// entry in the registry of UDF processes. `termination_signal` is for a command whose exit
-    /// might still matter.
-    if (reap_on_destruction)
-    {
-        killAndReapNoThrow(/*whole_group=*/ false);
-        return;
-    }
-
     signalAndHandOverChild();
-}
-
-bool ShellCommand::waitForExitWithinGracePeriod()
-{
-    /// Draw from the shared deadline: the cleanup-side wait may have already spent
-    /// most of `command_termination_timeout`, so this wait gets only what remains and
-    /// the configured grace period is honored once, not doubled.
-    return tryWaitProcessWithTimeout(remainingTerminationTimeoutMs());
 }
 
 void ShellCommand::signalAndHandOverChild()
@@ -323,7 +286,8 @@ void ShellCommand::signalAndHandOverChild()
     if (retcode != 0)
         LOG_WARNING(getLogger(), "Cannot kill shell command pid {}, error: '{}'", pid, errnoToString());
 
-    if (reap_after_termination_signal && !handOverChildToReaper())
+    /// Once the destructor sends the signal, nobody else waits for this child.
+    if (!handOverChildToReaper())
         LOG_WARNING(getLogger(), "Shell command pid {} was signalled but will not be reaped", pid);
 }
 
@@ -376,9 +340,9 @@ void ShellCommand::tryWaitNoThrow() noexcept
     }
 }
 
-bool ShellCommand::tryWaitProcessWithTimeout(size_t timeout_in_milliseconds)
+bool ShellCommand::waitForExitWithinGracePeriod()
 {
-    LOG_TRACE(getLogger(), "Try wait for shell command pid {} with timeout {} (milliseconds)", pid, timeout_in_milliseconds);
+    LOG_TRACE(getLogger(), "Try wait for shell command pid {} with timeout {} (milliseconds)", pid, remainingTerminationTimeoutMs());
 
     wait_called = true;
 
@@ -386,14 +350,31 @@ bool ShellCommand::tryWaitProcessWithTimeout(size_t timeout_in_milliseconds)
     /// rather than the whole timeout. Without throwing: this is the destructor's path.
     closeStreamsNoThrow();
 
-    /// The exited child of a group stays a zombie until its group has been killed, which keeps the
-    /// number of the group from being reused in between.
-    switch (waitForPidMilliseconds(pid, timeout_in_milliseconds, /*leave_unreaped=*/ config.own_process_group))
+    /// Only shared-memory workers run in their own process groups. Interrupt their
+    /// grace period on cancellation but leave ordinary commands time to clean up on EOF.
+    /// Keep a group leader unreaped until its group is killed to prevent PID reuse.
+    WaitForPidResult result;
+    if (config.own_process_group)
+    {
+        static constexpr UInt64 cancellation_check_ms = 100;
+        while (true)
+        {
+            const UInt64 remaining_ms = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()
+                ? 0 : remainingTerminationTimeoutMs();
+            result = waitForPidMilliseconds(pid, std::min(remaining_ms, cancellation_check_ms), /*leave_unreaped=*/ true);
+            if (result != WaitForPidResult::TIMEOUT || remaining_ms <= cancellation_check_ms)
+                break;
+        }
+    }
+    else
+        result = waitForPidMilliseconds(pid, remainingTerminationTimeoutMs());
+
+    switch (result)
     {
         case WaitForPidResult::EXITED:
             if (config.own_process_group)
             {
-                killAndReapNoThrow(/*whole_group=*/ true);
+                killAndReapNoThrow();
                 return child_reaped;
             }
             forgetChild();
@@ -463,9 +444,9 @@ bool ShellCommand::killAndWaitForChild(pid_t child_pid, bool whole_group)
     UNREACHABLE();
 }
 
-void ShellCommand::killAndReapNoThrow(bool whole_group) noexcept
+void ShellCommand::killAndReapNoThrow() noexcept
 {
-    /// Once: a second call - the destructor's `SCOPE_EXIT` after `tryWaitProcessWithTimeout` has
+    /// Once: a second call - the destructor's `SCOPE_EXIT` after `waitForExitWithinGracePeriod` has
     /// already been here - would only wait out the same bound again for a child that `SIGKILL`
     /// did not finish off within it.
     if (child_reaped || kill_and_reap_done)
@@ -486,7 +467,7 @@ void ShellCommand::killAndReapNoThrow(bool whole_group) noexcept
         }
 
         wait_called = true;
-        if (killAndWaitForChild(pid, whole_group))
+        if (killAndWaitForChild(pid, /*whole_group=*/ true))
             forgetChild();
         else
             /// Still ours, as far as anyone can tell, and not reaped: it is handed to the reaper, or
@@ -1361,7 +1342,7 @@ bool ShellCommand::tryWaitWithoutStatusCheck()
             return true;
 
         const UInt64 remaining_ms = remainingTerminationTimeoutMs();
-        if (remaining_ms == 0)
+        if (remaining_ms == 0 || (config.own_process_group && CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()))
             return false;
 
         sleepForMilliseconds(std::min(poll_step_ms, remaining_ms));
@@ -1499,22 +1480,6 @@ void ShellCommand::checkCancelled(const std::function<void()> & check_cancelled)
     }
 }
 
-bool ShellCommand::closeAbandonedStdout(int (&drain_fds)[2], bool limit_stdout_drain, size_t stdout_remaining)
-{
-    if (drain_fds[0] < 0 || (stdout_remaining > 0 && !(limit_stdout_drain && remainingTerminationTimeoutMs() == 0)))
-        return false;
-
-    /// Only a close by the server can account for a subsequent `SIGPIPE`.
-    bool closed_here = false;
-    if (!pipeHasEnded(drain_fds[0]))
-    {
-        out.close();
-        closed_here = true;
-    }
-    drain_fds[0] = -1;
-    return closed_here;
-}
-
 void ShellCommand::waitForExitLeavingUnreaped(int exit_fd, UInt64 timeout_ms) const
 {
     if (exit_fd >= 0)
@@ -1535,9 +1500,6 @@ void ShellCommand::waitForExitLeavingUnreaped(int exit_fd, UInt64 timeout_ms) co
 
 bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
 {
-    /// If this wait times out or is cancelled, the destructor signals the child and the
-    /// reaper collects it. Executable tables and dictionaries have no UDF registry entry.
-    reap_after_termination_signal = true;
     const auto & stderr_sink = options.stderr_sink;
     const bool check_exit_status = options.check_exit_status;
     const bool unbounded_status_wait = options.unbounded_status_wait;
@@ -1554,11 +1516,10 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     /// would otherwise spin a core here for the whole termination budget.
     int drain_fds[2] = {out.getFD(), err.getFD()};
 
-    /// Keep a short trailing write alive long enough for the command to send its diagnostic.
-    /// Bound the drain for a streaming producer, including when a downstream `LIMIT` stops reading.
+    /// With no exit status to check, allow a short trailing write before closing stdout.
+    /// A worker may still need to write a diagnostic to stderr.
     static constexpr size_t stray_stdout_limit = 64 * 1024;
-    size_t stdout_remaining = (!check_exit_status || options.limit_stdout_drain) ? stray_stdout_limit : std::numeric_limits<size_t>::max();
-    bool stdout_closed_here = false;
+    size_t stdout_remaining = check_exit_status ? std::numeric_limits<size_t>::max() : stray_stdout_limit;
 
     /// The child's `pidfd`, if the kernel gives one: polled together with the pipes, it lets the
     /// wait sleep until there is output or an exit to deal with, coming back only every
@@ -1580,8 +1541,11 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
     {
         checkCancelled(options.check_cancelled);
 
-        if (closeAbandonedStdout(drain_fds, options.limit_stdout_drain, stdout_remaining))
-            stdout_closed_here = true;
+        if (drain_fds[0] >= 0 && !stdout_remaining)
+        {
+            out.close();
+            drain_fds[0] = -1;
+        }
 
         const bool unbounded = check_exit_status && unbounded_status_wait;
         UInt64 remaining_ms = unbounded ? wait_step_ms : remainingTerminationTimeoutMs();
@@ -1624,12 +1588,7 @@ bool ShellCommand::waitDrainingOutput(const WaitDrainingOptions & options)
             readBufferedStderr(drain_fds[1], stderr_sink);
             closeStreams();
 
-            /// A `SIGPIPE` after the abandoned stdout was closed here is not the command's failure
-            /// but the way it was told to stop: the consumer already has what it wanted, and the
-            /// command was still writing, so the status would otherwise depend on whether it
-            /// happened to finish before `command_termination_timeout`. Any other status is still
-            /// the command's own.
-            if (check_exit_status && !(stdout_closed_here && diedOfSigpipe(proc_status.raw_status)))
+            if (check_exit_status)
                 handleProcessStatus(proc_status.raw_status);
             return true;
         }
@@ -1691,12 +1650,6 @@ Int16 ShellCommand::pendingEvents(int fd) noexcept
         return POLLERR;
     }
     return static_cast<Int16>(pfd.revents);
-}
-
-bool ShellCommand::pipeHasEnded(int fd) noexcept
-{
-    const Int16 events = pendingEvents(fd);
-    return (events & POLLHUP) != 0 && (events & POLLIN) == 0;
 }
 
 void ShellCommand::closeInputs()

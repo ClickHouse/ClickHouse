@@ -5,18 +5,19 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./shm_udf_scripts/common.sh
+. "$CUR_DIR"/shm_udf_scripts/common.sh
 
 set -e
-WORK=$(mktemp -d "${CLICKHOUSE_TMP}/pidfd_denied_XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
-printf '#!/usr/bin/env bash\necho row\nexec 1>&- 2>&-\nsleep 2\n' > "$WORK/command.sh"
-chmod +x "$WORK/command.sh"
+shm_function pidfd_denied executable \
+    '<shared_memory_size>4096</shared_memory_size><stderr_reaction>none</stderr_reaction><check_exit_code>1</check_exit_code>' \
+    'shm_udf.py --linger 2' | shm_functions
 
 # A denial of `pidfd_open` (a seccomp profile of an older container runtime) is not an error of the
 # command: the wait for its exit goes on in short steps, as on a kernel without `pidfd`. The command
 # closes its stdout and stderr before it exits, so the wait gets to the point where only the exit is
 # left to wait for.
-python3 - "$CLICKHOUSE_LOCAL" "$WORK" <<'PY'
+python3 - "$CLICKHOUSE_LOCAL" "$SHM_UDF_SCRIPTS" "$SHM_UDF_WORK/shm_function.xml" <<'PY'
 import ctypes
 import errno
 import os
@@ -57,14 +58,13 @@ def deny_pidfd():
         os._exit(120)
 
 
-query = """
-SELECT * FROM executable('command.sh', TSV, 'value String',
-    SETTINGS check_exit_code = 1, stderr_reaction = 'none') SETTINGS max_threads = 1
-"""
 result = subprocess.run(
-    shlex.split(sys.argv[1]) + ["--query", query, "--", "--user_scripts_path=" + sys.argv[2]],
+    shlex.split(sys.argv[1]) + [
+        "--query", "SELECT pidfd_denied(1) SETTINGS max_threads = 1", "--",
+        "--user_scripts_path=" + sys.argv[2], "--user_defined_executable_functions_config=" + sys.argv[3],
+    ],
     preexec_fn=deny_pidfd, capture_output=True, text=True, timeout=30,
 )
-assert result.returncode == 0 and result.stdout == "row\n", result
+assert result.returncode == 0 and result.stdout == "Key 1\n", result
 print("waited without pidfd")
 PY

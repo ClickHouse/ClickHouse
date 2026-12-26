@@ -1,10 +1,12 @@
 # Executable UDF transport benchmark: pipes vs shared memory
 
-This benchmark compares the data transports used by executable user-defined functions:
+The benchmark runs six executable user-defined functions.
 
-* `bench_pipe_stream`  — plain pipe transport, flush per row (the documented streaming pattern);
-* `bench_pipe_chunk`   — pipe transport with `send_chunk_header`, flush once per chunk (fair per-chunk baseline);
-* `bench_shm`          — shared-memory transport (`use_shared_memory`);
+* `bench_pipe_stream`  — plain pipe transport, flush per row (the documented streaming pattern).
+* `bench_pipe_chunk`   — pipe transport with `send_chunk_header`, flush once per chunk (fair per-chunk baseline).
+* `bench_pipe_chunk_1m` — the same baseline with 1 MiB pipes. Each worker checks the actual capacities of `stdin` and `stdout` at startup. The run fails if the kernel did not grant the requested size.
+* `bench_shm`          — shared-memory transport (`use_shared_memory`).
+* `bench_pipe_busy` — chunked pipe transport with the same per-request CPU work as `bench_shm_busy`.
 * `bench_shm_busy` — shared-memory transport with artificial per-request CPU work in the command.
 
 The pipe and plain shared-memory functions are functionally identical echoes (see [`functions.xml`](functions.xml) and [`user_scripts/`](user_scripts)), and both clients handle a chunk as a whole rather than row by row - the pipe client reads it in bulk (in reads of up to a megabyte, as many as the chunk takes, since a pipe hands over what has arrived) and writes it back with one write; the shared-memory client reads and writes it in place - so their differences are attributable to the transport rather than to per-row work in the command. `bench_shm_busy` additionally measures artificial command-side CPU work.
@@ -16,11 +18,11 @@ The pipe and plain shared-memory functions are functionally identical echoes (se
 ./run.sh --rows 1000000 --iters 9
 ```
 
-Options: `--clickhouse PATH`, `--rows N`, `--row-bytes B`, `--iters K` (median over K, warmup dropped), `--threads T` (`max_threads`, default 1 to isolate a single transport instance). The source is `numbers_mt`, because plain `numbers` is a single stream regardless of `max_threads` and would make every `--threads` value measure the same one-call-at-a-time pipeline.
+The runner accepts `--clickhouse PATH`, `--rows N`, `--row-bytes B`, `--iters K` (at least 3 samples, excluding warm-up), and `--threads T` (`max_threads`, default 1 to isolate a single transport instance). The source is `numbers_mt`, because plain `numbers` is a single stream regardless of `max_threads` and would make every `--threads` value measure the same one-call-at-a-time pipeline.
 
 ### Shared memory the benchmark needs
 
-Each shared-memory worker reserves its whole region (`shared_memory_size` in [`functions.xml`](functions.xml), `16 MiB`, growable to `128 MiB` for the row-size sweep) up front, in a sealed `memfd`, and one worker is borrowed per parallel UDF call. So `--threads T` needs `T x 16 MiB` of RAM for the regions (charged to the server's memory tracker as well). There is no `/dev/shm` to size: a `memfd` lives in no filesystem.
+Each shared-memory worker reserves `16 MiB` in a sealed `memfd` when it starts. Its region can grow to `128 MiB` for the row-size sweep. Each function has its own pool of up to 16 workers (see [`functions.xml`](functions.xml)). The server charges each region to its memory tracker for as long as the worker holds it. A `memfd` needs no space in `/dev/shm`.
 
 Size the region for the block, not generously: it is reserved in full - pages committed - when a worker starts, so an oversized region costs memory for every worker and time for every pool warm-up. (An earlier version of these scripts ran every sample in its own `clickhouse-local`, which starts the pool inside the timed query; with `128 MiB` regions and 16 workers that put `2 GiB` of page zeroing into a `0.2 s` query and looked like a transport loss at high parallelism. It was not one, and the runners now measure a warm pool - see below.)
 
@@ -60,16 +62,14 @@ Typical finding: `tmpfs`+`mmap` and `memfd`+`mmap` are essentially identical (th
 
 The shared-memory transport moves the bulk data through a sealed `memfd` that both the server and
 the command `mmap`. The server serializes the input straight into its mapping and parses the output
-where the command left it; the command reads and writes in a mapping of its own. No payload byte is
-copied and no payload byte goes through `read`/`write`, so `OSReadChars`/`OSWriteChars` show only
-the control messages. Writing through a mapping of a file the command holds open for writing is
-safe only because the file is sealed with `F_SEAL_SHRINK` - the command cannot make the file
-shorter than the server's mapping, which is the one thing that would turn an access into a
-`SIGBUS`; what the seal does not prevent (extending the file, freeing pages inside it) cannot
-crash the server, and a region pushed past `shared_memory_max_size` that way costs the command its
-pooled process at the next hand-over (see `SharedMemoryRegion`). What is saved against a pipe is two copies per
-direction plus the per-pipeful syscalls; how much of that shows up as wall-clock time depends on how
-large a share of the query the transport is at all - measure it with the runner instead of assuming.
+where the command left it. The command uses its own mapping. Only control messages go through
+the pipes, so the payload does not contribute to the pipe I/O in `OSReadChars` and `OSWriteChars`.
+The `F_SEAL_SHRINK` seal prevents the command from shortening the file. See the
+[shared-memory security model](../../docs/reference/functions/regular-functions/udf.mdx#shared-memory-security)
+for the remaining constraints on the command.
+
+Shared memory saves two copies per direction and the system calls to refill each pipe.
+The effect on elapsed time depends on how much of the query is spent moving data.
 
 > The `build/` in this repository is a **Debug** build, so absolute times are much slower than a release build; the meaningful figures are the *relative* transport comparison and the (build-independent) syscall-I/O volume.
 
@@ -159,13 +159,15 @@ command's own work and the machine's saturation grow while the saving per block 
 longer where the time goes - the `1.06x` is distinguishable from parity, but only just. The widest
 intervals (2 threads, 1000-byte rows) are the noisiest points, not the strongest claims.
 
-**Idle memory** (`idle_memory.sh`, 16 workers per pool, 16 MiB regions): warming the pipe pool
-adds nothing to the server's memory tracker (`+46 MB` of tracked memory is the query's own caches,
-the workers' memory is theirs); warming the shared-memory pool adds `+240 MB` tracked - the idle
-charge, `pool_size x shared_memory_size` - and the same `+237 MB` of system `Shmem`, where the
-regions' pages live. Only the pages the server touched show in its RSS (`+119 MB`). That is the
-trade: the transport keeps `pool_size x shared_memory_size` (twice that with the pipeline) resident
-for as long as the pool lives, and it is charged against `max_server_memory_usage`.
+**Idle memory**. Run `./idle_memory.sh --threads 16` to warm the pipe and shared-memory pools in turn.
+The script uses `ps` to count the live workers of each script under the benchmark server.
+`--threads` sets the query's `max_threads`. The number of workers depends on how many calls
+overlap during warm-up and is capped by `pool_size`.
+
+The `pooled` column reports `ExecutableUDFSharedMemoryPooledBytes` in MiB. This workload keeps
+one 16 MiB region per idle shared-memory worker. The charge counts towards `max_server_memory_usage`.
+The `tracked` column also includes other server allocations. Server RSS includes only the region
+pages the server has touched, and `Shmem` measures shared memory across the whole host.
 
 `perf stat` attached to the warm server and its workers for one 16-thread query (4M rows) shows
 where the saving sits: context switches `1.0k` for shared memory against `22.8k` for the pipe,

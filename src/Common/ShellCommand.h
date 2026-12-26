@@ -125,22 +125,11 @@ public:
     /// reads as a reason not to build on the process - the fail-closed side.
     static Int16 pendingEvents(int fd) noexcept;
 
-    /// Whether the write end of the pipe `fd` reads from is closed, with nothing left to read.
-    static bool pipeHasEnded(int fd) noexcept;
+    /// Skip the remaining grace period when discarding a shared-memory worker.
+    /// The destructor terminates its process group before the region is released.
+    void endTerminationGracePeriod() noexcept;
 
-    /// For a command thrown away with nobody interested in how it exits - a pooled worker found
-    /// unfit before anything was sent to it, on the thread of a query that did not cause it: no
-    /// grace period (`endTerminationGracePeriod`), and the destructor kills it with `SIGKILL` and
-    /// reaps it rather than sending `termination_signal`.
-    void discardWithoutGrace() noexcept;
-
-    /// Closes every descriptor the command reads its input from: its `stdin` and the extra
-    /// `write_fds` of a command that was given more than one input (`executable` with several
-    /// input queries). A command is written to exit when its inputs reach EOF, so a teardown that
-    /// closed only `stdin` would leave one that waits for all of them running until its
-    /// `command_termination_timeout` ran out - and, where the teardown wants its exit status, fail
-    /// the query for a status that was a `close` away. Idempotent, and the send tasks that write
-    /// into these buffers are joined by the callers before they call this.
+    /// Close stdin and any additional input pipes so a command waiting for EOF can exit.
     void closeInputs();
 
     /// Whether the command's `stdout` descriptor is gone. `wait` closes every stream once the
@@ -233,29 +222,15 @@ public:
     /// turning the command's own exit code into a query failure: the child is still reaped, and
     /// its output still reaches `stderr_sink`, but a non-zero or signalled exit is not raised.
     ///
-    /// `unbounded_status_wait` is for the one caller that used to `wait` for a command with no
-    /// bound at all - the non-pooled command whose output was read in full. With it, and with the status
-    /// wanted, the wait for the exit status keeps that meaning whatever `command_termination_timeout`
-    /// is: the output is drained, so a child blocked in `write` still gets to its exit, but a
-    /// command that takes its time over cleanup is waited for exactly as before rather than failed
-    /// for it - existing `executable` configurations rely on that. A pooled worker that is being
-    /// discarded was never waited for before, and for it the budget is the budget: a worker which
-    /// closes its stdout and then never exits must not pin the query, and the pool's slot, forever.
-    /// `limit_stdout_drain` is for a consumer that abandoned the output early: stdout is closed after
-    /// the stray-output limit even when the status is checked, and also once
-    /// `command_termination_timeout` has passed, however little arrived - so that a command that
-    /// keeps writing dies on `SIGPIPE`, while one that has stopped writing is not affected. That
-    /// `SIGPIPE` is not raised even with the status checked: it was caused here, after the consumer
-    /// had what it wanted. Any other status is checked as usual. A command that neither writes nor
-    /// exits is waited for, with `unbounded_status_wait`, until `check_cancelled` throws.
-    /// `check_cancelled` may throw to interrupt the wait; cancellation also ends the termination
-    /// grace period so the destructor can stop the command promptly.
+    /// `unbounded_status_wait` lets a one-shot command finish after a complete response
+    /// when the caller needs its exit status. A discarded pooled worker or a command
+    /// interrupted before completing its response gets only the remaining grace period.
+    /// `check_cancelled` may interrupt either wait and end the grace period.
     struct WaitDrainingOptions
     {
         StderrSink stderr_sink;
         bool check_exit_status = true;
         bool unbounded_status_wait = false;
-        bool limit_stdout_drain = false;
         std::function<void()> check_cancelled;
         /// A diagnostic has already failed the query. Allow a short wait for the command's
         /// exit status so it can be reported with the diagnostic.
@@ -283,12 +258,6 @@ private:
     /// and the number of the group it leads, with `Config::own_process_group` - may belong to
     /// somebody else, so it is neither signalled nor waited for.
     bool child_reaped = false;
-
-    /// Set by `discardWithoutGrace`.
-    bool reap_on_destruction = false;
-
-    /// The reaper owns a signalled UDF or a command whose output-draining wait ended before it exited.
-    bool reap_after_termination_signal = config.register_in_udf_process_registry;
 
     /// Set by `killAndReapNoThrow`, which runs once.
     bool kill_and_reap_done = false;
@@ -348,20 +317,11 @@ private:
     /// deadline has passed, so both wait paths stop at one shared budget.
     UInt64 remainingTerminationTimeoutMs();
 
-    /// Ends the grace period `command_termination_timeout` gives the command to exit on its own:
-    /// the destructor then signals it at once instead of waiting. Private: a caller that ends it
-    /// for a command it discards wants `discardWithoutGrace`, which also has the command killed
-    /// and reaped rather than signalled and left a zombie.
-    void endTerminationGracePeriod() noexcept;
-
     ShellCommand(int & in_fd_, int & out_fd_, int & err_fd_, const Config & config);
 
-    bool tryWaitProcessWithTimeout(size_t timeout_in_milliseconds);
-
-    /// Sends `SIGKILL` to the child - and to its whole process group, with `whole_group` - and reaps
-    /// it. Only while it is still an unreaped child of this process: otherwise its pid may belong to
-    /// somebody else, and it is only forgotten (`forgetChild`).
-    void killAndReapNoThrow(bool whole_group) noexcept;
+    /// Terminate the shared-memory worker's process group and reap its leader while
+    /// the unreaped child still owns its PID.
+    void killAndReapNoThrow() noexcept;
     struct tryWaitResult;
 
     struct TryWaitOptions
@@ -403,11 +363,6 @@ private:
     /// Calls `check_cancelled` of `waitDrainingOutput`, if there is one. If it throws, the
     /// termination grace period is ended first, so that the destructor can stop the command promptly.
     void checkCancelled(const std::function<void()> & check_cancelled);
-
-    /// Closes `stdout` for good once `waitDrainingOutput` no longer wants what comes off it (see
-    /// the definition), and drops it from `drain_fds`. Returns whether it was closed here - a
-    /// `stdout` that the command has closed itself is only dropped.
-    bool closeAbandonedStdout(int (&drain_fds)[2], bool limit_stdout_drain, size_t stdout_remaining);
 
     /// Waits up to `timeout_ms` for the child to exit, leaving it unreaped - on `exit_fd`, the
     /// child's `pidfd`, when there is one.

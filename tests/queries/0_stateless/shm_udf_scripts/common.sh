@@ -1,8 +1,6 @@
 # shellcheck shell=bash
-# Shared by the `executable_udf_shared_memory` and `executable_udf_pipe` stateless tests (the commands of
-# the latter are the `pipe_*` scripts here). Each scenario runs a `clickhouse-local`
-# of its own: a pool lives as long as the process does, so the queries of one scenario share its
-# workers, and every scenario starts from a process that holds no region and no charge at all.
+# Each shared-memory UDF scenario runs in its own `clickhouse-local` process.
+# Its queries share a pool that starts with no regions and no memory charge.
 
 SHM_UDF_SCRIPTS="$CUR_DIR/shm_udf_scripts"
 SHM_UDF_WORK=$(mktemp -d)
