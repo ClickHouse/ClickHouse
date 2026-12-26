@@ -107,6 +107,9 @@ struct Expected
     /// Positions where reading a data type for a cast failed in this parse; copies share it.
     std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
 
+    /// Keep decimal numeric literals until the partition key type is known.
+    bool preserve_partition_number_literals = false;
+
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState
     {

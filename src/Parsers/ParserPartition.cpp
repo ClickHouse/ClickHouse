@@ -8,6 +8,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTQueryParameter.h>
+#include <base/scope_guard.h>
 
 
 namespace DB
@@ -20,6 +21,10 @@ bool ParserPartition::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserStringLiteral parser_string_literal;
     ParserSubstitution parser_substitution;
     ParserExpression parser_expr;
+
+    const bool previous_preserve = expected.preserve_partition_number_literals;
+    expected.preserve_partition_number_literals = true;
+    SCOPE_EXIT({ expected.preserve_partition_number_literals = previous_preserve; });
 
     auto partition = make_intrusive<ASTPartition>();
 

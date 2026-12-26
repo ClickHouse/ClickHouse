@@ -26,6 +26,10 @@ public:
     void setPartitionID(const ASTPtr & ast);
     void setPartitionValue(const ASTPtr & ast);
 
+    /// A copy for consumers that evaluate the selectors as ordinary expressions.
+    ASTPtr getValueWithResolvedNumbers() const;
+    static void resolveNumberLiterals(IAST & ast);
+
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
     {
         f(&value, nullptr);

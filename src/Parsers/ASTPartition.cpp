@@ -1,4 +1,5 @@
 #include <Parsers/ASTPartition.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTExpressionList.h>
@@ -159,6 +160,26 @@ void ASTPartition::readJSON(const Poco::JSON::Object & json)
 
         setPartitionValue(val_child);
     }
+}
+
+void ASTPartition::resolveNumberLiterals(IAST & ast)
+{
+    checkStackSize();
+    if (auto * literal = ast.as<ASTLiteral>())
+        literal->value = literal->value.resolveNumberLiteral();
+    else
+        for (auto & child : ast.children)
+            resolveNumberLiterals(*child);
+}
+
+ASTPtr ASTPartition::getValueWithResolvedNumbers() const
+{
+    if (!value)
+        return {};
+
+    auto result = value->clone();
+    resolveNumberLiterals(*result);
+    return result;
 }
 
 void ASTPartition::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
