@@ -85,15 +85,14 @@ Block TimeSeriesDeduplicationCache::filterOutWrittenRowsImpl(
         filter.resize_fill(num_rows, true);
     chassert(filter.size() == num_rows);
 
-    size_t num_passed_rows = excludeWrittenRowsFromFilter(block, key_column_indices, filter, pending_rows);
+    auto hashed_rows = hashRows(block, key_column_indices, filter);
+    size_t num_passed_rows = excludeWrittenRowsFromFilter(hashed_rows, filter, pending_rows);
     return applyFilter(block, filter, num_passed_rows);
 }
 
 size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
+    const HashedRows & hashed_rows, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
 {
-    auto hashed_rows = hashRows(block, key_column_indices, filter);
-
     std::vector<KeyHash> key_hashes;
     key_hashes.reserve(hashed_rows.size());
     for (const auto & hashed_row : hashed_rows)
@@ -109,6 +108,20 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
     return num_misses;
 }
 
+TimeSeriesDeduplicationCache::HashedRow TimeSeriesDeduplicationCache::hashRow(
+    const Block & block, std::span<const size_t> key_column_indices, size_t row)
+{
+    SipHash key_hash_calculator;
+    for (size_t key_column_index : key_column_indices)
+        block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
+
+    SipHash row_hash_calculator;
+    for (const auto & column : block)
+        column.column->updateHashWithValue(row, row_hash_calculator);
+
+    return {.key_hash = key_hash_calculator.get128(), .row_hash = row_hash_calculator.get128(), .row_in_filter = row};
+}
+
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
     const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter)
 {
@@ -121,15 +134,7 @@ TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
         if (!filter[row])
             continue;
 
-        SipHash key_hash_calculator;
-        for (size_t key_column_index : key_column_indices)
-            block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
-
-        SipHash row_hash_calculator;
-        for (const auto & column : block)
-            column.column->updateHashWithValue(row, row_hash_calculator);
-
-        hashed_rows.push_back({.key_hash = key_hash_calculator.get128(), .row_hash = row_hash_calculator.get128(), .row_in_filter = row});
+        hashed_rows.push_back(hashRow(block, key_column_indices, row));
     }
     return hashed_rows;
 }

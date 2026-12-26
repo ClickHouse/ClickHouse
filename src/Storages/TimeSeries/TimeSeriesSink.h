@@ -9,6 +9,7 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <Storages/TimeSeries/TimeSeriesIDCache.h>
 #include <base/Decimal.h>
 
 #include <optional>
@@ -85,6 +86,10 @@ private:
         IColumn::OffsetsView ts_offsets,
         const IColumn & ts_timestamps) const;
 
+    /// For one float per input row, build a column of all identifiers and a block of only the tags that must be written.
+    ColumnPtr makeTagsBlockWithCachedIDs(
+        const TimeSeriesIDCache::Input & series_input, IColumn::OffsetsView ts_offsets, const IColumn & ts_timestamps, Block & tags_block);
+
     StorageTimeSeries & time_series_storage;
     TimeSeriesSettingsPtr time_series_settings;
     LoggerPtr log;
@@ -144,6 +149,7 @@ private:
 
     /// Skip the rows already written to the "tags" and "metric families" tables, null if the corresponding cache is disabled.
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache;
+    std::shared_ptr<TimeSeriesIDCache> series_id_cache;
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache;
 
     /// Rows of the "tags" and "metric families" tables which this insert is going to write, they are marked as written when the insert is finished.

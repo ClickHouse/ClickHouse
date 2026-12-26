@@ -3,6 +3,7 @@
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
@@ -27,6 +28,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <Storages/TimeSeries/TimeSeriesIDCache.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesSink.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
@@ -75,6 +77,7 @@ namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
+    extern const TimeSeriesSettingsUInt64 series_id_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 version;
@@ -131,6 +134,7 @@ namespace
             && (setting_name != "native_histogram_bucket_limit")
             && (setting_name != "metric_families_deduplication_cache_size_bytes")
             && (setting_name != "metric_families_deduplication_cache_expiration_seconds")
+            && (setting_name != "series_id_cache_size_bytes")
             && (setting_name != "tags_deduplication_cache_size_bytes")
             && (setting_name != "tags_deduplication_cache_expiration_seconds"))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -299,7 +303,7 @@ StorageTimeSeries::StorageTimeSeries(
 
     has_inner_tables = std::ranges::any_of(targets, &Target::is_inner_table);
     storage_settings.set(std::move(settings));
-    createOrDropTagsDeduplicationCache();
+    createOrDropTagsCaches();
     createOrDropMetricFamiliesDeduplicationCache();
 
     if (!comment.empty())
@@ -498,7 +502,7 @@ bool StorageTimeSeries::hasInnerRequiredTables() const
 }
 
 
-void StorageTimeSeries::createOrDropTagsDeduplicationCache()
+void StorageTimeSeries::createOrDropTagsCaches(bool reset_deduplication_cache)
 {
     std::lock_guard lock{caches_mutex};
 
@@ -517,17 +521,27 @@ void StorageTimeSeries::createOrDropTagsDeduplicationCache()
     if (!enabled)
     {
         tags_deduplication_cache = nullptr;
+        series_id_cache = nullptr;
         return;
     }
 
-    /// A new cache replaces the old one, the running inserts continue with the old one.
-    tags_deduplication_cache = std::make_shared<TimeSeriesDeduplicationCache>(
-        max_size_bytes,
-        expiration_seconds,
-        CurrentMetrics::TimeSeriesTagsDeduplicationCacheEntries,
-        CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
-        ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
-        ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses);
+    std::shared_ptr<TimeSeriesIDCache> new_id_cache;
+    const size_t id_cache_size = settings[TimeSeriesSetting::series_id_cache_size_bytes];
+    if (id_cache_size && version >= TimeSeriesVersion::MIN_WITH_SERIES_ID_CACHE)
+        new_id_cache = makeServerOwned<TimeSeriesIDCache>(id_cache_size);
+
+    /// Changing only the ID cache size must not make the next insert rewrite already committed tags.
+    if (reset_deduplication_cache || !tags_deduplication_cache)
+    {
+        tags_deduplication_cache = std::make_shared<TimeSeriesDeduplicationCache>(
+            max_size_bytes,
+            expiration_seconds,
+            CurrentMetrics::TimeSeriesTagsDeduplicationCacheEntries,
+            CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
+            ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
+            ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses);
+    }
+    series_id_cache = std::move(new_id_cache);
 }
 
 void StorageTimeSeries::createOrDropMetricFamiliesDeduplicationCache()
@@ -561,10 +575,10 @@ void StorageTimeSeries::createOrDropMetricFamiliesDeduplicationCache()
         ProfileEvents::TimeSeriesMetricFamiliesDeduplicationCacheMisses);
 }
 
-TimeSeriesDeduplicationCachePtr StorageTimeSeries::getTagsDeduplicationCache() const
+std::pair<TimeSeriesDeduplicationCachePtr, std::shared_ptr<TimeSeriesIDCache>> StorageTimeSeries::getTagsCaches() const
 {
     std::lock_guard lock{caches_mutex};
-    return tags_deduplication_cache;
+    return {tags_deduplication_cache, series_id_cache};
 }
 
 TimeSeriesDeduplicationCachePtr StorageTimeSeries::getMetricFamiliesDeduplicationCache() const
@@ -576,7 +590,7 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::getMetricFamiliesDeduplicatio
 void StorageTimeSeries::clearCaches()
 {
     checkTimeSeriesVersionIsSupported(*this);
-    createOrDropTagsDeduplicationCache();
+    createOrDropTagsCaches();
     createOrDropMetricFamiliesDeduplicationCache();
 }
 
@@ -914,13 +928,14 @@ void StorageTimeSeries::alter(const AlterCommands & params, ContextPtr local_con
         auto setting_changed = [&](const auto & setting) { return (*old_settings)[setting] != (*new_settings)[setting]; };
         bool tags_cache_changed = setting_changed(TimeSeriesSetting::tags_deduplication_cache_size_bytes)
             || setting_changed(TimeSeriesSetting::tags_deduplication_cache_expiration_seconds);
+        bool id_cache_changed = setting_changed(TimeSeriesSetting::series_id_cache_size_bytes);
         bool metric_families_cache_changed = setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_size_bytes)
             || setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds);
 
         storage_settings.set(std::move(new_settings));
 
-        if (tags_cache_changed)
-            createOrDropTagsDeduplicationCache();
+        if (tags_cache_changed || id_cache_changed)
+            createOrDropTagsCaches(tags_cache_changed);
         if (metric_families_cache_changed)
             createOrDropMetricFamiliesDeduplicationCache();
     }
@@ -1129,6 +1144,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
     const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
     const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
+    const String id_cache_version = std::to_string(TimeSeriesVersion::MIN_WITH_SERIES_ID_CACHE);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1811,12 +1827,42 @@ can return samples which are already deleted from the samples table.
 
 By default the [tags](#tags-table) table has no `TTL`: a time series stays in it after all its samples are deleted.
 
+## Caching series identifiers {#caching-series-identifiers}
+
+For repeated writes of one float sample per series, you can cache the identifier of each series by its metric name
+and labels. The setting requires [version](#schema-versioning) )DOCS_MD" + id_cache_version + R"DOCS_MD( or later, even when set to zero.
+An existing table keeps its version after a server upgrade. Check it with `SHOW CREATE TABLE` before enabling the cache.
+This example sets a 64 MiB budget for one table.
+
+```sql
+ALTER TABLE my_table MODIFY SETTING series_id_cache_size_bytes = 67108864;
+```
+
+The cache requires the default `Tuple(UInt64, UUID)` identifier and its default expression, the standard inner [tags](#tags-table) table,
+an empty `tags_to_columns`, `DateTime64` timestamps and tag deduplication enabled. Each series in the block
+must have exactly one float sample. Trailing metadata rows are allowed. Blocks with histograms, multiple
+samples per series or interleaved metadata use the usual insert path. The cache matches labels in input order.
+The tags deduplication cache still checks each time bucket, so a series in a new bucket gets a tags row even
+when its identifier is known. The stored identifiers and table layout stay the same.
+
+To avoid filling the cache with one-off series, the engine samples large blocks before looking up all their
+identifiers. If the sample finds no candidates, it builds the tags as usual. The tags deduplication check
+still identifies recurring series for admission, so the cache can warm up even when it starts empty.
+For a new working set this usually means that the second insert learns the identifiers and the third can
+reuse them. Small blocks skip sampling and populate the cache immediately.
+
+In `system.events`, `TimeSeriesIDCacheHits` counts rows for which lookup saved building a tags row,
+`TimeSeriesIDCacheMisses` counts rows rebuilt after lookup, and `TimeSeriesIDCacheBypassedRows` counts
+eligible rows that skipped full lookup. `TimeSeriesIDCacheBytes` and `TimeSeriesIDCacheEntries` in `system.metrics` report usage
+across all tables on the server. `TRUNCATE TABLE` and `SYSTEM DROP TIME SERIES CACHES` also clear this cache.
+
 ## Altering settings {#altering-settings}
 
 The following settings can be changed after `CREATE`:
 
 - `metric_families_deduplication_cache_size_bytes`, `metric_families_deduplication_cache_expiration_seconds`
 - `tags_deduplication_cache_size_bytes`, `tags_deduplication_cache_expiration_seconds`
+- `series_id_cache_size_bytes` (tables of [version](#schema-versioning) )DOCS_MD" + id_cache_version + R"DOCS_MD( or later)
 - `native_histogram_bucket_limit` (tables of [version](#schema-versioning) )DOCS_MD" + histograms_version + R"DOCS_MD( or later)
 
 ```sql
@@ -1826,6 +1872,8 @@ ALTER TABLE my_table RESET SETTING metric_families_deduplication_cache_expiratio
 
 Changing a setting of a deduplication cache replaces the cache with an empty one, so the next insert writes all its rows again.
 Setting the size or the expiration to 0 disables the cache.
+Changing a tags deduplication cache setting also clears the series identifier cache.
+Changing only `series_id_cache_size_bytes` leaves the tags deduplication cache intact.
 Changing `native_histogram_bucket_limit` applies to the inserts started after the change; the histograms already stored are not
 checked again.
 
@@ -1846,7 +1894,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
+| `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The table version determines the target tables, their structure and the supported settings. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
 | `tags_to_columns` | Map | {} | Map specifying which tags should be put to separate columns in the [tags](#tags-table) table. Syntax: `{'tag1': 'column1', 'tag2' : column2, ...}` |
 | `store_time_ranges` | Bool | true | If set to true then the table stores the time range of each time series in the [time ranges](#time-ranges-table) table and uses it to filter time series by time. Set to false to disable the time ranges table. Applies to tables of [version](#schema-versioning) 8 to )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( only: the earlier versions use `store_min_time_and_max_time` instead, the later versions filter time series by the `bucket` column of the [tags](#tags-table) table |
 | `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
@@ -1855,6 +1903,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `metric_families_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [metric families](#metric-families-table) table expires, counted from the moment the metric family was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the metric families written together aren't all written again at the same moment. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Set to 0 to disable the cache |
 | `tags_deduplication_cache_size_bytes` | UInt64 | 104857600 | Maximum size in bytes of the deduplication cache of the [tags](#tags-table) table. The cache remembers the time series written recently, so their tags aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). The cache is used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time` (tables of [version](#schema-versioning) 7 or earlier store them unless `store_min_time_and_max_time` is disabled), because otherwise every insert changes these columns: the default value is ignored then, and an explicit non-zero value is rejected. Set to 0 to disable the cache, see also `tags_deduplication_cache_expiration_seconds` |
 | `tags_deduplication_cache_expiration_seconds` | UInt64 | 108000 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
+| `series_id_cache_size_bytes` | UInt64 | 0 | Maximum size in bytes of the server-local cache mapping metric names and labels to series identifiers. Its budget is separate from `tags_deduplication_cache_size_bytes`. A value of 0 disables the cache. See [Caching series identifiers](#caching-series-identifiers). Requires [version](#schema-versioning) )DOCS_MD" + id_cache_version + R"DOCS_MD( or later |
 | `tags_bucket_step_seconds` | UInt64 | 86400 | The length in seconds of the time buckets of the [tags](#tags-table) table: the table contains a row of a time series for each bucket with samples of the series, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. An inner table is ordered by `bucket` and partitioned by it (see `tags_partition_by`), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `tags_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [tags](#tags-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used, the same as the default partition key of the [samples](#samples-table) table. A partition of the tags table must not be dropped while the samples table still has samples of its time range, otherwise those samples become invisible to queries. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
@@ -1884,13 +1933,16 @@ The following settings apply to tables of earlier [versions](#schema-versioning)
 ## Schema versioning {#schema-versioning}
 
 The `TimeSeries` table engine and the PromQL execution layer are under active development:
-the set of the target tables and their structure can change between ClickHouse versions.
+the target tables, their structure and the supported settings can change between ClickHouse versions.
 To make such changes detectable, every `TimeSeries` table stores its version in the [version](#settings) setting.
 The version is pinned automatically into the `CREATE` query when a table is created - its value is the latest version known to the server (currently )DOCS_MD" + latest_version + R"DOCS_MD() -
 persists in the table metadata, and can't be changed by `ALTER`. Tables created before the setting was introduced are considered as version 0.
 Normally the setting should just be omitted in the `CREATE TABLE` query - then the table gets the latest version.
 An explicit `version` is accepted if the server supports that version; then the table is defined the way that version does it (see [Version history](#version-history)).
 `CREATE TABLE ... AS other_table` doesn't copy the version of the other table, see [Creating a table AS existing table](#create-as).
+
+After a downgrade, a server that encounters a newer table version attaches the table even if it does not recognize some settings.
+You can inspect the definition with `SHOW CREATE TABLE` or remove the table with `DROP TABLE`. Reading and writing require a server that supports the table version.
 
 A server supports a range of versions, and the minimum version can differ for reading with `SELECT`, for writing with `INSERT`
 or the Prometheus remote-write protocol, and for evaluating PromQL (the [prometheusQuery](/reference/functions/table-functions/prometheusQuery),
@@ -1924,6 +1976,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
+| )DOCS_MD" + id_cache_version + R"DOCS_MD( | The [`series_id_cache_size_bytes`](#caching-series-identifiers) setting was introduced. The stored data did not change |
 
 # Functions {#functions}
 
