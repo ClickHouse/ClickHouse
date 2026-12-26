@@ -50,10 +50,17 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
     if (lower == upper)
         return static_cast<Float64>(values[lower]);
 
-    /// The weighted form of Prometheus (`lower * (1 - weight) + upper * weight`) rather than `lower + weight * (upper - lower)`,
-    /// so that infinite samples give the infinity instead of `Inf - Inf = NaN`.
     const Float64 weight = rank - static_cast<Float64>(lower);
-    return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
+    const Float64 left = static_cast<Float64>(values[lower]);
+    const Float64 right = static_cast<Float64>(values[upper]);
+
+    /// Separately rounded products can lose a subnormal unit. In this range the difference is exact,
+    /// so `std::fma` rounds only once, after interpolation.
+    if (std::abs(left) <= std::numeric_limits<Float64>::min() && std::abs(right) <= std::numeric_limits<Float64>::min())
+        return std::fma(weight, right - left, left);
+
+    /// Keep the weighted form for infinite samples to avoid `Inf - Inf = NaN`.
+    return left * (1.0 - weight) + right * weight;
 }
 
 /// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their
