@@ -144,6 +144,9 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 
+/// The `additional_table_filters` entry for a table expression that reads `storage` under the alias `table_expression_alias`.
+std::optional<String> getAdditionalTableFilter(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context);
+
 /// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
 /// `filter_node` unless it is itself one of them, so that `FilterStep` keeps the header as it is. A filter
 /// DAG has inputs only for the columns its expression references, in first-use order, and `FilterStep`
