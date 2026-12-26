@@ -480,7 +480,6 @@ struct AggregateFunctionSumKahanData
         }
 
         /// Infinity or an overflow leaves a compensation that is not finite, and it stays so until here.
-        /// Then the rows are added again as in `sum`.
         if constexpr (is_floating_point<Value>)
         {
             if (!std::isfinite(compensation)) [[unlikely]]
@@ -531,7 +530,6 @@ struct AggregateFunctionSumKahanData
             ++condition_map;
         }
 
-        /// As in `addMany`.
         if constexpr (is_floating_point<Value>)
         {
             if (!std::isfinite(compensation)) [[unlikely]]
