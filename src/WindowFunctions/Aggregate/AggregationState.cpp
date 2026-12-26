@@ -1,5 +1,7 @@
 #include <WindowFunctions/Aggregate/AggregationState.h>
 
+#include <DataTypes/DataTypeAggregateFunction.h>
+
 #include <Common/Exception.h>
 
 namespace DB
@@ -10,10 +12,27 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// `IColumn::byteSizeAt` does not count the memory that an aggregate function state owns.
+bool isResultSizeKnown(const IAggregateFunction & function)
+{
+    /// Such a state owns no memory, e.g. `sumState`.
+    if (function.isState() && function.hasTrivialDestructor() && !function.allocatesMemoryInArena())
+        return true;
+
+    const DataTypePtr & type = function.getResultType();
+    return !hasAggregateFunctionType(type) && !type->hasDynamicStructure();
+}
+
+}
+
 AggregationState::AggregationState(AggregateFunctionPtr function_)
     : function(std::move(function_))
     , is_state(function->isState())
     , has_trivial_destructor(function->hasTrivialDestructor())
+    , is_result_size_known(isResultSizeKnown(*function))
     , place(function->sizeOfData(), function->alignOfData())
     , check_cancellation(makeCancellationCheck(function->getName()))
     , budget(check_cancellation)

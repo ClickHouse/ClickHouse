@@ -87,14 +87,13 @@ public:
         if (rows <= 0)
             return;
 
-        size_t units_per_copy = CancellationBudget::units_per_check / 512;
-        if (result.valuesHaveFixedSize())
+        size_t units_per_copy = 0;
+        if (is_result_size_known)
         {
-            units_per_copy = 1 + result.sizeOfValueIfFixed() / CancellationBudget::bytes_per_unit;
+            units_per_copy = 1 + result.byteSizeAt(result.size() - 1) / CancellationBudget::bytes_per_unit;
         }
-        else if (rows >= min_rows_to_time_copy)
+        else
         {
-            /// The size of other values, e.g. aggregate function states, is not known here and can be megabytes, so the first copy is timed.
             const Stopwatch watch;
             result.insertRangeFrom(result, result.size() - 1, 1);
             units_per_copy = 1 + watch.elapsedNanoseconds() / nanoseconds_per_unit;
@@ -119,8 +118,6 @@ private:
     static constexpr size_t arena_replace_bytes = 16 << 20;
     /// `CancellationBudget::units_per_check` units are then about 30 ms.
     static constexpr UInt64 nanoseconds_per_unit = 512;
-    /// Reading the clock is too expensive for a few copies of a cheap value.
-    static constexpr Int64 min_rows_to_time_copy = 8;
 
     ALWAYS_INLINE void throwIfNotCreated() const
     {
@@ -134,6 +131,7 @@ private:
     const AggregateFunctionPtr function;
     const bool is_state;
     const bool has_trivial_destructor;
+    const bool is_result_size_known;
 
     AlignedBuffer place;
     std::unique_ptr<Arena> arena;
