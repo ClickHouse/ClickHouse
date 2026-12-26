@@ -9156,6 +9156,14 @@ Enables the lazy materialization optimization for `ORDER BY ... LIMIT n` queries
 The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. For `LIMIT ... WITH TIES`, see `query_plan_lazy_materialization_with_ties`.
 )", 0, \
         {"25.4", false, true, "Added new setting to use query plan for lazy materialization optimisation"}) \
+    DECLARE(Bool, lazy_materialization_async_read_of_marks, false, R"(
+On Linux, lazy materialization reads the columns of `MergeTree` tables asynchronously in the IO thread pool when there are at most `max_threads` marks to read and more readers than pipeline threads.
+
+This lets a query whose main read runs in one thread read the columns of a few rows in parallel. It costs extra CPU time and memory, because the readers hold their decompressed columns at the same time.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", false, false, "New setting to read the columns of a few rows asynchronously in lazy materialization."}) \
     DECLARE(Bool, query_plan_optimize_lazy_materialization_for_object_storage, true, R"(
 Use lazy materialization optimization for reading Parquet and Vortex files from object storage (including Iceberg tables): for `ORDER BY ... LIMIT n` queries, the columns that are not needed for sorting and filtering are read only for the `n` rows that survive the `LIMIT`. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
 )", 0, \

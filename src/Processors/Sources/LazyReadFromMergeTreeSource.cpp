@@ -26,6 +26,7 @@ namespace Setting
     extern const SettingsBool merge_tree_use_const_size_tasks_for_remote_reading;
     extern const SettingsBool use_uncompressed_cache;
     extern const SettingsBool use_columns_cache;
+    extern const SettingsBool lazy_materialization_async_read_of_marks;
 }
 
 namespace ErrorCodes
@@ -240,6 +241,14 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
         .preferred_max_column_in_block_size_bytes = ctx_settings[Setting::preferred_max_column_in_block_size_bytes]};
 
     auto ranges_in_data_parts = splitRanges(std::move(lazy_materializing_rows->ranges_in_data_parts), sum_marks);
+
+    /// Processors added at run time do not increase the number of pipeline threads.
+    MergeTreeReaderSettings source_reader_settings = reader_settings;
+    const size_t query_threads = lazy_materializing_rows->num_threads ? lazy_materializing_rows->num_threads : max_threads;
+    if (ctx_settings[Setting::lazy_materialization_async_read_of_marks] && sum_marks <= max_threads
+        && ranges_in_data_parts.size() > query_threads)
+        source_reader_settings.use_asynchronous_read_from_pool = true;
+
     /// Why this is needed?
     VirtualFields shared_virtual_fields;
     shared_virtual_fields.emplace("_sample_factor", 1.0);
@@ -310,7 +319,7 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
             /* row_level_filter */ nullptr,
             /* prewhere_info */ nullptr,
             actions_settings,
-            reader_settings,
+            source_reader_settings,
             outputs.front().getHeader().getNames(),
             pool_settings,
             block_size,
@@ -333,7 +342,7 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
             nullptr,
             /*index_read_tasks*/ IndexReadTasks{},
             actions_settings,
-            reader_settings,
+            source_reader_settings,
             /*index_build_context*/ nullptr,
             lazy_materializing_rows);
 
