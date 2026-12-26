@@ -43,6 +43,7 @@ void registerTableFunctions()
     registerTableFunctionMergeTreeTextIndex(factory);
     registerTableFunctionMergeTreeCodecBlockCounts(factory);
     registerTableFunctionMergeTreeParts(factory);
+    registerTableFunctionMergeTreePartsCluster(factory);
     registerTableFunctionFuzzQuery(factory);
 #if USE_RAPIDJSON || USE_SIMDJSON
     registerTableFunctionFuzzJSON(factory);
