@@ -1232,6 +1232,58 @@ void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values
         bloom_filter);
 }
 
+ApproximateSetRuntimeFilter::KeyHashes ApproximateSetRuntimeFilter::hashKeys(const ColumnPtr & values, Layout layout)
+{
+    KeyHashes result;
+    result.layout = layout;
+    const BloomFilterKeys bloom_filter_keys = toBloomFilterKeys(values);
+    const auto keys = getColumnInternals(bloom_filter_keys.column);
+    if (layout == Layout::SplitBlock)
+    {
+        result.hashes.reserve(bloom_filter_keys.rows);
+        forEachColumnHashBatch<SingleHashPolicy>(
+            *keys.keys,
+            [&](UInt64 * hashes, size_t count, size_t start_row)
+            {
+                const size_t kept = keepHashesOfNonNullRows(hashes, count, start_row, keys.null_map);
+                result.hashes.insert(hashes, hashes + kept);
+            },
+            bloom_filter_keys.first_row,
+            bloom_filter_keys.rows);
+    }
+    else
+    {
+        result.hash_pairs.reserve(bloom_filter_keys.rows);
+        forEachColumnHashBatch<HashPairPolicy>(
+            *keys.keys,
+            [&](BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
+            {
+                const size_t kept = keepHashesOfNonNullRows(hash_pairs, count, start_row, keys.null_map);
+                result.hash_pairs.insert(hash_pairs, hash_pairs + kept);
+            },
+            bloom_filter_keys.first_row,
+            bloom_filter_keys.rows);
+    }
+    return result;
+}
+
+ApproximateSetRuntimeFilter::Layout ApproximateSetRuntimeFilter::getLayout() const
+{
+    return std::holds_alternative<SplitBlockBloomFilter>(bloom_filter) ? Layout::SplitBlock : Layout::Classic;
+}
+
+void ApproximateSetRuntimeFilter::insertHashes(const KeyHashes & key_hashes)
+{
+    if (key_hashes.layout != getLayout())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The hashes of the keys are for a Bloom filter of another layout");
+    std::visit(
+        Overloaded{
+            [&](SplitBlockBloomFilter & filter) { filter.insertHashes(key_hashes.hashes.data(), key_hashes.hashes.size()); },
+            [&](BloomFilter & filter) { filter.addHashPairs(key_hashes.hash_pairs.data(), key_hashes.hash_pairs.size()); },
+        },
+        bloom_filter);
+}
+
 ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
     const auto keys = getColumnInternals(toBloomFilterKeys(values.column).column);
@@ -1774,7 +1826,15 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
 
     std::visit(
         Overloaded{
-            [&](const ExactFilter & source_exact_filter) { insert(source_exact_filter.getValuesColumn(), filter); },
+            [&](const ExactFilter & source_exact_filter)
+            {
+                /// The hashes are for the layout of the Bloom filter that this filter switches to, see `prepareForMerge`.
+                auto * approximate_filter = std::get_if<ApproximateSetRuntimeFilter>(&filter);
+                if (approximate_filter && source.key_hashes_for_merge && source.key_hashes_for_merge->layout == approximate_filter->getLayout())
+                    approximate_filter->insertHashes(*source.key_hashes_for_merge);
+                else
+                    insert(source_exact_filter.getValuesColumn(), filter);
+            },
             [&](const DenseBitsetRuntimeFilter & source_bitset_filter)
             {
                 if (auto * bitset_filter = std::get_if<DenseBitsetRuntimeFilter>(&filter))
@@ -1790,6 +1850,19 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
             [&](const KeySetDropped & dropped) { dropKeySet(filter, dropped.reason); },
         },
         source.filter);
+}
+
+void AdaptiveSetRuntimeFilter::prepareForMerge()
+{
+    /// A filter that leaves its Bloom filter to the join drops the keys instead of switching to a Bloom filter.
+    const auto * exact_filter = std::get_if<ExactFilter>(&filter);
+    if (!exact_filter || leave_bloom_filter_to_join || key_hashes_for_merge)
+        return;
+
+    /// The same layout as `switchToApproximateFilter` chooses: the filters that are merged have the same settings.
+    const auto layout
+        = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
+    key_hashes_for_merge = ApproximateSetRuntimeFilter::hashKeys(exact_filter->getValuesColumn(), layout);
 }
 
 void AdaptiveSetRuntimeFilter::dropKeySet(Filter & filter_, RuntimeFilterDisabledReason reason)
@@ -2124,7 +2197,7 @@ void RuntimeFilter::insert(ColumnPtr values)
 void RuntimeFilter::finishInsert()
 {
     std::lock_guard lock(mutex);
-    if (data.build_state.hasPendingMerges())
+    if (data.build_state.hasPendingMerges() || data.build_state.isFinished())
         return;
 
     std::visit([&](auto & filter) { filter.finishInsert(evaluation_state); }, data.filter);
@@ -2185,6 +2258,13 @@ void RuntimeFilter::merge(const RuntimeFilter & source)
         source.data.filter);
     data.index_analysis.mergeFrom(source.data.index_analysis);
     data.build_state.finishMerge();
+}
+
+void RuntimeFilter::prepareForMerge()
+{
+    std::lock_guard lock(mutex);
+    if (auto * adaptive = std::get_if<Adaptive>(&data.filter))
+        adaptive->prepareForMerge();
 }
 
 void RuntimeFilter::leaveBloomFilterToJoin()
@@ -2268,24 +2348,35 @@ class RuntimeFilterLookup : public IRuntimeFilterLookup
 public:
     void add(const String & key, const String & display_name, UniqueRuntimeFilterPtr runtime_filter) override
     {
-        std::lock_guard lock(mutex);
-        auto & filter = filters_by_name[key];
-        if (!filter)
+        /// The lock of the lookup is held only to find or register the filter. Merging a partial and finishing
+        /// the inserts are under the lock of the filter: every build stream of every filter of the query comes here,
+        /// and while one of them merges a large filter, the others would wait for the lock of the lookup.
+        SharedRuntimeFilterPtr filter;
         {
-            ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
-            filter.reset(runtime_filter.release()); /// Save new filter.
-            /// Record the readable structural name once because the map is keyed by the opaque rendezvous key.
-            display_names.emplace(key, display_name);
-            LOG_TRACE(getLogger("RuntimeFilter"), "Registered runtime filter '{}' under key '{}'", display_name, key);
+            std::lock_guard lock(mutex);
+            auto & registered = filters_by_name[key];
+            if (!registered)
+            {
+                ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
+                registered.reset(runtime_filter.release()); /// Save new filter.
+                /// Record the readable structural name once because the map is keyed by the opaque rendezvous key.
+                display_names.emplace(key, display_name);
+                LOG_TRACE(getLogger("RuntimeFilter"), "Registered runtime filter '{}' under key '{}'", display_name, key);
+            }
+            filter = registered;
         }
-        else
+
+        if (runtime_filter)
         {
+            runtime_filter->prepareForMerge();
             filter->merge(*runtime_filter); /// Add all new keys to an existing filter.
             LOG_TRACE(getLogger("RuntimeFilter"), "Merged a partial into runtime filter '{}' under key '{}'", display_name, key);
         }
         /// The registration above already makes the filter findable by the probe side, so skipping
         /// the call below holds it in the registered-but-unfinished state that is otherwise transient.
         fiu_do_on(FailPoints::runtime_filter_skip_finish_insert, { return; });
+        /// The stream that registered the filter may come here after the last merge, so this finishes the inserts
+        /// of a filter that has no merges pending, at most once.
         filter->finishInsert();
     }
 
@@ -2311,13 +2402,13 @@ public:
 
     void leaveBloomFilterToJoin(const String & key) override
     {
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(keys_left_to_join_mutex);
         keys_left_to_join.insert(key);
     }
 
     bool isLeftToJoinBloomFilter(const String & key) const override
     {
-        SharedLockGuard lock(mutex);
+        SharedLockGuard lock(keys_left_to_join_mutex);
         return keys_left_to_join.contains(key);
     }
 
@@ -2349,7 +2440,9 @@ private:
     /// Readable structural name per rendezvous key, for logging. Kept under the same lock and
     /// preserved across `replace` because the replacement keeps the original registration's name.
     UnorderedMapWithMemoryTracking<String, String> display_names TSA_GUARDED_BY(mutex);
-    UnorderedSetWithMemoryTracking<String> keys_left_to_join TSA_GUARDED_BY(mutex);
+    /// Every build stream checks it on its first block, so it does not wait for the registrations of the filters.
+    mutable SharedMutex keys_left_to_join_mutex;
+    UnorderedSetWithMemoryTracking<String> keys_left_to_join TSA_GUARDED_BY(keys_left_to_join_mutex);
 };
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup()

@@ -294,6 +294,20 @@ public:
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
     void mergeFrom(const ApproximateSetRuntimeFilter & source);
 
+    /// The hashes of keys for a Bloom filter of `layout`, without the rows where the key is NULL.
+    struct KeyHashes
+    {
+        Layout layout = Layout::SplitBlock;
+        PaddedPODArray<UInt64> hashes;
+        PaddedPODArray<BloomFilterHashPair> hash_pairs;
+    };
+
+    /// Hashes the keys as `insert` does. It needs no Bloom filter, so the hashes can be calculated by the thread
+    /// that has the keys, and only inserted by the thread that has the filter, see `AdaptiveSetRuntimeFilter::prepareForMerge`.
+    [[nodiscard]] static KeyHashes hashKeys(const ColumnPtr & values, Layout layout);
+    [[nodiscard]] Layout getLayout() const;
+    void insertHashes(const KeyHashes & key_hashes);
+
     struct BitCounts
     {
         size_t set_bits = 0;
@@ -398,6 +412,10 @@ public:
     /// Forwards `rows_passed` to the underlying exact/approximate filter (see their docs).
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
     void mergeFrom(const AdaptiveSetRuntimeFilter & source);
+    /// Call on a filter that is going to be merged into another one, before `mergeFrom`. It hashes the keys of
+    /// an exact set for the Bloom filter that the other filter may have by then: otherwise `mergeFrom` hashes them
+    /// under the lock of the other filter, which the build streams of the filter take one after another.
+    void prepareForMerge();
     [[nodiscard]] ColumnPtr getRecordedKeyValues() const;
     [[nodiscard]] DataTypePtr getTargetType() const { return filter_column_target_type; }
     [[nodiscard]] RuntimeFilterDescription describe() const;
@@ -501,6 +519,8 @@ private:
     size_t rows_between_saturation_checks = 0;
     size_t rows_since_saturation_check = 0;
     bool leave_bloom_filter_to_join = false;
+    /// See `prepareForMerge`.
+    std::optional<ApproximateSetRuntimeFilter::KeyHashes> key_hashes_for_merge;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.
@@ -643,6 +663,8 @@ public:
     /// Add all keys from one filter to the other so that destination filter contains the union of both filters.
     /// The source must be a distinct filter. Both filters are locked in stable address order.
     void merge(const RuntimeFilter & source);
+    /// Call before `merge` on the source, out of the lock of the destination, see `AdaptiveSetRuntimeFilter::prepareForMerge`.
+    void prepareForMerge();
 
     /// Requires an adaptive filter. Call before the first insert.
     void leaveBloomFilterToJoin();
