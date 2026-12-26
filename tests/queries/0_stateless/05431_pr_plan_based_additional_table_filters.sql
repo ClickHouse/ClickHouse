@@ -25,7 +25,7 @@ SELECT ProfileEvents['ParallelReplicasQueryCount'] > 0
 FROM system.query_log
 WHERE log_comment = '05431_pr_plan_based_additional_table_filters' AND type = 'QueryFinish'
   AND current_database = currentDatabase() AND is_initial_query
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE t_05431;

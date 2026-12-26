@@ -28,8 +28,7 @@ spec:
     name: my-keeper
 ```
 
-Ao aumentar a capacidade, o operador cria os novos StatefulSets por réplica, sincroniza o schema com as novas réplicas (consulte [Sincronização automática de schema](#automatic-schema-sync)) e só então permite que cada novo pod do Kubernetes fique pronto para receber tráfego de clientes.
-Ao reduzir a capacidade, ele remove os StatefulSets excedentes e limpa os registros inativos de réplica do banco de dados replicado deixados pelas réplicas removidas, exceto ao [escalonar para zero](#scaling-to-zero).
+Ao aumentar a escala, o operador cria os novos StatefulSets por réplica, aguarda que cada pod do Kubernetes fique pronto e, em seguida, sincroniza o esquema com as novas réplicas (consulte [Sincronização automática de esquema](#automatic-schema-sync)). Ao reduzir a escala, ele remove os StatefulSets excedentes e limpa os registros obsoletos de réplica do banco de dados replicado deixados pelas réplicas removidas.
 
 ## Escalonamento de shards {#scaling-shards}
 
@@ -41,30 +40,18 @@ spec:
   replicas: 2
 ```
 
-Cada shard contém uma porção distinta dos dados, e o operador não copia nem move linhas entre shards.
-Uma tabela `Distributed` ou um esquema de roteamento explícito decide em qual shard uma linha ficará, de modo que adicionar um shard dá às novas escritas um lugar para serem direcionadas sem mexer nas linhas já armazenadas nos shards existentes.
+Cada shard contém uma porção distinta dos dados, e o operador não copia nem move linhas entre shards. Uma tabela `Distributed` ou um esquema de roteamento explícito decide em qual shard uma linha ficará, de modo que adicionar um shard dá às novas escritas um lugar para serem direcionadas sem mexer nas linhas já armazenadas nos shards existentes.
 
-## Escalonamento para zero {#scaling-to-zero}
+## Sincronização automática de esquema {#automatic-schema-sync}
 
-Defina `replicas: 0` para parar um `ClickHouseCluster` ou um `KeeperCluster`. O operador remove os recursos de cada réplica, como StatefulSets e ConfigMaps, além dos PodDisruptionBudgets que gerencia, mas mantém os PersistentVolumeClaims e os registros das réplicas no Keeper. Quando não restar nenhum pod de réplica, o cluster informa `Ready` com o motivo `ScaledToZero`. Para retomar, volte ao número de réplicas anterior: cada réplica reanexa seu volume.
+Quando `spec.settings.enableDatabaseSync` é `true` (o padrão), o operador mantém o esquema alinhado conforme a topologia muda:
 
-Diferentemente de uma redução de capacidade comum, a parada não replica dados entre as réplicas: cada réplica mantém seus próprios dados em seu volume. Portanto, ao retomar com menos réplicas do que antes, os dados mantidos apenas pelas demais réplicas permanecem somente nos volumes delas. Os dados só sobrevivem em volumes persistentes: um `ClickHouseCluster` sem `dataVolumeClaimSpec` perde seus dados, e um `KeeperCluster` sem ele perde os metadados de replicação de todos os `ClickHouseCluster` que o utilizam.
+* **Ao aumentar a escala** — assim que pelo menos duas réplicas estiverem prontas, o operador replica as definições do banco de dados para as réplicas recém-criadas, para que uma nova réplica entre com os mesmos bancos de dados `Replicated` e de integração que o restante do cluster.
+* **Ao reduzir a escala** — antes que uma réplica desapareça, o operador remove o registro da réplica de cada banco de dados `Replicated` com `SYSTEM DROP DATABASE REPLICA`, para que o cluster reduzido não fique aguardando uma réplica de banco de dados `Replicated` que não existe mais.
 
-Um `KeeperCluster` para e retoma todos os membros do quórum de uma só vez, e não um por vez; portanto, retome-o com o mesmo número de réplicas que tinha antes.
+Isso cobre bancos de dados `Replicated` e motores de banco de dados de integração. Isso não move dados de tabela — os dados de linha ficam em tabelas `ReplicatedMergeTree` e são replicados por meio do Keeper, independentemente dessa sincronização de esquema. Com apenas uma réplica pronta, não há nada para replicar, então o operador pula esse passo e registra em log que não há destino.
 
-Para parar o ClickHouse junto com seu Keeper, primeiro escale o `ClickHouseCluster` para zero, aguarde até que ele informe `ScaledToZero` e, em seguida, escale o `KeeperCluster`. Para retomar, siga a ordem inversa: aguarde até que todas as réplicas do `KeeperCluster` estejam prontas (`status.readyReplicas`) antes de aumentar a capacidade do `ClickHouseCluster`. Enquanto um `ClickHouseCluster` estiver em execução sem nós do Keeper, o operador emite o evento de aviso [`NoKeeperNodes`](/pt-BR/products/kubernetes-operator/guides/kubernetes-events#keeper-availability).
-
-## Sincronização automática de schema {#automatic-schema-sync}
-
-Quando `spec.settings.enableDatabaseSync` é `true` (o padrão), o operador mantém o schema alinhado à medida que a topologia muda:
-
-* **Ao aumentar a capacidade** — o operador replica as definições de banco de dados das réplicas que já atendem tráfego de clientes para as réplicas recém-criadas, de modo que uma nova réplica entra no cluster com os mesmos bancos de dados `Replicated` e de integração que as demais. Antes que qualquer réplica atenda tráfego, por exemplo na criação do cluster, as definições de todas as réplicas acessíveis são mescladas. As réplicas que já atendem tráfego nunca são alteradas; portanto, crie bancos de dados com `ON CLUSTER` para que existam em todas as réplicas.
-  Enquanto houver réplicas que já atenderam tráfego, mas nenhuma delas estiver acessível, as novas réplicas aguardam.
-* **Ao reduzir a capacidade** — assim que uma réplica é removida, o operador remove o registro dela de cada banco de dados `Replicated` com `SYSTEM DROP DATABASE REPLICA`, para que o cluster redimensionado não fique aguardando uma réplica de banco de dados `Replicated` que não existe mais. O [escalonamento para zero](#scaling-to-zero) preserva os registros para a retomada.
-
-Isso abrange bancos de dados `Replicated` e motores de banco de dados de integração. Os dados das tabelas não são movidos — os dados das linhas ficam em tabelas `ReplicatedMergeTree` e são replicados pelo Keeper, independentemente desta sincronização de schema. Com uma única réplica, não há nada a replicar.
-
-Defina `enableDatabaseSync: false` para desativar esse comportamento, por exemplo quando uma ferramenta externa é responsável pela propagação do schema. Nesse caso, o operador informa o motivo `SchemaSyncDisabled` na condição `SchemaInSync`.
+Defina `enableDatabaseSync: false` para desativar esse comportamento, por exemplo, quando uma ferramenta externa é responsável pela propagação do esquema. O operador então informa o motivo `SchemaSyncDisabled` na condição `SchemaInSync`.
 
 ## Condições para acompanhar {#scaling-conditions}
 
@@ -79,36 +66,34 @@ kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 | `ClusterSizeAligned` | `UpToDate`             | O número de réplicas em execução corresponde à topologia solicitada                           |
 | `ClusterSizeAligned` | `ScalingUp`            | O operador está adicionando réplicas                                                          |
 | `ClusterSizeAligned` | `ScalingDown`          | O operador está removendo réplicas                                                            |
-| `SchemaInSync`       | `ReplicasInSync`       | Os bancos de dados existem em todas as réplicas e os metadados inativos foram removidos |
+| `SchemaInSync`       | `ReplicasInSync`       | Os bancos de dados existem em todas as réplicas e os metadados desatualizados foram removidos |
 | `SchemaInSync`       | `DatabasesNotCreated`  | O operador ainda não terminou de criar os bancos de dados nas novas réplicas                  |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | Os metadados inativos das réplicas após uma redução de capacidade ainda não foram removidos |
+| `SchemaInSync`       | `ReplicasNotCleanedUp` | Os metadados desatualizados das réplicas após uma redução de escala ainda não foram removidos |
 | `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` é `false`                                                                |
 | `Ready`              | `AllShardsReady`       | Todo shard tem uma réplica pronta                                                             |
 | `Ready`              | `SomeShardsNotReady`   | Pelo menos um shard não tem nenhuma réplica pronta                                            |
-| `Ready`              | `ScalingDown`          | O cluster foi escalonado para zero, mas as réplicas ainda estão sendo encerradas              |
-| `Ready`              | `ScaledToZero`         | O cluster foi escalonado para zero e não restam pods de réplica                               |
 
-Uma operação de escalonamento é concluída quando `ClusterSizeAligned` informa `UpToDate`, `SchemaInSync` informa `ReplicasInSync` e `Ready` informa `AllShardsReady`, ou `ScaledToZero` após o escalonamento para zero.
+Uma operação de escala é concluída quando `ClusterSizeAligned` informa `UpToDate`, `SchemaInSync` informa `ReplicasInSync` e `Ready` informa `AllShardsReady`.
 
 ## Escalonamento do Keeper {#scaling-keeper}
 
-Um `KeeperCluster` opera com um quórum RAFT, portanto o operador altera a composição do grupo **uma réplica por vez** e apenas enquanto o cluster estiver em um estado estável, exceto ao [escalar para zero ou a partir de zero](#scaling-to-zero). Isso protege o quórum: um cluster `2F+1` tolera `F` membros indisponíveis, então um cluster de 3 nós continua funcionando com um membro ausente, e um cluster de 5 nós, com dois.
+Um `KeeperCluster` opera com um quórum RAFT, portanto o operador altera seus membros **uma réplica por vez** e apenas enquanto o cluster estiver em um estado estável. Isso protege o quórum: um cluster `2F+1` tolera `F` membros indisponíveis, então um cluster de 3 nós continua funcionando com um membro ausente, e um cluster de 5 nós, com dois.
 
 ```yaml
 spec:
   replicas: 5   # was 3
 ```
 
-Ao aumentar a capacidade, o operador adiciona ao quórum o menor ID de réplica livre; ao reduzir a capacidade, remove o maior ID. Cada etapa espera o quórum se estabilizar antes de a próxima começar. O [PodDisruptionBudget do Keeper](/pt-BR/products/kubernetes-operator/guides/configuration#pod-disruption-budgets) usa por padrão `maxUnavailable: replicas/2` para preservar o quórum durante interrupções voluntárias.
+Ao aumentar a escala, o operador adiciona ao quórum o menor ID de réplica livre; ao reduzir a escala, remove o maior ID. Cada etapa espera o quórum se estabilizar antes de a próxima começar. O [PodDisruptionBudget do Keeper](/pt-BR/products/kubernetes-operator/guides/configuration#pod-disruption-budgets) usa por padrão `maxUnavailable: replicas/2` para preservar o quórum durante interrupções voluntárias.
 
-A condição `ScaleAllowed` informa se o quórum pode mudar a composição do grupo neste momento:
+A condição `ScaleAllowed` informa se o quórum pode mudar sua composição neste momento:
 
-| Motivo                     | Meaning                                                                |
+| Reason                     | Meaning                                                                |
 | -------------------------- | ---------------------------------------------------------------------- |
 | `ReadyToScale`             | O quórum está estável e o operador pode adicionar ou remover um membro |
 | `ReplicaHasPendingChanges` | Uma réplica ainda tem uma alteração de configuração pendente           |
-| `ReplicaNotReady`          | Uma réplica não está pronta, então as mudanças na composição do grupo aguardam  |
-| `NoQuorum`                 | O cluster não tem quórum e não pode mudar a composição do grupo com segurança |
+| `ReplicaNotReady`          | Uma réplica não está pronta, então as mudanças na composição aguardam  |
+| `NoQuorum`                 | O cluster não tem quórum e não pode mudar sua composição com segurança |
 | `WaitingFollowers`         | O operador está aguardando os seguidores se atualizarem                |
 
 Escale o Keeper um passo por vez e deixe `ScaleAllowed` voltar para `ReadyToScale` entre as mudanças. Pular vários membros de uma vez não contorna a reconciliação de um por vez — o operador ainda percorre o quórum com um membro por etapa.

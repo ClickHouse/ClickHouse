@@ -113,7 +113,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
-    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
@@ -896,15 +895,17 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
 {
     try
     {
+        /// Logs a login failure and throws if there is no such user.
+        session->getAuthenticationTypesOrLogInFailure(user_name);
+
         /// For compatibility with the JavaScript MySQL client, the `mysql_native_password` plugin (Native41) is used
         /// when it can fully authenticate the user. Otherwise the `sha256_password` plugin is used: it transmits the
         /// actual password string, which is then checked via the `BasicCredentials` path, the same as for the native
         /// and HTTP protocols. See `Authentication::mysqlNative41CannotVerify`.
         /// The user can be altered while the client is answering, so this choice is only a hint: `IAccessStorage::authenticateImpl`
         /// re-checks it against the snapshot of the user it authenticates with and rejects Native41 credentials if needed.
-        /// A name that no storage has yet is switched too: an external user directory (`ldap`) can create the user on authentication.
-        const auto user = session->globalContext()->getAccessControl().tryRead<User>(user_name);
-        if (!user || std::ranges::any_of(user->authentication_methods, DB::Authentication::mysqlNative41CannotVerify))
+        const auto user = session->globalContext()->getAccessControl().read<User>(user_name);
+        if (std::ranges::any_of(user->authentication_methods, DB::Authentication::mysqlNative41CannotVerify))
         {
             authPluginSSL();
         }
@@ -915,9 +916,7 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     catch (const Exception & exc)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
-        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
-        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
+        packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);

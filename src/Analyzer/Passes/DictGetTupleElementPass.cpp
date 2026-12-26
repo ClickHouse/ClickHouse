@@ -101,7 +101,6 @@ class DictGetTupleElementVisitor : public InDepthQueryTreeVisitorWithContext<Dic
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<DictGetTupleElementVisitor>;
-    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -133,9 +132,6 @@ public:
         /// dictGet has at least 3 args: dict_name, attr_names, key_expr [, ...]
         /// dictGetOrDefault has at least 4: dict_name, attr_names, key_expr, default_value [, ...]
         if (dict_get_args.size() < 3)
-            return;
-
-        if (readsGroupByKey(node))
             return;
 
         /// Extract attribute names from the second argument
@@ -251,12 +247,8 @@ public:
         /// key argument, while the tuple-attribute form drops it (a tuple cannot be `LowCardinality`).
         /// If the result types differ, the rewrite would change the type observed by the parent
         /// node and break the surrounding query tree. Bail out in that case.
-        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getFunctionOrThrow()->getResultType()))
+        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getResultType()))
             return;
-
-        /// A `group_by_use_nulls` copy of a `GROUP BY` key is the key made `Nullable`: rewrite it like the key and keep it `Nullable`.
-        if (tuple_element_function->isConvertedToNullable())
-            new_dict_get_function.convertToNullable();
 
         node = std::move(new_dict_get_node);
     }

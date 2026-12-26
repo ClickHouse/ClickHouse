@@ -5,7 +5,7 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
@@ -57,7 +57,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -68,30 +68,15 @@ public:
         if (check_cancellation)
             check_cancellation();
 
-        const ColumnPtr column_needle = arguments[1].column;
-        const ColumnPtr column_replacement = arguments[2].column;
-
         ColumnPtr column_haystack = arguments[0].column;
         column_haystack = column_haystack->convertToFullColumnIfConst();
-
-        /// Rows keep all `n` bytes, zero padding included, as in `vectorFixedConstantConstant`.
-        if (const auto * col_haystack_fixed_full = checkAndGetColumn<ColumnFixedString>(column_haystack.get());
-            col_haystack_fixed_full && !(isColumnConst(*column_needle) && isColumnConst(*column_replacement)))
-        {
-            chassert(col_haystack_fixed_full->size() == input_rows_count);
-            const size_t n = col_haystack_fixed_full->getN();
-            auto col_haystack_string = ColumnString::create();
-            col_haystack_string->getChars().assign(col_haystack_fixed_full->getChars().begin(), col_haystack_fixed_full->getChars().end());
-            auto & offsets = col_haystack_string->getOffsets();
-            offsets.resize(input_rows_count);
-            for (size_t i = 0; i < input_rows_count; ++i)
-                offsets[i] = (i + 1) * n;
-            column_haystack = std::move(col_haystack_string);
-        }
 
         /// After materialization, so that a deadline crossed by the expansion above is observed too.
         if (check_cancellation)
             check_cancellation();
+
+        const ColumnPtr column_needle = arguments[1].column;
+        const ColumnPtr column_replacement = arguments[2].column;
 
         const ColumnString * col_haystack = checkAndGetColumn<ColumnString>(column_haystack.get());
         const ColumnFixedString * col_haystack_fixed = checkAndGetColumn<ColumnFixedString>(column_haystack.get());

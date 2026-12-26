@@ -9,7 +9,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Common/Stopwatch.h>
-#include <base/defines.h>
 
 namespace DB
 {
@@ -92,9 +91,6 @@ public:
     void write(const Block & block);
 
     void finalize();
-
-    /// `finalize` without taking `writing_mutex`, for a caller that is the only user of the format.
-    void finalizeUnlocked();
 
     virtual bool expectMaterializedColumns() const { return true; }
     virtual bool supportsSpecialSerializationKinds() const { return false; }
@@ -179,6 +175,8 @@ protected:
             need_write_suffix = false;
         }
     }
+
+    void finalizeUnlocked();
 
     virtual void flushImpl();
 
@@ -289,13 +287,7 @@ protected:
 
 private:
     /// Write the postponed progress update (to the framing format if it is set), under the writing mutex.
-    ALWAYS_INLINE void writeProgressIfNeededUnlocked()
-    {
-        if (has_progress_update_to_write)
-            writePendingProgressUnlocked();
-    }
-
-    void writePendingProgressUnlocked();
+    void writeProgressIfNeededUnlocked();
 
     size_t rows_read_before = 0;
     bool are_totals_written = false;

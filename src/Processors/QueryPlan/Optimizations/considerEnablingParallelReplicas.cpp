@@ -1198,8 +1198,7 @@ void considerEnablingParallelReplicas(
             const UInt64 period = retry_after == std::numeric_limits<UInt64>::max() ? retry_after : retry_after + 1;
             const UInt64 execution = undecided->executions.fetch_add(1, std::memory_order_relaxed);
             const bool first_retry = undecided->first && execution == 0;
-            /// The first retry does not use the turn, and it is the only one where `execution - 1` would wrap.
-            if (const auto turn = (undecided->first && !first_retry ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
+            if (const auto turn = (undecided->first ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
             {
                 ProfileEvents::increment(undecided->outcome_event);
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRetryDeferred);
@@ -1695,11 +1694,12 @@ static bool decideAtBoundary(
         /// sort it.
         ///
         /// The decision is read off the step that will actually run on the replicas rather than
-        /// reconstructed from the settings: the two parallel-replicas implementations turn bucket order on
-        /// in different places, the query-based one in the `Planner` (`WithMergeableState` plus either
-        /// `distributed_aggregation_memory_efficient` or `enable_memory_bound_merging_of_aggregation_results`)
-        /// and the plan-based one in `applyParallelReplicas`, with the same settings, and only the step knows
-        /// the result.
+        /// reconstructed from the settings, because the two parallel-replicas implementations turn bucket
+        /// order on under different conditions: the query-based one via the `Planner` (`WithMergeableState`
+        /// plus either `distributed_aggregation_memory_efficient` or
+        /// `enable_memory_bound_merging_of_aggregation_results`), the plan-based one in
+        /// `applyParallelReplicas` (`distributed_aggregation_memory_efficient` alone). Only the replica's
+        /// own step knows which of the two built it.
         const auto * replicas_aggregating = typeid_cast<const AggregatingStep *>(replicas_plan_boundary->step.get());
         const auto * local_aggregating
             = typeid_cast<const AggregatingStep *>(single_replica_plan_boundary->step.get());

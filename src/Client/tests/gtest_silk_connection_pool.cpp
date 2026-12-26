@@ -4,7 +4,7 @@
 
 #if USE_SILK
 
-#include <Client/ConnectionPool.h>
+#include <Client/SilkConnectionPool.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
 #include <Core/Protocol.h>
@@ -33,7 +33,7 @@ protected:
 /// Entries are never connected, so no server is needed.
 TEST_F(SilkConnectionPoolTest, ExhaustedPoolWakesWaitingFiber)
 {
-    ConnectionPool pool(
+    Silk::ConnectionPool pool(
         1, "localhost", 9000, "default", "default", "", "", "", "", "", "", "client",
         Protocol::Compression::Disable, Protocol::Secure::Disable, "");
 

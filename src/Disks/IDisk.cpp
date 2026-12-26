@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Disks/IDisk.h>
 #include <Core/UUID.h>
 #include <Disks/FakeDiskTransaction.h>
@@ -115,12 +114,7 @@ void IDisk::removeSharedFiles(const RemoveBatchRequest & files, bool keep_all_ba
 {
     for (const auto & file : files)
     {
-        /// `file.path` is a logical `IDisk` path, `/`-separated on every platform, so take its last component
-        /// as a string rather than through `std::filesystem`: on Windows that would decode the name
-        /// through the active code page and split it at `\` as well.
-        const size_t last_slash = file.path.rfind('/');
-        const std::string file_name = last_slash == std::string::npos ? file.path : file.path.substr(last_slash + 1);
-        bool keep_file = keep_all_batch_data || file_names_remove_metadata_only.contains(file_name);
+        bool keep_file = keep_all_batch_data || file_names_remove_metadata_only.contains(fs::path(file.path).filename());
         if (file.if_exists)
             removeSharedFileIfExists(file.path, keep_file);
         else
@@ -155,9 +149,9 @@ UInt128 IDisk::getEncryptedFileIV(const String &) const
 
 static void asyncCopy(
     IDisk & from_disk,
-    const String & from_path,
+    String from_path,
     IDisk & to_disk,
-    const String & to_path,
+    String to_path,
     ThreadPoolCallbackRunnerLocal<void> & runner,
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
@@ -173,13 +167,13 @@ static void asyncCopy(
     }
     else /// Directory
     {
-        fs::path dest = pathFromString(to_path);
-        to_disk.createDirectories(pathToGenericString(dest));
+        fs::path dest(to_path);
+        to_disk.createDirectories(dest);
 
         /// Calling asyncCopy recursively is fine here. Each call will capture by reference what were already references
-        /// dest is an exception, but the lambda above captures `from_path` and `to_path` by value
+        /// dest is an exception, but it's passed as value, not reference
         for (auto it = from_disk.iterateDirectory(from_path); it->isValid(); it->next())
-            asyncCopy(from_disk, it->path(), to_disk, pathToGenericString(dest / pathFromString(it->name())), runner, read_settings, write_settings, cancellation_hook);
+            asyncCopy(from_disk, it->path(), to_disk, dest / it->name(), runner, read_settings, write_settings, cancellation_hook);
     }
 }
 
@@ -274,12 +268,9 @@ void IDisk::checkAccessImpl(const String & path)
 try
 {
     const std::string_view payload("test", 4);
-    /// The blobs of the probe file are removed in background, so it must not stay in the filesystem cache.
-    auto read_settings = getReadSettings();
-    read_settings.enable_filesystem_cache = false;
+    const auto read_settings = getReadSettings();
     auto write_settings = getWriteSettings();
     write_settings.is_initial_access_check = true;
-    write_settings.enable_filesystem_cache_on_write_operations = false;
 
     /// write
     {
