@@ -421,7 +421,7 @@ MarkCache::Key MergeTreeMarksLoader::getCacheKey() const
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The file {} of a marks slice is not in the checksums of the part", mrk_path);
         key += "#" + getHexUIntLowercase(it->second.file_hash) + "#" + std::to_string(slice->begin);
     }
-    return MarkCache::hash(key);
+    return MarkCache::hash(key + data_part_reader->getCacheKeySuffix());
 }
 
 MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksSync()
@@ -535,7 +535,7 @@ void addMarksToCache(const IMergeTreeDataPart & part, const PlainMarksByName & c
     for (const auto & [stream_name, marks] : cached_marks)
     {
         auto mark_path = part.index_granularity_info.getMarksFilePath(stream_name);
-        auto key = MarkCache::hash(part.getDataPartStorage().getDiskName() + ":" + (fs::path(part.getRelativePathOfActivePart()) / mark_path).string());
+        auto key = MarkCache::hash(part.getDataPartStorage().getDiskName() + ":" + (fs::path(part.getRelativePathOfActivePart()) / mark_path).string() + part.getCacheKeySuffix());
         mark_cache->set(key, MarksInCompressedFile::create(*marks));
     }
 }
