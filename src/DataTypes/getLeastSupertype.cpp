@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <IO/WriteBufferFromString.h>
@@ -27,6 +28,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -290,8 +292,8 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 }
 }
 
-template <LeastSupertypeOnError on_error>
-DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
+template <LeastSupertypeOnError on_error, typename GetElementSupertype>
+DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types, GetElementSupertype && get_element_supertype)
 {
     Strings element_names;
     size_t element_size = 0;
@@ -356,7 +358,7 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
     DataTypes commont_element_types(element_size);
     for (size_t i = 0; i < element_size; ++i)
     {
-        auto common_type = getLeastSupertype<on_error>(element_types[i]);
+        auto common_type = get_element_supertype(element_types[i]);
         /// When on_error == LeastSupertypeOnError::Null and we cannot get least supertype,
         /// common_type will be nullptr, we should return nullptr in this case.
         if (!common_type)
@@ -491,7 +493,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         }
 
         if (have_tuple)
-            return getLeastSuperTypeForTuple<on_error>(types);
+            return getLeastSuperTypeForTuple<on_error>(
+                types, [](const DataTypes & element_types) { return getLeastSupertype<on_error>(element_types); });
     }
 
     /// For maps
@@ -956,14 +959,10 @@ DataTypePtr getLeastSupertypeOrString(const DataTypes & types)
     return getLeastSupertype<LeastSupertypeOnError::String>(types);
 }
 
-template<>
-DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & types)
+namespace
 {
-    auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types);
-    if (common_type)
-        return common_type;
-
-    /// Create Variant with provided arguments as variants.
+DataTypePtr makeVariantOfTypes(const DataTypes & types)
+{
     DataTypes variants;
     for (const auto & type : types)
     {
@@ -983,9 +982,199 @@ DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & 
     return make_intrusive<DataTypeVariant>(variants);
 }
 
+/// Matches the elements of named Tuples by name. The result has the union of their elements, in the order of first
+/// appearance. Returns nullptr unless every argument is a non-empty named Tuple, Nullable(Tuple) or NULL.
+template <typename GetElementSupertype>
+DataTypePtr getLeastSuperTypeForNamedTuples(const DataTypes & types, GetElementSupertype && get_element_supertype)
+{
+    Strings element_names;
+    std::unordered_map<String, size_t> element_positions;
+    std::vector<DataTypes> element_types;
+    bool have_nullable = false;
+
+    for (const auto & type : types)
+    {
+        const IDataType * unwrapped_type = type.get();
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(unwrapped_type))
+        {
+            have_nullable = true;
+            unwrapped_type = nullable_type->getNestedType().get();
+        }
+
+        if (typeid_cast<const DataTypeNothing *>(unwrapped_type))
+            continue;
+
+        const auto * type_tuple = typeid_cast<const DataTypeTuple *>(unwrapped_type);
+        if (!type_tuple || !type_tuple->hasExplicitNames() || type_tuple->getElements().empty())
+            return nullptr;
+
+        const auto & current_elements = type_tuple->getElements();
+        const auto & current_names = type_tuple->getElementNames();
+        for (size_t i = 0; i < current_elements.size(); ++i)
+        {
+            auto [it, inserted] = element_positions.emplace(current_names[i], element_names.size());
+            if (inserted)
+            {
+                element_names.push_back(current_names[i]);
+                element_types.emplace_back();
+            }
+            element_types[it->second].push_back(current_elements[i]);
+        }
+    }
+
+    if (element_names.empty())
+        return nullptr;
+
+    DataTypes common_element_types(element_names.size());
+    for (size_t i = 0; i < element_names.size(); ++i)
+    {
+        common_element_types[i] = get_element_supertype(element_types[i]);
+        if (!common_element_types[i])
+            return nullptr;
+    }
+
+    DataTypePtr result_type = make_intrusive<DataTypeTuple>(common_element_types, element_names);
+    if (have_nullable && result_type->canBeInsideNullable())
+        result_type = make_intrusive<DataTypeNullable>(result_type);
+
+    return result_type;
+}
+
+/// Element types that contain an array of empty arrays (`[[]]`) and differ: `CAST` converts only a directly empty array
+/// to an array of another depth.
+bool hasArrayOfEmptyArrays(const DataTypes & types)
+{
+    bool all_equal = true;
+    for (size_t i = 1; i < types.size(); ++i)
+    {
+        if (!types[i]->equals(*types[0]))
+        {
+            all_equal = false;
+            break;
+        }
+    }
+    if (all_equal)
+        return false;
+
+    auto is_array_of_empty_arrays = [](const IDataType & type)
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(&type);
+        if (!array_type || !typeid_cast<const DataTypeArray *>(array_type->getNestedType().get()))
+            return false;
+        const IDataType * innermost_type = array_type->getNestedType().get();
+        while (const auto * nested_array_type = typeid_cast<const DataTypeArray *>(innermost_type))
+            innermost_type = nested_array_type->getNestedType().get();
+        return typeid_cast<const DataTypeNothing *>(innermost_type) != nullptr;
+    };
+
+    for (const auto & type : types)
+        if (anyInTypeTree(*type, is_array_of_empty_arrays))
+            return true;
+    return false;
+}
+
+/// Whether arrays of `element_types` can be cast to an array of `result_element_type`: `CAST` changes the depth only of an
+/// empty `Array(Nothing)`. `if` casts the keys and values of `Map`s as arrays too.
+bool haveArrayDepthOf(const DataTypes & element_types, const IDataType & result_element_type)
+{
+    auto get_depth = [](const IDataType & type) -> size_t
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(&type);
+        return array_type ? array_type->getNumberOfDimensions() : 0;
+    };
+
+    size_t result_depth = get_depth(result_element_type);
+    return std::ranges::all_of(element_types, [&](const DataTypePtr & type)
+    {
+        return typeid_cast<const DataTypeNothing *>(type.get()) || get_depth(*type) == result_depth;
+    });
+}
+
+/// Arrays get the common type of their elements, Maps with a lossless common key type that of their values, if each common
+/// type has the array depth of each of its sources. Returns nullptr unless every argument is an Array, or every argument is
+/// a Map (bare Nothing skipped).
+template <typename GetElementSupertype>
+DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElementSupertype && get_element_supertype)
+{
+    bool have_array = false;
+    bool have_map = false;
+    DataTypes key_types;
+    DataTypes element_types;
+
+    for (const auto & type : types)
+    {
+        if (typeid_cast<const DataTypeNothing *>(type.get()))
+            continue;
+
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        {
+            have_array = true;
+            element_types.push_back(array_type->getNestedType());
+        }
+        else if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+        {
+            have_map = true;
+            key_types.push_back(map_type->getKeyType());
+            element_types.push_back(map_type->getValueType());
+        }
+        else
+            return nullptr;
+    }
+
+    if (have_array == have_map)
+        return nullptr;
+
+    if (have_array)
+    {
+        auto element_type = get_element_supertype(element_types);
+        if (!element_type || !haveArrayDepthOf(element_types, *element_type))
+            return nullptr;
+        return make_intrusive<DataTypeArray>(element_type);
+    }
+
+    if (hasArrayOfEmptyArrays(key_types))
+        return nullptr;
+    auto key_type = getLeastSupertype<LeastSupertypeOnError::Null>(key_types);
+    if (!key_type || !haveArrayDepthOf(key_types, *key_type))
+        return nullptr;
+    auto value_type = get_element_supertype(element_types);
+    if (!value_type || !haveArrayDepthOf(element_types, *value_type))
+        return nullptr;
+    return make_intrusive<DataTypeMap>(key_type, value_type);
+}
+
+DataTypePtr getPerElementSupertypeOrVariant(const DataTypes & types);
+
+DataTypePtr getElementSupertype(const DataTypes & element_types)
+{
+    /// The lossless common type of types with a Dynamic is Dynamic, and every type can be cast to it.
+    bool have_dynamic = std::ranges::any_of(element_types, [](const DataTypePtr & type) { return isDynamic(type); });
+    if (!have_dynamic && hasArrayOfEmptyArrays(element_types))
+        return getPerElementSupertypeOrVariant(element_types);
+    return getLeastSupertypeOrVariant(element_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true);
+}
+
+DataTypePtr getPerElementSupertypeOrVariant(const DataTypes & types)
+{
+    if (auto tuple_type = getLeastSuperTypeForNamedTuples(types, getElementSupertype))
+        return tuple_type;
+    if (auto tuple_type = getLeastSuperTypeForTuple<LeastSupertypeOnError::Null>(types, getElementSupertype))
+        return tuple_type;
+    if (auto type = getLeastSuperTypeForArraysOrMaps(types, getElementSupertype))
+        return type;
+    return makeVariantOfTypes(types);
+}
+}
+
+template<>
+DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & types)
+{
+    return getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true);
+}
+
 DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types)
 {
-    return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
+    return getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ true);
 }
 
 namespace
@@ -1049,14 +1238,16 @@ DataTypePtr getLeastSupertype(const DataTypes & types, bool allow_lossy_numeric)
     return getLeastSupertype<LeastSupertypeOnError::Throw>(types);
 }
 
-DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric)
+DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric, bool per_tuple_element)
 {
     if (auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types))
         return common_type;
     if (allow_lossy_numeric)
         if (auto lossy_type = tryGetLossyNumericSupertype(types))
             return lossy_type;
-    return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
+    if (per_tuple_element)
+        return getPerElementSupertypeOrVariant(types);
+    return makeVariantOfTypes(types);
 }
 
 bool usesLossyNumericSupertype(const DataTypes & types)

@@ -22,9 +22,11 @@ SELECT arrayRemove([NULL, [257, 65537]], [['hello']]);
 SELECT arrayRemove([NULL, [9223372036854775807, -2147483648, 1048576]], [['hello']]);
 
 -- Multi-alternative Variant with no NULL element: [[...Int64...], [...Float64...]]
--- builds Array(Variant(Array(Int64), Array(Float64))); neither alternative
+-- builds Array(Variant(Array(Int64), Array(Float64))) with
+-- `use_variant_as_common_type_for_tuple_elements = 0` (with it on, the inner
+-- arrays get one Array(Variant(Float64, Int64)) type); neither alternative
 -- matches Array(Array(String)) (the type of [['hello']]). Reported on #95839.
-SELECT arrayRemove([[9223372036854775807, -9223372036854775808], [0.9999, 7]], [['hello']]);
+SELECT arrayRemove([[9223372036854775807, -9223372036854775808], [0.9999, 7]], [['hello']]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 
 -- The default `variant_throw_on_type_mismatch = 1` continues to throw a clean
 -- exception rather than silently no-op'ing.

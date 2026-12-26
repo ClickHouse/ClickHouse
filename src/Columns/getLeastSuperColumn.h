@@ -11,7 +11,10 @@ namespace DB
 {
 
 /// getLeastSupertype + related column changes with an option to use variant as common type
-ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type = false);
+ColumnWithTypeAndName getLeastSuperColumn(
+    const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns,
+    bool use_variant_as_common_type = false,
+    bool use_variant_as_common_type_for_tuple_elements = true);
 
 /// Derives the header that `num_siblings` independently optimized branches of one relation can be
 /// united under, starting from `reference`, the columns of one of them. A column stays Const only

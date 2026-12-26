@@ -38,17 +38,18 @@ $CH -q "SELECT argMin(1, [if(materialize(1), toDecimal64(1, 2), 0.)])" 2>&1 | ha
 $CH -q "SELECT sumArgMin(materialize(toInt64(1)), if(materialize(1), toDecimal64(1, 2), 0.))" 2>&1 | has_hint
 
 # Setting cannot help (1 = still rejected with ILLEGAL_TYPE_OF_ARGUMENT and no setting hint). An
-# integer-only set (no float) stays a Variant; a non-numeric branch is not numeric; and composite
-# branches resolve to a top-level Variant of the composites (Variant(Array, Array), not
-# Array(Variant)), which the lossy fallback cannot re-resolve. Asserting the error too means these
-# queries still have to be rejected, not merely lack the hint.
+# integer-only set (no float) stays a Variant; a non-numeric branch is not numeric; and, with
+# `use_variant_as_common_type_for_tuple_elements = 0`, composite branches resolve to a top-level
+# Variant of the composites (Variant(Array, Array), not Array(Variant)), which the lossy fallback
+# cannot re-resolve. Asserting the error too means these queries still have to be rejected, not
+# merely lack the hint.
 $CH -q "SELECT sum(if(materialize(toUInt8(1)), toInt64(1), toUInt64(2)))" 2>&1 | throws_no_hint
 $CH -q "SELECT argMax(1, if(materialize(toUInt8(1)), toInt64(1), toUInt64(2)))" 2>&1 | throws_no_hint
 $CH -q "SELECT avgArgMax(materialize(toInt64(1)), if(materialize(toUInt8(1)), toInt64(1), toUInt64(2)))" 2>&1 | throws_no_hint
 $CH -q "SELECT min([toInt64(1), 'str'::String])" 2>&1 | throws_no_hint
 $CH -q "SELECT min([toInt64(1), toUInt64(2)])" 2>&1 | throws_no_hint
-$CH -q "SELECT min(if(materialize(1), [toDecimal64(1, 2)], [0.]))" 2>&1 | throws_no_hint
-$CH -q "SELECT max(if(materialize(1), map('a', toDecimal64(1, 2)), map('a', 0.)))" 2>&1 | throws_no_hint
+$CH --use_variant_as_common_type_for_tuple_elements=0 -q "SELECT min(if(materialize(1), [toDecimal64(1, 2)], [0.]))" 2>&1 | throws_no_hint
+$CH --use_variant_as_common_type_for_tuple_elements=0 -q "SELECT max(if(materialize(1), map('a', toDecimal64(1, 2)), map('a', 0.)))" 2>&1 | throws_no_hint
 
 # Setting on: the nested numeric Variants resolve to numeric supertypes and aggregate.
 $ON -q "SELECT min([toDecimal64(1, 2), 0.]), toTypeName([toDecimal64(1, 2), 0.])"

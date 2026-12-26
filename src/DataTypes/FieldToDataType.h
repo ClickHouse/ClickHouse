@@ -22,6 +22,13 @@ template <LeastSupertypeOnError on_error = LeastSupertypeOnError::Throw>
 class FieldToDataType : public StaticVisitor<DataTypePtr>
 {
 public:
+    FieldToDataType() = default;
+    /// Used only with LeastSupertypeOnError::Variant, see the setting of the same name.
+    explicit FieldToDataType(bool use_variant_as_common_type_for_tuple_elements_)
+        : use_variant_as_common_type_for_tuple_elements(use_variant_as_common_type_for_tuple_elements_)
+    {
+    }
+
     DataTypePtr operator() (const Null & x) const;
     DataTypePtr operator() (const UInt64 & x) const;
     DataTypePtr operator() (const UInt128 & x) const;
@@ -56,6 +63,10 @@ public:
     DataTypePtr operator() (const bool & x) const;
 
 private:
+    DataTypePtr getCommonType(const DataTypes & types) const;
+
+    bool use_variant_as_common_type_for_tuple_elements = true;
+
     /// Data types are immutable, so the elements of one value share one instance of each scalar type.
     /// A visitor is created per value and is not for concurrent use.
     mutable DataTypePtr uint8_type;
