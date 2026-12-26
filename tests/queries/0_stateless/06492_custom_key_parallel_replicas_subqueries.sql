@@ -49,6 +49,29 @@ SELECT (SELECT m FROM vm);
 SELECT number FROM numbers(1000) WHERE number IN (SELECT * FROM view(
     SELECT max(v) FROM x SETTINGS enable_parallel_replicas = 1, parallel_replicas_mode = 'custom_key_sampling')); -- { serverError BAD_ARGUMENTS }
 
+SELECT 'nested query without parallel replicas, the key comes from the query around it';
+WITH c AS (SELECT max(v) AS m FROM x)
+SELECT * FROM (SELECT number FROM numbers(1000) WHERE number IN c SETTINGS enable_parallel_replicas = 0);
+WITH c AS MATERIALIZED (SELECT max(v) AS m FROM x)
+SELECT * FROM (SELECT number FROM numbers(1000) WHERE number IN c SETTINGS enable_parallel_replicas = 0) SETTINGS enable_materialized_cte = 1;
+WITH c AS (SELECT max(v) AS m FROM x)
+SELECT * FROM (SELECT number FROM numbers(1000) WHERE number IN c SETTINGS parallel_replicas_mode = 'read_tasks');
+WITH c AS (SELECT max(v) AS m FROM x)
+SELECT * FROM (SELECT number FROM c JOIN numbers(1000) ON number = m SETTINGS enable_parallel_replicas = 0);
+WITH c AS (SELECT k FROM y)
+SELECT * FROM (SELECT count() FROM numbers(10) AS n WHERE EXISTS (SELECT 1 FROM c WHERE c.k = n.number) SETTINGS enable_parallel_replicas = 0);
+SELECT * FROM (SELECT number FROM numbers(1000) WHERE number IN vm SETTINGS enable_parallel_replicas = 0);
+SELECT * FROM (SELECT (SELECT m FROM vm) SETTINGS enable_parallel_replicas = 0);
+
+SELECT 'CTE in FROM of such a query is still split';
+SELECT count() > 0 FROM (EXPLAIN WITH c AS (SELECT k FROM x) SELECT * FROM (SELECT k FROM c SETTINGS enable_parallel_replicas = 0))
+WHERE explain ILIKE '%ReadFromRemote%';
+
+SELECT 'subquery that reads by tasks is still parallel';
+SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM numbers(1000) JOIN (SELECT v FROM x SETTINGS parallel_replicas_mode = 'read_tasks') AS b ON number = v
+SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_min_number_of_rows_per_replica = 0, parallel_replicas_local_plan = 0)
+WHERE explain ILIKE '%ReadFromRemote%';
+
 SELECT 'materialized CTE in IN, the main table is a view';
 WITH c AS MATERIALIZED (SELECT k FROM y) SELECT count() FROM (SELECT k FROM vx WHERE k IN c OR k + 1 IN c) SETTINGS enable_materialized_cte = 1;
 
@@ -72,6 +95,7 @@ SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_k
 SELECT 'INSERT SELECT from input()';
 INSERT INTO o SELECT a.k, 1 FROM input('k UInt32') AS a JOIN (SELECT k FROM y) AS b ON a.k = b.k FORMAT Values (1), (2), (3);
 INSERT INTO o SELECT k, 2 FROM input('k UInt32') AS a WHERE EXISTS (SELECT 1 FROM y WHERE y.k = a.k) FORMAT Values (1), (2), (3);
+INSERT INTO o SELECT k, 3 FROM input('k UInt32') AS a JOIN vm ON k = m FORMAT Values (997), (998), (999);
 SELECT k, v FROM o ORDER BY v, k;
 
 SELECT 'the main table is still split';

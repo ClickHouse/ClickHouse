@@ -48,9 +48,13 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
 /// already meant to be off must not surface a parallel-replicas-only exception.
 void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePtr & query_node, const PlannerContextPtr & planner_context);
 
-/// Turn parallel replicas off for every query in `node` if `context`, the context of the query around it, uses them with a custom key.
+/// Turn custom-key parallel replicas off for every query in `node` if `context`, the context of the query around it, uses them.
 /// The key splits the rows of the main table only: a subquery outside of `FROM` has to be read in full.
 void disableCustomKeyParallelReplicas(const QueryTreeNodePtr & node, const ContextPtr & context);
+
+/// The same for the subqueries outside of `FROM` of every query in `node`, and for all subqueries of a query with a `JOIN`.
+/// A query there that does not use the key can still have such a subquery: a CTE keeps the context of the query that declares it.
+void disableCustomKeyParallelReplicasOutsideOfFrom(const QueryTreeNodePtr & node, const ContextPtr & context);
 
 /// Build JOIN TREE query plan for query node
 JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,

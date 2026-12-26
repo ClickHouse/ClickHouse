@@ -222,7 +222,8 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 if (child)
                     nodes_to_visit.push_back(child.get());
         }
-        disableCustomKeyParallelReplicas(query_tree, context);
+        for (const auto * outer_scope = &scope; outer_scope; outer_scope = outer_scope->parent_scope)
+            disableCustomKeyParallelReplicas(query_tree, outer_scope->context);
 
         auto options = SelectQueryOptions(QueryProcessingStage::Complete, scope.subquery_depth, true /*is_subquery*/);
         options.only_analyze = only_analyze_subquery;

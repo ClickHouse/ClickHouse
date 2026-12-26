@@ -1127,6 +1127,7 @@ void Planner::buildPlanForQueryNode()
 
     /// Before collecting sets and materialized CTEs, whose subqueries are planned separately.
     checkParallelReplicasImplementationOfSubqueries(query_tree, query_context);
+    disableCustomKeyParallelReplicasOutsideOfFrom(query_tree, query_context);
 
     collectSets(query_tree, *planner_context);
     auto materialized_ctes = collectMaterializedCTEs(query_tree, select_query_options);
