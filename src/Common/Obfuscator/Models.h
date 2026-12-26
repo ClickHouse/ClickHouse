@@ -1249,6 +1249,10 @@ public:
     size_t generate(char * data, size_t desired_size, size_t buffer_size,
         UInt64 seed, const char * determinator_data, size_t determinator_size)
     {
+        /// Training on empty arrays can leave the nested string model without any observations.
+        if (table.empty())
+            return 0;
+
         code_points.resize(params.order);
 
         char * pos = data;
