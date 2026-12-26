@@ -21,4 +21,12 @@ FROM file(currentDatabase() || '_empty_polygon.parquet', Parquet, 'id UInt32, p 
 INSERT INTO FUNCTION file(currentDatabase() || '_one_empty_ring.parquet', Parquet, 'p Polygon') SELECT '[[]]'::Polygon;
 SELECT p FROM file(currentDatabase() || '_one_empty_ring.parquet', Parquet, 'p Polygon');
 
+-- The offsets of the polygons are reallocated while the file is read. Without a dictionary every row is parsed.
+INSERT INTO FUNCTION file(currentDatabase() || '_many_empty_polygons.parquet', Parquet, 'm MultiPolygon, g Geometry')
+SELECT '[[],[],[]]'::MultiPolygon, '[]'::Polygon::Geometry FROM numbers(2000)
+SETTINGS output_format_parquet_max_dictionary_size = 0;
+
+SELECT count(), countIf(m = '[[],[],[]]'::MultiPolygon), countIf(variantType(g) = 'Polygon' AND empty(variantElement(g, 'Polygon')))
+FROM file(currentDatabase() || '_many_empty_polygons.parquet', Parquet, 'm MultiPolygon, g Geometry');
+
 DROP TABLE geo_empty;

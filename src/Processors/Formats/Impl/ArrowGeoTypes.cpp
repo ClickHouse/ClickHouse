@@ -572,12 +572,11 @@ static void appendLineStringToGeoColumn(const Geo::LineString & line, IColumn & 
 static void appendPolygonToGeoColumn(const Geo::Polygon & polygon, IColumn & col)
 {
     auto & array = assert_cast<ColumnArray &>(col);
-    auto & offsets = array.getOffsets();
 
     /// `Geo::Polygon` always has an exterior ring: it is empty when the polygon has no rings.
     if (polygon.outer.empty() && polygon.inners.empty())
     {
-        offsets.push_back(offsets.back());
+        array.insertDefault();
         return;
     }
 
@@ -586,6 +585,7 @@ static void appendPolygonToGeoColumn(const Geo::Polygon & polygon, IColumn & col
     for (const auto & inner_circle : polygon.inners)
         appendLineStringToGeoColumn(Geo::LineString(inner_circle.begin(), inner_circle.end()), array.getData());
 
+    auto & offsets = array.getOffsets();
     offsets.push_back(offsets.back() + polygon.inners.size() + 1);
 }
 
