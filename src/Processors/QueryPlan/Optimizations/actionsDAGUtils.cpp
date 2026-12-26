@@ -31,6 +31,12 @@ extern const int LOGICAL_ERROR;
 
 namespace DB
 {
+/// Not the whole `updateHash`: a conversion hashes all format settings there, most of which do not change its result.
+static bool sameResultSettings(const IFunctionBase & lhs, const IFunctionBase & rhs)
+{
+    return lhs.getResultSettingsHash() == rhs.getResultSettingsHash();
+}
+
 /// A NULL constant argument makes the default implementation for NULLs return a constant NULL, which is not strictly monotonic.
 static bool hasNullConstantArgument(const ActionsDAG::Node & node)
 {
@@ -390,6 +396,7 @@ static MatchedTrees::Matches matchTreesImpl(
                             /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
                                 && parent->result_type->equals(*frame.node->result_type)
+                                && sameResultSettings(*parent->function_base, *frame.node->function_base)
                                 && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
                                     || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {

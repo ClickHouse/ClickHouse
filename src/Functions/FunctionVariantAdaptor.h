@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -78,6 +80,8 @@ public:
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function_overload_resolver->isShortCircuit(settings, number_of_arguments); }
 
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override;
+
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }
@@ -93,6 +97,8 @@ private:
     ColumnsWithTypeAndName build_arguments;
     DataTypePtr return_type;
     size_t variant_argument_index;
+    /// Declared settings that none of the compatible alternatives uses.
+    VectorWithMemoryTracking<FunctionResultSetting> unused_result_settings;
 };
 
 

@@ -70,6 +70,7 @@ SETTINGS session_timezone = 'EST';
 
 DROP TABLE 03636_data_partitions;
 
+-- `toDateTime` parses text in `session_timezone`. The key was built in `UTC`, so only the first query can use it.
 CREATE TABLE 03636_data_parsed (ts String) ENGINE = MergeTree ORDER BY toStartOfDay(toDateTime(ts))
 AS
 SELECT '2025-09-02 19:00:00';

@@ -2,9 +2,12 @@
 
 #include <base/range.h>
 
+#include <Core/Settings.h>
+
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
 #include <DataTypes/DataTypeArray.h>
@@ -24,6 +27,14 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
+/// The result settings of `hasAll`, `hasAny` and `hasSubstr`.
+inline constexpr FunctionResultSetting has_all_any_result_settings[] = {Setting::session_timezone};
 
 namespace ErrorCodes
 {
@@ -45,6 +56,18 @@ public:
     [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override { return "(Array, Array) -> UInt8"; }
+
+    /// The elements are compared in their common type, e.g. a `Date` with a `DateTime` at the midnight of the session time zone.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        auto element = [](const DataTypePtr & type)
+        {
+            const auto * array = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(type).get());
+            return array ? array->getNestedType() : type;
+        };
+        return arguments.size() != 2 || comparisonResultDependsOnSetting(setting, element(arguments[0]), element(arguments[1]));
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {

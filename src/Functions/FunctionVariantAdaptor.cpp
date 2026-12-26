@@ -1,3 +1,4 @@
+#include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -6,6 +7,8 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
@@ -15,9 +18,23 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <algorithm>
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
+}
+
+bool FunctionBaseVariantAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
+{
+    /// This setting selects the adaptor itself, before the individual comparisons are built.
+    if (setting == FunctionResultSetting(Setting::use_variant_default_implementation_for_comparisons))
+        return true;
+    return std::ranges::none_of(unused_result_settings, [&](const auto & unused)
+        { return unused == setting && unused.source == setting.source; });
+}
 
 namespace ErrorCodes
 {
@@ -662,6 +679,8 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
 
     const auto process_list_element = tryGetProcessListElement();
     const auto function_name = function_overload_resolver->getName();
+    if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(function_name))
+        unused_result_settings = registered->settings;
 
     for (const auto & alternative : variant_alternatives)
     {
@@ -671,13 +690,10 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
 
         /// Get the return type for this alternative.
         /// Wrap in try-catch to handle incompatible type combinations gracefully.
-        DataTypePtr alt_return_type;
+        FunctionBasePtr func_base;
         try
         {
-            const auto func_base = function_overload_resolver->build(alt_columns_with_type);
-            /// Strip LowCardinality from result type for consistency with executeImpl,
-            /// where we also strip LC from nested function results.
-            result_types.push_back(removeLowCardinality(func_base->getResultType()));
+            func_base = function_overload_resolver->build(alt_columns_with_type);
         }
         catch (const Exception & e)
         {
@@ -686,8 +702,15 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
             /// Only catch type-related errors - re-throw everything else.
             if (!isTypeMismatchError(e.code()))
                 throw;
-            /// Otherwise, skip this alternative
+            continue;
         }
+
+        /// Strip LowCardinality from result type for consistency with executeImpl,
+        /// where we also strip LC from nested function results.
+        result_types.push_back(removeLowCardinality(func_base->getResultType()));
+        /// Once one alternative uses a setting, the others need not check it. Keep only the decisions,
+        /// so a function of several `Variant` arguments need not retain the tree of built functions.
+        std::erase_if(unused_result_settings, [&](const auto & setting) { return func_base->resultDependsOnSetting(setting); });
     }
 
     /// If no valid result types were found, all Variant alternatives are incompatible with the function.

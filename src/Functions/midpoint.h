@@ -12,6 +12,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/IFunction.h>
@@ -35,6 +37,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+extern const SettingsBool decimal_check_overflow;
+}
+
 namespace ErrorCodes
 {
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -55,6 +62,15 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        /// Decimals are summed in a wider type, without the checked arithmetic.
+        if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
+            return false;
+        return arithmeticResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] String getSignatureString() const override
     {

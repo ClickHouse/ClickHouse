@@ -22,6 +22,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityOfKnownValues.h>
@@ -49,6 +50,7 @@ namespace Setting
 {
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsBool optimize_if_transform_strings_to_enum;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -104,6 +106,18 @@ namespace
 
         explicit FunctionTransform(TransformCachePtr cache_) : cache(std::move(cache_)) {}
         FunctionTransform() = default;
+
+        [[nodiscard]] bool resultDependsOnSetting(
+            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+        {
+            if (setting != FunctionResultSetting(Setting::session_timezone))
+                return true;
+            /// `initializeTransformCache` casts the lookup values to the type of `x`. Only the mapped values and
+            /// the default (`x` for three arguments) are converted to the common result type.
+            const auto & default_type = arguments.size() == 4 ? arguments[3] : arguments[0];
+            return conversionResultDependsOnSetting(setting, arguments[1]->getChild(0), arguments[0], /*creates_result_type=*/ false)
+                || commonTypeResultDependsOnSetting(setting, {arguments[2]->getChild(0), default_type}, result_type);
+        }
 
         String getName() const override { return name; }
 
@@ -977,6 +991,7 @@ namespace
     {
     public:
         static constexpr auto name = "transform";
+        static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
         static FunctionOverloadResolverPtr create(ContextPtr context)
         {
             const auto & settings = context->getSettingsRef();

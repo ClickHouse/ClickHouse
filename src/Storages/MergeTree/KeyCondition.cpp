@@ -1755,7 +1755,8 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
     return names;
 }
 
-std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(
+    const ExpressionActions & key_expr, const ColumnIndices & key_columns, const NameSet & unusable_key_expressions)
 {
     auto result = std::make_shared<KeyStructure>();
     /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
@@ -1768,6 +1769,8 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
     for (const auto & node : key_dag.getNodes())
     {
+        if (unusable_key_expressions.contains(node.result_name))
+            continue;
         auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
         if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
             nodes.push_back(&node);
@@ -1898,7 +1901,8 @@ KeyCondition::KeyCondition(
     bool single_point_,
     bool skip_analysis_,
     bool require_ready_sets_,
-    bool require_ready_sets_for_not_in_)
+    bool require_ready_sets_for_not_in_,
+    const NameSet & unusable_key_expressions_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , date_time_overflow_behavior_ignore(
@@ -1909,7 +1913,9 @@ KeyCondition::KeyCondition(
     size_t key_index = 0;
     for (const auto & name : key_column_names_)
     {
-        key_columns.try_emplace(name, key_index);
+        /// A key column the query computes differently than the stored values matches nothing, also by transforming a predicate.
+        if (!unusable_key_expressions_.contains(name))
+            key_columns.try_emplace(name, key_index);
         ++key_index;
     }
 
@@ -1933,11 +1939,14 @@ KeyCondition::KeyCondition(
         key_subexpr_names.erase(name);
     }
 
+    for (const auto & name : unusable_key_expressions_)
+        key_subexpr_names.erase(name);
+
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_subexpr_names = std::move(key_subexpr_names),
-        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns, unusable_key_expressions_) : nullptr,
         /// A filter column matches only a key column with its name when the nodes match by structure.
         .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_,
@@ -1988,7 +1997,10 @@ KeyCondition::KeyCondition(
     const KeyDescription & key_description,
     bool single_point_,
     bool skip_analysis_)
-    : KeyCondition(filter_dag, context, key_description.column_names, key_description.expression, single_point_, skip_analysis_)
+    : KeyCondition(
+          filter_dag, context, key_description.column_names, key_description.expression, single_point_, skip_analysis_,
+          /*require_ready_sets_=*/ false, /*require_ready_sets_for_not_in_=*/ false,
+          key_description.getExpressionsWithChangedResultSettings(context->getSettingsRef()))
 {
     key_order = KeyOrder(key_description.reverse_flags);
 

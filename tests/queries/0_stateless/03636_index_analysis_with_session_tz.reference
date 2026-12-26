@@ -36,6 +36,6 @@ Granules: 1/1
 
 -- Partitions EST timezone
 1
-Condition: (toStartOfDay(toDateTime(ts)) in [1756771200, 1756771200])
+Condition: true
 Parts: 1/1
 Granules: 1/1

@@ -65,9 +65,9 @@ public:
         /// For each function name, the name of a function that the substitute class has instead.
         std::vector<std::pair<String, String>> function_substitutions;
 
-        /// Whether the calls must have the same captured settings (`IFunctionBase::updateHash`). The index analysis does not
-        /// compare them: the key DAG captures the settings of the moment the table is loaded, not the settings that computed the
-        /// stored values, and a conversion function captures all format settings, so an unrelated setting stops the match.
+        /// Compare the full function state (`IFunctionBase::updateHash`). Index analysis compares only the result settings,
+        /// since a conversion captures unrelated format settings too. A predicate pushed into a subquery can have been built
+        /// with different result settings even when the subquery uses the settings of the key.
         bool compare_function_state = true;
 
         /// Whether the inputs with one name are in one class whatever their types. Otherwise their types must be equal without

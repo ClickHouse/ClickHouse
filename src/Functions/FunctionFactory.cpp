@@ -22,6 +22,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool use_legacy_to_time;
 }
 
@@ -40,7 +41,8 @@ void FunctionFactory::registerFunction(
     const std::string & name,
     FunctionCreator creator,
     FunctionDocumentation documentation,
-    Case case_sensitiveness)
+    Case case_sensitiveness,
+    FunctionResultSettings result_settings_)
 {
     if (!functions.emplace(name, FunctionFactoryData{creator, documentation}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is not unique", name);
@@ -57,18 +59,22 @@ void FunctionFactory::registerFunction(
                 name);
         case_insensitive_name_mapping[function_name_lowercase] = name;
     }
+
+    if (!result_settings_.empty())
+        registerResultSettings(name, result_settings_);
 }
 
 void FunctionFactory::registerFunction(
     const std::string & name,
     FunctionSimpleCreator creator,
     FunctionDocumentation documentation,
-    Case case_sensitiveness)
+    Case case_sensitiveness,
+    FunctionResultSettings result_settings_)
 {
     registerFunction(name, [my_creator = std::move(creator)](ContextPtr context)
     {
         return std::make_unique<FunctionToOverloadResolverAdaptor>(my_creator(context));
-    }, std::move(documentation), std::move(case_sensitiveness));
+    }, std::move(documentation), std::move(case_sensitiveness), result_settings_);
 }
 
 
@@ -76,6 +82,39 @@ const SecretArgumentsSpec * FunctionFactory::tryGetSecretArgumentsSpec(const std
 {
     auto it = secret_arguments.find(getCanonicalNameIfAny(getAliasToOrName(name)));
     return it == secret_arguments.end() ? nullptr : &it->second;
+}
+
+void FunctionFactory::registerResultSettings(const std::string & name, FunctionResultSettings settings)
+{
+    auto function = functions.find(name);
+    chassert(function != functions.end());
+
+    static const Settings default_settings;
+    RegisteredResultSettings entry;
+    for (const auto & setting : settings)
+    {
+        size_t index = Settings::getIndexOfBuiltinByOffset(*setting.offset);
+        /// A function can read the same setting from different contexts depending on its argument types.
+        if (std::ranges::any_of(entry.settings, [&](const auto & other) { return other == setting && other.source == setting.source; }))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the result setting '{}' of the function '{}' is repeated",
+                Settings::getNameOfBuiltin(index), name);
+        /// `system.functions` lists each setting once.
+        if (!std::ranges::contains(entry.indices, index))
+            entry.names.emplace_back(Settings::getNameOfBuiltin(index));
+        entry.settings.push_back(setting);
+        entry.indices.push_back(index);
+        entry.defaults.push_back(default_settings.getByIndex(index));
+    }
+
+    auto [it, inserted] = result_settings.emplace(name, std::move(entry));
+    chassert(inserted);
+    result_settings_by_creator.emplace(&function->second.first, &it->second);
+}
+
+const RegisteredResultSettings * FunctionFactory::tryGetResultSettings(const std::string & name) const
+{
+    auto it = result_settings.find(getCanonicalNameIfAny(getAliasToOrName(name)));
+    return it == result_settings.end() ? nullptr : &it->second;
 }
 
 bool FunctionFactory::hasArgumentSecretsIgnoringCase(const std::string & name) const
@@ -183,9 +222,48 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
     }
 
     if (canonical_creator)
+    {
         res->setFactoryHandle(canonical_creator);
 
+        /// A function created without a context uses the defaults of the settings.
+        if (auto settings_it = result_settings_by_creator.find(canonical_creator); settings_it != result_settings_by_creator.end())
+            captureResultSettings(*settings_it->second, *res, context);
+    }
+
     return res;
+}
+
+Field RegisteredResultSettings::getValue(size_t i, const Context & context) const
+{
+    /// `MergeTree` builds keys with the global context, but `DateLUT::instance` still sees the current query.
+    if (settings[i] == FunctionResultSetting(Setting::session_timezone)
+        && settings[i].source != FunctionResultSetting::Source::FormatSettings && !context.hasQueryContext())
+    {
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            return query_context->getSettingsRef().getByIndex(indices[i]);
+    }
+    return context.getSettingsRef().getByIndex(indices[i]);
+}
+
+void FunctionFactory::captureResultSettings(const RegisteredResultSettings & registered, const IFunctionOverloadResolver & resolver, const ContextPtr & context)
+{
+    if (!context)
+        return;
+    std::shared_ptr<CapturedResultSettings> captured;
+    for (size_t i = 0; i < registered.indices.size(); ++i)
+    {
+        Field value = registered.getValue(i, *context);
+        if (value == registered.defaults[i])
+            continue;
+        if (!captured)
+        {
+            captured = std::make_shared<CapturedResultSettings>();
+            captured->registered = &registered;
+        }
+        captured->changed.emplace_back(i, std::move(value));
+    }
+    if (captured)
+        resolver.setCapturedResultSettings(std::move(captured));
 }
 
 FunctionOverloadResolverPtr FunctionFactory::tryGet(

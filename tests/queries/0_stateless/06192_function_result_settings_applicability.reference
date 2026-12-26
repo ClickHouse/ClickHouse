@@ -1,0 +1,39 @@
+cast to a number	1
+number to string	1
+start of month of a date	2024-01-03
+json string of a number	1
+lambda with a constant	1
+folded constant	1
+nullable number	1
+time written in a time zone	1
+json string of a bool	1
+json string of a number with a time format	1
+folded array	1
+cast to a number with an ip setting	1
+folded array of a variant	1
+unix timestamp of a time	1
+split without a limit	1
+equals of raw time expected	1
+equals of raw time	1
+json extract inference expected	1
+json extract inference	1
+wide number of a dynamic expected	1
+wide number of a dynamic	1
+uuid of a dynamic expected	1
+uuid of a dynamic	1
+json string of a wide number expected	1
+json string of a wide number	1
+json string of a map of bools expected	1
+json string of a map of bools	1
+tuple to json expected	1
+tuple to json	1
+bool in a dynamic expected	1
+bool in a dynamic	1
+least of date and time expected	1
+least of date and time	1
+tuple plus expected	1
+array resize expected	1
+array resize	1
+utc timestamp expected	1
+utc timestamp	1
+tuple plus	1

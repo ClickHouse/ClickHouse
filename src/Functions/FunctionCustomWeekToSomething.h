@@ -1,8 +1,14 @@
 #pragma once
+#include <Core/Settings.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunctionCustomWeek.h>
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -16,6 +22,15 @@ class FunctionCustomWeekToSomething final : public IFunctionCustomWeek<Transform
 {
 public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionCustomWeekToSomething>(); }
+
+    /// `session_timezone`: text without a time zone argument is parsed in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & /*setting*/, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return !arguments.empty() && arguments.size() < 3 && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
 
     [[nodiscard]] String getSignatureString() const override
     {

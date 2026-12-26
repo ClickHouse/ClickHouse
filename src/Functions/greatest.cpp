@@ -1,4 +1,6 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Core/AccurateComparison.h>
 #include <Functions/LeastGreatestGeneric.h>
@@ -84,6 +86,17 @@ using GreatestImpl = std::conditional_t<!NumberTraits::LeastGreatestSpecialCase<
 struct NameGreatest { static constexpr auto name = "greatest"; };
 using FunctionGreatest = FunctionBinaryArithmetic<GreatestImpl, NameGreatest>;
 
+namespace Setting
+{
+extern const SettingsBool least_greatest_legacy_null_behavior;
+extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
+}
+
+/// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+constexpr FunctionResultSetting result_settings[]
+    = {Setting::least_greatest_legacy_null_behavior, Setting::decimal_check_overflow, Setting::session_timezone};
+
 REGISTER_FUNCTION(Greatest)
 {
     FunctionDocumentation::Description description = R"(
@@ -144,7 +157,7 @@ SELECT greatest(toDateTime32('2025-01-02 12:00:00'), toDateTime64('2025-01-01 12
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Conditional;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<LeastGreatestOverloadResolver<LeastGreatest::Greatest, FunctionGreatest>>(documentation, FunctionFactory::Case::Insensitive);
+    factory.registerFunction(NameGreatest::name, &LeastGreatestOverloadResolver<LeastGreatest::Greatest, FunctionGreatest>::create, documentation, FunctionFactory::Case::Insensitive, result_settings);
 }
 
 }

@@ -2,7 +2,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/ITupleFunction.h>
 #include <Functions/castTypeToEither.h>
 
@@ -12,6 +14,13 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
+
+constexpr FunctionResultSetting tuple_hamming_distance_result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
 
 /// tupleHammingDistance function: (Tuple(...), Tuple(...))-> N
 /// Return the number of non-equal tuple elements
@@ -27,6 +36,20 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The elements are compared with `notEquals`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        const auto * left = arguments.size() == 2 ? typeid_cast<const DataTypeTuple *>(arguments[0].get()) : nullptr;
+        const auto * right = arguments.size() == 2 ? typeid_cast<const DataTypeTuple *>(arguments[1].get()) : nullptr;
+        if (!left || !right || left->getElements().size() != right->getElements().size())
+            return true;
+        for (size_t i = 0; i < left->getElements().size(); ++i)
+            if (comparisonResultDependsOnSetting(setting, left->getElements()[i], right->getElements()[i]))
+                return true;
+        return false;
+    }
 
     /// Documentation-only — the result is the sum of `notEquals` results across
     /// matched tuple elements, so its width depends on the input tuple size
@@ -181,6 +204,8 @@ SELECT
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Tuple;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTupleHammingDistance>(documentation);
+    factory.registerFunction(
+        FunctionTupleHammingDistance::name, &FunctionTupleHammingDistance::create, documentation, FunctionFactory::Case::Sensitive,
+        tuple_hamming_distance_result_settings);
 }
 }

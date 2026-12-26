@@ -7,8 +7,10 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/formatString.h>
 #include <IO/WriteHelpers.h>
@@ -16,6 +18,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
 extern const int ILLEGAL_COLUMN;
@@ -27,6 +34,15 @@ namespace
 class ConcatWithSeparatorImpl final : public IFunction
 {
 public:
+    /// `session_timezone`: a time without an explicit time zone is written as text in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return defaultTextResultDependsOnSetting(setting, arguments);
+    }
+
     ConcatWithSeparatorImpl(ContextPtr context_, const char * name_, bool is_injective_)
         : context(context_), function_name(name_), injective(is_injective_) {}
 
@@ -179,6 +195,15 @@ private:
 class ConcatWithSeparatorIgnoreNullsImpl final : public IFunction
 {
 public:
+    /// `session_timezone`: a time without an explicit time zone is written as text in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return defaultTextResultDependsOnSetting(setting, arguments);
+    }
+
     static constexpr auto name = "concatWithSeparatorIgnoreNulls";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<ConcatWithSeparatorIgnoreNullsImpl>(); }
@@ -374,8 +399,10 @@ Values of types other than `String` and `FixedString` are converted to strings u
         .category = FunctionDocumentation::Category::String
     };
 
-    factory.registerFunction("concatWithSeparator", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparator", false); }, documentation);
-    factory.registerFunction("concatWithSeparatorAssumeInjective", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparatorAssumeInjective", true); }, documentation_injective);
+    factory.registerFunction("concatWithSeparator", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparator", false); }, documentation,
+        FunctionFactory::Case::Sensitive, ConcatWithSeparatorImpl::result_settings);
+    factory.registerFunction("concatWithSeparatorAssumeInjective", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparatorAssumeInjective", true); }, documentation_injective,
+        FunctionFactory::Case::Sensitive, ConcatWithSeparatorImpl::result_settings);
     factory.registerFunction<ConcatWithSeparatorIgnoreNullsImpl>(documentation_ignore_nulls);
 
     /// Compatibility with Spark and MySQL:

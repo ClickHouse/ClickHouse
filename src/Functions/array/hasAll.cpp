@@ -51,7 +51,7 @@ Code: 386. DB::Exception: There is no supertype for types UInt8, String because 
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionArrayHasAll>>(documentation);
+    factory.registerFunction<FunctionWithLowCardinalityFastPath<FunctionArrayHasAll>>(documentation, FunctionFactory::Case::Sensitive, has_all_any_result_settings);
 }
 
 }
