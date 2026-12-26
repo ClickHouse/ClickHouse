@@ -22,13 +22,13 @@
 4194304
 4194304
 0	[2,NULL]	[]
-1	[2,NULL]	[2,NULL]
-2	[2,2]	[2,2]
+1	[NULL]	[2,NULL]
+2	[2,NULL]	[2,2]
 3	[2,NULL]	[]
 4	[4]	[2,NULL]
-5	[2,NULL]	[2,NULL]
+5	[NULL,NULL]	[2,NULL]
 6	[2,NULL]	[]
-7	[2,NULL]	[2,NULL]
+7	[NULL]	[2,NULL]
 0	[1,0]	[1]
 1	[1,NULL]	[1]
 2	[1,2]	[1]

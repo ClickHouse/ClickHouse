@@ -20,4 +20,7 @@ inf
 []
 [NULL]
 [0]
-[0]
+[NULL]
+[1,NULL]	[1,NULL]	[1,0]	[1,0]	[1,NULL]	[1,NULL]	[1,NULL]
+[NULL,2]	[2,0]	[1,NULL,0]
+[1]	[1]
