@@ -19,6 +19,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/TableQualifiers.h>
 #include <Analyzer/Utils.h>
 #include <Common/Logger.h>
 #include <Common/NaNUtils.h>
@@ -3350,6 +3351,55 @@ void ReadFromMerge::convertAndFilterSourceStream(
             auto drop_columns_step = std::make_unique<ExpressionStep>(current_header_ptr, std::move(drop_columns_dag));
             drop_columns_step->setStepDescription("Remove the columns read for the child that the Merge table resolves otherwise");
             child.plan.addStep(std::move(drop_columns_step));
+        }
+    }
+
+    /// A child read above `FetchColumns` is planned as a query of its own, which numbers its table qualifiers from 1,
+    /// while the header is named with this query's alias of the `Merge` table. A child header of the same width is
+    /// paired by position below, so it is renamed only when it returns a read column that the header does not have:
+    /// the parent of a subcolumn, which the extraction below looks up by the header's name.
+    if (processed_stage != QueryProcessingStage::FetchColumns && outer_query_info.table_expression
+        && !outer_query_info.table_expression->getAlias().empty())
+    {
+        const auto & qualifier = outer_query_info.table_expression->getAlias();
+        auto child_header = child.plan.getCurrentHeader();
+        ActionsDAG requalify_dag(child_header->getColumnsWithTypeAndName());
+        NameSet names = child_header->getNameSet();
+
+        /// `__tableN.` is the child's qualifier only when its tail is a column the child reads, else user text (a lambda argument).
+        std::unordered_set<String> genuine_tails;
+        NameSet read_columns_with_qualifier;
+        for (const auto & column_name : column_names_read)
+        {
+            genuine_tails.insert(backQuoteIfNeed(column_name));
+            read_columns_with_qualifier.insert(backQuoteIfNeed(qualifier) + "." + backQuoteIfNeed(column_name));
+        }
+
+        std::unordered_set<String> header_qualifiers;
+        for (const auto & column : header)
+            collectGeneratedTableQualifiers(column.name, genuine_tails, header_qualifiers);
+
+        bool requalified = false;
+        bool needs_header_names = child_header->columns() != header.columns();
+        for (auto & output : requalify_dag.getOutputs())
+        {
+            if (header.has(output->result_name))
+                continue;
+
+            auto requalified_name = normalizeGeneratedTableQualifiers(output->result_name, &genuine_tails, qualifier, &header_qualifiers);
+            if (!names.insert(requalified_name).second)
+                continue;
+
+            needs_header_names |= read_columns_with_qualifier.contains(requalified_name) && !header.has(requalified_name);
+            output = &requalify_dag.addAlias(*output, std::move(requalified_name));
+            requalified = true;
+        }
+
+        if (requalified && needs_header_names)
+        {
+            auto requalify_step = std::make_unique<ExpressionStep>(child_header, std::move(requalify_dag));
+            requalify_step->setStepDescription("Name the columns with the qualifier of the Merge table");
+            child.plan.addStep(std::move(requalify_step));
         }
     }
 
