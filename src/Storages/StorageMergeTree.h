@@ -342,7 +342,13 @@ private:
             bool optimize_skip_merged_partitions = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
-    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
+    /// `force_sync` makes the commit durable before returning: the covering parts must have been created with
+    /// `force_sync` as well, and the parent table directory is synced before the commit. A failed sync throws.
+    DataPartsVector renameAndCommitEmptyParts(
+        MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately, bool force_sync = false);
+
+    /// Syncs the table data directory on every disk holding one of `parts`. Throws if a sync fails.
+    void syncTableDirectoryOnDisksOf(const MutableDataPartsVector & parts) const;
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.

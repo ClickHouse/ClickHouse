@@ -22,6 +22,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
+#include <Disks/IDisk.h>
 #include <Disks/supportWritingWithAppend.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/copyData.h>
@@ -4548,12 +4549,14 @@ static FutureNewEmptyParts initCoverageWithNewEmptyParts(const DataPartsVector &
 }
 
 static std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_guard>> createEmptyDataParts(
-    MergeTreeData & data, FutureNewEmptyParts & future_parts, const MergeTreeTransactionPtr & txn)
+    MergeTreeData & data, FutureNewEmptyParts & future_parts, const MergeTreeTransactionPtr & txn, bool force_sync = false)
 {
     std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_guard>> data_parts;
     for (auto & part: future_parts)
     {
-        auto [new_data_part, tmp_dir_holder] = data.createEmptyPart(part.part_info, part.partition, part.part_name, part.metadata_snapshot, txn, std::move(part.patch_part_index));
+        auto [new_data_part, tmp_dir_holder] = data.createEmptyPart(
+            part.part_info, part.partition, part.part_name, part.metadata_snapshot, txn,
+            std::move(part.patch_part_index), force_sync);
         data_parts.first.emplace_back(std::move(new_data_part));
         data_parts.second.emplace_back(std::move(tmp_dir_holder));
     }
@@ -4653,7 +4656,8 @@ void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVect
 }
 
 
-DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately)
+DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
+    MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately, bool force_sync)
 {
     DataPartsVector covered_parts;
     size_t next_part_index = 0;
@@ -4714,6 +4718,12 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVect
     {
         transaction.renameParts();
 
+        /// The renames are durable only once the directory holding the entries is synced, which is the
+        /// parent table directory, not the part directories. Sync it before the commit, so that a failed
+        /// sync rolls the operation back instead of acknowledging a removal that may not survive a power loss.
+        if (force_sync)
+            syncTableDirectoryOnDisksOf(new_parts);
+
         /// The parts are already renamed on disk, so the rollback has to deal with them, as when committing their metadata fails.
         fiu_do_on(FailPoints::mt_throw_after_renaming_empty_parts,
         {
@@ -4739,6 +4749,22 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVect
     dropDeduplicationLogParts(removed_parts);
 
     return removed_parts;
+}
+
+void StorageMergeTree::syncTableDirectoryOnDisksOf(const MutableDataPartsVector & parts) const
+{
+    std::unordered_set<String> synced_disks;
+    auto policy = getStoragePolicy();
+    for (const auto & part : parts)
+    {
+        const String & disk_name = part->getDataPartStorage().getDiskName();
+        if (!synced_disks.insert(disk_name).second)
+            continue;
+        /// A disk without directory sync (e.g. object storage) returns nullptr.
+        /// `sync` throws on failure, unlike the destructor of the guard, which only logs it.
+        if (SyncGuardPtr guard = policy->getDiskByName(disk_name)->getDirectorySyncGuard(relative_data_path))
+            guard->sync();
+    }
 }
 
 void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts)
@@ -4826,8 +4852,8 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
                      fmt::join(getPartsNames(future_parts), ", "), fmt::join(getPartsNames(parts), ", "),
                      transaction.getTID());
 
-            auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-            renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
+            auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn, /*force_sync=*/true);
+            renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately, /*force_sync=*/true);
 
             PartLog::addNewParts(query_context, PartLog::createPartLogEntries(new_data_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
 
@@ -4899,8 +4925,11 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
                          fmt::join(getPartsNames(future_parts), ", "), fmt::join(getPartsNames({part}), ", "),
                          transaction.getTID());
 
-                auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
+                /// A DETACH must not sync: its clone to `detached/` is not synced, so a durable removal
+                /// paired with a non-durable clone could lose the data after a power loss.
+                const bool force_sync = !detach;
+                auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn, force_sync);
+                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately, force_sync);
 
                 if (detach)
                     clonePartsToDetached(removed_parts, query_context);
@@ -5028,8 +5057,10 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
                      transaction.getTID());
 
 
-            auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
+            /// Not for DETACH: see `dropPart`.
+            const bool force_sync = !detach;
+            auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn, force_sync);
+            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately, force_sync);
 
             if (detach)
                 clonePartsToDetached(removed_parts, query_context);

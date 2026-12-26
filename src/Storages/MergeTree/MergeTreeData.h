@@ -1767,11 +1767,14 @@ public:
     /// on read again.
     static StorageMetadataPtr getMetadataSnapshotForEmptyPart(const IMergeTreeDataPart & source_part);
 
+    /// `force_sync` fsyncs the part's files and its directory regardless of the (default-off)
+    /// `fsync_after_insert` / `fsync_part_directory` settings, and throws if any of the syncs fails.
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> createEmptyPart(
         MergeTreePartInfo & new_part_info, const MergeTreePartition & partition,
         const String & new_part_name, const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeTransactionPtr & txn,
-        std::optional<PatchPartIndex> patch_part_index) const;
+        std::optional<PatchPartIndex> patch_part_index,
+        bool force_sync = false) const;
 
     MergeTreeDataFormatVersion format_version;
 

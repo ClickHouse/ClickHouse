@@ -1,0 +1,9 @@
+truncate: failed
+truncate rows: 2000
+drop_partition: failed
+drop_partition rows: 2000
+drop_part: failed
+drop_part rows: 2000
+after reattach	2000	2
+drop_part rows: 1000
+truncate rows: 0
