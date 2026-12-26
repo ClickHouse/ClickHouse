@@ -39,6 +39,9 @@ Float64 negative zero
 Enum
 c
 c
+c
+c
+('c',2)
 Date32
 2020-01-02
 ('2020-01-02',2)
