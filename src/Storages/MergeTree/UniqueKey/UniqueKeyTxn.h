@@ -36,7 +36,8 @@ class PartitionWriteGuard;
 ///      committing transaction, so this precedes the commit;
 ///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
-/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write.
+/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write. A write that staged nothing, or
+/// that `abort` refused, waits for the newest committed part instead, so it reads the rows it lost to.
 /// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
 /// `stage` and `publish`, and optionally `prepare`.
 class IUniqueKeyCommit
@@ -111,6 +112,10 @@ public:
 private:
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
+
+    /// Waits until the committed Active parts are visible. Their csn is read under the guard, as a merge in flight could hide
+    /// the winner's part afterwards; the wait is outside it, so it blocks no other writer.
+    void waitForCommittedPartsVisible(const String & partition_id, std::optional<PartitionWriteGuard> & write_guard) const;
 
     /// The pessimistic write lock for a partition
     std::mutex & partitionLock(const String & partition_id);

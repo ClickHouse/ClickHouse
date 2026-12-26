@@ -39,8 +39,9 @@ SELECT count() FROM t_pr_join_fact ALL INNER JOIN
     ON t_pr_join_fact.k = r.k
 SETTINGS query_plan_optimize_join_order_limit = 0;
 
--- The read of the left side still goes to the replicas, while the join stays on the initiator: the `Join`
--- step is above the `Union` of the local read and `ReadFromParallelReplicas` instead of below it.
+-- The join is shipped with the read of the left side: the step that builds the sets of the subquery goes to the plan fragment
+-- with it, so the `Join` step is not above the `Union` of the local plan and `ReadFromParallelReplicas`.
+-- https://github.com/ClickHouse/ClickHouse/issues/141124
 SELECT
     arrayExists(x -> x LIKE '%ReadFromParallelReplicas%', plan) AS read_distributed,
     arrayFirstIndex(x -> x LIKE '%──Join%', plan) > 0
@@ -54,9 +55,8 @@ FROM
             ON t_pr_join_fact.k = r.k)
 );
 
--- With the sides swapped, the distributed read is the build side of the join that stays on the initiator.
--- The runtime filter must be built on the initiator from all rows instead of on each replica from its own
--- share of them, otherwise the probe side is pruned by a partial filter.
+-- With the sides swapped, the distributed read is the build side of the join, and the join is shipped with it: each replica
+-- builds the runtime filter from its share of the build side and applies it to the probe side of its own join.
 SET query_plan_join_swap_table = 'true';
 SET query_plan_optimize_join_order_limit = 10;
 SET query_plan_optimize_join_order_randomize = 0;
