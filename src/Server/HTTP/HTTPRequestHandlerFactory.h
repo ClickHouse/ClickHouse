@@ -2,12 +2,12 @@
 
 #include <Server/HTTP/HTTPRequestHandler.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
-class HTTPRequestHandlerFactory : private boost::noncopyable
+class HTTPRequestHandlerFactory : private noncopyable
 {
 public:
     virtual ~HTTPRequestHandlerFactory() = default;

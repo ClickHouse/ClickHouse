@@ -19,7 +19,7 @@
 #include <Common/HashTable/Prefetching.h>
 #include <Common/ProfileEvents.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <algorithm>
 #include <concepts>
@@ -640,7 +640,7 @@ struct ZeroValueStorage<false, Cell>
 
 // The HashTable
 template <typename Key, typename Cell, typename Hash, typename Grower, typename Allocator>
-class HashTable : private boost::noncopyable,
+class HashTable : private noncopyable,
                   protected Hash,
                   protected Allocator,
                   protected Cell::State,

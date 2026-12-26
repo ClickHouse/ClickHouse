@@ -46,7 +46,7 @@ void StorageSystemCurrentRoles::fillData(MutableColumns & res_columns, ContextPt
     for (const auto & role_id : roles_info->current_roles)
     {
         const String & role_name = roles_info->names_of_roles.at(role_id);
-        bool admin_option = roles_info->enabled_roles_with_admin_option.count(role_id);
+        bool admin_option = roles_info->enabled_roles_with_admin_option.contains(role_id);
         bool is_default = user && user->default_roles.match(role_id);
         add_row(role_name, admin_option, is_default);
     }

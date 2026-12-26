@@ -2,7 +2,7 @@
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Functions/GCDLCMImpl.h>
 
-#include <boost/integer/common_factor.hpp>
+#include <Common/greatestCommonDivisor.h>
 
 
 namespace DB
@@ -22,7 +22,7 @@ struct GCDImpl : public GCDLCMImpl<A, B, GCDImpl<A, B>, NameGCD>
     static ResultType applyImpl(A a, B b)
     {
         /// Fits into a signed `ResultType`: not larger than the absolute value of the nonzero signed argument.
-        return static_cast<ResultType>(boost::integer::gcd(Base::absoluteValue(a), Base::absoluteValue(b))); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
+        return static_cast<ResultType>(greatestCommonDivisor(Base::absoluteValue(a), Base::absoluteValue(b))); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
     }
 };
 

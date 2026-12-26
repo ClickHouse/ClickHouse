@@ -5,7 +5,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <base/EnumReflection.h>
 
 namespace DB
@@ -73,7 +73,7 @@ String getTimeSeriesInnerTableName(ViewTarget::Kind inner_table_kind, const Stor
         return getTimeSeriesInnerTableName("metrics", time_series_storage_id);
 
     String kind_str{magic_enum::enum_name(inner_table_kind)};
-    boost::algorithm::to_lower(kind_str);
+    toLowerASCII(kind_str);
     return getTimeSeriesInnerTableName(kind_str, time_series_storage_id);
 }
 

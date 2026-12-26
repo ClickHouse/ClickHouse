@@ -93,7 +93,7 @@ private:
 public:
     static constexpr size_t initial_bytes = _initial_bytes;
 
-    /// Do not use boost::noncopyable to avoid the warning about direct base
+    /// Do not use noncopyable to avoid the warning about direct base
     /// being inaccessible due to ambiguity, when derived classes are also
     /// noncopiable (-Winaccessible-base).
     AllocatorWithStackMemory(const AllocatorWithStackMemory&) = delete;

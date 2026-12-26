@@ -12,7 +12,7 @@ using BlobStorageLogWriterPtr = std::shared_ptr<BlobStorageLogWriter>;
 
 /// Helper class to write events to BlobStorageLog
 /// Can additionally hold some context information
-class BlobStorageLogWriter : private boost::noncopyable
+class BlobStorageLogWriter : private noncopyable
 {
 public:
     BlobStorageLogWriter() = default;

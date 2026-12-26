@@ -23,6 +23,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/TokenIterator.h>
 #include <Parsers/parseQuery.h>
+#include <unistd.h>
 
 
 namespace DB

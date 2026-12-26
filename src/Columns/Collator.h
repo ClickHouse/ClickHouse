@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -11,7 +11,7 @@
 struct UCollator;
 
 /// Represents available locales for collations.
-class AvailableCollationLocales : private boost::noncopyable
+class AvailableCollationLocales : private noncopyable
 {
 public:
 
@@ -38,7 +38,7 @@ private:
     AvailableLocalesMap locales_map;
 };
 
-class Collator : private boost::noncopyable
+class Collator : private noncopyable
 {
 public:
     explicit Collator(const std::string & locale_);

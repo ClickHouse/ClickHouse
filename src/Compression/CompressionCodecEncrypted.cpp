@@ -14,7 +14,7 @@
 #include "config.h"
 
 #if USE_SSL
-#    include <boost/algorithm/hex.hpp>
+#    include <Common/Hex.h>
 #    include <openssl/evp.h>
 #endif
 
@@ -250,14 +250,10 @@ void registerEncryptionCodec(CompressionCodecFactory & factory, EncryptionMethod
 
 String unhexKey(const String & hex)
 {
-    try
-    {
-        return boost::algorithm::unhex(hex);
-    }
-    catch (const std::exception &)
-    {
+    String key;
+    if (!tryUnhexString(hex, key))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read key_hex, check for valid characters [0-9a-fA-F] and length");
-    }
+    return key;
 }
 
 /// Firstly, write a byte, which shows if the nonce will be put in text (if it was defined in config)

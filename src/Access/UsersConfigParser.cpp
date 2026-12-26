@@ -39,7 +39,6 @@
 #include <optional>
 #include <string_view>
 #include <unordered_set>
-#include <boost/container/flat_set.hpp>
 
 
 namespace DB

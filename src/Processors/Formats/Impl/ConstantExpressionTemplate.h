@@ -28,9 +28,9 @@ class BlockMissingValues;
 /// It allows to parse and evaluate similar expressions without using heavy IParsers and ExpressionAnalyzer.
 /// Using ConstantExpressionTemplate for one expression is slower then evaluateConstantExpression(...),
 /// but it's significantly faster for batch of expressions
-class ConstantExpressionTemplate : boost::noncopyable
+class ConstantExpressionTemplate : noncopyable
 {
-    struct TemplateStructure : boost::noncopyable
+    struct TemplateStructure : ::noncopyable
     {
         TemplateStructure(LiteralsInfo & replaced_literals,
                           TokenIterator expression_begin, TokenIterator expression_end,
@@ -59,7 +59,7 @@ class ConstantExpressionTemplate : boost::noncopyable
 public:
     using TemplateStructurePtr = std::shared_ptr<const TemplateStructure>;
 
-    class Cache : boost::noncopyable
+    class Cache : ::noncopyable
     {
         UnorderedMapWithMemoryTracking<size_t, TemplateStructurePtr> cache;
         const size_t max_size;

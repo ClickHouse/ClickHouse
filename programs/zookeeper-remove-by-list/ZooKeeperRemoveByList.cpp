@@ -1,3 +1,4 @@
+#include <unistd.h>
 #include <list>
 #include <iostream>
 #include <Common/ZooKeeper/ZooKeeper.h>

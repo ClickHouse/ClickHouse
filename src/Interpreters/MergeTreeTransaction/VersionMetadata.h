@@ -87,7 +87,7 @@ struct TransactionInfoContext
 /// Base class for managing transactional metadata of data parts.
 /// Stores transaction IDs and commit sequence numbers for both creation and removal operations.
 /// Provides visibility checking for MVCC and handles metadata persistence.
-class VersionMetadata : public boost::noncopyable
+class VersionMetadata : public noncopyable
 {
 public:
     VersionMetadata(String part_name_, const IStorage * storage_);

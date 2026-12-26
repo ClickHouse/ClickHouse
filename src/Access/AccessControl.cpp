@@ -37,7 +37,7 @@
 #include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 #include <base/pathToString.h>
 #include <filesystem>
 #include <mutex>
@@ -157,7 +157,7 @@ public:
             throw Exception(ErrorCodes::UNKNOWN_SETTING,
                             "Setting {} is neither a builtin setting nor started with the prefix '{}"
                             "' registered for user-defined settings",
-                            String{setting_name}, boost::algorithm::join(registered_prefixes, "' or '"));
+                            String{setting_name}, fmt::join(registered_prefixes, "' or '"));
         }
 
         throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}'", String{setting_name});
@@ -1255,7 +1255,7 @@ std::shared_ptr<const EnabledRolesInfo> AccessControl::getEnabledRolesInfo(
 }
 
 
-std::shared_ptr<const EnabledRowPolicies> AccessControl::getEnabledRowPolicies(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles) const
+std::shared_ptr<const EnabledRowPolicies> AccessControl::getEnabledRowPolicies(const UUID & user_id, const std::flat_set<UUID> & enabled_roles) const
 {
     return row_policy_cache->getEnabledRowPolicies(user_id, enabled_roles);
 }
@@ -1274,7 +1274,7 @@ std::shared_ptr<const EnabledRowPolicies> AccessControl::tryGetDefaultRowPolicie
 std::shared_ptr<const EnabledQuota> AccessControl::getEnabledQuota(
     const UUID & user_id,
     const String & user_name,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const std::shared_ptr<Poco::Net::IPAddress> & address,
     const String & forwarded_address,
     const String & custom_quota_key) const
@@ -1315,7 +1315,7 @@ std::vector<QuotaUsage> AccessControl::getAllQuotasUsage() const
 std::shared_ptr<const EnabledSettings> AccessControl::getEnabledSettings(
     const UUID & user_id,
     const SettingsProfileElements & settings_from_user,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const SettingsProfileElements & settings_from_enabled_roles) const
 {
     return settings_profiles_cache->getEnabledSettings(user_id, settings_from_user, enabled_roles, settings_from_enabled_roles);
@@ -1324,7 +1324,7 @@ std::shared_ptr<const EnabledSettings> AccessControl::getEnabledSettings(
 std::shared_ptr<const SettingsProfilesInfo> AccessControl::getEnabledSettingsInfo(
     const UUID & user_id,
     const SettingsProfileElements & settings_from_user,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const SettingsProfileElements & settings_from_enabled_roles) const
 {
     return getEnabledSettings(user_id, settings_from_user, enabled_roles, settings_from_enabled_roles)->getInfo();

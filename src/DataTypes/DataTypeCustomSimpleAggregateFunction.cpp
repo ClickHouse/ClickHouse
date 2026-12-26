@@ -22,7 +22,7 @@
 #include <Parsers/ParserDataType.h>
 #include <Parsers/parseQuery.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 
 namespace DB
@@ -69,7 +69,7 @@ void DataTypeCustomSimpleAggregateFunction::checkSupportedFunctions(const Aggreg
     if (std::find(std::begin(supported_functions), std::end(supported_functions), function->getName()) == std::end(supported_functions))
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported aggregate function {}, supported functions are {}",
-                function->getName(), boost::algorithm::join(supported_functions, ","));
+                function->getName(), fmt::join(supported_functions, ","));
     }
 }
 

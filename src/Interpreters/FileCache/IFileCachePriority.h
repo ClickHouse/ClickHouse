@@ -30,7 +30,7 @@ struct CacheUsage;
 using CacheUsagePtr = std::shared_ptr<CacheUsage>;
 
 
-class IFileCachePriority : private boost::noncopyable
+class IFileCachePriority : private noncopyable
 {
     /// SplitFileCachePriority reaches its inner priorities through base references.
     friend class SplitFileCachePriority;
@@ -325,13 +325,13 @@ public:
     /// A cursor shared by the threads which run the same kind of eviction walk. A lone thread
     /// resets it and scans from the head in strict LRU order; overlapping threads resume where the
     /// previous one stopped, a clock-like order that is cheaper than rescanning the head each time.
-    class SharedEvictionCursor : private boost::noncopyable
+    class SharedEvictionCursor : private ::noncopyable
     {
     public:
         explicit SharedEvictionCursor(EvictionCursor cursor_) : cursor(cursor_) {}
 
         /// Counts the current thread as an evictor for as long as it may walk.
-        class ActiveEvictor : private boost::noncopyable
+        class ActiveEvictor : private ::noncopyable
         {
         public:
             explicit ActiveEvictor(SharedEvictionCursor & shared_) : shared(shared_)
@@ -432,7 +432,7 @@ public:
     /// A space holder implementation, which allows to take hold of
     /// some space in cache given that this space was freed.
     /// Takes hold of the space in constructor and releases it in destructor.
-    class HoldSpace : private boost::noncopyable
+    class HoldSpace : private ::noncopyable
     {
     public:
         HoldSpace(

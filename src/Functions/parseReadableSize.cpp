@@ -1,11 +1,11 @@
 #include <base/types.h>
-#include <boost/algorithm/string/case_conv.hpp>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
 #include <Common/FunctionDocumentation.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -179,7 +179,7 @@ private:
 
         String unit;
         readStringUntilWhitespace(unit, buf);
-        boost::algorithm::to_lower(unit);
+        toLowerASCII(unit);
         auto iter = scale_factors.find(unit);
         if (iter == scale_factors.end())
         {

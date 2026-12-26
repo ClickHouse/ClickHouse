@@ -13,7 +13,7 @@
 #include <memory>
 #include <optional>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <fmt/format.h>
 
 class SipHash;
@@ -60,7 +60,7 @@ struct SerializationInfoSettings;
   *
   * DataType is totally immutable object. You can always share them.
   */
-class IDataType : private boost::noncopyable
+class IDataType : private noncopyable
 {
 public:
     IDataType();

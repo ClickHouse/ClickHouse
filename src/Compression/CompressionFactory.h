@@ -17,7 +17,7 @@
 #include <source_location>
 #include <utility>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -74,7 +74,7 @@ private:
 
 /** Creates a codec object by name of compression algorithm family and parameters.
  */
-class CompressionCodecFactory final : private boost::noncopyable
+class CompressionCodecFactory final : private noncopyable
 {
 protected:
     using Creator = std::function<CompressionCodecPtr(const ASTPtr & parameters)>;

@@ -50,7 +50,7 @@ namespace ErrorCodes
 
 namespace
 {
-    struct AsyncReadIncrement : boost::noncopyable
+    struct AsyncReadIncrement : ::noncopyable
     {
         explicit AsyncReadIncrement(std::shared_ptr<AsyncReadCounters> counters_)
             : counters(counters_)

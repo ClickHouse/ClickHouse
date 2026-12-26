@@ -12,7 +12,7 @@
 #include <Common/logger_useful.h>
 
 #include <span>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <fmt/ranges.h>
 
 namespace DB
@@ -187,7 +187,7 @@ private:
 }
 
 /// Source block + list of selected rows. See detail::Selector for more details.
-struct ScatteredBlock : private boost::noncopyable
+struct ScatteredBlock : private noncopyable
 {
     using Selector = detail::Selector;
     using Indexes = Selector::Indexes;

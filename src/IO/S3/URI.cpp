@@ -12,8 +12,7 @@
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/parseURI.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <aws/s3/S3EndpointProvider.h>
@@ -79,9 +78,9 @@ String maskedURIString(const Poco::URI & uri)
     /// would not see the parameters. Put the '?' back: `toString` encodes '%' itself as `%25`, so a `%3F` can only
     /// come from a '?'. Only then put the '%' back, so a percent-encoded parameter name reads as written. Only the
     /// path is encoded: `toString` appends a raw query as is, and a folded query leaves none.
-    boost::replace_all(result, "%3F", "?");
+    replaceAll(result, "%3F", "?");
     if (uri.getRawQuery().empty())
-        boost::replace_all(result, "%25", "%");
+        replaceAll(result, "%25", "%");
     maskURICredentials(result);
     return result;
 }
@@ -264,7 +263,7 @@ bool URI::tryInitVirtualHostedStyle(bool is_using_aws_private_link_interface, bo
         key = uri.getPath().substr(1);
     }
 
-    boost::to_upper(name);
+    toUpperASCII(name);
     if (name == "COS")
         storage_name = "COSN";
     else

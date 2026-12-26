@@ -16,7 +16,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <algorithm>
 #include <set>
@@ -369,7 +369,7 @@ private:
 
 /// The buffered data of one SHARED path of a part with regions, serialized like a column of a Wide part with one state
 /// for the whole part: per substream its bytes, in memory or spilled, and the positions of its marks.
-class PathBuffer : private boost::noncopyable
+class PathBuffer : private noncopyable
 {
 public:
     /// Enumerates the path's substreams with `column`, the first block's, and serializes the prefix. `spiller_` is null

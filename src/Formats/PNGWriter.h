@@ -3,7 +3,7 @@
 #include <cstddef>
 
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -26,7 +26,7 @@ class WriteBuffer;
   *   - a still image, with `writeImage`;
   *   - an animation (APNG), with `writeAnimationHeader`, then one `writeFrame` per frame, then `writeEnd`.
   */
-class PNGWriter : private boost::noncopyable
+class PNGWriter : private noncopyable
 {
 public:
     /// The largest frame count an `acTL` chunk can declare. `num_frames` is a 31-bit value, and decoders

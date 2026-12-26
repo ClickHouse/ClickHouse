@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -45,7 +45,7 @@ struct TableFunctionFactoryData
 
 /** Lets you get a table function by its name.
   */
-class TableFunctionFactory final: private boost::noncopyable, public IFactoryWithAliases<TableFunctionFactoryData>
+class TableFunctionFactory final: private noncopyable, public IFactoryWithAliases<TableFunctionFactoryData>
 {
 public:
     static TableFunctionFactory & instance();

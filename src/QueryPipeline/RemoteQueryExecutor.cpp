@@ -41,6 +41,8 @@
 
 #include <base/scope_guard.h>
 
+#include <flat_set>
+
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -803,7 +805,7 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (context->getSettingsRef()[Setting::push_external_roles_in_interserver_queries])
     {
         auto user = context->getAccessControl().read<User>(modified_client_info.initial_user, false);
-        boost::container::flat_set<String> granted_roles;
+        std::flat_set<String> granted_roles;
         if (user)
         {
             const auto & access_control = context->getAccessControl();

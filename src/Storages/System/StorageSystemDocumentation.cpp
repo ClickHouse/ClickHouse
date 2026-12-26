@@ -58,7 +58,6 @@
 #include <vector>
 
 #include <Poco/String.h>
-#include <boost/algorithm/string/trim.hpp>
 
 
 namespace DB
@@ -319,11 +318,11 @@ String composeMarkdown(
     const String & parent,
     const std::vector<String> & related)
 {
-    String result = boost::algorithm::trim_copy(description);
+    String result = String(trimWhitespace(description));
 
     auto add_block = [&](std::string_view title, const String & body, bool as_code)
     {
-        const String trimmed = boost::algorithm::trim_copy(body);
+        const String trimmed = String(trimWhitespace(body));
         if (trimmed.empty())
             return;
         if (!result.empty())
@@ -337,7 +336,7 @@ String composeMarkdown(
             result += trimmed;
     };
 
-    const String trimmed_syntax = boost::algorithm::trim_copy(syntax);
+    const String trimmed_syntax = String(trimWhitespace(syntax));
     /// Do not append structured syntax when the description already documents it, whether verbatim or as a
     /// dedicated Markdown section whose formatting or punctuation differs from the structured representation.
     if (!trimmed_syntax.empty() && !descriptionDocumentsSyntax(result) && !result.contains(trimmed_syntax))
@@ -347,7 +346,7 @@ String composeMarkdown(
     add_block("Returned value", returned_value, /*as_code=*/ false);
     add_block("Examples", examples, /*as_code=*/ false);
 
-    const String introduced = boost::algorithm::trim_copy(introduced_in);
+    const String introduced = String(trimWhitespace(introduced_in));
     if (!introduced.empty())
     {
         if (!result.empty())
@@ -355,7 +354,7 @@ String composeMarkdown(
         result += "**Introduced in:** " + introduced;
     }
 
-    const String enclosing = boost::algorithm::trim_copy(parent);
+    const String enclosing = String(trimWhitespace(parent));
     if (!enclosing.empty())
     {
         if (!result.empty())
@@ -384,7 +383,7 @@ String renderDoc(const Documentation & doc)
 {
     /// A full-page description is already the complete document, published on the website as-is.
     if (isFullPageDescription(doc.description))
-        return boost::algorithm::trim_copy(doc.description);
+        return String(trimWhitespace(doc.description));
 
     return composeMarkdown(
         doc.description,
@@ -402,7 +401,7 @@ String renderFunctionDoc(const FunctionDocumentation & doc)
 {
     /// A full-page description is already the complete document, published on the website as-is.
     if (isFullPageDescription(doc.description))
-        return boost::algorithm::trim_copy(doc.description);
+        return String(trimWhitespace(doc.description));
 
     return composeMarkdown(
         doc.description,
@@ -905,7 +904,7 @@ void appendSettingHistory(String & result, const std::vector<SettingHistoryEntry
             result += "the default value changed from " + renderSettingValue(fieldToString(change.previous_value))
                 + " to " + renderSettingValue(fieldToString(change.new_value)) + ".";
 
-        const String reason = boost::algorithm::trim_copy(change.reason);
+        const String reason = String(trimWhitespace(change.reason));
         if (!reason.empty())
             result += " " + reason;
     }
@@ -921,7 +920,7 @@ String renderSettingDoc(
     SettingsTierType tier,
     const std::vector<SettingHistoryEntry> * history)
 {
-    String result = boost::algorithm::trim_copy(String(description));
+    String result = String(trimWhitespace(description));
 
     auto add_note = [&](const String & note)
     {
@@ -1084,7 +1083,7 @@ String renderSystemTableColumns(const String & table_name, const ColumnsDescript
     {
         if (column.default_desc.expression && column.default_desc.kind == ColumnDefaultKind::Alias)
         {
-            const String alias_comment = boost::algorithm::trim_copy(column.comment);
+            const String alias_comment = String(trimWhitespace(column.comment));
             if (!alias_comment.empty())
             {
                 /// An alias with its own comment documents a value rather than a spelling of another column
@@ -1104,18 +1103,18 @@ String renderSystemTableColumns(const String & table_name, const ColumnsDescript
         }
 
         regular_columns += "- `" + column.name + "` (" + formatSystemTableType(column.type->getName()) + ")";
-        const String column_comment = boost::algorithm::trim_copy(column.comment);
+        const String column_comment = String(trimWhitespace(column.comment));
         if (!column_comment.empty())
             regular_columns += " — " + indentMarkdownContinuation(column_comment);
         regular_columns += "\n";
     }
 
-    String result = boost::algorithm::trim_copy(regular_columns);
+    String result = String(trimWhitespace(regular_columns));
     if (!aliases.empty())
     {
         if (!result.empty())
             result += "\n\n";
-        result += "**Aliases:**\n\n" + boost::algorithm::trim_copy(aliases);
+        result += "**Aliases:**\n\n" + String(trimWhitespace(aliases));
     }
     return result;
 }
@@ -1145,7 +1144,7 @@ String renderDescriptionCatalog(std::vector<std::pair<String, String>> entries)
     String result;
     for (const auto & [name, description] : entries)
     {
-        const String trimmed_description = boost::algorithm::trim_copy(description);
+        const String trimmed_description = String(trimWhitespace(description));
         if (trimmed_description.empty())
             continue;
         if (!result.empty())
@@ -1185,12 +1184,12 @@ String normalizeMdxForMarkdown(String document)
         replaceAll(document, "</" + String(component) + ">", "");
     }
 
-    return boost::algorithm::trim_copy(document);
+    return String(trimWhitespace(document));
 }
 
 void appendSystemTableSection(String & result, std::string_view title, std::string_view anchor, const String & body)
 {
-    const String trimmed_body = boost::algorithm::trim_copy(body);
+    const String trimmed_body = String(trimWhitespace(body));
     if (trimmed_body.empty())
         return;
     if (!result.empty())
@@ -1219,7 +1218,7 @@ SystemTableCommentSections parseSystemTableComment(const String & comment)
         const std::string_view line(
             comment.data() + offset,
             line_end == String::npos ? comment.size() - offset : line_end - offset);
-        const String trimmed_line = boost::algorithm::trim_copy(String(line));
+        const String trimmed_line = String(trimWhitespace(line));
 
         if (trimmed_line == ".description")
         {
@@ -1259,10 +1258,10 @@ SystemTableCommentSections parseSystemTableComment(const String & comment)
         return result;
     }
 
-    result.description = boost::algorithm::trim_copy(result.description);
-    result.columns_notes = boost::algorithm::trim_copy(result.columns_notes);
-    result.examples = boost::algorithm::trim_copy(result.examples);
-    result.see_also = boost::algorithm::trim_copy(result.see_also);
+    result.description = String(trimWhitespace(result.description));
+    result.columns_notes = String(trimWhitespace(result.columns_notes));
+    result.examples = String(trimWhitespace(result.examples));
+    result.see_also = String(trimWhitespace(result.see_also));
     return result;
 }
 
@@ -1411,11 +1410,11 @@ void StorageSystemDocumentation::fillData(MutableColumns & res_columns, ContextP
 
     for (ProfileEvents::Event event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
         addRow(res_columns, EntityType::ProfileEvent, String(ProfileEvents::getName(event)),
-            boost::algorithm::trim_copy(String(ProfileEvents::getDocumentation(event))), PROFILE_EVENTS_SOURCE);
+            String(trimWhitespace(ProfileEvents::getDocumentation(event))), PROFILE_EVENTS_SOURCE);
 
     for (CurrentMetrics::Metric metric = CurrentMetrics::Metric(0); metric < CurrentMetrics::end(); ++metric)
         addRow(res_columns, EntityType::CurrentMetric, String(CurrentMetrics::getName(metric)),
-            boost::algorithm::trim_copy(String(CurrentMetrics::getDocumentation(metric))), CURRENT_METRICS_SOURCE);
+            String(trimWhitespace(CurrentMetrics::getDocumentation(metric))), CURRENT_METRICS_SOURCE);
 
     /// Asynchronous metrics and their descriptions are produced at runtime and held by the global instance.
     /// They are available only on the server (the instance may be absent, e.g. in clickhouse-local).
@@ -1423,7 +1422,7 @@ void StorageSystemDocumentation::fillData(MutableColumns & res_columns, ContextP
     {
         for (const auto & [name, value] : asynchronous_metrics->getValues())
             addRow(res_columns, EntityType::AsynchronousMetric, name,
-                value.documentation ? boost::algorithm::trim_copy(String(value.documentation)) : String{},
+                value.documentation ? String(trimWhitespace(value.documentation)) : String{},
                 makeRepoRelative(value.source));
     }
 

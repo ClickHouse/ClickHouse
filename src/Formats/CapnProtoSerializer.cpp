@@ -19,7 +19,7 @@
 #include <Columns/ColumnMap.h>
 #include <base/find_symbols.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -52,7 +52,7 @@ namespace
     const CapnProto::Field * findFieldByName(const CapnProto::StructSchema & struct_schema, const String & name)
     {
         for (const auto & field : struct_schema.getFields())
-            if (boost::to_lower_copy(name) == boost::to_lower_copy(field.name))
+            if (equalsCaseInsensitive(name, field.name))
                 return &field;
         return nullptr;
     }
@@ -321,13 +321,13 @@ namespace
                 auto all_values = enum_values.getValues();
                 UnorderedMapWithMemoryTracking<String, EnumType> ch_name_to_value;
                 for (auto & [name, value] : all_values)
-                    ch_name_to_value[to_lower ? boost::algorithm::to_lower_copy(name) : name] = value;
+                    ch_name_to_value[to_lower ? toLowerCopyASCII(name) : name] = value;
 
                 UnorderedMapWithMemoryTracking<String, UInt16> capnp_name_to_value;
                 for (size_t i = 0; i != enumerants.size(); ++i)
                 {
                     const String & capnp_name = enumerants[i];
-                    capnp_name_to_value[to_lower ? boost::algorithm::to_lower_copy(capnp_name) : capnp_name] = static_cast<UInt16>(i);
+                    capnp_name_to_value[to_lower ? toLowerCopyASCII(capnp_name) : capnp_name] = static_cast<UInt16>(i);
                 }
 
                 /// Check if ClickHouse names is a superset of CapnProto names.

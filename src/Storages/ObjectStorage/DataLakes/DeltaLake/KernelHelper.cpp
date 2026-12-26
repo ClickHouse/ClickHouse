@@ -28,7 +28,7 @@
 #include <mutex>
 #include <ranges>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <Poco/URI.h>
 
@@ -312,13 +312,13 @@ public:
         bool request_payer = false;
         for (const auto & header : object_storage->getS3StorageClient()->getClientConfiguration().extra_headers)
         {
-            if (boost::iequals(header.name, "x-amz-server-side-encryption-customer-key"))
+            if (equalsCaseInsensitive(header.name, "x-amz-server-side-encryption-customer-key"))
             {
                 set_option("aws_server_side_encryption", "sse-c");
                 set_option("aws_sse_customer_key_base64", header.value);
                 has_sse_customer_key = true;
             }
-            else if (boost::iequals(header.name, "x-amz-request-payer") && boost::iequals(std::string_view(header.value), "requester"))
+            else if (equalsCaseInsensitive(header.name, "x-amz-request-payer") && equalsCaseInsensitive(std::string_view(header.value), "requester"))
             {
                 set_option("aws_request_payer", "true");
                 request_payer = true;

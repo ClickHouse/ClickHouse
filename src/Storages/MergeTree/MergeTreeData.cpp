@@ -218,7 +218,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/formatReadable.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 #include <Common/Hex.h>
 #include <base/insertAtEnd.h>
@@ -231,6 +231,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -2877,7 +2878,7 @@ static void checkDimensionsAreInSortingKey(const StorageInMemoryMetadata & metad
         "which silently produces wrong results for queries that GROUP BY or filter on them. Add them to the "
         "sorting key (ORDER BY), or set 'allow_dimensions_outside_sorting_key = 1' if this is intentional "
         "(for example, when the columns are functionally dependent on the sorting key).",
-        boost::algorithm::join(offending_columns, ", "));
+        fmt::join(offending_columns, ", "));
 }
 
 void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const
@@ -3018,7 +3019,7 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
             if (!names_intersection.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Columns: {} listed both in columns to sum and in partition key. "
-                "That is not allowed.", boost::algorithm::join(names_intersection, ", "));
+                "That is not allowed.", fmt::join(names_intersection, ", "));
         }
 
         /// Check that summing columns are not in sorting key.
@@ -3034,7 +3035,7 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
             if (!names_intersection.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Columns: {} listed both in columns to sum and in sorting key. "
-                "That is not allowed.", boost::algorithm::join(names_intersection, ", "));
+                "That is not allowed.", fmt::join(names_intersection, ", "));
         }
     }
 
@@ -7179,7 +7180,7 @@ String backQuotedList(const std::vector<String> & identifiers)
     quoted.reserve(identifiers.size());
     for (const auto & identifier : identifiers)
         quoted.push_back(backQuoteIfNeed(identifier));
-    return boost::join(quoted, ", ");
+    return fmt::format("{}", fmt::join(quoted, ", "));
 }
 
 /// Special check for alters of VersionedCollapsingMergeTree version column
@@ -9194,7 +9195,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Cannot drop or clear column{} '{}', because all columns "
                                 "in part '{}' will be removed from disk. Empty parts are not allowed",
-                                postfix, boost::algorithm::join(dropped_columns, ", "), part->name);
+                                postfix, fmt::join(dropped_columns, ", "), part->name);
             }
         }
     }

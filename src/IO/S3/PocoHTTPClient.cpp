@@ -45,8 +45,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 
-#include <boost/algorithm/string.hpp>
-
 
 static const int SUCCESS_RESPONSE_MIN = 200;
 static const int SUCCESS_RESPONSE_MAX = 299;
@@ -240,7 +238,7 @@ void PocoHTTPClientConfiguration::updateSchemeAndRegion()
                 re2::RE2::PartialMatch(uri.getHost(), region_pattern, &matched_region)
                 || re2::RE2::PartialMatch(uri.getHost(), s3express_region_pattern, &matched_region))
             {
-                boost::algorithm::to_lower(matched_region);
+                toLowerASCII(matched_region);
                 region = matched_region;
             }
             else
@@ -734,7 +732,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
             for (const auto & [header_name, header_value] : request.GetHeaders())
             {
                 std::string lower_name(header_name);
-                boost::algorithm::to_lower(lower_name);
+                toLowerASCII(lower_name);
                 poco_request.set(lower_name, std::string(header_value));
             }
             for (const auto & header : extra_headers)
@@ -746,7 +744,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
                 if (!header.name.starts_with("x-amz-"))
                 {
-                    poco_request.set(boost::algorithm::to_lower_copy(header.name), String(header.value));
+                    poco_request.set(toLowerCopyASCII(header.name), String(header.value));
                 }
             }
 

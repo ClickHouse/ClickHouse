@@ -4,7 +4,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 #include <Common/logger_useful.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
@@ -23,7 +23,7 @@ namespace DB
 /// Owns one stateless-worker provider per configured worker cluster and resolves a query's
 /// `distributed_plan_worker_cluster` to it; the empty name is the default cluster (the flat
 /// `stateless_worker_client` block). Providers are built on first use and reused across queries.
-class StatelessWorkersProviderRegistry : private boost::noncopyable
+class StatelessWorkersProviderRegistry : private noncopyable
 {
 public:
     StatelessWorkersProviderRegistry();

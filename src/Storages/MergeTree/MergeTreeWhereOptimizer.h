@@ -9,7 +9,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <unordered_map>
@@ -36,7 +36,7 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 class ConditionSelectivityEstimator;
 using ConditionSelectivityEstimatorPtr = std::shared_ptr<ConditionSelectivityEstimator>;
-class MergeTreeWhereOptimizer : private boost::noncopyable
+class MergeTreeWhereOptimizer : private noncopyable
 {
 public:
     MergeTreeWhereOptimizer(

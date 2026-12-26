@@ -10,8 +10,8 @@
 #include <Interpreters/Context.h>
 #include <Storages/KeyDescription.h>
 #include <Poco/String.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/case_conv.hpp>
+#include <Common/StringUtils.h>
+#include <fmt/ranges.h>
 #include <Core/Settings.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -389,7 +389,7 @@ std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefi
     VectorWithMemoryTracking<String> alternatives = extensions;
 
     std::string compression_hint = compression_method;
-    boost::algorithm::to_lower(compression_hint);
+    toLowerASCII(compression_hint);
 
     if (compression_hint.empty() || compression_hint == "auto")
     {
@@ -416,7 +416,7 @@ std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefi
     if (alternatives.size() == 1)
         return prefix + "**." + alternatives.front();
 
-    return prefix + "**.{" + boost::algorithm::join(alternatives, ",") + "}";
+    return prefix + "**.{" + fmt::format("{}", fmt::join(alternatives, ",")) + "}";
 }
 
 std::string HiveStylePartitionStrategy::getPathForWrite(

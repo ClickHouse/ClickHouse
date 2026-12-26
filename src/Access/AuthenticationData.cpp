@@ -16,7 +16,7 @@
 
 #include <algorithm>
 
-#include <boost/algorithm/hex.hpp>
+#include <Common/Hex.h>
 
 #include "config.h"
 
@@ -227,16 +227,9 @@ String AuthenticationData::getPassword() const
 void AuthenticationData::setPasswordHashHex(const String & hash, std::optional<OneTimePasswordSecret> second_factor, bool validate)
 {
     Digest digest;
-    digest.resize(hash.size() / 2);
-
-    try
-    {
-        boost::algorithm::unhex(hash.begin(), hash.end(), digest.data());
-    }
-    catch (const std::exception &)
-    {
+    digest.reserve(hash.size() / 2);
+    if (!tryUnhexString(hash, digest))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read password hash in hex, check for valid characters [0-9a-fA-F] and length");
-    }
 
     setPasswordHashBinary(digest, std::move(second_factor), validate);
 }
@@ -249,7 +242,7 @@ String AuthenticationData::getPasswordHashHex() const
 
     String hex;
     hex.resize(password_hash.size() * 2);
-    boost::algorithm::hex(password_hash.begin(), password_hash.end(), hex.data());
+    hexString<false>(reinterpret_cast<UInt8 *>(hex.data()), password_hash.data(), password_hash.size());
     return hex;
 }
 

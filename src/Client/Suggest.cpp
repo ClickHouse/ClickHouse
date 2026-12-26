@@ -19,6 +19,7 @@
 #include <Client/Connection.h>
 #include <Client/LocalConnection.h>
 #include <Core/Settings.h>
+#include <unistd.h>
 
 
 namespace DB

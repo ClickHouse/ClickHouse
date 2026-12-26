@@ -4,7 +4,7 @@
 
 #include <fmt/core.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 #include <vector>
 
@@ -39,7 +39,7 @@ String PartBlockNumberRanges::dumpStructure() const
     dump.reserve(left_index.size());
     for (const auto & part : left_index)
         dump.push_back(fmt::format("({}, {})", part.second.left, part.second.right));
-    return fmt::format("[{}]", boost::algorithm::join(dump, ", "));
+    return fmt::format("[{}]", fmt::join(dump, ", "));
 }
 
 MergeTreeCursorPromoter::MergeTreeCursorPromoter(std::set<Int64> committing_parts_, PartBlockNumberRanges virtual_parts_)
@@ -73,7 +73,7 @@ String MergeTreeCursorPromoter::dumpStructure() const
     committing_parts_strs.reserve(committing_parts.size());
     for (const auto & part : committing_parts)
         committing_parts_strs.push_back(fmt::format("{}", part));
-    return fmt::format("committing: [{}], ranges: {}", boost::algorithm::join(committing_parts_strs, ", "), virtual_parts.dumpStructure());
+    return fmt::format("committing: [{}], ranges: {}", fmt::join(committing_parts_strs, ", "), virtual_parts.dumpStructure());
 }
 
 CursorPromotersMap constructPromoters(

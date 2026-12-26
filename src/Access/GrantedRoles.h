@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/UUID.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <vector>
 #include <unordered_map>
 
@@ -30,14 +30,14 @@ public:
     [[nodiscard]] bool isGranted(const UUID & role_) const;
     [[nodiscard]] bool isGrantedWithAdminOption(const UUID & role_) const;
 
-    [[nodiscard]] const boost::container::flat_set<UUID> & getGranted() const { return roles; }
-    [[nodiscard]] const boost::container::flat_set<UUID> & getGrantedWithAdminOption() const { return roles_with_admin_option; }
+    [[nodiscard]] const std::flat_set<UUID> & getGranted() const { return roles; }
+    [[nodiscard]] const std::flat_set<UUID> & getGrantedWithAdminOption() const { return roles_with_admin_option; }
 
     [[nodiscard]] std::vector<UUID> findGranted(const std::vector<UUID> & ids) const;
-    [[nodiscard]] std::vector<UUID> findGranted(const boost::container::flat_set<UUID> & ids) const;
+    [[nodiscard]] std::vector<UUID> findGranted(const std::flat_set<UUID> & ids) const;
     [[nodiscard]] std::vector<UUID> findGranted(const RolesOrUsersSet & ids) const;
     [[nodiscard]] std::vector<UUID> findGrantedWithAdminOption(const std::vector<UUID> & ids) const;
-    [[nodiscard]] std::vector<UUID> findGrantedWithAdminOption(const boost::container::flat_set<UUID> & ids) const;
+    [[nodiscard]] std::vector<UUID> findGrantedWithAdminOption(const std::flat_set<UUID> & ids) const;
     [[nodiscard]] std::vector<UUID> findGrantedWithAdminOption(const RolesOrUsersSet & ids) const;
 
     struct Element
@@ -64,7 +64,7 @@ public:
     void removeDependencies(const std::unordered_set<UUID> & ids);
 
 private:
-    boost::container::flat_set<UUID> roles;
-    boost::container::flat_set<UUID> roles_with_admin_option;
+    std::flat_set<UUID> roles;
+    std::flat_set<UUID> roles_with_admin_option;
 };
 }

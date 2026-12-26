@@ -4,7 +4,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <memory>
@@ -15,7 +15,7 @@ class DateLUTImpl;
 
 
 /// This class provides lazy initialization and lookup of singleton DateLUTImpl objects for a given timezone.
-class DateLUT : private boost::noncopyable
+class DateLUT : private noncopyable
 {
 public:
     /// Return DateLUTImpl instance for session timezone.

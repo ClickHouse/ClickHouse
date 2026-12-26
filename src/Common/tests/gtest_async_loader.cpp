@@ -1,4 +1,4 @@
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <gtest/gtest.h>
 
 #include <array>
@@ -1388,7 +1388,7 @@ TEST(AsyncLoader, SubJobs)
     t.loader.unpause();
 
     // An example of component with an asynchronous loading interface
-    class MyComponent : boost::noncopyable {
+    class MyComponent : ::noncopyable {
     public:
         MyComponent(AsyncLoader & loader_, int jobs)
             : loader(loader_)
@@ -1451,7 +1451,7 @@ TEST(AsyncLoader, RecursiveJob)
     t.loader.unpause();
 
     // An example of component with an asynchronous loading interface (a complicated one)
-    class MyComponent : boost::noncopyable {
+    class MyComponent : ::noncopyable {
     public:
         MyComponent(AsyncLoader & loader_, int jobs)
             : loader(loader_)

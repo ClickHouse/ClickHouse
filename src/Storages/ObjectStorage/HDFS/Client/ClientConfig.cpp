@@ -7,8 +7,7 @@
 #include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 #include <cstdlib>
 #include <limits>
@@ -218,15 +217,15 @@ VectorWithMemoryTracking<String> ClientSettings::getNameNodesOfNameService(const
         return result;
 
     VectorWithMemoryTracking<String> ids;
-    boost::split(ids, namenodes, [](char c) { return c == ','; });
+    splitByPredicate(ids, namenodes, [](char c) { return c == ','; });
     for (auto & id : ids)
     {
-        boost::trim(id);
+        id = std::string(trimWhitespace(id));
         if (id.empty())
             continue;
         const String key = fmt::format("dfs.namenode.rpc-address.{}.{}", name, id);
         String address = config.getString(key, "");
-        boost::trim(address);
+        address = std::string(trimWhitespace(address));
         if (address.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The HDFS nameservice {} has the namenode {} without the address in {}", name, id, key);
         result.push_back(std::move(address));

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -8,7 +8,7 @@ namespace DB
 /// Inside the scope a response of remote storage with a `PATH_NOT_FOUND` error is expected:
 /// no error logs are written and no profile events about errors are incremented.
 /// The scope belongs to the current thread or fiber.
-class Expect404ResponseScope : private boost::noncopyable
+class Expect404ResponseScope : private noncopyable
 {
 public:
     Expect404ResponseScope();

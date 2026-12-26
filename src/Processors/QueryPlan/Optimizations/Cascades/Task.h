@@ -8,7 +8,7 @@
 #include <memory>
 #include <fmt/format.h>
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -22,7 +22,7 @@ using OptimizationRulePtr = std::shared_ptr<const IOptimizationRule>;
 /// Candidates are sorted ascending and pushed on the LIFO task stack, so the largest promise
 /// ends up on top.
 using Promise = Int64;
-class IOptimizationTask : boost::noncopyable
+class IOptimizationTask : noncopyable
 {
 public:
     virtual ~IOptimizationTask() = default;

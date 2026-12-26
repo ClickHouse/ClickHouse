@@ -37,7 +37,7 @@ using BatchId = std::string;
 /// interface. This transaction is more like "batch operation" than real "transaction".
 ///
 /// But for better usability we can get MetadataStorage interface and use some read methods.
-class IMetadataTransaction : private boost::noncopyable
+class IMetadataTransaction : private noncopyable
 {
 public:
     virtual void commit(const TransactionCommitOptionsVariant & options) = 0;
@@ -175,7 +175,7 @@ using MetadataTransactionPtr = std::shared_ptr<IMetadataTransaction>;
 /// Metadata storage for remote disks like DiskObjectStorage.
 /// Support some subset of Disk operations, allow to read/write only
 /// small amounts of data (strings).
-class IMetadataStorage : private boost::noncopyable
+class IMetadataStorage : private noncopyable
 {
 public:
     virtual MetadataTransactionPtr createTransaction() = 0;

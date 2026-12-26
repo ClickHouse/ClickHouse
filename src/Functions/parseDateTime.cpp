@@ -22,8 +22,6 @@
 
 #include <IO/WriteHelpers.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
-
 #include <base/sanitizer_defs.h>
 
 #include <expected>
@@ -1506,7 +1504,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "mysqlAMPM requires size >= 2", fragment))
 
                 String text(cur, 2);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 RETURN_ERROR_IF_FAILED(parsed_value.setAMPM(text))
                 cur += 2;
                 return cur;
@@ -1754,7 +1752,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "jodaEra requires size >= 2", fragment))
 
                 String era(cur, 2);
-                boost::to_lower(era);
+                toLowerASCII(era);
                 RETURN_ERROR_IF_FAILED(parsed_value.setEra(era))
                 cur += 2;
                 return cur;
@@ -1895,7 +1893,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "jodaHalfDayOfDay requires size >= 2", fragment))
 
                 String text(cur, 2);
-                boost::to_lower(text);
+                toLowerASCII(text);
                 RETURN_ERROR_IF_FAILED(parsed_value.setAMPM(text))
                 cur += 2;
                 return cur;

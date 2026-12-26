@@ -28,7 +28,7 @@
 #include <Poco/UUIDGenerator.h>
 #include <Common/ObjectStorageKey.h>
 #include <base/pathToString.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -174,7 +174,7 @@ CompressionMethod chooseCompressionMethodForRead(
     /// implied by the file extension may be the one already undone by the server. Other compression of the file
     /// (e.g. `data.csv.bz2` stored with `Content-Encoding: gzip`) stays, and an explicit `compression_hint` is always
     /// applied, so the remaining compression can still be requested.
-    const bool is_inferred_from_file_name = compression_hint.empty() || boost::iequals(compression_hint, "auto");
+    const bool is_inferred_from_file_name = compression_hint.empty() || equalsCaseInsensitive(compression_hint, "auto");
     if (compression_method != CompressionMethod::Gzip || !is_inferred_from_file_name)
         return compression_method;
 

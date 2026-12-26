@@ -3,6 +3,7 @@
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -18,8 +19,6 @@
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 
 #include <algorithm>
 
@@ -248,7 +247,7 @@ private:
 
     static DB::DataTypePtr parsePrimitiveType(std::string type_name, const std::string & field_name, bool & is_timestamp, bool & is_timestamp_ntz)
     {
-        boost::algorithm::trim(type_name);
+        type_name = std::string(trimWhitespace(type_name));
 
         if (type_name == "string" || type_name == "binary")
             return DB::make_intrusive<DB::DataTypeString>();
@@ -294,8 +293,8 @@ private:
 
                 std::string precision_str(arguments.substr(1, comma - 1));
                 std::string scale_str(arguments.substr(comma + 1, arguments.size() - comma - 2));
-                boost::algorithm::trim(precision_str);
-                boost::algorithm::trim(scale_str);
+                precision_str = std::string(trimWhitespace(precision_str));
+                scale_str = std::string(trimWhitespace(scale_str));
                 if (!DB::tryParse(precision, precision_str) || !DB::tryParse(scale, scale_str))
                     throw DB::Exception(DB::ErrorCodes::INCORRECT_DATA, "Invalid data type of the column {}: {}", field_name, type_name);
             }
@@ -391,7 +390,7 @@ bool Protocol::hasWriterFeature(std::string_view feature) const
 bool Metadata::isPropertyEnabled(const std::string & name) const
 {
     const auto it = configuration.find(name);
-    return it != configuration.end() && boost::iequals(it->second, "true");
+    return it != configuration.end() && equalsCaseInsensitive(it->second, "true");
 }
 
 bool isColumnMappingEnabled(const Protocol & protocol, const Metadata & metadata)

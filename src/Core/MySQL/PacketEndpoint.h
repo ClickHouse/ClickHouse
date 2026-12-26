@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <Core/MySQL/IMySQLReadPacket.h>
@@ -16,7 +16,7 @@ namespace MySQLProtocol
 /* Writes and reads packets, keeping sequence-id.
  * Throws ProtocolError, if packet with incorrect sequence-id was received.
  */
-class PacketEndpoint : boost::noncopyable
+class PacketEndpoint : noncopyable
 {
 public:
     uint8_t & sequence_id;

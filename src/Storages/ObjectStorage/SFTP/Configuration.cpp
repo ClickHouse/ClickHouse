@@ -25,9 +25,6 @@
 
 #include <Poco/URI.h>
 
-#include <boost/algorithm/string/predicate.hpp>
-
-
 namespace DB
 {
 
@@ -265,7 +262,7 @@ String decodeURIComponent(const String & url, std::string_view component)
 
 SFTPURL SFTPURL::parse(const String & url)
 {
-    if (url.size() < SFTP_SCHEME.size() || !boost::iequals(std::string_view(url).substr(0, SFTP_SCHEME.size()), SFTP_SCHEME))
+    if (url.size() < SFTP_SCHEME.size() || !equalsCaseInsensitive(std::string_view(url).substr(0, SFTP_SCHEME.size()), SFTP_SCHEME))
         throwBadURL(url, "it does not start with 'sftp://'");
 
     /// The path is not parsed as the path of a URL: the characters `?` and `#` in it are the ones of file names and globs.

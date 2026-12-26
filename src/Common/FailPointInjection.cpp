@@ -2,7 +2,7 @@
 #include <Common/FailPoint.h>
 #include <Common/FailPointList.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <algorithm>
 #include <condition_variable>
 #include <mutex>

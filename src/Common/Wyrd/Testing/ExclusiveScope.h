@@ -4,7 +4,7 @@
 
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <string>
 
@@ -13,7 +13,7 @@ namespace DB::Wyrd
 
 class ExclusiveScope
 {
-    class Section : private boost::noncopyable
+    class Section : private ::noncopyable
     {
     public:
         Section(ExclusiveScope & scope_, std::string section_name_);

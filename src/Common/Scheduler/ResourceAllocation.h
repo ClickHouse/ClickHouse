@@ -5,7 +5,7 @@
 #include <Common/Scheduler/IncreaseRequest.h>
 #include <Common/Scheduler/DecreaseRequest.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/intrusive/set_hook.hpp>
 #include <boost/intrusive/list_hook.hpp>
 
@@ -22,7 +22,7 @@ class AllocationQueue;
 /// The last decrease is to zero size (i.e. free allocation).
 /// Only one pending request of each type is allowed at a time.
 /// When resource is exhausted, scheduler may kill the allocation.
-class ResourceAllocation : public boost::noncopyable
+class ResourceAllocation : public noncopyable
 {
 public:
     explicit ResourceAllocation(IAllocationQueue & queue_, const String & id_ = {})

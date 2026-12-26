@@ -61,10 +61,6 @@
 #include <Common/saturatedDuration.h>
 #include <Common/setThreadName.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <pcg-random/pcg_random.hpp>
 
 namespace CurrentMetrics

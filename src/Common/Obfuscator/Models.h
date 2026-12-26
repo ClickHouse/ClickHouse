@@ -46,7 +46,7 @@
 #include <memory>
 #include <optional>
 #include <cmath>
-#include <boost/container/flat_map.hpp>
+#include <flat_map>
 #include <bit>
 
 
@@ -938,7 +938,7 @@ private:
     {
         UInt64 total = 0;   /// Not including count_end.
         UInt64 count_end = 0;
-        using Buckets = boost::container::flat_map<CodePoint, UInt64>;
+        using Buckets = std::flat_map<CodePoint, UInt64>;
         Buckets buckets;
 
         void add(CodePoint code)
@@ -974,7 +974,7 @@ private:
             }
 
             UInt64 sum = 0;
-            for (const auto & elem : buckets)
+            for (auto && elem : buckets)
             {
                 sum += elem.second;
                 if (sum > random)
@@ -992,7 +992,7 @@ private:
             size_t size = buckets.size();
             writeBinary(size, out);
 
-            for (const auto & elem : buckets)
+            for (auto && elem : buckets)
             {
                 writeBinary(elem.first, out);
                 writeBinary(elem.second, out);
@@ -1007,7 +1007,12 @@ private:
             size_t size = 0;
             readBinary(size, in);
 
-            buckets.reserve(size);
+            {
+                auto containers = std::move(buckets).extract();
+                containers.keys.reserve(size);
+                containers.values.reserve(size);
+                buckets.replace(std::move(containers.keys), std::move(containers.values));
+            }
             for (size_t i = 0; i < size; ++i)
             {
                 Buckets::value_type elem;
@@ -1170,7 +1175,7 @@ public:
                     Histogram::Buckets new_buckets;
                     UInt64 erased_count = 0;
 
-                    for (const auto & bucket : histogram.buckets)
+                    for (auto && bucket : histogram.buckets)
                     {
                         if (bucket.second >= params.frequency_cutoff)
                             new_buckets.emplace(bucket);
@@ -1206,7 +1211,7 @@ public:
                 if (!histogram.total)
                     continue;
 
-                for (auto & bucket : histogram.buckets)
+                for (auto && bucket : histogram.buckets)
                     if (common::addOverflow(bucket.second, frequency_add, bucket.second))
                         throw_overflow();
 
@@ -1229,7 +1234,7 @@ public:
                 double average = static_cast<double>(histogram.total) / static_cast<double>(histogram.buckets.size());
 
                 UInt64 new_total = 0;
-                for (auto & bucket : histogram.buckets)
+                for (auto && bucket : histogram.buckets)
                 {
                     const double desaturated = static_cast<double>(bucket.second) * (1.0 - params.frequency_desaturate) + average * params.frequency_desaturate;
                     /// Only a huge `frequency_add` brings the counters close enough to 2^64 for the rounding to overflow.

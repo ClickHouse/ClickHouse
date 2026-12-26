@@ -1,6 +1,6 @@
 #include <Functions/UserDefined/UserDefinedSQLObjectsStorageBase.h>
 
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -12,6 +12,7 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Common/quoteString.h>
 
+#include <iterator>
 #include <optional>
 
 namespace DB
@@ -231,7 +232,7 @@ void UserDefinedSQLObjectsStorageBase::removeObject(const String & object_name)
 
 void UserDefinedSQLObjectsStorageBase::removeAllObjectsExcept(const Strings & object_names_to_keep)
 {
-    boost::container::flat_set<std::string_view> names_set_to_keep{object_names_to_keep.begin(), object_names_to_keep.end()};
+    std::flat_set<std::string_view> names_set_to_keep{object_names_to_keep.begin(), object_names_to_keep.end()};
 
     {
         std::lock_guard lock(mutex);

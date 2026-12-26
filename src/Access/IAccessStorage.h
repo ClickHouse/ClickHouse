@@ -12,7 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace Poco { class Logger; }
@@ -42,7 +42,7 @@ struct AuthResult
 
 /// Contains entities, i.e. instances of classes derived from IAccessEntity.
 /// The implementations of this class MUST be thread-safe.
-class IAccessStorage : public boost::noncopyable
+class IAccessStorage : public noncopyable
 {
 public:
     explicit IAccessStorage(const String & storage_name_) : storage_name(storage_name_) {}

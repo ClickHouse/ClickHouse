@@ -619,7 +619,7 @@ static constexpr std::string_view rocksdb_backup_ttl_filename = "ttl.txt";
 static constexpr size_t rocksdb_restore_batch_flush_bytes = 64 * 1024 * 1024;
 
 /// Lazily dumps all key-value pairs of a RocksDB table into a single compressed backup entry.
-class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, boost::noncopyable
+class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, noncopyable
 {
 public:
     EmbeddedRocksDBBackup(

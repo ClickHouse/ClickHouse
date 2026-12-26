@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <iterator>
 #include <mutex>
 #include <Poco/UnWindows.h>
 #endif
@@ -26,9 +27,8 @@
 #include <unordered_set>
 #include <string>
 #include <fmt/ranges.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <unistd.h>
+#include <Common/StringUtils.h>
 
 using namespace std::literals;
 
@@ -263,11 +263,11 @@ void ClientApplicationBase::init(int argc, char ** argv)
     for (auto & arg : common_arguments)
     {
         // replace em-dash(U+2014)
-        boost::replace_all(arg, "—", "--");
+        replaceAll(arg, "—", "--");
         // replace en-dash(U+2013)
-        boost::replace_all(arg, "–", "--");
+        replaceAll(arg, "–", "--");
         // replace mathematical minus(U+2212)
-        boost::replace_all(arg, "−", "--");
+        replaceAll(arg, "−", "--");
     }
 
     OptionsDescription options_description;

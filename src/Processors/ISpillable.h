@@ -2,7 +2,7 @@
 
 #include <Common/ProcessorMemoryStats.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <cstddef>
 #include <mutex>
@@ -20,7 +20,7 @@ class TemporaryDataOnDiskScope;
 /// Processors or shared state own an implementation, exposed through `getSpillables`.
 /// Processors may share the same spilling state. The executor excludes a spill from its selected
 /// owner's `prepare` and `work`; shared implementations synchronize against the other owners themselves.
-class ISpillable : private boost::noncopyable
+class ISpillable : private noncopyable
 {
 public:
     virtual ~ISpillable() = default;

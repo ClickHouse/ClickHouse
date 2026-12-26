@@ -1,3 +1,4 @@
+#include <unistd.h>
 #include <thread>
 
 #include <Common/ShellCommand.h>

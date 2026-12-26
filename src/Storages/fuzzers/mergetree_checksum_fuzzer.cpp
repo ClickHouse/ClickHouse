@@ -2,6 +2,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
+#include <unistd.h>
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 

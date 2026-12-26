@@ -2,7 +2,7 @@
 
 #include <Core/Block_fwd.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <memory>
 
 namespace DB
@@ -43,7 +43,7 @@ struct ExchangeStreamId
 /// Interface for creating Sink and Source processors by exchange logical id when building query pipeline for
 /// distributed query plan fragment. The idea is to store only logical names of exchange streams in the query plan
 /// and create actual Sink and Source processors only when the query pipeline is built.
-struct IExchangeLookup : boost::noncopyable
+struct IExchangeLookup : noncopyable
 {
     virtual ~IExchangeLookup() = default;
 

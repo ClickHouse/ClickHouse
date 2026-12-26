@@ -12,7 +12,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <functional>
 #include <memory>
@@ -92,7 +92,7 @@ FormatSettings::ArrowUnsupportedTypes getArrowUnsupportedTypesMode(const Setting
 /** Allows to create an IInputFormat or IOutputFormat by the name of the format.
   * Note: format and compression are independent things.
   */
-class FormatFactory final : private boost::noncopyable, public IHints<2>
+class FormatFactory final : private noncopyable, public IHints<2>
 {
 public:
     /** Fast reading data from buffer and save result to memory.

@@ -36,7 +36,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentMetrics.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -238,7 +238,7 @@ bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
 {
     /// In a data lake, deletes and schema evolution decide which rows of a data file the table holds and what its
     /// columns are, so the file's statistics do not describe them.
-    return boost::iequals(configuration->format, "Parquet") && !need_only_count
+    return equalsCaseInsensitive(configuration->format, "Parquet") && !need_only_count
         && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
         && info.formatReturnsColumnsUnchanged(*getOutputHeader());
@@ -1084,7 +1084,7 @@ bool ReadFromObjectStorageStep::canUseLazyMaterialization() const
     /// only the format new files are written in, while the files of the snapshot that is read can
     /// have other formats, so for a data lake the per-file check below decides.
     if (!configuration->isDataLakeConfiguration()
-        && !boost::iequals(configuration->format, "Parquet") && !boost::iequals(configuration->format, "Vortex"))
+        && !equalsCaseInsensitive(configuration->format, "Parquet") && !equalsCaseInsensitive(configuration->format, "Vortex"))
         return false;
 
     /// Data lakes can have per-file formats, deletes, and schema evolution; the configuration
@@ -1180,7 +1180,7 @@ std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnly
 /// Only Parquet can keep a file's row groups in order (`preserve_order`).
 static bool formatCanDeliverSortedRun(const String & format)
 {
-    return boost::iequals(format, "Parquet");
+    return equalsCaseInsensitive(format, "Parquet");
 }
 
 bool ReadFromObjectStorageStep::requestReadingInOrder(int direction, const QueryPlanOptimizationSettings & optimization_settings)

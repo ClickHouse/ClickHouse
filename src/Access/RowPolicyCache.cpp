@@ -116,7 +116,7 @@ RowPolicyCache::RowPolicyCache(const AccessControl & access_control_)
 RowPolicyCache::~RowPolicyCache() = default;
 
 
-std::shared_ptr<const EnabledRowPolicies> RowPolicyCache::getEnabledRowPolicies(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles)
+std::shared_ptr<const EnabledRowPolicies> RowPolicyCache::getEnabledRowPolicies(const UUID & user_id, const std::flat_set<UUID> & enabled_roles)
 {
     std::lock_guard lock{mutex};
     ensureAllRowPoliciesRead();

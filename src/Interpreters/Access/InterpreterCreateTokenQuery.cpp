@@ -28,7 +28,7 @@
 #include <Parsers/ASTDatabaseOrNone.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
-#include <boost/algorithm/hex.hpp>
+#include <Common/Hex.h>
 
 #include <algorithm>
 
@@ -221,7 +221,7 @@ BlockIO InterpreterCreateTokenQuery::execute()
     const auto digest = AuthenticationData::Util::encodeSHA256(token + salt);
     String hash_hex;
     hash_hex.resize(digest.size() * 2);
-    boost::algorithm::hex(digest.begin(), digest.end(), hash_hex.data());
+    hexString<false>(reinterpret_cast<UInt8 *>(hash_hex.data()), digest.data(), digest.size());
 
     auto authentication_method = make_intrusive<ASTAuthenticationData>();
     authentication_method->type = AuthenticationType::SHA256_PASSWORD;

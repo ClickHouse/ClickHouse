@@ -17,7 +17,6 @@
 
 #include <Common/config_version.h>
 
-#include <boost/algorithm/string/trim.hpp>
 #include <fmt/format.h>
 #include <unistd.h>
 
@@ -181,7 +180,7 @@ std::optional<Poco::Net::SocketAddress> ClientInfo::getLastForwardedFor() const
     /// Proxies append addresses to the comma-separated chain. Use the last element because it was added
     /// by the proxy closest to ClickHouse; earlier elements may come from the client or other intermediaries.
     String last = forwarded_for.substr(forwarded_for.find_last_of(',') + 1);
-    boost::trim(last);
+    last = String(trimWhitespace(last));
 
     /// The element is one of four shapes, distinguished exactly as before by the leading bracket and the
     /// number of colons. Only the two shapes that carry a port need the endpoint splitting of

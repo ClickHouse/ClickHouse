@@ -29,7 +29,7 @@
 #include <Common/isValidUTF8.h>
 #include <Poco/String.h>
 #include <Poco/UTF8String.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <base/find_symbols.h>
 
 
@@ -170,7 +170,7 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
         {
             String keyword;
             readStringUntilWhitespace(keyword, in);
-            boost::to_lower(keyword);
+            toLowerASCII(keyword);
             if (keywords.contains(keyword))
             {
                 if (keyword_out)
@@ -343,11 +343,11 @@ static void skipInsertModifiersAndInto(ReadBuffer & in)
             ++in.position();
         }
 
-        if (boost::iequals(word, "into"))
+        if (equalsCaseInsensitive(word, "into"))
             return;
 
-        if (!boost::iequals(word, "low_priority") && !boost::iequals(word, "delayed")
-            && !boost::iequals(word, "high_priority") && !boost::iequals(word, "ignore"))
+        if (!equalsCaseInsensitive(word, "low_priority") && !equalsCaseInsensitive(word, "delayed")
+            && !equalsCaseInsensitive(word, "high_priority") && !equalsCaseInsensitive(word, "ignore"))
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Unexpected word '{}' in INSERT/REPLACE query in MySQL dump: expected INTO or one of the modifiers "
                 "LOW_PRIORITY, DELAYED, HIGH_PRIORITY, IGNORE", word);

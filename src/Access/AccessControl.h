@@ -8,7 +8,7 @@
 #include <Access/Common/AuthenticationType.h>
 #include <Common/SettingsChanges.h>
 #include <base/scope_guard.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 
 
 namespace Poco
@@ -281,14 +281,14 @@ public:
 
     std::shared_ptr<const EnabledRowPolicies> getEnabledRowPolicies(
         const UUID & user_id,
-        const boost::container::flat_set<UUID> & enabled_roles) const;
+        const std::flat_set<UUID> & enabled_roles) const;
 
     std::shared_ptr<const EnabledRowPolicies> tryGetDefaultRowPolicies(const UUID & user_id) const;
 
     std::shared_ptr<const EnabledQuota> getEnabledQuota(
         const UUID & user_id,
         const String & user_name,
-        const boost::container::flat_set<UUID> & enabled_roles,
+        const std::flat_set<UUID> & enabled_roles,
         const std::shared_ptr<Poco::Net::IPAddress> & address,
         const String & forwarded_address,
         const String & custom_quota_key) const;
@@ -303,13 +303,13 @@ public:
     std::shared_ptr<const EnabledSettings> getEnabledSettings(
         const UUID & user_id,
         const SettingsProfileElements & settings_from_user,
-        const boost::container::flat_set<UUID> & enabled_roles,
+        const std::flat_set<UUID> & enabled_roles,
         const SettingsProfileElements & settings_from_enabled_roles) const;
 
     std::shared_ptr<const SettingsProfilesInfo> getEnabledSettingsInfo(
         const UUID & user_id,
         const SettingsProfileElements & settings_from_user,
-        const boost::container::flat_set<UUID> & enabled_roles,
+        const std::flat_set<UUID> & enabled_roles,
         const SettingsProfileElements & settings_from_enabled_roles) const;
 
     std::shared_ptr<const SettingsProfilesInfo> getSettingsProfileInfo(const UUID & profile_id);

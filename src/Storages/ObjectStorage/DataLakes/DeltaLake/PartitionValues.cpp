@@ -5,6 +5,7 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -14,7 +15,6 @@
 #include <IO/readFloatText.h>
 #include <Interpreters/ActionsDAG.h>
 
-#include <boost/algorithm/string/predicate.hpp>
 
 namespace DB::ErrorCodes
 {
@@ -182,9 +182,9 @@ DB::Field parsePartitionValue(std::string_view value, const DB::DataTypePtr & ty
 
     if (DB::isBool(type))
     {
-        if (boost::iequals(value, "true"))
+        if (equalsCaseInsensitive(value, "true"))
             return DB::Field(static_cast<UInt64>(1));
-        if (boost::iequals(value, "false"))
+        if (equalsCaseInsensitive(value, "false"))
             return DB::Field(static_cast<UInt64>(0));
         throwCannotParse(value, type);
     }

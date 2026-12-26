@@ -13,8 +13,6 @@
 #include <Common/isLocalAddress.h>
 #include <Common/thread_local_rng.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
-
 
 namespace DB
 {
@@ -321,7 +319,7 @@ void ZooKeeperArgs::initFromKeeperSection(const Poco::Util::AbstractConfiguratio
 
                 for (auto & perm : permission_list)
                 {
-                    boost::algorithm::to_lower(perm);
+                    toLowerASCII(perm);
                     if (perm == "read" || perm == "r")
                         permissions |= Coordination::ACL::Read;
                     else if (perm == "write" || perm == "w")

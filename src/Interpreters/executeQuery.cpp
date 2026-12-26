@@ -152,8 +152,6 @@
 #include <mutex>
 #include <random>
 
-#include <boost/algorithm/string/predicate.hpp>
-
 namespace ProfileEvents
 {
     extern const Event Query;
@@ -4887,7 +4885,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
 
         const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-        if (boost::iequals(format_name, "Null") && !(ast->as<ASTExplainQuery>() && ignore_null_for_explain))
+        if (equalsCaseInsensitive(format_name, "Null") && !(ast->as<ASTExplainQuery>() && ignore_null_for_explain))
             res.null_format = true;
     }
 
@@ -5617,7 +5615,7 @@ void executeQuery(
             format_name = resolveOutputFormatName(context, ast_query_with_output);
 
             const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-            if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
+            if (equalsCaseInsensitive(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
                 format_name = context->getDefaultFormat();
 
             WriteBuffer * out_buf = &ostr;

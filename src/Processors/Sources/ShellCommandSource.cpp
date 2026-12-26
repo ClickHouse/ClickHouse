@@ -41,6 +41,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>

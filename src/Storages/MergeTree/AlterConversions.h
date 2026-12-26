@@ -15,7 +15,7 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 /// Built from of the most recent mutation commands for part.
 /// Now ALTER RENAME COLUMN, ALTER UPDATE and ALTER DELETE are applied.
 /// Contains patch parts which should be applied for regular part.
-class AlterConversions : private boost::noncopyable
+class AlterConversions : private noncopyable
 {
 public:
     AlterConversions() = default;

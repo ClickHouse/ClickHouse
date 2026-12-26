@@ -1,7 +1,7 @@
 #include <iostream>
 #include <optional>
 #include <boost/program_options.hpp>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 #include <Common/Exception.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -162,7 +162,7 @@ int mainEntryClickHouseCompressor(int argc, char ** argv)
 
         CompressionCodecPtr codec;
         if (!codecs.empty())
-            codec = CompressionCodecFactory::instance().get(boost::algorithm::join(codecs, ","));
+            codec = CompressionCodecFactory::instance().get(fmt::format("{}", fmt::join(codecs, ",")));
         else
             codec = CompressionCodecFactory::instance().get(method_family, level);
 

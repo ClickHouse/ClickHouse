@@ -15,8 +15,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
-
-#include <boost/blank.hpp>
+#include <variant>
 
 
 namespace boost::program_options
@@ -385,7 +384,7 @@ public:
         BaseSettings * settings;
         const typename Traits::Accessor * accessor;
         size_t index;
-        std::conditional_t<Traits::allow_custom_settings, typename CustomSettingMap::iterator *, boost::blank> custom_setting;
+        std::conditional_t<Traits::allow_custom_settings, typename CustomSettingMap::iterator *, std::monostate> custom_setting;
     };
 
     enum SkipFlags
@@ -416,7 +415,7 @@ public:
         void setPointerToCustomSetting();
 
         SettingFieldRef field_ref;
-        std::conditional_t<Traits::allow_custom_settings, typename CustomSettingMap::iterator, boost::blank> custom_settings_iterator;
+        std::conditional_t<Traits::allow_custom_settings, typename CustomSettingMap::iterator, std::monostate> custom_settings_iterator;
         SkipFlags skip_flags;
     };
 
@@ -460,7 +459,7 @@ private:
     [[nodiscard]] const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
 
 protected:
-    std::conditional_t<Traits::allow_custom_settings, CustomSettingMap, boost::blank> custom_settings_map;
+    std::conditional_t<Traits::allow_custom_settings, CustomSettingMap, std::monostate> custom_settings_map;
 };
 
 template <typename TTraits>

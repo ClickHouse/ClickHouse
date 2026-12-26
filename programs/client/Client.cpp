@@ -9,9 +9,9 @@
 
 /// musl defines stderr as (stderr) which is a self-referential macro
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-#include <boost/algorithm/string/replace.hpp>
 #include <boost/program_options.hpp>
 #include <Common/Config/parseConnectionCredentials.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
@@ -1114,7 +1114,7 @@ void Client::connect()
     };
 
     for (const auto & [key, value] : prompt_substitutions)
-        boost::replace_all(prompt, "{" + key + "}", value);
+        replaceAll(prompt, "{" + key + "}", value);
 }
 
 // Prints changed settings to stderr. Useful for debugging fuzzing failures.

@@ -41,6 +41,7 @@
 
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <unistd.h>
 #include <future>
 #include <limits>
 #include <thread>

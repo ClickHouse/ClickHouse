@@ -18,7 +18,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -36,7 +36,7 @@ struct Settings;
 /// `FROM` after `ORDER BY a, b`, because `SELECT a, b FROM` is in the history. Every prediction is
 /// therefore checked by the parser, and it is given only if the query with it is still a query or
 /// the beginning of one (see `predictNextTokens`).
-class Autocomplete : boost::noncopyable
+class Autocomplete : noncopyable
 {
 public:
     /// `get_settings_` gives the settings of the session at the time of a prediction. The parser

@@ -1174,10 +1174,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 return;
             }
 
-            /// boost::priority_queue does not provide interface for getting non-const reference to an element
-            /// to prevent us from modifying its priority. We have to use const_cast to force move semantics on JobWithPriority.
-            job_data = std::move(const_cast<JobWithPriority &>(parent_pool.jobs.top()));
-            parent_pool.jobs.pop();
+            job_data = parent_pool.jobs.extractTop();
 
             ProfileEvents::increment(
                 std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolJobWaitTimeMicroseconds : ProfileEvents::LocalThreadPoolJobWaitTimeMicroseconds,

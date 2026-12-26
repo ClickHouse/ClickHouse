@@ -46,7 +46,7 @@ namespace ProfileEvents
 /// the replica is up-to-date).
 
 template <typename TNestedPool>
-class PoolWithFailoverBase : private boost::noncopyable
+class PoolWithFailoverBase : private noncopyable
 {
 public:
     using NestedPool = TNestedPool;

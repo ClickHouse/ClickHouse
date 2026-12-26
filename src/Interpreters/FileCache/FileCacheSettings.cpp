@@ -13,7 +13,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <boost/algorithm/string/case_conv.hpp>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
 #include <Columns/IColumn.h>

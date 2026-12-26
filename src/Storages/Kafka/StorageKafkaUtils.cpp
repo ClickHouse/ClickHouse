@@ -47,9 +47,7 @@
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <fmt/ranges.h>
 
 #include <Databases/IDatabase.h>
 
@@ -1121,9 +1119,9 @@ namespace StorageKafkaUtils
 Names parseTopics(String topic_list)
 {
     Names result;
-    boost::split(result, topic_list, [](char c) { return c == ','; });
+    splitByPredicate(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
-        boost::trim(topic);
+        topic = std::string(trimWhitespace(topic));
     UnorderedSetWithMemoryTracking<String> seen;
     std::erase_if(result, [&](const String & topic) { return !seen.insert(topic).second; });
     return result;
@@ -1148,14 +1146,14 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka broker list must not contain NUL characters");
 
     Names brokers;
-    boost::split(brokers, broker_list, [](char c) { return c == ',' || c == ' '; });
+    splitByPredicate(brokers, broker_list, [](char c) { return c == ',' || c == ' '; });
 
     Names canonical_brokers;
     canonical_brokers.reserve(brokers.size());
 
     for (String & broker : brokers)
     {
-        boost::trim(broker);
+        broker = std::string(trimWhitespace(broker));
         if (broker.empty())
             continue;
 
@@ -1175,7 +1173,7 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
             scheme + context->getRemoteHostFilter().checkAndGetCanonicalHostAndPort(broker, 9092, "Kafka broker"));
     }
 
-    return boost::algorithm::join(canonical_brokers, ",");
+    return fmt::format("{}", fmt::join(canonical_brokers, ","));
 }
 
 void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port)

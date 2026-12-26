@@ -26,7 +26,7 @@
 
 #include <algorithm>
 #include <array>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 namespace DB::ErrorCodes
@@ -158,9 +158,12 @@ void SchemaConverter::prepareForReading()
         VectorWithMemoryTracking<std::string_view> names;
         for (const auto & column : *sample_block)
             names.push_back(column.name);
-        std::sort(names.begin(), names.end(), [](std::string_view a, std::string_view b) { return boost::ilexicographical_compare(a, b); });
+        std::sort(names.begin(), names.end(), [](std::string_view a, std::string_view b)
+        {
+            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) { return toLowerASCII(x) < toLowerASCII(y); });
+        });
         requested_case_variants
-            = std::adjacent_find(names.begin(), names.end(), [](std::string_view a, std::string_view b) { return boost::iequals(a, b); })
+            = std::adjacent_find(names.begin(), names.end(), [](std::string_view a, std::string_view b) { return equalsCaseInsensitive(a, b); })
             != names.end();
     }
 
@@ -600,7 +603,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
             {
                 for (size_t i = 0; i < sample_block->columns(); ++i)
                 {
-                    if (!boost::iequals(sample_block->getByPosition(i).name, node.name))
+                    if (!equalsCaseInsensitive(sample_block->getByPosition(i).name, node.name))
                         continue;
                     if (node.matches == node.match)
                         pos = i;
@@ -1944,7 +1947,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
     auto names_equal = [](std::string_view a, std::string_view b, bool case_insensitive)
     {
-        return case_insensitive ? boost::iequals(a, b) : a == b;
+        return case_insensitive ? equalsCaseInsensitive(a, b) : a == b;
     };
     /// Whether `path` is `prefix.<something>`.
     auto is_path_prefix = [&](std::string_view path, std::string_view prefix, bool case_insensitive)

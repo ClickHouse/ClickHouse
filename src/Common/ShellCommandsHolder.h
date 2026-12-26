@@ -2,7 +2,7 @@
 
 #include <Common/Logger.h>
 #include <Common/ShellCommand.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -13,7 +13,7 @@ namespace DB
 
 /** The holder class for running background shell processes.
 */
-class ShellCommandsHolder final : public boost::noncopyable
+class ShellCommandsHolder final : public noncopyable
 {
 public:
     static ShellCommandsHolder & instance();

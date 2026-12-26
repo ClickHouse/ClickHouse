@@ -20,7 +20,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <base/defines.h>
-#include <boost/algorithm/string/split.hpp>
 
 
 namespace DB

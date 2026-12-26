@@ -3,7 +3,7 @@
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <mutex>
@@ -14,7 +14,7 @@ namespace DB
 /**
  * Creates a FileCache object for cache_base_path.
  */
-class FileCacheFactory final : private boost::noncopyable
+class FileCacheFactory final : private noncopyable
 {
 public:
     class FileCacheData

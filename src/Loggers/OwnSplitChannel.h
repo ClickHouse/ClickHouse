@@ -11,7 +11,7 @@
 #include <Common/NonblockingBoundedQueue.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Poco/Channel.h>
 #include <Poco/Runnable.h>
@@ -113,7 +113,7 @@ class AsyncLogMessage;
 using AsyncLogMessagePtr = std::shared_ptr<AsyncLogMessage>;
 
 /// Like OwnSplitChannel but logs on background threads — one per channel (plus text_log), to preserve order; internalTextLogsQueue (--send-logs-level) is still written synchronously.
-class OwnAsyncSplitChannel final : public OwnSplitChannelBase, public boost::noncopyable
+class OwnAsyncSplitChannel final : public OwnSplitChannelBase, public noncopyable
 {
 public:
     explicit OwnAsyncSplitChannel(size_t async_queue_size_);
@@ -153,7 +153,7 @@ public:
 
 private:
     /// One channel's queue: lock-free bounded MPSC with drop-on-overflow accounting; producers are `log` callers, the single consumer is the background thread feeding the channel (or text_log).
-    struct LogQueue : boost::noncopyable
+    struct LogQueue : ::noncopyable
     {
         LogQueue(
             size_t max_size,

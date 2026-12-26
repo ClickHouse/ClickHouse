@@ -17,7 +17,7 @@ using ZooKeeperWithFaultInjectionPtr = std::shared_ptr<ZooKeeperWithFaultInjecti
 /// Before 22.11 it used to create a secondary ephemeral node in `temp_path` with "abandonable_lock-" prefix
 /// and a main ephemeral node with `path_prefix` that references the secondary node. The reasons for this two-level scheme are historical.
 /// Since 22.11 it creates single ephemeral node with `path_prefix` that references persistent fake "secondary node".
-class EphemeralLockInZooKeeper : public boost::noncopyable
+class EphemeralLockInZooKeeper : public noncopyable
 {
     friend EphemeralLockInZooKeeper createEphemeralLockInZooKeeper(
         const String & path_prefix_, const String & temp_path, const ZooKeeperWithFaultInjectionPtr & zookeeper_, const std::vector<String> & deduplication_path,
@@ -103,7 +103,7 @@ EphemeralLockInZooKeeper createEphemeralLockInZooKeeper(
     const std::optional<String> & znode_data);
 
 /// Acquires block number locks in all or specified partitions.
-class EphemeralLocksInPartitions : public boost::noncopyable
+class EphemeralLocksInPartitions : public noncopyable
 {
 public:
     EphemeralLocksInPartitions(

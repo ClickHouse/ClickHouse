@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -13,7 +13,7 @@ namespace DB
 /// Arbitrates temporary part directory names between active operations (merge/mutation/INSERT, via
 /// `add`) and the background cleaner (via `tryHoldForCleanup`). A name is owned by at most one side:
 /// the cleaner skips claimed names, and `add` waits out a cleanup in progress.
-class TemporaryParts : private boost::noncopyable
+class TemporaryParts : private noncopyable
 {
 private:
     /// To add const qualifier for contains()

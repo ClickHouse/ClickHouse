@@ -1,6 +1,6 @@
 #pragma once
 #include <Core/Field.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -9,7 +9,7 @@ namespace DB
 /// Example use case: when executing distributed query plan we run many tasks with the same query plan on differentent partitions
 /// of data. Each of this tasks will have exactly the same query plan, but a different value of parameter like `bucket_id` that
 /// will determine which partition of data the particular task will read from.
-struct IParameterLookup : boost::noncopyable
+struct IParameterLookup : noncopyable
 {
     virtual ~IParameterLookup() = default;
 

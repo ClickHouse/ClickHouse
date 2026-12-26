@@ -9,7 +9,6 @@
 #include <queue>
 
 #include <boost/program_options.hpp>
-#include <boost/algorithm/string.hpp>
 #include <Poco/Logger.h>
 #include <Poco/ConsoleChannel.h>
 #include <Poco/FormattingChannel.h>
@@ -17,6 +16,7 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <Common/StringUtils.h>
 #include <Access/Authentication.h>
 #include <Access/AuthenticationData.h>
 #include <Access/UsersConfigParser.h>
@@ -51,7 +51,7 @@ static void setupLogging(const std::string & log_level)
 static std::vector<std::string> extactFromConfigAccordingToGlobs(DB::ConfigurationPtr configuration, const std::string & pattern, bool ignore_errors)
 {
     auto pattern_prefix = pattern.substr(0, pattern.find_first_of("*?{"));
-    boost::algorithm::trim_if(pattern_prefix, [](char s){ return s == '.'; });
+    pattern_prefix = trim(pattern_prefix, [](char s){ return s == '.'; });
 
     auto matcher = std::make_unique<re2::RE2>(DB::makeRegexpPatternFromGlobs(pattern));
 

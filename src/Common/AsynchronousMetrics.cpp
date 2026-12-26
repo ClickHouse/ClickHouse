@@ -28,7 +28,6 @@
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 
-#include <boost/locale/date_time_facet.hpp>
 
 #include <charconv>
 #include <cstdlib>
