@@ -1,0 +1,136 @@
+--- 1. Distributed agg + filter (prefer_localhost_replica = 0 and 1) ---
+4	1604
+4	1604
+1	1	1
+1
+--- 2. cluster(), PREWHERE, GROUP BY/HAVING, ORDER BY/LIMIT, window, JOIN, GLOBAL JOIN ---
+4	1604
+4	1604
+val_400	4	344
+80	val_400	1
+80	val_400	2
+90	val_400	3
+90	val_400	4
+80	val_400	hit_80
+80	val_400	hit_80
+82	\N	hit_82
+82	\N	hit_82
+80	val_400	401
+80	val_400	401
+80	val_400	401
+80	val_400	401
+2	802
+80	val_400	[402,403]
+80	val_400	[402,403]
+90	val_400	[402,403]
+90	val_400	[402,403]
+--- 3. Subqueries, Views, CTEs, ORDER BY/LIMIT/OFFSET, make_distributed_plan, toggles ---
+['int_params.key_k_400','string_params.key_k_400']
+['int_params.key_k_400','string_params.key_k_400']
+['id','int_params.key_k_400']
+802
+['id','m']
+['id','int_params']
+0	\N
+80	401
+['string_params']
+['string_params']
+--- 4. Key types, out-of-range integers, FixedString, Enum, LC, Nullable const, Tuple values ---
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+['enum_params.key_a','enum_params.key_c','fs_params.key_abcd','lc_params.key_lc_hit','mi8_params.key_-2','mi8_params.key_1','mu64_params.key_42','num_params.key_-5','num_params.key_42','string_params.key_k_400','tuple_val_params.key_tk']
+['enum_params','fs_params','mi8_params','mu64_params','string_params']
+--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k] ---
+['int_params']
+['int_params.key_k_400','int_params.size0']
+['int_params.key_k_400','int_params.keys']
+80	401	401
+80	401	401
+--- 6. Shadowed physical column `m.key_x`, FINAL, pending mutation ---
+1	10	20	999
+1	10	20	999
+['m']
+['m.key_y']
+1	20
+['id','m.key_a']
+['id','m']
+1	999
+['id','m']
+--- 7. Subcolumn skip index on `m.key_k` ---
+2
+['m_subidx.key_k']
+--- 8. Remote shard I/O volume reduction on wide bucketed Map ---
+4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+1	1	1
+--- 9. Non-injective DateTime DST repeated hour must not alias keys ---
+first	second
+first	second
+first	second
+first	second
+--- 10. All Map functions (mapKeys, mapValues, length, empty, notEmpty, mapContainsKey, mapContainsValue, has, notHas) ---
+4000	0	400	4	4	4	396	0	0
+4000	0	400	4	4	4	396	0	0
+80	['k_400','k_401','k_402','k_403','k_404','k_405','k_406','k_407','k_408','k_409']	[401,402,403,404,405,406,407,408,409,410]	['lc_hit','lc_other']	1	1	0
+80	['k_400','k_401','k_402','k_403','k_404','k_405','k_406','k_407','k_408','k_409']	[401,402,403,404,405,406,407,408,409,410]	['lc_hit','lc_other']	1	1	0
+['m.keys']
+['m.values']
+['m.size0']
+['m']
+['lc_params.keys']
+['lc_params']
+['int_params.key_k_400','int_params.keys']
+['int_params.key_k_400','int_params.keys']
+1
+1
+['int_params']
+2
+2
+--- 11. Explicit PREWHERE subcolumn pushdown on shards and views ---
+1	1
+1
+4000	3998000
+4000	3998000
+4000	3998000
+4000	3998000
+1	1	1	1	1	1
+80	val_400	val_401	402
+80	val_400	val_401	402
+90	val_400	val_401	402
+90	val_400	val_401	402
+80	1
+80	1
+90	1
+90	1
+80	val_400
+80	val_400
+90	val_400
+90	val_400
+80	1	val_409
+80	1	val_409
+4	1604
+2
+2
+2
+1	999
+1	999
+1	999
+1	999
+80
+80
+1
+1
+0
+1
+1
+3
+3
+1	s1
+1	s1
+1	allow
+1	allow
+3	allow
+3	allow
+1	1	1

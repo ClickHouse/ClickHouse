@@ -25,6 +25,8 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
@@ -429,6 +431,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
+    extern const SettingsBool optimize_functions_to_subcolumns;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -8368,67 +8371,126 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
+static bool isColumnInTableKeysOrIndices(const StorageInMemoryMetadata & metadata, const String & column)
+{
+    if (std::ranges::contains(metadata.getColumnsRequiredForPrimaryKey(), column)
+        || std::ranges::contains(metadata.getColumnsRequiredForSortingKey(), column)
+        || std::ranges::contains(metadata.getColumnsRequiredForPartitionKey(), column))
+        return true;
+
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const auto & index)
+    {
+        return std::ranges::contains(index.expression->getRequiredColumns(), column);
+    });
+}
+
+static bool isInputOfDAG(const ActionsDAG & dag, const String & column)
+{
+    return std::ranges::contains(dag.getInputs(), column, &ActionsDAG::Node::result_name);
+}
+
 IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
     const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/)
 {
     if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
         return {};
 
-    /// a filter of the read reads the whole column
-    const auto is_input_of = [](const ActionsDAG & filter, const String & column)
-    {
-        return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
-    };
+    /// 1. Propagate needed subcolumns backward through PREWHERE and the row policy filter.
+    const Block storage_header = storage_snapshot->getSampleBlockForColumns(all_column_names);
+    chassert(storage_header.columns() == all_column_names.size());
+    Block row_level_header = storage_header;
+    if (query_info.row_level_filter)
+        row_level_header = SourceStepWithFilter::applyPrewhereActions(Block(storage_header), query_info.row_level_filter, nullptr);
 
-    const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
+    ColumnsToSubcolumns needed_of_row_level = query_info.prewhere_info
+        ? FilterStep::getSubcolumnsNeededOfFilterInputs(
+              query_info.prewhere_info->prewhere_actions,
+              query_info.prewhere_info->prewhere_column_name,
+              query_info.prewhere_info->remove_prewhere_column,
+              row_level_header,
+              needed)
+        : needed;
+
+    ColumnsToSubcolumns needed_of_storage = query_info.row_level_filter
+        ? FilterStep::getSubcolumnsNeededOfFilterInputs(
+              query_info.row_level_filter->actions,
+              query_info.row_level_filter->column_name,
+              query_info.row_level_filter->do_remove_column,
+              storage_header,
+              needed_of_row_level)
+        : needed_of_row_level;
+
+    if (needed_of_storage.empty())
+        return {};
+    chassert(needed_of_storage.rbegin()->first < all_column_names.size());
+
+    /// 2. Pick storage columns that can safely be read as subcolumns.
+    const bool optimize_functions_to_subcolumns = context->getSettingsRef()[Setting::optimize_functions_to_subcolumns];
+    const bool has_bucketed_map = data.hasBucketedMapSerialization();
+
+    UnorderedMapWithMemoryTracking<String, size_t> needed_subcolumn_counts;
+    for (const auto & [position, subcolumns] : needed_of_storage)
+        for (const auto & subcolumn : subcolumns)
+            ++needed_subcolumn_counts[Nested::concatenateName(all_column_names[position], subcolumn)];
+
+    const auto can_read = [&](size_t storage_pos, const NameOrderedSet & subcolumns)
     {
-        if (query_info.prewhere_info && is_input_of(query_info.prewhere_info->prewhere_actions, column))
-            return false;
-        if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
+        const auto & column = all_column_names[storage_pos];
+        if ((deferred_prewhere_info && isInputOfDAG(deferred_prewhere_info->prewhere_actions, column))
+            || (deferred_row_level_filter && isInputOfDAG(deferred_row_level_filter->actions, column)))
             return false;
 
-        /// a pending mutation or a type change can make a direct subcolumn read differ
+        /// A pending mutation or a type change can make a direct subcolumn read differ.
         if (!canReadColumnsAhead({column}, getParts()))
             return false;
 
-        const auto & type = output_header->getByName(column).type;
+        const bool read_by_filter
+            = (query_info.prewhere_info && isInputOfDAG(query_info.prewhere_info->prewhere_actions, column))
+            || (query_info.row_level_filter && isInputOfDAG(query_info.row_level_filter->actions, column));
+        const auto & type = storage_header.getByPosition(storage_pos).type;
+
         return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
         {
-            /// the name must really be this column's subcolumn, a sibling column can answer to it too
-            /// and prewhere may already read it without returning it
             const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
-            return tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, type->getSubcolumnType(subcolumn))
-                && (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name));
+            const auto subcolumn_type = type->tryGetSubcolumnType(subcolumn);
+            if (!subcolumn_type)
+                return false;
+            const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, subcolumn_type);
+            if (!path)
+                return false;
+            if (SerializationMap::isKeyValueSubcolumn(*path) && (!has_bucketed_map || !optimize_functions_to_subcolumns))
+                return false;
+            if (isMap(type)
+                && (SerializationMap::isKeysSubcolumn(*path) || SerializationMap::isValuesSubcolumn(*path)
+                    || SerializationArray::isArraySizesSubcolumn(*path))
+                && (!optimize_functions_to_subcolumns || isColumnInTableKeysOrIndices(*storage_snapshot->metadata, column)))
+                return false;
+            /// A filter input must expand to a fresh subcolumn name so rewriting the filter DAG neither
+            /// reorders an existing pass-through column nor consumes a subcolumn another column passes through.
+            if (read_by_filter)
+                return needed_subcolumn_counts.at(subcolumn_name) == 1
+                    && !storage_header.has(subcolumn_name)
+                    && !row_level_header.has(subcolumn_name)
+                    && !output_header->has(subcolumn_name);
+            return !storage_header.has(subcolumn_name) || output_header->has(subcolumn_name);
         });
     };
 
-    /// positions of the needed columns by name, and the names of the needed subcolumns
-    MapWithMemoryTracking<String, size_t> positions;
-    NameSet needed_subcolumns;
-    for (const auto & [position, subcolumns] : needed)
-    {
-        const auto & column = output_header->getByPosition(position).name;
-        positions.emplace(column, position);
-        for (const auto & subcolumn : subcolumns)
-            needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
-    }
-
-    /// read each name once, two columns can ask for the same subcolumn
     NameSet read(std::from_range, all_column_names);
     ReplacedColumns replaced;
     Names column_names;
-    for (const auto & column : all_column_names)
+    for (size_t position = 0; position < all_column_names.size(); ++position)
     {
-        /// a column reused as another one's subcolumn stays whole
-        const auto it = positions.find(column);
-        if (it == positions.end() || needed_subcolumns.contains(column) || !can_read(column, needed.at(it->second)))
+        const auto & column = all_column_names[position];
+        const auto it = needed_of_storage.find(position);
+        /// A column reused as another one's subcolumn stays whole.
+        if (it == needed_of_storage.end() || needed_subcolumn_counts.contains(column) || !can_read(position, it->second))
         {
             column_names.push_back(column);
             continue;
         }
 
-        const size_t position = it->second;
-        for (const auto & subcolumn : needed.at(position))
+        for (const auto & subcolumn : it->second)
         {
             auto subcolumn_name = Nested::concatenateName(column, subcolumn);
             if (read.insert(subcolumn_name).second)
@@ -8440,11 +8502,25 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
     if (replaced.empty())
         return {};
 
+    /// 3. Rewrite the embedded filter DAGs for their replaced inputs and map replaced positions to `output_header`.
+    if (auto & row_level_filter = query_info.row_level_filter)
+        replaced = FilterStep::readSubcolumnsOfFilterInputs(
+            row_level_filter->actions, row_level_filter->column_name, row_level_filter->do_remove_column,
+            storage_header, needed_of_row_level, replaced, /*keep_passthrough_columns=*/true);
+
+    if (auto & prewhere = query_info.prewhere_info)
+        replaced = FilterStep::readSubcolumnsOfFilterInputs(
+            prewhere->prewhere_actions, prewhere->prewhere_column_name, prewhere->remove_prewhere_column,
+            row_level_header, needed, replaced, /*keep_passthrough_columns=*/true);
+
     all_column_names = std::move(column_names);
+    [[maybe_unused]] const auto old_output_header = output_header;
     output_header = std::make_shared<const Block>(MergeTreeSelectProcessor::transformHeader(
         storage_snapshot->getSampleBlockForColumns(all_column_names),
         query_info.row_level_filter,
         query_info.prewhere_info));
+    if (replaced.empty())
+        chassert(blocksHaveEqualStructure(*output_header, *old_output_header));
 
     if (analyzed_result_ptr)
         analyzed_result_ptr->column_names_to_read = all_column_names;

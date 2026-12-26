@@ -1,0 +1,8 @@
+<clickhouse>
+    <remote_servers>
+        <map_shards>
+            <shard><replica><host>shard1</host><port>9000</port></replica></shard>
+            <shard><replica><host>shard2</host><port>9000</port></replica></shard>
+        </map_shards>
+    </remote_servers>
+</clickhouse>

@@ -47,6 +47,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <Planner/PlannerJoinTree.h>
 
@@ -391,33 +392,13 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
         return;
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
-    const auto & key_type = data_type_map.getKeyType();
-
-    Field key_value = second_argument_constant_node->getValue();
-    if (isEnum(key_type))
-    {
-        /// A map with Enum keys can be indexed either by the name of the enum value or by its numeric value.
-        /// Convert both forms to the numeric value of the enum. This also rejects a value that is not in
-        /// the Enum at all, which has no name and hence no key subcolumn, while `arrayElement` returns
-        /// the default value for it.
-        key_value = tryConvertFieldToType(key_value, *key_type);
-        if (key_value.isNull())
-            return;
-    }
-
-    auto tmp_key_column = key_type->createColumn();
-    /// Verify that the constant value is compatible with the map's key type.
-    if (!tmp_key_column->tryInsert(key_value))
+    const auto subcolumn_name = data_type_map.tryGetKeySubcolumnName(
+        second_argument_constant_node->getValue(), second_argument_constant_node->getResultType().get());
+    if (!subcolumn_name)
         return;
 
-    /// Serialize the key to its text representation to construct the subcolumn name,
-    /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
-    WriteBufferFromOwnString buf;
-    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
-    String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + buf.str();
-
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
-    NameAndTypePair column{ctx.column.name + "." + subcolumn_name, data_type_map.getValueType()};
+    NameAndTypePair column{ctx.column.name + "." + *subcolumn_name, data_type_map.getValueType()};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyValueSubcolumn, column.type))
         return;
@@ -2003,6 +1984,9 @@ private:
     std::vector<bool> in_where_prewhere_stack;
     /// Same query-depth tracking, true only while visiting PREWHERE.
     std::vector<bool> in_prewhere_stack;
+    /// True when shard filter-only rewrites must be skipped for the current QueryNode (e.g. window queries
+    /// whose `Before WINDOW` step exports WHERE/PREWHERE sub-expressions across the distributed stage boundary).
+    std::vector<bool> skip_filter_rewrite_stack;
     /// One entry per QueryNode depth, see collectFilterNodesNotToRewrite.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> filter_nodes_not_to_rewrite;
 
@@ -2056,8 +2040,9 @@ public:
         {
             if (!in_where_prewhere_stack.empty())
             {
-                bool is_where = query_node->hasWhere() && child.get() == query_node->getWhere().get();
-                bool is_prewhere = query_node->hasPrewhere() && child.get() == query_node->getPrewhere().get();
+                const bool allow_filter_rewrite = !skip_filter_rewrite_stack.back();
+                bool is_where = allow_filter_rewrite && query_node->hasWhere() && child.get() == query_node->getWhere().get();
+                bool is_prewhere = allow_filter_rewrite && query_node->hasPrewhere() && child.get() == query_node->getPrewhere().get();
                 in_where_prewhere_stack.back() = is_where || is_prewhere;
                 in_prewhere_stack.back() = is_prewhere;
             }
@@ -2074,8 +2059,10 @@ public:
         {
             in_where_prewhere_stack.push_back(false);
             in_prewhere_stack.push_back(false);
+            const bool skip_filter_rewrite = only_filter_clauses && hasWindowFunctionNodes(node);
+            skip_filter_rewrite_stack.push_back(skip_filter_rewrite);
             filter_nodes_not_to_rewrite.push_back(
-                !identifiers_to_optimize.filter_only.empty() && (query_node->hasWhere() || query_node->hasPrewhere())
+                !skip_filter_rewrite && !identifiers_to_optimize.filter_only.empty() && (query_node->hasWhere() || query_node->hasPrewhere())
                     ? collectFilterNodesNotToRewrite(*query_node) : UnorderedSetWithMemoryTracking<const IQueryTreeNode *>{});
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
@@ -2151,6 +2138,7 @@ public:
         {
             in_where_prewhere_stack.pop_back();
             in_prewhere_stack.pop_back();
+            skip_filter_rewrite_stack.pop_back();
             filter_nodes_not_to_rewrite.pop_back();
             correlated_columns.leave();
         }
