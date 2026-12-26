@@ -24,3 +24,23 @@ INSERT INTO aj_dependent SELECT range(8000);
 SELECT sum(arrayMap(v -> v + item, items)[1])
 FROM aj_dependent ARRAY JOIN items AS item
 SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- A scalar derived from the only passenger array can force materialization.
+CREATE TEMPORARY TABLE aj_derived_capture (items Array(UInt64));
+INSERT INTO aj_derived_capture SELECT range(8000);
+SELECT sum(length(arrayMap(v -> v + arrayMax(items), items)))
+FROM aj_derived_capture ARRAY JOIN items AS item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- Fixed-width captures are also replicated for every lambda invocation.
+CREATE TEMPORARY TABLE aj_fixed_capture (items Array(UInt64), s FixedString(256));
+INSERT INTO aj_fixed_capture SELECT range(1000), repeat('a', 256);
+SELECT sum(length(arrayMap(v -> substring(s, v + 1, 1), items)))
+FROM aj_fixed_capture ARRAY JOIN items AS item
+SETTINGS max_threads = 1, max_memory_usage = '100Mi';
+
+-- The sort reads a different array, including a throwing key on a discarded row.
+CREATE TEMPORARY TABLE aj_sort_empty (items Array(UInt64), keys Array(UInt64));
+INSERT INTO aj_sort_empty VALUES ([], [0, 1]), ([1, 2], [1, 2]);
+SELECT sum(arraySort(x -> intDiv(10, x), keys)[1])
+FROM aj_sort_empty ARRAY JOIN items AS item;

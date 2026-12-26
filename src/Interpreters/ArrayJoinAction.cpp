@@ -322,9 +322,15 @@ namespace
 std::vector<const ColumnWithTypeAndName *> getWindowColumns(
     const Block & block, const NameSet & joined, std::vector<const ColumnWithTypeAndName *> columns = {})
 {
+    /// Even eagerly replicated scalars can be captured once per array element.
+    const bool has_array = std::any_of(block.begin(), block.end(), [&](const auto & column)
+    {
+        return !joined.contains(column.name) && isArray(column.type);
+    });
     for (const auto & column : block)
     {
-        if (!joined.contains(column.name) && (column.column->isReplicated() || isLazyReplicationUseful(column.column))
+        if (!joined.contains(column.name)
+            && ((has_array && !column.column->isConst()) || column.column->isReplicated() || isLazyReplicationUseful(column.column))
             && std::ranges::find(columns, &column) == columns.end())
             columns.push_back(&column);
     }
@@ -408,24 +414,25 @@ ArrayJoinWindow getArrayJoinWindow(
             continue;
 
         size_t width = 0;
-        size_t string_bytes = 0;
+        size_t capture_bytes = 0;
         size_t max_length = 1;
         for (const auto * column : broadcast_columns)
         {
             const size_t bytes = column->column->byteSizeAt(next_row);
-            auto & charge = isString(column->type) ? string_bytes : width;
-            charge += std::min(bytes, broadcast_budget + 1 - charge);
             const auto * replicated = typeid_cast<const ColumnReplicated *>(column->column.get());
             const auto & values = replicated ? replicated->getNestedColumn() : column->column;
-            if (const auto * array = typeid_cast<const ColumnArray *>(values.get()))
+            const auto * array = typeid_cast<const ColumnArray *>(values.get());
+            auto & charge = array ? width : capture_bytes;
+            charge += std::min(bytes, broadcast_budget + 1 - charge);
+            if (array)
                 max_length = std::max(max_length, array->getSize(replicated ? replicated->getIndexes().getIndexAt(next_row) : next_row));
         }
-        /// A downstream array lambda can replicate captured strings once per
+        /// A downstream array lambda can replicate captured scalars once per
         /// element. Count the array itself only once per output row.
-        if (string_bytes && max_length > (broadcast_budget + 1 - width) / string_bytes)
+        if (capture_bytes && max_length > (broadcast_budget + 1 - width) / capture_bytes)
             width = broadcast_budget + 1;
         else
-            width += string_bytes * max_length;
+            width += capture_bytes * max_length;
 
         if (element_offset || (width && count > remaining / width))
         {
@@ -458,14 +465,9 @@ Block ArrayJoinResultIterator::next()
     size_t max_block_size = array_join->max_block_size;
     const auto & offsets = anyOffsets();
 
-    auto window_columns = getWindowColumns(block, array_join->columns);
-    /// With only cardinalities and one lazy array, there is no varying input
-    /// to capture. Splitting would repeat work such as arraySort on every slice.
-    /// Even a small scalar or a joined element can force full materialization.
-    if (enable_lazy_columns_replication && array_join->only_sizes_columns.size() == array_join->columns.size()
-        && block.columns() == array_join->columns.size() + 1 && window_columns.size() == 1
-        && isArray(window_columns.front()->type))
-        window_columns.clear();
+    /// Even a lone array can be materialized when a lambda captures a value
+    /// computed from that array after the join (e.g. arrayMax).
+    const auto window_columns = getWindowColumns(block, array_join->columns);
     const auto [next_row, slice_size, next_offset]
         = getArrayJoinWindow(offsets, current_row, element_offset, total_rows, max_block_size, window_columns);
 
