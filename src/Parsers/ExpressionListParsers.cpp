@@ -298,9 +298,32 @@ bool ParserLeftAssociativeBinaryOperatorList::parseImpl(Pos & pos, ASTPtr & node
 }
 
 
-static ASTPtr makeBetweenOperator(bool negative, ASTs arguments)
+static ASTPtr makeBetweenOperator(bool negative, bool symmetric, ASTs arguments)
 {
     // SUBJECT = arguments[0], LEFT = arguments[1], RIGHT = arguments[2]
+
+    if (symmetric)
+    {
+        /// Avoid rewriting through least/greatest, because their NULL handling is setting-dependent.
+        if (negative)
+        {
+            auto f_left_order_expr = makeASTOperator("or",
+                makeASTOperator("less", arguments[0], arguments[1]),
+                makeASTOperator("greater", arguments[0], arguments[2]));
+            auto f_right_order_expr = makeASTOperator("or",
+                makeASTOperator("less", arguments[0], arguments[2]),
+                makeASTOperator("greater", arguments[0], arguments[1]));
+            return makeASTOperator("and", f_left_order_expr, f_right_order_expr);
+        }
+
+        auto f_left_order_expr = makeASTOperator("and",
+            makeASTOperator("greaterOrEquals", arguments[0], arguments[1]),
+            makeASTOperator("lessOrEquals", arguments[0], arguments[2]));
+        auto f_right_order_expr = makeASTOperator("and",
+            makeASTOperator("greaterOrEquals", arguments[0], arguments[2]),
+            makeASTOperator("lessOrEquals", arguments[0], arguments[1]));
+        return makeASTOperator("or", f_left_order_expr, f_right_order_expr);
+    }
 
     if (negative)
     {
@@ -583,6 +606,7 @@ enum class OperatorType : uint8_t
   *  - priority       priority of the operator relative to the other operators
   *  - arity          the amount of arguments that operator will consume
   *  - type           type of the operator that defines its behaviour
+  *  - symmetric      whether BETWEEN / NOT BETWEEN uses symmetric endpoint order
   */
 struct Operator
 {
@@ -591,12 +615,14 @@ struct Operator
     Operator(const std::string & function_name_,
              int priority_,
              int arity_,
-             OperatorType type_ = OperatorType::None)
-        : type(type_), priority(priority_), arity(arity_), function_name(function_name_) {}
+             OperatorType type_ = OperatorType::None,
+             bool symmetric_ = false)
+        : type(type_), priority(priority_), arity(arity_), symmetric(symmetric_), function_name(function_name_) {}
 
     OperatorType type{};
     int priority{};
     int arity{};
+    bool symmetric = false;
     std::string function_name;
 };
 
@@ -794,7 +820,7 @@ public:
                 if (!popLastNOperands(arguments, 3))
                     return false;
 
-                function = makeBetweenOperator(negative, arguments);
+                function = makeBetweenOperator(negative, tmp_op.symmetric, arguments);
             }
             else
             {
@@ -3580,7 +3606,11 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     {toStringView(Keyword::IS_TRUE),       Operator("isTruePredicate", 6, 1, OperatorType::IsTruthValue)},
     {toStringView(Keyword::IS_NULL),       Operator("isNull",          6,  1, OperatorType::IsNull)},
     {toStringView(Keyword::IS_NOT_NULL),   Operator("isNotNull",       6,  1, OperatorType::IsNull)},
+    {toStringView(Keyword::BETWEEN_SYMMETRIC), Operator("",            7,  0, OperatorType::StartBetween, true)},
+    {toStringView(Keyword::BETWEEN_ASYMMETRIC), Operator("",           7,  0, OperatorType::StartBetween)},
     {toStringView(Keyword::BETWEEN),       Operator("",                7,  0, OperatorType::StartBetween)},
+    {toStringView(Keyword::NOT_BETWEEN_SYMMETRIC), Operator("",        7,  0, OperatorType::StartNotBetween, true)},
+    {toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC), Operator("",       7,  0, OperatorType::StartNotBetween)},
     {toStringView(Keyword::NOT_BETWEEN),   Operator("",                7,  0, OperatorType::StartNotBetween)},
     /// Function composition: `f | g` applies `f` and then `g`, and is resolved as a lambda
     /// where a higher-order function expects one. The single `|` is not bitwise OR (`bitOr`).
@@ -3817,6 +3847,36 @@ static bool isEscapeSupportingPredicate(std::string_view function_name)
     return function_name == "like" || function_name == "ilike"
         || function_name == "notLike" || function_name == "notILike"
         || function_name == "similarTo" || function_name == "notSimilarTo";
+}
+
+/// `SYMMETRIC` and `ASYMMETRIC` are not reserved words, so a column with such a name can be the lower
+/// bound of `BETWEEN`: `x BETWEEN symmetric AND y`. After `BETWEEN SYMMETRIC` (and the other qualified
+/// forms) has been matched, the word is read as a column instead of the qualifier when an infix operator
+/// or an explicit alias follows it, because then it is the start of the lower bound expression:
+/// `AND`, `+`, `-`, `.`, `[`, `AS` and so on. `pos` points to the token after the word.
+/// A negative lower bound after the qualifier has to be put into parentheses for the same reason:
+/// `x BETWEEN SYMMETRIC (-1) AND 1`, because `x BETWEEN symmetric - 1 AND y` keeps its meaning.
+static bool betweenQualifierIsColumnName(IParser::Pos pos)
+{
+    Expected expected;
+    if (ParserKeyword(Keyword::AS).checkWithoutMoving(pos, expected))
+        return true;
+
+    for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
+    {
+        auto operator_pos = pos;
+        if (parseOperator(operator_pos, lexeme, expected))
+            return true;
+    }
+    return false;
+}
+
+static bool isQualifiedBetween(std::string_view lexeme)
+{
+    return lexeme == toStringView(Keyword::BETWEEN_SYMMETRIC)
+        || lexeme == toStringView(Keyword::BETWEEN_ASYMMETRIC)
+        || lexeme == toStringView(Keyword::NOT_BETWEEN_SYMMETRIC)
+        || lexeme == toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC);
 }
 
 /// See the declaration for the ambiguity this resolves. The word is read as a column only when an
@@ -4328,7 +4388,15 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     for (; cur_op != operators_table.end(); ++cur_op)
     {
         if (parseOperator(pos, cur_op->first, expected))
+        {
+            /// The word after `BETWEEN` is a column name, so fall through to the plain `BETWEEN`.
+            if (isQualifiedBetween(cur_op->first) && betweenQualifierIsColumnName(pos))
+            {
+                pos = saved_pos;
+                continue;
+            }
             break;
+        }
     }
 
     if (cur_op == operators_table.end())
@@ -4401,7 +4469,7 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             if (!layers.back()->popLastNOperands(arguments, 3))
                 return Action::NONE;
 
-            function = makeBetweenOperator(negative, arguments);
+            function = makeBetweenOperator(negative, tmp_op.symmetric, arguments);
         }
         else
         {
