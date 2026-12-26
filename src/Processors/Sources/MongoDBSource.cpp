@@ -566,7 +566,7 @@ MongoDBSource::MongoDBSource(
     SharedHeader sample_block_,
     UInt64 max_block_size_,
     const RemoteHostFilter * remote_host_filter)
-    : ISource{std::make_shared<const Block>(sample_block_->cloneEmpty())}
+    : ISource{sample_block_}
     , database{uri_->database}
     , collection_name{collection_name_}
     , query{std::move(query_)}
