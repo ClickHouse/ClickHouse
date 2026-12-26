@@ -24,5 +24,5 @@ SETTINGS log_comment = '06490_unevenly_spread_keys';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, max(ProfileEvents['RobinHoodHashTableFallbacks']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06490_%'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06490_keys_in_hash_order', '06490_unevenly_spread_keys')
 GROUP BY log_comment ORDER BY log_comment;
