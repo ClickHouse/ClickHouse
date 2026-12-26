@@ -1,0 +1,36 @@
+--- The second query with a condition reads the granules that have rows for it
+10000
+10000
+--- The conditions of WHERE are moved to PREWHERE
+5000	274995000
+5000	274995000
+5000	274995000
+--- A column of strings
+10000
+10000
+--- The table function
+10000
+10000
+--- A partition without rows for the condition is not read
+10	2024-01-02	2024-01-02
+10	2024-01-02	2024-01-02
+--- A granule that the order of the rows leaves only a part of is not remembered
+100
+100
+1000
+1000
+--- A query with a row policy does not remember, and it uses what is remembered
+5000
+5000
+10000
+--- A column of symbols
+10000
+10000
+--- The list of symbols has changed
+10000
+10000
+10000
+--- Rows are appended to the table
+10005
+10005
+10005

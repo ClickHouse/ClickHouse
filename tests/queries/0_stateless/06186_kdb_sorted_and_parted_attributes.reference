@@ -1,0 +1,119 @@
+--- p# on an enumeration: the rows of the groups that the condition holds for are read
+10000	20000	29999
+20000	10000	59999
+4285	0	49994
+20000	0	39999
+0
+50000
+AAA	10000
+BBB	10000
+CCC	10000
+KKK	10000
+MMM	10000
+ZZZ	10000
+--- The same column as Nullable: the group is found as well
+10000	30000	39999
+0
+--- A key whose first column has p#: the next column of the key is searched in every group
+100	40500	40599
+10	9995	59999
+60	0	50009
+--- Only the groups of more than 8192 rows are searched: a smaller group is read as a whole
+20	0	20309
+2	300	20000	20299
+9	50	20650	20699
+0
+--- Many groups of a few rows: a block takes the rows of many of them
+40000	2383980000	0	297
+40000	2383980000	0	297
+40000	2383980000	0	297
+1200	65519400	7	299
+60000	3587970000	0	298
+60000	3587970000	0	298
+--- p# in every partition of a table
+2024-01-02	9000	0	8999
+2024-01-03	12000	10500	22499
+2024-01-03	500	10000	10499
+9000	9000	17999
+9500	0	10499
+--- p# on an enumeration of kdb+ before 3.6, with an odd number of rows
+AAA	9000	21001	30000
+CCC	9001	0	9000
+12000	9001	21000
+--- p# on a column of long, with a group of nulls
+15000	30000	44999
+15000	15000	29999
+30000	0	59999
+30000	15000	59999
+15000
+--- In a column that is not Nullable, the nulls are zeros
+15000	15000	29999
+45000	15000	59999
+--- p# on a column of int, with an odd number of rows
+-3	5000	5001	10000
+7	5001	0	5000
+\N	5000	10001	15000
+5000	15001	20000
+--- s#: the rows are searched for, down to 8192 rows
+10000	30000	39999
+5000	0	4999
+15000	45000	59999
+1	11000	11000
+1000	0	999
+5	900	904
+500	0	499
+100	3200	3299
+3100	6100	9199
+--- Conditions on several columns: the rows that all of them leave
+6000	15000	20999
+0	\N	\N
+--- In columns that are not Nullable, the nulls are zeros, and they are not where the zeros are in the order
+1001	0	1000
+0	0	0
+100	0	99
+4	500	503
+500	0	499
+4	51000	51003
+--- A type that does not keep the order of the values: the order is not used
+1	11000	11000
+--- Several threads read the rows that are left, in small blocks
+30000	849985000
+10000	309995000
+21000	238489500
+15000	337492500
+15000	337492500
+--- s# on a column that is not sorted
+1
+1
+--- p# without the index that kdb+ writes
+30000
+10
+10000
+--- An INSERT removes p# and its index
+longs/k: attribute 3, 480216 bytes
+trades/sym: attribute 3, 484336 bytes
+old/sym: attribute 3, 120204 bytes
+longs/k: attribute 0, 480024 bytes
+trades/sym: attribute 0, 484104 bytes
+old/sym: attribute 0, 120032 bytes
+15001	-1	44999
+6	-1	59999
+9001	-1	30000
+--- An INSERT keeps s# on the columns whose new values are greater than the last one and than the ones before them
+sorted/sym: attribute 1, 484096 bytes
+sorted/k: attribute 1, 480016 bytes
+sorted/f: attribute 1, 480016 bytes
+sorted/d: attribute 1, 240016 bytes
+3	-2	59999
+2	-2	-1
+sorted/sym: attribute 1, 484112 bytes
+sorted/k: attribute 1, 480032 bytes
+sorted/f: attribute 1, 480032 bytes
+sorted/d: attribute 1, 240024 bytes
+10001	-3	14999
+5	-4	59999
+4	-4	-1
+sorted/sym: attribute 0, 484128 bytes
+sorted/k: attribute 0, 480048 bytes
+sorted/f: attribute 1, 480048 bytes
+sorted/d: attribute 0, 240032 bytes

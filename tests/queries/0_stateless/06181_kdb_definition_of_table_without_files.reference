@@ -1,0 +1,25 @@
+--- Types that are not stored
+--- Names that are not names of files
+--- The name of the list of symbols
+--- Nothing is created
+0
+files: 0
+--- A column that is not stored can be anything
+1	0.25
+2	0.5
+--- Without symbols, sym is a name like the others
+1	a
+--- A table with files can be read with other types
+0	0	Int128	Decimal(10, 2)
+1	0.25	Int128	Decimal(10, 2)
+2	0.5	Int128	Decimal(10, 2)
+for_reading
+named_sym
+with_alias
+--- A directory with something that is not a table
+--- A file on the way to the directory
+0
+--- An empty directory is a place for a table
+1
+--- The directories of a partitioned table are in its partitions: an INSERT checks the ones that it creates
+2024-01-03	1

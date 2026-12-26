@@ -120,6 +120,12 @@ public:
     /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
     virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
 
+    /// Called by `execute` for a new `CREATE TABLE ... AS f(...)` query, with the columns of the table, before the storage
+    /// is made: the storage of such a table can be made lazily, on the first query to the table, so what is wrong with
+    /// the definition would be found only then. Throws if the function cannot make a table with these columns.
+    /// Not called for a definition that the server stored itself, see `setReplayedDefinition`.
+    virtual void checkNewTableDefinition(const ColumnsDescription & /* columns */, const ContextPtr & /* context */) const {}
+
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
     /// definition, not even nested in an argument of another table function such as `remote`:
