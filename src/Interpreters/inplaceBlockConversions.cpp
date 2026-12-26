@@ -1400,7 +1400,7 @@ void fillMissingColumns(
 
 /// Whether `ast` calls a function whose result its arguments do not determine. A function that is not known here, such
 /// as a user-defined one, is taken as one, and a subquery and an `IN` with a set read from a table as well.
-static bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & context)
+static bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & context, DeterminismScope scope)
 {
     if (ast.as<ASTSubquery>())
         return true;
@@ -1425,18 +1425,23 @@ static bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & c
         /// `groupArraySample`, which is known only with the types of its arguments.
         static const NameSet functions_of_aggregate_functions{"arrayReduce", "arrayReduceInRanges", "initializeAggregation"};
         const auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-        if (!resolver || !resolver->isDeterministic() || functions_of_aggregate_functions.contains(resolver->getName()))
+        if (!resolver || functions_of_aggregate_functions.contains(resolver->getName()))
+            return true;
+        const bool is_deterministic
+            = scope == DeterminismScope::OneQuery ? resolver->isDeterministicInScopeOfQuery() : resolver->isDeterministic();
+        if (!is_deterministic)
             return true;
     }
 
-    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return callsNonDeterministicFunction(*child, context); });
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return callsNonDeterministicFunction(*child, context, scope); });
 }
 
 NameSet getNonDeterministicDefaults(
     const Names & column_names,
     const ColumnsDescription & columns,
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
-    ContextPtr context)
+    ContextPtr context,
+    DeterminismScope scope)
 {
     const auto defaults = columns.getDefaults();
 
@@ -1471,7 +1476,7 @@ NameSet getNonDeterministicDefaults(
             enableAllExperimentalSettings(context_for_defaults);
         }
 
-        const bool result = callsNonDeterministicFunction(*it->second.expression, context_for_defaults)
+        const bool result = callsNonDeterministicFunction(*it->second.expression, context_for_defaults, scope)
             || std::ranges::any_of(required_columns.requiredColumns(), is_non_deterministic);
         visited.emplace(it->first, result);
         return result;

@@ -272,7 +272,11 @@ bool anyExpressionOfStep(const IQueryPlanStep & step, const std::function<bool(c
 
 bool dependsOnRowsOfTask(const IQueryPlanStep & step)
 {
-    return anyExpressionOfStep(step, dagContainsNonDeterministicFunction);
+    if (anyExpressionOfStep(step, dagContainsNonDeterministicFunction))
+        return true;
+    /// A read computes a column from its `DEFAULT` in the parts that lack the column. This is not an expression of the step.
+    const auto * read = typeid_cast<const ReadFromMergeTree *>(&step);
+    return read && read->computesColumnsNonDeterministically(DeterminismScope::OneQuery);
 }
 
 bool givesSameRowsInEachRun(const SourceStepWithFilter & read)

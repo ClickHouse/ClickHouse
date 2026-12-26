@@ -1,0 +1,25 @@
+-- rule-based planner
+100	100	100
+-- Cascades
+100	100	100
+-- a plan document
+-- tasks share the read of other columns, and of a default that has one value in the query
+Output: x, added
+
+GatherExchange
+└──ReadFromMergeTree (default.numbers_in_default)
+      Read type: Default
+      Parts: 1 | Granules: 100
+      Output: x, added
+      Prewhere filter
+      Prewhere filter column:  x MOD 2 = 1
+-- after a merge
+Output: row_number
+
+GatherExchange
+└──ReadFromMergeTree (default.numbers_in_default)
+      Read type: Default
+      Parts: 1 | Granules: 100
+      Output: row_number
+      Prewhere filter
+      Prewhere filter column:  x MOD 2 = 1

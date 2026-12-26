@@ -1190,7 +1190,7 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     if (!node.children.empty())
         return;
 
-    /// Each task would compute `rowNumberInAllBlocks` in `PREWHERE` or in a row policy over its own rows.
+    /// Each task would compute `rowNumberInAllBlocks` in `PREWHERE`, in a row policy or in a `DEFAULT` over its own rows.
     if (dependsOnRowsOfTask(*node.step))
         return;
 

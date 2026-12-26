@@ -35,7 +35,7 @@ bool ParallelReadImplementation::checkPattern(GroupExpressionPtr expression, con
         || required_properties.distribution.is_replicated)
         return false;
 
-    /// Each node would compute `rowNumberInAllBlocks` in `PREWHERE` or in a row policy over its own rows.
+    /// Each node would compute `rowNumberInAllBlocks` in `PREWHERE`, in a row policy or in a `DEFAULT` over its own rows.
     if (QueryPlanOptimizations::dependsOnRowsOfTask(*read_step))
         return false;
 

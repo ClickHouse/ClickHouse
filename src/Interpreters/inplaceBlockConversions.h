@@ -2,6 +2,7 @@
 
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/DeterminismScope.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
 #include <Storages/ColumnDefault.h>
@@ -79,7 +80,8 @@ NameSet getNonDeterministicDefaults(
     const Names & column_names,
     const ColumnsDescription & columns,
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
-    ContextPtr context);
+    ContextPtr context,
+    DeterminismScope scope = DeterminismScope::AnyRun);
 
 void fillMissingColumns(
     Columns & res_columns,
