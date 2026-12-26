@@ -1,0 +1,7 @@
+d + toIntervalDay(1) GROUP BY a SET b = max(x), x = max(x), d + toIntervalDay(2) WHERE d = toDateTime(\'2000-01-01 00:00:00\', \'America/Hermosillo\')
+d + toIntervalDay(1) WHERE d = toDateTime(\'2000-01-01 00:00:00\', \'America/Hermosillo\')
+0
+d
+id
+x
+d + toIntervalDay(1) WHERE d = toDateTime(\'2000-01-01 00:00:00\', \'America/Hermosillo\')	STATISTICS(basic)
