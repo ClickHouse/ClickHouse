@@ -8,6 +8,8 @@ SET explain_query_plan_default = 'legacy';
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET move_primary_key_columns_to_end_of_prewhere = 1, move_all_conditions_to_prewhere = 1;
 
+-- The compressed sizes decide the order, so the tables fix the codec and the serialization, which are random in CI.
+
 DROP TABLE IF EXISTS t_behind_range_wide;
 DROP TABLE IF EXISTS t_behind_range_compact;
 DROP TABLE IF EXISTS t_behind_range_narrow;
@@ -16,7 +18,7 @@ DROP TABLE IF EXISTS t_behind_range_gap;
 -- `c2` and `c3` are wide but compress to almost nothing, `c4` and `v` are narrow and compress worse.
 CREATE TABLE t_behind_range_wide (c1 DateTime('UTC'), c2 String, c3 String, c4 String, v String, w String)
 ENGINE = MergeTree ORDER BY (c1, c2, c3, c4)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_wide SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100),
@@ -70,7 +72,7 @@ WHERE v = 'k77' AND c2 IN (concat('a', repeat('x', 200)), concat('b', repeat('x'
 -- A compact part has no column sizes, and the table has no statistics.
 CREATE TABLE t_behind_range_compact (c1 DateTime('UTC'), c2 LowCardinality(String), c3 UUID, c4 UUID, v String, u String)
 ENGINE = MergeTree ORDER BY (c1, c2, c3, c4)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_compact SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100),
@@ -114,7 +116,7 @@ WHERE c1 >= '2020-01-01 00:00:00' AND c1 <= '2020-01-31 00:00:00' AND c2 LIKE 'n
 -- `id` is narrow and compresses well, `url` is wide and compresses to almost nothing, `msg` and `status` do not compress.
 CREATE TABLE t_behind_range_narrow (c1 DateTime('UTC'), id UInt16, url String, msg String, status UInt8)
 ENGINE = MergeTree ORDER BY (c1, id, url)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_narrow SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), number % 10, repeat('x', 200), randomPrintableASCII(100), cityHash64(number) % 250
@@ -140,7 +142,7 @@ SELECT count() FROM t_behind_range_narrow WHERE c1 >= '2020-01-01 00:00:00' AND 
 -- There is no condition on `unused`, a key column between two wide ones. Both compress well, but `wide` is much larger without compression.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), selective String, unused UInt8, wide String)
 ENGINE = MergeTree ORDER BY (c1, selective, unused, wide)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat(toString(number % 100), repeat('x', 100)), number % 2, repeat('z', 800)
@@ -158,7 +160,7 @@ DROP TABLE t_behind_range_gap;
 -- The same without a condition on the key column right behind the range. `selective` does not compress.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), unused UInt8, selective String, wide String)
 ENGINE = MergeTree ORDER BY (c1, unused, selective, wide)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), number % 2, if(number % 100 = 7, repeat('x', 100), randomPrintableASCII(100)), repeat('z', 800)
@@ -175,7 +177,7 @@ DROP TABLE t_behind_range_gap;
 -- The wide column can also be outside the key.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), selective String, wide String)
 ENGINE = MergeTree ORDER BY (c1, selective)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat(toString(number % 100), repeat('x', 100)), repeat('z', 800)
@@ -192,7 +194,7 @@ DROP TABLE t_behind_range_gap;
 -- Without a condition on a wide key column behind the range, the compressed sizes decide: `=` on `v`, which is wide but compresses well, runs before `LIKE` on `c2`.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), c2 LowCardinality(String), v String)
 ENGINE = MergeTree ORDER BY (c1, c2)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), concat('name', toString(cityHash64(number) % 5000)), concat('value ', toString(intDiv(number, 10000)))
@@ -208,7 +210,7 @@ DROP TABLE t_behind_range_gap;
 -- The conditions on the columns that are not in the key do not count as conditions on key columns behind the range: the written order stays.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), v UInt64, w String)
 ENGINE = MergeTree ORDER BY c1
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), intDiv(number, 100), repeat('z', 200) FROM numbers(50000);
 
