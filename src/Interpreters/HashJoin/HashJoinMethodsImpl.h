@@ -32,8 +32,13 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         for (const auto & onexpr : join.table_join->getClauses())
         {
             const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
-            disjuncts.emplace_back(
-                JoinOnKeyColumns(block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType())));
+            /// `DictionaryLookup` needs one disjunct, no additional filter and one equality key (an ASOF key is the last key column).
+            std::optional<HashJoin::Type> dictionary_key_type;
+            if (!is_join_get && join.table_join->oneDisjunct() && !join.table_join->getMixedJoinExpression()
+                && key_names.size() == (join_features.is_asof_join ? 2 : 1))
+                dictionary_key_type = join.keyType();
+            disjuncts.emplace_back(JoinOnKeyColumns(
+                block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType()), dictionary_key_type));
         }
         left_block_state.key_type = join.keyType();
     }
