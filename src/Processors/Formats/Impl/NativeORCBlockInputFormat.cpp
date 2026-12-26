@@ -772,6 +772,8 @@ static void buildORCSearchArgumentImpl(
     /// True under an odd number of NOTs.
     bool negated)
 {
+    checkStackSize();
+
     if (rpn_stack.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty rpn stack in buildORCSearchArgumentImpl");
 
@@ -1057,20 +1059,30 @@ static void buildORCSearchArgumentImpl(
             break;
         }
         case KeyCondition::RPNElement::FUNCTION_AND:
-        {
-            builder.startAnd();
-            rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            builder.end();
-            break;
-        }
         case KeyCondition::RPNElement::FUNCTION_OR:
         {
-            builder.startOr();
+            const auto function = curr.function;
+            if (function == KeyCondition::RPNElement::FUNCTION_AND)
+                builder.startAnd();
+            else
+                builder.startOr();
             rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+
+            /// In the RPN, `and(x1, ..., xn)` is n - 1 nested binary operators, so its depth grows with n.
+            size_t operands = 2;
+            while (operands > 0)
+            {
+                if (!rpn_stack.empty() && rpn_stack.back().function == function)
+                {
+                    rpn_stack.pop_back();
+                    ++operands;
+                }
+                else
+                {
+                    buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+                    --operands;
+                }
+            }
             builder.end();
             break;
         }
@@ -3374,7 +3386,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3643,7 +3656,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4082,7 +4096,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         const RequestedTypeCastSettings cast_settings{
             .null_as_default = null_as_default,
             .case_insensitive = case_insensitive_matching,
-            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+            .format_settings = &format_settings};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

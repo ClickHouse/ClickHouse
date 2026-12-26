@@ -71,3 +71,12 @@ WITH t (a, b) AS (
 )
 SELECT c
 FROM t; -- { serverError UNKNOWN_IDENTIFIER }
+
+-- A column alias list is part of a CTE definition: the inner `cte_shadow_03280(y)` reads the outer
+-- `cte_shadow_03280(dummy)`, not the table, so the result is 0 + 1 + 1.
+DROP TABLE IF EXISTS cte_shadow_03280;
+CREATE TABLE cte_shadow_03280 (dummy UInt8) ENGINE = Memory;
+INSERT INTO cte_shadow_03280 VALUES (0);
+WITH cte_shadow_03280(dummy) AS (SELECT dummy + 1 AS dummy FROM cte_shadow_03280)
+SELECT * FROM (WITH cte_shadow_03280(y) AS (SELECT dummy + 1 AS dummy FROM cte_shadow_03280) SELECT y FROM cte_shadow_03280);
+DROP TABLE cte_shadow_03280;

@@ -228,6 +228,10 @@ public:
         const ExpressionActionsSettings & actions_settings,
         const MergeTreeReaderSettings & reader_settings);
 
+    /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
+    static StringValueFiltersPtr getStringValueFilters(
+        const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings);
+
     void addPartLevelToChunk(bool add_part_level_) { add_part_level = add_part_level_; }
 
     /// Enable per-block virtual row generation for read-in-order optimization.

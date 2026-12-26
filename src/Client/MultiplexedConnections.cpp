@@ -117,6 +117,21 @@ void MultiplexedConnections::sendQueryPlan(const QueryPlan & query_plan)
     }
 }
 
+void MultiplexedConnections::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
+{
+    std::lock_guard lock(cancel_mutex);
+
+    if (!sent_query)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot send dataflow statistics: query not yet sent.");
+
+    for (ReplicaState & state : replica_states)
+    {
+        Connection * connection = state.connection;
+        if (connection != nullptr)
+            connection->sendDataflowStatistics(statistics);
+    }
+}
+
 bool MultiplexedConnections::supportsQueryPlanSerializationVersion(UInt64 version) const
 {
     for (const ReplicaState & state : replica_states)

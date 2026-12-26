@@ -19,7 +19,9 @@ CREATE TABLE t_text_lazy_alter (id UInt64, doc JSON) ENGINE = MergeTree ORDER BY
 INSERT INTO t_text_lazy_alter SELECT number, '{"a":{"id":"actor' || toString(number % 7) || '"}}' FROM numbers(4000);
 
 -- Lazy type hint: metadata-only, the existing part is not rewritten.
-ALTER TABLE t_text_lazy_alter MODIFY COLUMN doc JSON(`a.id` Nullable(String));
+-- ast_fuzzer_runs = 0: the Stress test's fuzzer could change the column to a type that the stored
+-- values cannot be converted to.
+ALTER TABLE t_text_lazy_alter MODIFY COLUMN doc JSON(`a.id` Nullable(String)) SETTINGS ast_fuzzer_runs = 0;
 
 -- Text index with the `array` tokenizer -> exact-equals direct read (drops the residual equals).
 ALTER TABLE t_text_lazy_alter ADD INDEX idx doc.a.id TYPE text(tokenizer = array) GRANULARITY 100000000;
@@ -48,7 +50,7 @@ CREATE TABLE t_text_regular_alter (id UInt64, s String) ENGINE = MergeTree ORDER
 INSERT INTO t_text_regular_alter SELECT number, 'actor' || toString(number % 7) FROM numbers(4000);
 
 SYSTEM STOP MERGES t_text_regular_alter;
-ALTER TABLE t_text_regular_alter MODIFY COLUMN s Nullable(String) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_text_regular_alter MODIFY COLUMN s Nullable(String) SETTINGS mutations_sync = 0, alter_sync = 0, ast_fuzzer_runs = 0;
 KILL MUTATION WHERE table = 't_text_regular_alter' AND database = currentDatabase() FORMAT Null;
 ALTER TABLE t_text_regular_alter ADD INDEX idx s TYPE text(tokenizer = array) GRANULARITY 100000000 SETTINGS mutations_sync = 0, alter_sync = 0;
 INSERT INTO t_text_regular_alter SELECT number + 500000, 'actor' || toString(number % 7) FROM numbers(1000);
