@@ -197,7 +197,8 @@ public:
 
     /// The approximate number of rows that the format will read from its input, once it knows it, e.g. a Parquet file
     /// after its footer is read: the rows of the row groups left after pruning. `std::nullopt` if the format can't tell,
-    /// or doesn't know yet. Used as the total rows to read of the progress bar.
+    /// doesn't know yet, or may still skip some of the rows: the total rows to read of the progress bar must not be too high,
+    /// because `max_rows_to_read` and `max_estimated_execution_time` check it.
     virtual std::optional<size_t> getApproxTotalRowsToRead() const { return std::nullopt; }
 
     /// Query parameters make sense only for the Values format, where the data may contain expressions.

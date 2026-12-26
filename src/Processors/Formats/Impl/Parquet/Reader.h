@@ -719,6 +719,10 @@ struct Reader
     VectorWithMemoryTracking<std::pair<size_t, std::shared_ptr<KeyCondition>>> join_runtime_filter_column_conditions;
     std::atomic<size_t> pages_pruned_by_join_runtime_filter {0};
 
+    /// The rows that the row groups to read have, or `rows_to_read` has in them. Set by `prefilterAndInitRowGroups`, unless
+    /// some of them may still be skipped without being read, see `IInputFormat::getApproxTotalRowsToRead`.
+    std::optional<size_t> approx_total_rows_to_read;
+
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
     std::optional<size_t> top_k_primitive_idx;
@@ -1041,6 +1045,7 @@ private:
         Range & range, const PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
         const std::string * min, const std::string * max, bool always_null, bool can_be_null) const;
     void prepareBloomFilterCondition();
+    void initApproxTotalRowsToRead();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
     /// Fills `columns_cache_identities`; false (and empty) if no column uses the cache.

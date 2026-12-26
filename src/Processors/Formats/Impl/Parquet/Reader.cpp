@@ -1927,7 +1927,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
 
     if (row_groups.empty())
+    {
+        approx_total_rows_to_read = 0;
         return; // all row groups were skipped
+    }
 
     /// prepareBloomFilterCondition computes the query-constant hashes used by both the bloom filter
     /// and the dictionary filter, so run it if either is enabled.
@@ -1998,6 +2001,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
 
+    initApproxTotalRowsToRead();
+
     /// A reader that only looks at the statistics does not read the file, see `serveFromColumnsCacheOnly`.
     if (only_by_statistics)
         return;
@@ -2006,6 +2011,25 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     initializePrefetches();
     cached_column_chunks.clear();
     shared_column_chunks.reset();
+}
+
+void Reader::initApproxTotalRowsToRead()
+{
+    /// TopN, bloom filters, dictionaries and the column index skip row groups or pages later, while the file is read.
+    if (format_filter_info->top_k_filter || bloom_filter_condition || join_runtime_filter_key_condition || columnIndexCanPruneRows())
+        return;
+
+    size_t rows = 0;
+    for (const RowGroup & row_group : row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (format_filter_info->rows_to_read)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    approx_total_rows_to_read = rows;
 }
 
 bool Reader::columnIndexCanPruneRows() const
