@@ -3061,8 +3061,12 @@ void loadTableIfLazy(const StorageID & table_id, ContextPtr context, AccessType 
     StorageID resolved_id = table_id;
     if (auto chain = resolveAliasChain(named_table, context))
     {
-        /// The alias reads the last table only if the user may read every table of the chain.
+        /// The alias reads the last table only if the user may read every table of the chain, the alias itself
+        /// included: otherwise the load of the last table discloses the alias and its target to a user who may not
+        /// see the alias. By name, because the metadata of the alias is the one of the last table.
         if (!chain->last)
+            return;
+        if (!isAnyAccessGrantedByName(table_id, context, access))
             return;
         for (const auto & hop : chain->intermediate)
             if (!isAnyAccessGrantedByName(hop, context, access))
