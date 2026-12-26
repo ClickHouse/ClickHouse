@@ -1,0 +1,39 @@
+openai_gateway_saved:
+  offered: Anthropic: an API key
+  offered: OpenAI API at http://MOCK: an API key
+  offered: Google: an API key
+  selected: OpenAI API at http://MOCK: an API key
+  description: The address is of the OPENAI_BASE_URL environment variable: the key and everything the agent sends go there
+  said before the key: yes
+  where to create a key of the provider: not said
+  question: Save the key and the address
+  uses: openai (MODEL) at http://MOCK
+  saved: mode 600: provider=openai api_key=gateway-key-0123456789 base_url=http://MOCK
+  key was shown: no
+  answered: yes
+  request: /v1/chat/completions authorization=Bearer gateway-key-0123456789
+openai_gateway_next_session:
+  answered: yes
+  asked anything: no
+  request: /v1/chat/completions authorization=Bearer gateway-key-0123456789
+anthropic_gateway_not_saved:
+  offered: Anthropic API at http://MOCK: an API key
+  offered: OpenAI: an API key
+  offered: Google: an API key
+  selected: Anthropic API at http://MOCK: an API key
+  description: The address is of the ANTHROPIC_BASE_URL environment variable: the key and everything the agent sends go there
+  said before the key: yes
+  where to create a key of the provider: not said
+  question: Save the key and the address
+  uses: anthropic (MODEL) at http://MOCK
+  saved: no file
+  key was shown: no
+  answered: yes
+  request: /v1/messages x-api-key=gateway-key-0123456789
+openai_itself:
+  offered: Anthropic: an API key
+  offered: OpenAI: an API key
+  offered: Google: an API key
+  selected: OpenAI: an API key
+  description: A key is created at https://platform.openai.com/api-keys
+  saved: no file

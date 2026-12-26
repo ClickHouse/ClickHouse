@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <Compression/ICompressionCodec.h>
@@ -18,6 +19,9 @@ struct MergeTreeSettings;
 using MergeTreeSettingsPtr = std::shared_ptr<const MergeTreeSettings>;
 struct Settings;
 class IMergeTreeDataPart;
+class TemporaryDataOnDiskScope;
+using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
+struct TemporaryDataOnDiskSettings;
 using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 class MMappedFileCache;
@@ -42,6 +46,8 @@ struct MergeTreeReaderSettings
     bool save_marks_in_cache = false;
     /// Validate checksums on reading (should be always enabled in production).
     bool checksum_on_read = true;
+    /// True when the read serves a merge or a mutation rather than a query.
+    bool is_merge_or_mutation = false;
     /// True if we read in order of sorting key.
     bool read_in_order = false;
     /// Use one buffer for each column or for all columns while reading from compact.
@@ -70,6 +76,10 @@ struct MergeTreeReaderSettings
     bool can_read_part_without_marks = false;
     /// If true, the data stream is compressed.
     bool is_compressed = true;
+    /// If false (the default), text index streams read out of file order (dictionary, postings,
+    /// positions) use a userspace page cache lookahead of one block instead of
+    /// `page_cache_lookahead_blocks`, see `makeTextIndexReaderSettings`.
+    bool use_page_cache_lookahead_for_text_index = false;
     /// If we should write/read to/from the query condition cache.
     bool use_query_condition_cache = false;
     /// If the query condition cache should serve conditions involving the current time by deriving
@@ -81,6 +91,8 @@ struct MergeTreeReaderSettings
     UInt64 query_condition_cache_settings_salt = 0;
     bool enable_columns_cache_reads = false;
     bool enable_columns_cache_writes = false;
+    /// See `ColumnsCache::claimFills`.
+    bool columns_cache_wait_for_concurrent_fills = false;
     /// Identity of the schema the read runs with: a hash of the column list of the metadata
     /// snapshot of the query, computed once per read pool. It is part of every columns cache
     /// key, so that data deserialized under one schema can never be served to a read that
@@ -107,6 +119,8 @@ struct MergeTreeReaderSettings
     /// PREWHERE-filtered granules, so the entries are only reused under the same TopK plan, part
     /// set, and threshold-determining predicate. Unset for non-TopK reads.
     std::optional<UInt64> query_condition_cache_top_k_salt;
+    /// Set when the PREWHERE holds a join runtime filter: the WHERE key for the granules its query conjuncts empty on their own.
+    std::optional<std::pair<UInt64, String>> query_condition_cache_key_for_runtime_filtered_prewhere;
     /// `TopKFilterInfo::rows_equal_to_threshold_dropped`: once set, a granule left without rows by the filter may hold rows
     /// of the result, so the read records nothing more in the query condition cache.
     std::shared_ptr<std::atomic<bool>> top_k_filter_rows_equal_to_threshold_dropped;
@@ -137,6 +151,9 @@ struct MergeTreeReaderSettings
     /// String values that do not match are replaced with empty strings during deserialization.
     /// Set only for reading with PREWHERE that is guaranteed to filter the rows (see `StringValueFilter`).
     StringValueFiltersPtr string_value_filters;
+    /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own region
+    /// in a v2 part; wider sub-objects read from the plain layout.
+    size_t object_shared_data_max_sub_object_paths_to_read_separately = 32;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove
@@ -193,9 +210,21 @@ struct MergeTreeWriterSettings
     MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version{};
     size_t object_shared_data_buckets = 1;
     size_t object_shared_data_target_chunk_rows = 8192;
+    size_t object_shared_data_max_paths_in_statistics = 10000;
     /// 0 is reserved, so the field is not value-initialized.
     MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
         = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+    size_t serialization_spill_max_bytes_to_buffer = 0;
+    size_t serialization_spill_max_temporary_data_size = 0;
+    MergeTreeSerializationSpillErrorMode serialization_spill_error_mode = MergeTreeSerializationSpillErrorMode::THROW;
+    bool serialization_spill_to_part_disk_only = false;
+    /// The server's temporary storage a serialization can spill data to while writing, with the server's limit of the
+    /// spills of all part writes; null when there is none.
+    TemporaryDataOnDiskScopePtr temporary_data_scope;
+    /// Creates a scope of temporary data on the part's disk, outside the part's directory; not set when the write
+    /// cannot place temporary data there.
+    std::function<TemporaryDataOnDiskScopePtr(const TemporaryDataOnDiskSettings &)> create_part_disk_temporary_data_scope;
+    size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
     size_t max_buckets_in_map = 1;
     MergeTreeMapBucketsStrategy map_buckets_strategy = MergeTreeMapBucketsStrategy::SQRT;
     double map_buckets_coefficient = 1.0;
@@ -217,7 +246,24 @@ struct MergeTreeWriterSettings
     size_t adaptive_write_buffer_initial_size{};
     float max_memory_ratio_to_activate_adaptive_write_buffer{};
     bool compress_per_column_in_compact_parts{};
+    bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
+    UInt64 adaptive_codec_selection_period = 1;
 };
+
+/// Write settings for a part produced by a merge or a mutation.
+///
+/// Adaptive write buffers make the compressed blocks smaller, which changes the offsets stored in the marks. Replicas
+/// compare the checksums of a merged or mutated part (`checkPartChecksumsAndAddCommitOps`), and the uncompressed
+/// content of marks is a part of them. So the choice of buffers for these parts must not depend on anything local to
+/// a replica, like its memory limit: otherwise replicas with different memory limits produce different parts, and
+/// one of them rejects its own result with `CHECKSUM_DOESNT_MATCH` and fetches the part. Inserted parts are not
+/// compared - other replicas fetch them.
+inline WriteSettings getWriteSettingsForMergeOrMutation(WriteSettings settings, bool is_replicated)
+{
+    if (is_replicated)
+        settings.allow_adaptive_write_buffer_by_memory_ratio = false;
+    return settings;
+}
 
 }

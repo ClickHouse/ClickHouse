@@ -26,7 +26,8 @@ $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE part_log_bytes_uncompressed FINAL"
 $CLICKHOUSE_CLIENT -q "ALTER TABLE part_log_bytes_uncompressed UPDATE value = 3 WHERE 1 = 1 SETTINGS mutations_sync=2"
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO part_log_bytes_uncompressed SELECT 3, 1 FROM numbers(1000)"
-$CLICKHOUSE_CLIENT -q "ALTER TABLE part_log_bytes_uncompressed DROP PART 'all_4_4_0' SETTINGS mutations_sync=2"
+# The RemovePart row of all_4_4_0 needs DROP PART to remove it without waiting for old_parts_lifetime.
+$CLICKHOUSE_CLIENT -q "ALTER TABLE part_log_bytes_uncompressed DROP PART 'all_4_4_0' SETTINGS mutations_sync=2, drop_partition_removes_parts_immediately = 1"
 
 # Part removal is asynchronous: whichever cleanup pass grabs the part writes the RemovePart row,
 # so it can land after DROP PART returns. START CLEANUP schedules a pass on every iteration, since

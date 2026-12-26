@@ -15,9 +15,13 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <fmt/format.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -54,7 +58,7 @@ ASTPtr expressionList(ASTs children)
 }
 
 /// A `*` with `EXCEPT (...)` attached.
-ASTPtr asteriskExcept(const std::vector<String> & names)
+ASTPtr asteriskExcept(const VectorWithMemoryTracking<String> & names)
 {
     auto asterisk = make_intrusive<ASTAsterisk>();
     if (names.empty())
@@ -79,9 +83,13 @@ String defaultAggregateName(const ASTPtr & expression)
     if (!function)
         return {};
 
+    /// KQL aggregate aliases must survive scalar user-defined function expansion.
+    if (const String alias = expression->tryGetAlias(); !alias.empty())
+        return alias;
+
     String base = function->name;
     /// The AST already carries ClickHouse names, so recover Kusto's spelling for the common ones.
-    static const std::map<String, String> kusto_names{
+    static const MapWithMemoryTracking<String, String> kusto_names{
         {"count", "count"},     {"countIf", "countif"}, {"sum", "sum"},         {"sumIf", "sumif"},
         {"avg", "avg"},         {"avgIf", "avgif"},     {"min", "min"},         {"minIf", "minif"},
         {"max", "max"},         {"maxIf", "maxif"},     {"uniq", "dcount"},     {"uniqIf", "dcountif"},
@@ -187,6 +195,12 @@ public:
         stage = Stage::Project;
     }
 
+    /// A preceding WHERE shares the current SELECT until another projection is added.
+    [[nodiscard]] ASTPtr whereBeforeAggregation() const
+    {
+        return stage == Stage::Where ? select->where() : ASTPtr{};
+    }
+
     void setAggregation(ASTs columns, ASTs group_by)
     {
         if (stage >= Stage::Aggregate)
@@ -269,6 +283,9 @@ class Translator
 public:
     ASTPtr translate(const KQLTabularExpression & query)
     {
+        /// A chain of `let` bindings nests tabular expressions deeper than the parser ever recursed.
+        checkStackSize();
+
         SelectBuilder builder;
         buildSource(builder, *query.source);
 
@@ -278,7 +295,7 @@ public:
             /// it: everything to the left of the pipe becomes its first operand.
             if (op->kind == KQLOperatorKind::Union)
             {
-                std::vector<ASTPtr> operands{builder.build()};
+                VectorWithMemoryTracking<ASTPtr> operands{builder.build()};
                 for (const auto & input : op->inputs)
                     operands.push_back(translate(*input));
 
@@ -297,7 +314,13 @@ private:
     /// Wraps a whole tabular expression as a subquery table expression, for FROM and JOIN.
     ASTPtr asTableExpression(const KQLTabularExpression & query, const String & alias = {})
     {
-        auto subquery = make_intrusive<ASTSubquery>(translate(query)->clone());
+        return subqueryTableExpression(translate(query)->clone(), alias);
+    }
+
+    /// Wraps a translated select as a subquery table expression.
+    static ASTPtr subqueryTableExpression(ASTPtr query, const String & alias = {})
+    {
+        auto subquery = make_intrusive<ASTSubquery>(std::move(query));
         if (!alias.empty())
             subquery->setAlias(alias);
         auto table_expression = make_intrusive<ASTTableExpression>();
@@ -428,9 +451,9 @@ private:
         return table_expression;
     }
 
-    ASTPtr buildUnion(const std::vector<KQLTabularExpressionPtr> & inputs)
+    ASTPtr buildUnion(const VectorWithMemoryTracking<KQLTabularExpressionPtr> & inputs)
     {
-        std::vector<ASTPtr> operands;
+        VectorWithMemoryTracking<ASTPtr> operands;
         operands.reserve(inputs.size());
         for (const auto & input : inputs)
             operands.push_back(translate(*input));
@@ -439,7 +462,7 @@ private:
 
     /// Combines already-translated operands into one `UNION ALL` used as a table expression.
     /// Kusto's `union` concatenates without deduplicating, which is `UNION ALL`.
-    static ASTPtr unionTableExpression(const std::vector<ASTPtr> & operands)
+    static ASTPtr unionTableExpression(const VectorWithMemoryTracking<ASTPtr> & operands)
     {
         auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
         union_query->union_mode = SelectUnionMode::UNION_ALL;
@@ -492,7 +515,7 @@ private:
             {
                 /// `extend` keeps every existing column and adds new ones. A name that already
                 /// exists must not appear twice, so it is excluded from the `*`.
-                std::vector<String> shadowed;
+                VectorWithMemoryTracking<String> shadowed;
                 for (const auto & named : op.expressions)
                     if (!named.alias.empty())
                         shadowed.push_back(named.alias);
@@ -541,7 +564,7 @@ private:
             {
                 /// The renamed columns move to the end of the row: the original position
                 /// cannot be reproduced without knowing the schema at parse time.
-                std::vector<String> old_names;
+                VectorWithMemoryTracking<String> old_names;
                 ASTs columns;
                 for (const auto & [new_name, old_name] : op.renames)
                     old_names.push_back(old_name);
@@ -561,58 +584,117 @@ private:
                 ASTs columns;
                 ASTs group_by;
                 ASTs precomputed;
+                ASTs output_columns;
                 size_t ordinal = 1;
+
+                /// Same-SELECT aliases can replace source columns in aggregates and WHERE.
+                /// Keep both source names and final output names out of our internal aliases.
+                SetWithMemoryTracking<String> reserved_names;
+                const auto reserve_referenced_names = [&](const ASTPtr & expression)
+                {
+                    ASTs pending{expression};
+                    while (!pending.empty())
+                    {
+                        ASTPtr node = std::move(pending.back());
+                        pending.pop_back();
+                        if (const auto * identifier = node->as<ASTIdentifier>())
+                            reserved_names.insert(identifier->shortName());
+                        for (const auto & child : node->children)
+                            pending.push_back(child);
+                    }
+                };
+
+                size_t key_ordinal = 1;
+                for (const auto & named : op.by_expressions)
+                {
+                    const String name = named.alias.empty() ? defaultGroupKeyName(named.expression, key_ordinal) : named.alias;
+                    reserved_names.insert(name);
+                    reserve_referenced_names(named.expression);
+                    ++key_ordinal;
+                }
+                for (const auto & named : op.expressions)
+                {
+                    const String name = named.alias.empty() ? defaultAggregateName(named.expression) : named.alias;
+                    if (!name.empty())
+                        reserved_names.insert(name);
+                    reserve_referenced_names(named.expression);
+                }
+                if (ASTPtr filter = builder.whereBeforeAggregation())
+                    reserve_referenced_names(filter);
+
+                const auto internal_name = [&](const String & kind, size_t index)
+                {
+                    String name = fmt::format("__kql_{}_{}", kind, index);
+                    for (size_t suffix = 1; !reserved_names.insert(name).second; ++suffix)
+                        name = fmt::format("__kql_{}_{}_{}", kind, index, suffix);
+                    return name;
+                };
 
                 for (const auto & named : op.by_expressions)
                 {
                     ASTPtr key = named.expression;
                     const String name = named.alias.empty() ? defaultGroupKeyName(key, ordinal) : named.alias;
 
-                    /// A bare column groups by itself.
+                    /// Bare keys already have their input names; computed keys need an
+                    /// inner projection but never their final name in the aggregate SELECT.
                     if (key->as<ASTIdentifier>() && named.alias.empty())
                     {
                         columns.push_back(key->clone());
                         group_by.push_back(key->clone());
+                        output_columns.push_back(ident(name));
                         ++ordinal;
                         continue;
                     }
 
-                    /// Anything computed is evaluated one level down under a name of our own.
-                    /// Kusto names `bin(Timestamp, 1h)` after its source column, and grouping
-                    /// by `Timestamp` when `Timestamp AS` is also in the select list either
-                    /// fails to resolve or - under `prefer_column_name_to_alias` - silently
-                    /// groups by the raw column instead of the binned value.
-                    const String internal = fmt::format("__kql_groupkey_{}", ordinal);
+                    const String internal = internal_name("groupkey", ordinal);
                     ++ordinal;
 
                     ASTPtr computed = key->clone();
                     computed->setAlias(internal);
                     precomputed.push_back(computed);
 
-                    ASTPtr projected = ident(internal);
-                    projected->setAlias(name);
-                    columns.push_back(projected);
+                    columns.push_back(ident(internal));
                     group_by.push_back(ident(internal));
+
+                    ASTPtr output = ident(internal);
+                    output->setAlias(name);
+                    output_columns.push_back(output);
                 }
 
                 if (!precomputed.empty())
                 {
-                    ASTs with_keys{make_intrusive<ASTAsterisk>()};
+                    /// An unreferenced input column may already carry one of our internal names;
+                    /// drop it from `*` so it does not collide with the computed key.
+                    VectorWithMemoryTracking<String> internal_keys;
+                    for (const auto & key : precomputed)
+                        internal_keys.push_back(key->tryGetAlias());
+                    ASTs with_keys{asteriskExcept(internal_keys)};
                     for (auto & key : precomputed)
                         with_keys.push_back(std::move(key));
                     builder.setProjection(std::move(with_keys));
                 }
 
+                size_t aggregate_ordinal = 1;
                 for (const auto & named : op.expressions)
                 {
                     ASTPtr aggregate = named.expression->clone();
-                    const String name = named.alias.empty() ? defaultAggregateName(aggregate) : named.alias;
-                    if (!name.empty())
-                        aggregate->setAlias(name);
+                    String name = named.alias.empty() ? defaultAggregateName(aggregate) : named.alias;
+                    if (name.empty())
+                        name = aggregate->getColumnName();
+
+                    const String internal = internal_name("aggregate", aggregate_ordinal++);
+                    aggregate->setAlias(internal);
                     columns.push_back(aggregate);
+
+                    ASTPtr output = ident(internal);
+                    output->setAlias(name);
+                    output_columns.push_back(output);
                 }
 
                 builder.setAggregation(std::move(columns), std::move(group_by));
+                /// Apply user-visible names only after aggregation, so they cannot
+                /// change the meaning of grouping or aggregate inputs.
+                builder.setProjection(std::move(output_columns));
                 return;
             }
 
@@ -668,7 +750,7 @@ private:
 
             case KQLOperatorKind::MvExpand:
             {
-                std::vector<String> expanded;
+                VectorWithMemoryTracking<String> expanded;
                 ASTs columns;
                 ASTs arrays;
                 for (const auto & named : op.expressions)
@@ -726,6 +808,30 @@ private:
         }
     }
 
+    /// The name under which the side dropped by a semi or anti join exposes its join key.
+    static String droppedSideKeyName(size_t position)
+    {
+        return fmt::format("__kql_join_key_{}", position + 1);
+    }
+
+    /// The select list of the side that a semi or anti join drops: only its join keys.
+    /// Each key is qualified with `source_alias`, the name of the subquery it is read from.
+    /// A bare `a` in `x AS a, a AS b` is the alias `a`, not the column `a`, unless
+    /// `prefer_column_name_to_alias` is set, so a key column that has the name of a
+    /// generated key would silently be replaced by another key.
+    static ASTs droppedSideKeys(const KQLOperator & op, bool left_side, const String & source_alias)
+    {
+        ASTs keys;
+        for (size_t i = 0; i < op.join_keys.size(); ++i)
+        {
+            const String & name = left_side ? op.join_keys[i].first : op.join_keys[i].second;
+            ASTPtr key = make_intrusive<ASTIdentifier>(Strings{source_alias, name});
+            key->setAlias(droppedSideKeyName(i));
+            keys.push_back(std::move(key));
+        }
+        return keys;
+    }
+
     void applyJoin(SelectBuilder & builder, const KQLOperator & op)
     {
         /// `innerunique` - Kusto's default - keeps one left row per value of the join keys
@@ -738,12 +844,36 @@ private:
             builder.setLimitBy(lit(1u), std::move(keys));
         }
 
+        /// Semi and anti joins return only the columns of the side they keep. The other side
+        /// is needed only for its join keys, so it is reduced to those keys under generated
+        /// names. No column of the kept side can then have the name of a column of the other
+        /// side, so the join returns the columns of the kept side under their plain names.
+        /// Otherwise a name used by both sides could come back as `kql_right_N.name`,
+        /// depending on the side and on `single_join_prefer_left_table`, and a later operator
+        /// could not refer to it.
+        const bool keeps_left_side = op.join_kind == KQLJoinKind::LeftSemi || op.join_kind == KQLJoinKind::LeftAnti;
+        const bool keeps_right_side = op.join_kind == KQLJoinKind::RightSemi || op.join_kind == KQLJoinKind::RightAnti;
+
+        ++join_ordinal;
+        /// Fixed here: translating the right operand below may contain joins of its own, which
+        /// advance `join_ordinal`.
+        const String left_alias = fmt::format("kql_left_{}", join_ordinal);
+        const String right_alias = fmt::format("kql_right_{}", join_ordinal);
+
+        /// The keys of a dropped left side are selected in a select of their own, so that the
+        /// generated names cannot change what an earlier `where` of the same select refers to.
+        if (keeps_right_side)
+        {
+            builder.nest();
+            builder.setSourceAlias(left_alias);
+            builder.setProjection(droppedSideKeys(op, /*left_side=*/ true, left_alias));
+        }
+
         /// Everything accumulated so far becomes the left operand, so the join sits at the
         /// top of a fresh select. Both operands are subqueries, and a joined subquery has to
         /// be named.
         builder.nest();
-        ++join_ordinal;
-        builder.setSourceAlias(fmt::format("kql_left_{}", join_ordinal));
+        builder.setSourceAlias(left_alias);
 
         auto table_join = make_intrusive<ASTTableJoin>();
         table_join->strictness = JoinStrictness::All;
@@ -786,10 +916,11 @@ private:
             /// Qualify both sides with the subquery aliases: `on $left.a == $right.b` must
             /// stay unambiguous when both inputs expose both names.
             ASTPtr condition;
-            for (const auto & [left, right] : op.join_keys)
+            for (size_t i = 0; i < op.join_keys.size(); ++i)
             {
-                ASTPtr left_key = make_intrusive<ASTIdentifier>(std::vector<String>{fmt::format("kql_left_{}", join_ordinal), left});
-                ASTPtr right_key = make_intrusive<ASTIdentifier>(std::vector<String>{fmt::format("kql_right_{}", join_ordinal), right});
+                const auto & [left, right] = op.join_keys[i];
+                ASTPtr left_key = make_intrusive<ASTIdentifier>(Strings{left_alias, keeps_right_side ? droppedSideKeyName(i) : left});
+                ASTPtr right_key = make_intrusive<ASTIdentifier>(Strings{right_alias, keeps_left_side ? droppedSideKeyName(i) : right});
                 ASTPtr equality = makeASTFunction("equals", std::move(left_key), std::move(right_key));
                 condition = condition ? ASTPtr(makeASTFunction("and", condition, equality)) : equality;
             }
@@ -797,7 +928,29 @@ private:
             table_join->children.push_back(condition);
         }
 
-        builder.addJoin(asTableExpression(*op.inputs.front(), fmt::format("kql_right_{}", join_ordinal)), table_join);
+        if (keeps_left_side)
+        {
+            SelectBuilder right_keys;
+            right_keys.setTableExpression(asTableExpression(*op.inputs.front(), right_alias));
+            right_keys.setProjection(droppedSideKeys(op, /*left_side=*/ false, right_alias));
+            builder.addJoin(subqueryTableExpression(right_keys.build(), right_alias), table_join);
+        }
+        else
+        {
+            builder.addJoin(asTableExpression(*op.inputs.front(), right_alias), table_join);
+        }
+
+        if (keeps_left_side || keeps_right_side)
+        {
+            /// All columns except the generated keys, which are the only columns of the
+            /// dropped side. Not `kql_left_N.*`: the qualifier of an asterisk is looked up as
+            /// a column first, so a `Tuple` column of the kept side that has the name of the
+            /// alias would be expanded in place of the table.
+            VectorWithMemoryTracking<String> dropped_keys;
+            for (size_t i = 0; i < op.join_keys.size(); ++i)
+                dropped_keys.push_back(droppedSideKeyName(i));
+            builder.setProjection({asteriskExcept(dropped_keys)});
+        }
     }
 
     size_t join_ordinal = 0;
