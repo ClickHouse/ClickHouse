@@ -82,6 +82,10 @@ int platformOpenFile(const std::string & path, int flags, int mode = 0);
 /// follow `_FILE_OFFSET_BITS` - so the out-parameter is the ordinary `struct stat`.
 int platformStat(const std::string & path, struct stat & out);
 
+/// `fchmod(2)`. Windows represents a mode without write permissions with
+/// `FILE_ATTRIBUTE_READONLY`; update it through the existing descriptor.
+int platformSetFileMode(int fd, mode_t mode);
+
 /// `unlink(2)`.
 int platformUnlink(const std::string & path);
 
