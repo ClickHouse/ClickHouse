@@ -861,9 +861,11 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
     if (limit || offset)
     {
-        /// Otherwise it was already checked above.
+        /// Fractional `LIMIT` or `OFFSET` needs the full row count, even if the other clause is an integer.
         /// With `SHUFFLE`, the limit must be applied after shuffling all rows.
-        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle())
+        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle()
+            && (!limit || limit->getValue().getType() == Field::Types::UInt64)
+            && (!offset || offset->getValue().getType() == Field::Types::UInt64))
         {
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
