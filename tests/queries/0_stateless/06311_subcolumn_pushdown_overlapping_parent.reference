@@ -1,0 +1,15 @@
+nested parent is pushed down for another column
+0
+85097028237687335	10
+85097028237687335	10
+parent is used by the subquery
+0
+10
+parent stays in the projection
+0
+317833799113165548	1
+3834286594847563947	7
+3848030675275615985	8
+disjoint subcolumns are still pushed down
+2	2
+10	15
