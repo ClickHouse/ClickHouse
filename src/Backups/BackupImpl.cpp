@@ -19,6 +19,7 @@
 #include <Common/FailPoint.h>
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
+#include <Common/typeid_cast.h>
 #include <Common/Hex.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <base/pathToString.h>
@@ -1948,7 +1949,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
                 backup_name_for_logging, formatSizeAndChecksum(size_and_checksum));
         }
 
-        base_read_buffer = base->readFile(info.file_name, std::pair{info.base_size, info.base_checksum});
+        /// The public `readFile()` always reads decrypted data, which fails on an entry encrypted by disk.
+        base_read_buffer = typeid_cast<const BackupImpl &>(*base).readFileImpl(
+            info.file_name, std::pair{info.base_size, info.base_checksum}, read_encrypted);
     }
 
     /// Update number of read files.
