@@ -187,6 +187,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool enable_json_ast_dialect;
     extern const SettingsBool enable_polyglot_dialect;
@@ -2402,6 +2403,7 @@ void wrapPerArmConstructionSettings(
 static void applyQueryConstructionSettings(
     ASTPtr & ast,
     ContextMutablePtr context,
+    QueryProcessingStage::Enum stage,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks)
@@ -2421,7 +2423,7 @@ static void applyQueryConstructionSettings(
         if (const ASTPtr & explained = explain_query->getExplainedQuery())
         {
             ASTPtr wrapped = explained;
-            applyQueryConstructionSettings(wrapped, context, max_query_size, max_parser_depth, max_parser_backtracks);
+            applyQueryConstructionSettings(wrapped, context, stage, max_query_size, max_parser_depth, max_parser_backtracks);
             if (wrapped != explained)
                 explain_query->replaceExplainedQuery(wrapped);
         }
@@ -2489,8 +2491,14 @@ static void applyQueryConstructionSettings(
     const Float64 limit_setting = settings[Setting::limit];
     const Float64 offset_setting = settings[Setting::offset];
 
+    /// The planner applies `additional_result_filter` to each `SELECT` of a set operation, using that `SELECT`'s own column names.
+    /// A subquery is always planned to the `Complete` stage, so the wrap would ignore a requested intermediate stage.
+    const bool wrap_set_operation_for_result_filter = stage == QueryProcessingStage::Complete
+        && !settings[Setting::additional_result_filter].value.empty()
+        && base_select->list_of_selects->children.size() > 1;
+
     if (select_expr.empty() && filter_expr.empty() && order_expr.empty() && sort_expr.empty()
-        && limit_setting == 0 && offset_setting == 0)
+        && limit_setting == 0 && offset_setting == 0 && !wrap_set_operation_for_result_filter)
         return;
 
     if (!sort_expr.empty() && !order_expr.empty())
@@ -3464,7 +3472,7 @@ static BlockIO executeQueryImpl(
             /// every protocol (HTTP URL parameters, an in-query `SETTINGS` clause, the native TCP
             /// protocol). The HTTP-only `compression` setting (response-body shaping) is the only one
             /// that is still consumed before execution by `HTTPHandler`.
-            applyQueryConstructionSettings(out_ast, context,
+            applyQueryConstructionSettings(out_ast, context, stage,
                 max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
             /// A subquery's OWN `SETTINGS` clause (e.g. `… FROM (SELECT … SETTINGS filter = 'a > 0',
@@ -3740,6 +3748,7 @@ static BlockIO executeQueryImpl(
             && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>());
         context->setCanUseQueryResultCache(can_use_query_result_cache);
         QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;
+        std::shared_ptr<QueryResultCache::InsertToken> cache_insert;
         std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer;
 
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
@@ -3760,6 +3769,7 @@ static BlockIO executeQueryImpl(
         {
             /// If it is a non-internal SELECT, and passive (read) use of the query result cache is enabled, and the cache knows the query,
             /// then set a pipeline with a source populated by the query result cache.
+            std::optional<QueryResultCache::Key> read_key;
             bool query_result_cache_miss_pending = false;
             bool query_result_cache_miss_probed_on_disk = false;
             auto get_result_from_query_result_cache = [&]()
@@ -3771,7 +3781,10 @@ static BlockIO executeQueryImpl(
                     if (!read_from_memory_cache && !read_from_on_disk_cache)
                         return false;
 
-                    QueryResultCache::Key key(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles());
+                    if (!read_key)
+                        read_key.emplace(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(),
+                            context->getUserID(), context->getCurrentRoles());
+                    const auto & key = *read_key;
 
                     /// The probes do not record the cache profile events yet (`hasCacheEntryForKey(false)`): a query rejected by an
                     /// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` /
@@ -3858,7 +3871,19 @@ static BlockIO executeQueryImpl(
             /// the result in the query result cache.
             ResultColumnOrigins result_column_origins;
 
-            if (!get_result_from_query_result_cache())
+            bool cache_hit = get_result_from_query_result_cache();
+            if (!cache_hit && read_key && query_result_cache->waitForInsert(*read_key, out_ast, context, query_result_cache_on_disk, cache_insert))
+            {
+                /// Another execution can finish between the first lookup and acquiring the token.
+                cache_hit = get_result_from_query_result_cache();
+                if (cache_hit && cache_insert)
+                {
+                    cache_insert->finish(true);
+                    cache_insert.reset();
+                }
+            }
+
+            if (!cache_hit)
             {
                 /// We need to start the (implicit) transaction before getting the interpreter as this will get links to the latest snapshots
                 if (!context->getCurrentTransaction() && settings[Setting::implicit_transaction] && !(out_ast && out_ast->as<ASTTransactionControl>()))
@@ -4205,6 +4230,23 @@ static BlockIO executeQueryImpl(
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
             };
+
+            if (cache_insert)
+            {
+                /// `finalizeQueryPipelineBeforeLogging` has finished the cache write before the finish callbacks run.
+                res.finish_callbacks.emplace_back([cache_insert](const auto &, auto)
+                {
+                    cache_insert->finish(true);
+                });
+                res.exception_callbacks.emplace_back([cache_insert](bool, const auto &)
+                {
+                    cache_insert->finish(false);
+                });
+                res.cancel_callbacks.emplace_back([cache_insert]
+                {
+                    cache_insert->finish(false);
+                });
+            }
 
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
             res.finish_callbacks.push_back(std::move(finish_callback));

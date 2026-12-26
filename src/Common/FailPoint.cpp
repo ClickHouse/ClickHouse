@@ -212,7 +212,10 @@ namespace DB
     PAUSEABLE_ONCE(object_storage_queue_pause_after_commit) \
     PAUSEABLE_ONCE(object_storage_queue_pause_in_direct_select) \
     PAUSEABLE_ONCE(replicated_merge_tree_insert_retry_pause) \
+    PAUSEABLE(query_result_cache_before_buffer) \
     PAUSEABLE_ONCE(columns_cache_reader_pause_before_later_range) \
+    PAUSEABLE_ONCE(columns_cache_reader_pause_after_claim) \
+    REGULAR(columns_cache_reader_unbounded_fill_wait) \
     ONCE(replicated_merge_tree_restore_attach_retry) \
     PAUSEABLE_ONCE(finish_set_quorum_failed_parts) \
     PAUSEABLE_ONCE(finish_clean_quorum_failed_parts) \
@@ -343,6 +346,8 @@ namespace DB
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_after_reading_log_pointer) \
     PAUSEABLE_ONCE(database_replicated_pause_after_snapshot_identity_check) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_marking_replica) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_removing_replica) \
     PAUSEABLE(database_replicated_pause_after_database_name_fetch) \
     REGULAR(remove_merge_tree_part_delay) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
@@ -540,6 +545,7 @@ namespace DB
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
     REGULAR(transaction_force_unknown_state_after_commit) \
+    REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \

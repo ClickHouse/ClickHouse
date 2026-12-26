@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
-# Tag no-fasttest: the interserver `<secret>` requires SSL, which the fast test build does not have.
+# Tags: no-replicated-database
 # Tag no-replicated-database: users and row policies are not a part of the replicated database.
 
 # A `Buffer` flush runs a materialized view without `SQL SECURITY` as the user who inserted the rows.

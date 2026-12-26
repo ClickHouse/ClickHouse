@@ -1,0 +1,8 @@
+empty lists of features: 0
+no reader features: reader features must be present
+no writer features: writer features must be present
+NULL reader features: reader features must be present
+no features: reader features must be present
+old versions without features: 0
+a property: 0
+a NULL property: NULL value of the key `delta.enableInCommitTimestamps`

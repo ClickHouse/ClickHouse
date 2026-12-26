@@ -45,10 +45,15 @@ RABBITMQ_RECREATE_TOKEN = "RABBITMQ_RECREATE"
 MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
-# The wall time of the tests one batch of the merge-queue targeted check is planned to run:
-# `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (15 minutes from the job start) less the setup before
-# the tests, 2.3 to 3.2 minutes on 2026-12-21 (Docker-in-Docker and the image prefetch).
-MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 12 * 60
+# The wall time of the tests one batch of the merge-queue targeted check is planned to run.
+# The batch is on the critical path of the merge queue: it starts with the targeted stateless
+# check after `Build (amd_release)`, and that check ends about 9 minutes after the build. With
+# 12 minutes, a full selection (90 minutes of `TEST_DURATIONS`) fit in one batch and the batch
+# was the last job of half of the runs, about 6 minutes after everything else. With 7 minutes
+# such a selection is split into two batches of about 7 minutes each, and a selection of up to
+# about 40 minutes still runs in one. `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (15 minutes from
+# the job start, with 2.3 to 3.2 minutes of setup) stays the hard limit of a batch.
+MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 7 * 60
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
 MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
