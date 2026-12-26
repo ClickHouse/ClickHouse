@@ -39,7 +39,7 @@ contents:
 - src: clickhouse
   dst: /usr/bin/clickhouse-extract-from-config
   type: symlink
-- src: ../programs/bash-completion/completions/clickhouse*
+- src: ../programs/bash-completion/completions/*
   dst: /usr/share/bash-completion/completions
   file_info:
     mode: 0644
