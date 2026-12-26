@@ -804,14 +804,16 @@ RPNBuilder<RPNElement>::RPNBuilder(
     const ExtractAtomFromTreeFunction & extract_atom_from_tree_function_)
     : extract_atom_from_tree_function(extract_atom_from_tree_function_)
 {
-    traverseTree(RPNBuilderTreeNode(filter_actions_dag_node, query_context_));
+    ExpandedNodes expanded;
+    traverseTree(RPNBuilderTreeNode(filter_actions_dag_node, query_context_), expanded);
 }
 
 template <typename RPNElement>
 RPNBuilder<RPNElement>::RPNBuilder(const RPNBuilderTreeNode & node, const ExtractAtomFromTreeFunction & extract_atom_from_tree_function_)
     : extract_atom_from_tree_function(extract_atom_from_tree_function_)
 {
-    traverseTree(node);
+    ExpandedNodes expanded;
+    traverseTree(node, expanded);
 }
 
 template <typename RPNElement>
@@ -821,7 +823,7 @@ RPNBuilder<RPNElement>::RPNElements && RPNBuilder<RPNElement>::extractRPN() &&
 }
 
 template <typename RPNElement>
-void RPNBuilder<RPNElement>::traverseTree(const RPNBuilderTreeNode & node)
+void RPNBuilder<RPNElement>::traverseTree(const RPNBuilderTreeNode & node, ExpandedNodes & expanded)
 {
     RPNElement element;
 
@@ -841,12 +843,24 @@ void RPNBuilder<RPNElement>::traverseTree(const RPNBuilderTreeNode & node)
 
         if (extractLogicalOperatorFromTree(function_node, element))
         {
+            /// A shared logical subexpression can have exponentially many paths to it. RPN has no
+            /// back references, so after a small prefix expand each logical node at most once more.
+            /// Emit one unknown operand for a repeated subtree to keep the stack balanced and the
+            /// index condition conservative. Ordinary small filters need no hash table allocations.
+            constexpr size_t max_untracked_elements = 1024;
+            if (rpn_elements.size() >= max_untracked_elements && !expanded.insert(function_node.getDAGNode()).second)
+            {
+                element.function = RPNElement::FUNCTION_UNKNOWN;
+                rpn_elements.emplace_back(std::move(element));
+                return;
+            }
+
             size_t arguments_size = function_node.getArgumentsSize();
 
             for (size_t argument_index = 0; argument_index < arguments_size; ++argument_index)
             {
                 auto function_node_argument = function_node.getArgumentAt(argument_index);
-                traverseTree(function_node_argument);
+                traverseTree(function_node_argument, expanded);
 
                 /** The first part of the condition is for the correct support of `and` and `or` functions of arbitrary arity
                       * - in this case `n - 1` elements are added (where `n` is the number of arguments).
