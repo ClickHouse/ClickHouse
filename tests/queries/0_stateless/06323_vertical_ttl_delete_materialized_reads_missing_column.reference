@@ -1,0 +1,10 @@
+(i)	1000	['fresh']	999000
+(i) differing rows	0
+(ii)	1500	['fresh']	1499500
+(ii) differing rows	0
+(iii)	1000	['old']	999000
+t_control	1000	Vertical
+t_rows_ttl	1000	Horizontal
+t_rows_ttl_h	1000	Horizontal
+t_where_ttl	1500	Horizontal
+t_where_ttl_h	1500	Horizontal
