@@ -219,7 +219,7 @@ add_contrib (aws-cmake
 
 add_contrib (simdjson-cmake simdjson)
 add_contrib (rapidjson-cmake rapidjson)
-add_contrib (fastops-cmake fastops)
+add_contrib (highway-cmake highway)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
