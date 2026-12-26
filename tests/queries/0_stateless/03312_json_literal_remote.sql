@@ -51,3 +51,10 @@ select '{"a" : [1, 2, 3]}'::JSON(max_dynamic_types=0) as json, JSONAllPathsWithT
 select '{"a" : {"b" : 42}}'::JSON(max_dynamic_types=0) as json, JSONAllPathsWithTypes(json) from remote('127.0.0.2', 'system.one');
 select '{"a" : [{"b" : 42}]}'::JSON(max_dynamic_types=0) as json, JSONAllPathsWithTypes(json) from remote('127.0.0.2', 'system.one');
 select '{"a" : [1, "str", [1]]}'::JSON(max_dynamic_types=0) as json, JSONAllPathsWithTypes(json) from remote('127.0.0.2', 'system.one');
+
+-- The remote server must be able to reparse control characters in both top-level and nested keys.
+SELECT count() FROM remote('127.0.0.2', 'system.one')
+WHERE concat('{"a\\u0010":1}'::JSON, toString(dummy)) = '{"a\\u0010":1}0';
+
+SELECT count() FROM remote('127.0.0.2', 'system.one')
+WHERE concat('{"a":[{"b\\u0010":1}]}'::JSON, toString(dummy)) = '{"a":[{"b\\u0010":1}]}0';
