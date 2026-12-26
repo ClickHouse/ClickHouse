@@ -10,14 +10,14 @@
 
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <Core/Field.h>
 #include <Core/Streaming/StreamColumns.h>
-#include <Core/Streaming/Time/TimeUnits.h>
+#include <Core/Streaming/Time/Clock.h>
 
 #include <DataTypes/IDataType.h>
 
 #include <Columns/ColumnConst.h>
 
+#include <algorithm>
 #include <queue>
 #include <utility>
 
@@ -54,19 +54,19 @@ class StampProcessingTimeTransform final : public IInflatingTransform
 {
     void consume(Chunk chunk) override
     {
-        const auto time = fromTimePoint(clock.now(), *time_attribute_type);
+        last_time = std::max(getProcessingTime(*time_attribute_type), last_time);
 
         auto info = std::make_shared<PartitionWatermarkInfo>();
         info->partition_id = partition_id;
-        info->watermark = time;
+        info->watermark = last_time;
 
-        chunk.addColumn(time_attribute_type->createColumnConst(chunk.getNumRows(), time)->convertToFullColumnIfConst());
+        chunk.addColumn(time_attribute_type->createColumnConst(chunk.getNumRows(), last_time)->convertToFullColumnIfConst());
         chunk.getChunkInfos().add(std::move(info));
         ready_chunks.push(std::move(chunk));
 
-        if (time > last_watermark)
+        if (last_time > last_watermark)
         {
-            last_watermark = time;
+            last_watermark = last_time;
             ready_chunks.push(WatermarkMarker::create(output.getHeader(), last_watermark));
         }
     }
@@ -84,11 +84,11 @@ class StampProcessingTimeTransform final : public IInflatingTransform
     }
 
 public:
-    StampProcessingTimeTransform(SharedHeader input_header_, SharedHeader output_header_, String partition_id_, DataTypePtr time_attribute_type_, const MonotonicClock & clock_)
+    StampProcessingTimeTransform(SharedHeader input_header_, SharedHeader output_header_, String partition_id_, DataTypePtr time_attribute_type_, Field initial_watermark_)
         : IInflatingTransform(std::move(input_header_), std::move(output_header_))
         , partition_id(std::move(partition_id_))
         , time_attribute_type(std::move(time_attribute_type_))
-        , clock(clock_)
+        , last_time(std::move(initial_watermark_))
     {
         consume(Chunk(input.getHeader().cloneEmptyColumns(), 0));
         can_generate = canGenerate();
@@ -99,19 +99,19 @@ public:
 private:
     const String partition_id;
     const DataTypePtr time_attribute_type;
-    const MonotonicClock & clock;
 
+    Field last_time;
     Field last_watermark;
     std::queue<Chunk> ready_chunks;
 };
 
 }
 
-StampProcessingTimeStep::StampProcessingTimeStep(SharedHeader input_header_, String partition_id_, DataTypePtr time_attribute_type_, const MonotonicClock & clock_)
+StampProcessingTimeStep::StampProcessingTimeStep(SharedHeader input_header_, String partition_id_, DataTypePtr time_attribute_type_, Field initial_watermark_)
     : ITransformingStep(input_header_, buildOutputHeader(*input_header_, time_attribute_type_), getTraits())
     , partition_id(std::move(partition_id_))
     , time_attribute_type(std::move(time_attribute_type_))
-    , clock(clock_)
+    , initial_watermark(std::move(initial_watermark_))
 {
 }
 
@@ -119,7 +119,7 @@ void StampProcessingTimeStep::transformPipeline(QueryPipelineBuilder & pipeline,
 {
     pipeline.addSimpleTransform([this](const SharedHeader & header) -> ProcessorPtr
     {
-        return std::make_shared<StampProcessingTimeTransform>(header, getOutputHeader(), partition_id, time_attribute_type, clock);
+        return std::make_shared<StampProcessingTimeTransform>(header, getOutputHeader(), partition_id, time_attribute_type, initial_watermark);
     });
 }
 

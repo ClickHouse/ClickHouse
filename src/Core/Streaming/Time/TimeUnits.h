@@ -23,7 +23,4 @@ ALWAYS_INLINE Int64 toTimeUnits(const Field & value, const IDataType & time_attr
 /// The reverse of toTimeUnits.
 ALWAYS_INLINE Field fromTimeUnits(Int64 units, const IDataType & time_attribute_type);
 
-/// Convert a time point into the time attribute.
-ALWAYS_INLINE Field fromTimePoint(std::chrono::system_clock::time_point time_point, const IDataType & time_attribute_type);
-
 }

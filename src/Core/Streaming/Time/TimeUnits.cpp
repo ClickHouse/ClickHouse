@@ -111,9 +111,4 @@ Field fromTimeUnits(Int64 units, const IDataType & time_attribute_type)
     }
 }
 
-Field fromTimePoint(std::chrono::system_clock::time_point time_point, const IDataType & time_attribute_type)
-{
-    return fromTimeUnits(time_point.time_since_epoch() / getTimeUnit(time_attribute_type), time_attribute_type);
-}
-
 }

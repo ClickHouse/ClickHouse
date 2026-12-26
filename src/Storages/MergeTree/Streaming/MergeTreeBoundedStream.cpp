@@ -58,7 +58,7 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , log(getLogger("MergeTreeBoundedStream"))
     , read_state(reading_context.context, stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
-    , read_manager(reading_context, clock, read_budget)
+    , read_manager(reading_context, read_budget)
 {
 }
 

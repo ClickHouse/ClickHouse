@@ -99,9 +99,8 @@ void dropReadEstimates(const Pipe & pipe)
 
 }
 
-ReadManager::ReadManager(const ReadRoundContext & context_, const MonotonicClock & clock_, ReadBudget & budget_)
+ReadManager::ReadManager(const ReadRoundContext & context_, ReadBudget & budget_)
     : context(context_)
-    , clock(clock_)
     , budget(budget_)
 {
 }
@@ -109,7 +108,7 @@ ReadManager::ReadManager(const ReadRoundContext & context_, const MonotonicClock
 ReadRound ReadManager::buildReadRound(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
 {
     auto end_block_numbers = applyBudget(context.storage, state, partitions.pending_partitions, safe_block_numbers, budget);
-    auto pipeline = buildReadRoundPipeline(context, state, clock, partitions, end_block_numbers);
+    auto pipeline = buildReadRoundPipeline(context, state, partitions, end_block_numbers);
     if (pipeline.has_value())
         dropReadEstimates(pipeline->pipe);
 
