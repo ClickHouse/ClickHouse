@@ -30,6 +30,18 @@ SELECT concat(toLowCardinality(ID), toString(ID = 'b' AND ID = 'a')) IN ('a0', '
 SELECT DISTINCT toLowCardinality(c) + (ID = 'b' AND ID = 'a') IN (1, 2) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) ORDER BY r;
 0
 1
+SELECT length(if(ID = 'b' AND ID = 'a', 'a', 'x')) IN (1, 2) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
+1
+-- Functions can return types that `CAST` does not allow by default.
+SELECT toLowCardinality(c + (ID = 'b' AND ID = 'a')) IN (1, 2) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS allow_suspicious_low_cardinality_types = 0;
+0
+1
+SELECT (toLowCardinality(c + (ID = 'b' AND ID = 'a')), ID) IN ((1, 'a'), (2, 'b')) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS allow_suspicious_low_cardinality_types = 0;
+0
+1
+SELECT toFixedString(concat(ID, toString(ID = 'b' AND ID = 'a')), 300) IN ('a0', 'z') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r SETTINGS allow_suspicious_fixed_string_types = 0;
+0
+1
 -- `if` is below other functions.
 SELECT concat(if(ID = 'b' AND ID = 'a', 'a', 'x'), 'q') IN ('xq', 'b') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
 1
@@ -62,13 +74,13 @@ WITH if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') AS r SELECT r FROM remote
 0
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
     WITH if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') AS r SELECT r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE NOT r GROUP BY r)
-WHERE explain ILIKE '%SELECT in(CAST(if(0,%WHERE not(in(if(0,%GROUP BY in(CAST(if(0,%';
+WHERE explain ILIKE '%SELECT in(toLowCardinality(if(0,%WHERE not(in(if(0,%GROUP BY in(toLowCardinality(if(0,%';
 1
 SELECT ID FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE (if(ID = 'b' AND ID = 'a', 'a', 'x'), ID) IN (('x', 'b'), ('y', 'c')) SETTINGS force_primary_key = 1;
 b
 b
 -- Nothing changes if the query is not distributed.
-SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') FROM folded_condition SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%(CAST(%';
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') FROM folded_condition SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%toLowCardinality(%';
 0
 -- An `if` with a folded condition is still a constant for the functions that need one.
 SELECT concatWithSeparator(if(ID = 'b' AND ID = 'a', ',', ';'), ID, 'z') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r ORDER BY r;

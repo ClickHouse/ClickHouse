@@ -54,7 +54,9 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
+    extern const int SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY;
 }
 
 using namespace std::literals;
@@ -2353,8 +2355,8 @@ public:
 
     /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
     /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard gets a folded `and` as a constant
-    /// from the start and can find another type, so a cast keeps the type found here. Returns whether the node has a folded `and`.
-    bool castLeftArgumentsOfIn(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
+    /// from the start and can find another type, so a conversion keeps the type found here. Returns whether the node has a folded `and`.
+    bool keepTypesOfInArguments(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
     {
         if (!node || isQueryOrUnionNode(node))
             return false;
@@ -2363,7 +2365,7 @@ public:
 
         bool has_folded_and = folded_ands.contains(node);
         for (const auto & child : node->getChildren())
-            has_folded_and |= castLeftArgumentsOfIn(child, visited);
+            has_folded_and |= keepTypesOfInArguments(child, visited);
         visited.emplace(node.get(), has_folded_and);
 
         auto * function_node = node->as<FunctionNode>();
@@ -2371,26 +2373,42 @@ public:
             return has_folded_and;
 
         auto & arguments = function_node->getArguments().getNodes();
-        if (arguments[1]->getNodeType() == QueryTreeNodeType::CONSTANT)
+        if (arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT)
+            return true;
+
+        const auto type = arguments[0]->getResultType();
+        if (type->lowCardinality())
         {
-            auto type = std::make_shared<ConstantNode>(arguments[0]->getResultType()->getName(), make_intrusive<DataTypeString>());
-            arguments[0] = createResolvedFunction(getContext(), "CAST", {arguments[0], std::move(type)});
+            arguments[0] = createResolvedFunction(getContext(), "toLowCardinality", {arguments[0]});
+            return true;
+        }
+
+        try
+        {
+            auto type_name = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
+            arguments[0] = createResolvedFunction(getContext(), "CAST", {arguments[0], std::move(type_name)});
+        }
+        catch (const Exception & e)
+        {
+            /// The settings can forbid `CAST` to a type that other functions return, for example `FixedString(300)`.
+            if (e.code() != ErrorCodes::SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY && e.code() != ErrorCodes::ILLEGAL_COLUMN)
+                throw;
         }
         return true;
     }
 
-    void castLeftArgumentsOfIn(QueryNode & query_node) const
+    void keepTypesOfInArguments(QueryNode & query_node) const
     {
         if (folded_ands.empty() || !getContext()->isDistributed())
             return;
 
-        /// The header of a shard does not depend on a filter, and a cast there can hide the primary key.
+        /// The header of a shard does not depend on a filter, and a conversion there can hide the primary key.
         copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
         UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> visited;
         for (const auto & child : query_node.getChildren())
             if (&child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-                castLeftArgumentsOfIn(child, visited);
+                keepTypesOfInArguments(child, visited);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
@@ -2415,7 +2433,7 @@ public:
         {
             rewriteFunction(node);
             if (auto * query_node = node->as<QueryNode>())
-                castLeftArgumentsOfIn(*query_node);
+                keepTypesOfInArguments(*query_node);
         }
 
         if (original_node)
