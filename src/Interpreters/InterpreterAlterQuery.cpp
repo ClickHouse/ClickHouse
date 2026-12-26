@@ -42,6 +42,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -777,7 +778,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
-            && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty())
+            && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
+                || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
     }
 
@@ -1135,6 +1137,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
             columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
     }
+
+    if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
+        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
 }
