@@ -89,8 +89,8 @@ struct ExtractParamImpl
 
     /// It is assumed that `res` is the correct size and initialized with zeros.
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         std::string needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<ResultType> & res,
@@ -126,7 +126,7 @@ struct ExtractParamImpl
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (pos + needle.size() <= begin + haystack_offsets[i])
+            if (static_cast<size_t>(begin + haystack_offsets[i] - pos) >= needle.size())
                 res[i] = ParamExtractor::extract(pos + needle.size(), begin + haystack_offsets[i]);
             else
                 res[i] = 0;
@@ -168,7 +168,7 @@ struct ExtractParamImpl
 template <typename ParamExtractor>
 struct ExtractParamToStringImpl
 {
-    static void vector(const ColumnString::Chars & haystack_data, const ColumnString::Offsets & haystack_offsets,
+    static void vector(ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets,
                        std::string needle,
                        ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
                        size_t input_rows_count)
@@ -204,7 +204,7 @@ struct ExtractParamToStringImpl
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
-            if (pos + needle.size() <= begin + haystack_offsets[i])
+            if (static_cast<size_t>(begin + haystack_offsets[i] - pos) >= needle.size())
                 ParamExtractor::extract(pos + needle.size(), begin + haystack_offsets[i], res_data, scratch);
 
             pos = begin + haystack_offsets[i];

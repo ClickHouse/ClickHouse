@@ -126,6 +126,9 @@ void ReplicatedMergeTreeLogEntryData::writeText(WriteBuffer & out) const
             if (cleanup)
                 out << "\ncleanup: " << cleanup;
 
+            if (bypass_min_unreserved_space)
+                out << "\nbypass_min_unreserved_space: " << bypass_min_unreserved_space;
+
             if (!patch_parts.empty())
             {
                 out << "\napply_patches: " << patch_parts.size();
@@ -315,6 +318,10 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
                 {
                     in >> cleanup;
                 }
+                else if (checkString("bypass_min_unreserved_space: ", in))
+                {
+                    in >> bypass_min_unreserved_space;
+                }
                 else if (checkString("apply_patches:", in))
                 {
                     size_t num_patches = 0;
@@ -394,13 +401,11 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         in >> "\ncolumns_str_size:\n";
         size_t columns_size = 0;
         in >> columns_size >> "\n";
-        columns_str.resize(columns_size);
-        in.readStrict(columns_str.data(), columns_size);
+        readStringGrowing(columns_str, columns_size, in);
         in >> "\nmetadata_str_size:\n";
         size_t metadata_size = 0;
         in >> metadata_size >> "\n";
-        metadata_str.resize(metadata_size);
-        in.readStrict(metadata_str.data(), metadata_size);
+        readStringGrowing(metadata_str, metadata_size, in);
     }
     else if (type_str == "sync_pinned_part_uuids")
     {
@@ -411,6 +416,10 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         type = CLONE_PART_FROM_SHARD;
         in >> new_part_name;
         in >> "\nsource_shard: " >> source_shard;
+    }
+    else
+    {
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown ReplicatedMergeTreeLogEntry type: '{}'", type_str);
     }
 
     if (!trailing_newline_found)

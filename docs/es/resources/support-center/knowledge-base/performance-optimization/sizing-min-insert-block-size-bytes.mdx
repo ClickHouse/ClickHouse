@@ -1,0 +1,126 @@
+---
+title: 'Cómo dimensionar min_insert_block_size_bytes para evitar TOO_MANY_PARTS en tablas anchas'
+sidebarTitle: 'Dimensionamiento de min_insert_block_size_bytes'
+slug: /resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes
+description: 'min_insert_block_size_bytes cuenta los bytes sin comprimir en memoria, por lo que las partes en disco son mucho más pequeñas que el valor configurado. Mida la compresión y la memoria de las inserciones antes de aumentarlo.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Data Ingestion']
+keywords: ['min_insert_block_size_bytes', 'min_insert_block_size_rows', 'max_insert_threads', 'TOO_MANY_PARTS', 'too many parts', 'insert block size', 'wide table']
+---
+
+`min_insert_block_size_bytes` determina cuántos datos acumula un `INSERT` antes de escribir una parte de datos. Cuenta los bytes del bloque en memoria, antes de la compresión. Por ello, en una tabla ancha y bien comprimida, las partes en disco son muchas veces más pequeñas que el valor configurado, y una inserción genera más partes de las que cabría esperar. Cuando las partes llegan más rápido de lo que las fusiones en segundo plano pueden combinarlas, las inserciones fallan con `TOO_MANY_PARTS` (error 252).
+
+Aumentar este parámetro de configuración genera menos partes y de mayor tamaño, a costa de un mayor consumo de memoria por inserción. Para dimensionarlo, utilice dos mediciones: la relación de compresión de las partes recién insertadas y la memoria máxima que consume una inserción.
+
+## Cómo los bloques se convierten en partes {#how-blocks-become-parts}
+
+Durante un `INSERT`, ClickHouse combina los datos entrantes en bloques y escribe una parte por bloque (y por cada partición que abarque el bloque). Con los ajustes predeterminados, un bloque se cierra en cuanto alcanza [`min_insert_block_size_rows`](/es/reference/settings/session-settings/min-insert#min_insert_block_size_rows) (valor predeterminado: 1,048,449 filas) o [`min_insert_block_size_bytes`](/es/reference/settings/session-settings/min-insert#min_insert_block_size_bytes) (valor predeterminado: 268,402,944 bytes, aproximadamente 256 MiB).
+
+En una tabla con muchas columnas o con columnas de gran tamaño, primero se alcanza el límite de bytes. Al aumentarlo, el límite de filas pasa a ser el siguiente tope, así que conviene aumentar ambos o establecer `min_insert_block_size_rows = 0` para que no se tenga en cuenta el número de filas.
+
+## Ejemplo con mediciones {#measured-example}
+
+La siguiente tabla representa una tabla de registros ancha: cadenas repetitivas y una columna `Map`, que se comprimen bien.
+
+```sql
+CREATE TABLE logs
+(
+    timestamp DateTime,
+    service LowCardinality(String),
+    level LowCardinality(String),
+    host LowCardinality(String),
+    trace_id UInt64,
+    message String,
+    attributes Map(LowCardinality(String), String)
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp);
+
+INSERT INTO logs
+SELECT
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100),
+    concat('service-', toString(number % 20)),
+    ['debug', 'info', 'warning', 'error'][number % 4 + 1],
+    concat('host-', toString(number % 50)),
+    cityHash64(number),
+    concat('Request ', toString(number), ' to /api/v1/items/', toString(number % 1000), ' finished with status 200 in ', toString(number % 300), ' ms; ', repeat('payload ', 20)),
+    map('region', concat('region-', toString(number % 5)), 'version', '1.2.3', 'user', toString(number % 10000), 'path', concat('/api/v1/items/', toString(number % 1000)))
+FROM numbers(4000000);
+
+CREATE TABLE logs_copy AS logs;
+SYSTEM STOP MERGES logs_copy;
+
+INSERT INTO logs_copy SELECT * FROM logs SETTINGS max_insert_threads = 1;
+```
+
+Examine las partes que creó la inserción (`level = 0` selecciona las partes que aún no se han fusionado):
+
+```sql
+SELECT
+    count() AS parts,
+    round(avg(rows)) AS rows_per_part,
+    formatReadableSize(avg(data_uncompressed_bytes)) AS uncompressed,
+    formatReadableSize(avg(bytes_on_disk)) AS on_disk,
+    round(sum(data_uncompressed_bytes) / sum(bytes_on_disk), 1) AS ratio,
+    groupUniqArray(part_type) AS part_types
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'logs_copy' AND active AND level = 0;
+```
+
+```text
+   ┌─parts─┬─rows_per_part─┬─uncompressed─┬─on_disk──┬─ratio─┬─part_types─┐
+1. │     5 │        800000 │ 254.08 MiB   │ 8.11 MiB │  31.3 │ ['Wide']   │
+   └───────┴───────────────┴──────────────┴──────────┴───────┴────────────┘
+```
+
+Con el valor predeterminado de unos 256 MiB, cada parte ocupa solo unos 8 MiB en disco. La memoria máxima de la inserción puede consultarse en `system.query_log`:
+
+```sql
+SELECT
+    formatReadableSize(memory_usage) AS peak_memory,
+    written_rows
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, concat(currentDatabase(), '.logs_copy'))
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─peak_memory─┬─written_rows─┐
+1. │ 873.78 MiB  │      4000000 │ -- 4.00 million
+   └─────────────┴──────────────┘
+```
+
+Al repetir la inserción en la tabla vaciada (`TRUNCATE TABLE logs_copy`) con otros ajustes, por ejemplo `SETTINGS max_insert_threads = 1, min_insert_block_size_bytes = 1073741824, min_insert_block_size_rows = 0`, se obtuvieron los siguientes resultados en una máquina de pruebas con la versión 26.12 (el uso de memoria varía de una ejecución a otra):
+
+| `min_insert_block_size_bytes` | `min_insert_block_size_rows` | `max_insert_threads` | Partes | Filas por parte | En disco por parte | Memoria máxima |
+| ----------------------------- | ---------------------------- | -------------------- | ------ | --------------- | ------------------ | -------------- |
+| 64 MiB                        | predeterminado               | 1                    | 20     | 200,000         | 3.57 MiB           | 449 MiB        |
+| 64 MiB                        | predeterminado               | 8                    | 20     | 200,000         | 3.57 MiB           | 1.58 GiB       |
+| predeterminado                | predeterminado               | 1                    | 5      | 800,000         | 8.11 MiB           | 874 MiB        |
+| predeterminado                | predeterminado               | 8                    | 5      | 800,000         | 8.09 MiB           | 2.27 GiB       |
+| 1 GiB                         | predeterminado               | 1                    | 4      | 1,000,000       | 10.14 MiB          | 1.16 GiB       |
+| 1 GiB                         | 0                            | 1                    | 2      | 2,000,000       | 20.22 MiB          | 1.94 GiB       |
+
+## Qué muestran los números {#what-the-numbers-show}
+
+* **El parámetro de configuración no es el tamaño de la parte.** Estime el tamaño de una parte en disco como el tamaño de bloque dividido entre la relación de compresión de las partes de nivel 0, y calcule a la inversa a partir del tamaño de la parte que desea. Vuelva a medir la relación después del cambio: en este ejemplo, los bloques pequeños se comprimieron peor (17.8 con 64 MiB, 31.3 con el valor predeterminado).
+* **La memoria es un múltiplo del parámetro de configuración, y el factor no es constante.** Mientras se escribe un bloque, ya se está recopilando el siguiente, y los bloques se contabilizan por su tamaño lógico, que es menor que la memoria asignada para ellos. Obtenga la memoria máxima de inserciones reales en `system.query_log` y aumente el parámetro de configuración de forma gradual, en lugar de calcular un presupuesto basándose únicamente en el parámetro de configuración.
+* **`max_insert_threads` no cambia el número de partes.** Los datos se dividen en bloques en un único flujo antes de entregarse a los hilos de inserción, por lo que los umbrales se aplican a la inserción en su conjunto y no a cada thread. Después, los threads construyen y escriben varios de estos bloques a la vez: la inserción es más rápida y consume más memoria. Reducir el número de threads sirve para ahorrar memoria, no para reducir partes. Desde la versión 26.8, el valor predeterminado es `0`, que equivale al número de núcleos de CPU; antes era `1`.
+* **El límite de filas cobra importancia una vez aumentado el límite de bytes.** Con 1 GiB y el límite de filas predeterminado, los bloques se cortaron en torno al millón de filas.
+
+## Antes de aumentar el parámetro de configuración {#before-you-raise-the-setting}
+
+* El servidor limita el valor efectivo de `min_insert_block_size_bytes` a una fracción de su memory limit, [`insert_squashing_max_memory_ratio`](/es/reference/settings/session-settings/insert#insert_squashing_max_memory_ratio) (0.1125 de forma predeterminada). Un valor por encima de ese límite no tiene ningún efecto adicional: por ejemplo, con un memory limit de 16 GiB, el límite es de 1.8 GiB.
+* Después del cambio, compruebe `part_type` con la consulta anterior. Si los demás ajustes de la tabla conservan sus valores predeterminados, una parte se escribe en formato `Wide` cuando el bloque alcanza [`min_bytes_for_wide_part`](/es/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) (10 MiB de forma predeterminada en ClickHouse de código abierto; consulte `system.merge_tree_settings` para ver el valor en su servidor), y en formato `Compact` si no lo alcanza. Si la tabla también establece [`min_rows_for_wide_part`](/es/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) o [`min_level_for_wide_part`](/es/reference/settings/merge-tree-settings/min-level#min_level_for_wide_part) (ambos `0` de forma predeterminada), una parte solo es `Wide` cuando alcanza los tres umbrales: un bloque con menos filas sigue siendo `Compact` sea cual sea su tamaño, y con `min_level_for_wide_part = 1` o superior, toda parte insertada es `Compact`, ya que una parte nueva tiene nivel 0. La comparación de bytes utiliza el tamaño del bloque en memoria, que no coincide con `data_uncompressed_bytes` ni con `bytes_on_disk` en `system.parts`. Las partes `Wide` almacenan cada columna en archivos independientes, lo que implica más operaciones de archivo por inserción, algo especialmente notable en el almacenamiento de objetos.
+* [`parts_to_delay_insert`](/es/reference/settings/merge-tree-settings/parts-to#parts_to_delay_insert) y [`parts_to_throw_insert`](/es/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert) cuentan las partes activas por partición. Si una inserción afecta a muchas particiones, cada bloque se divide en una parte por partición, y aumentar el tamaño de los bloques ayuda menos que usar una clave de particionamiento menos granular.
+
+## Páginas relacionadas {#related-pages}
+
+* [Cómo resolver la excepción &quot;Too many parts&quot; (Demasiadas partes) en ClickHouse](/es/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [¿Cómo soluciono el error TOO MANY PARTS durante un INSERT...SELECT?](/es/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)
+* [Cómo entender los tipos de partes y los formatos de almacenamiento](/es/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats)
+* [`max_insert_threads`](/es/reference/settings/session-settings/max-insert#max_insert_threads)
