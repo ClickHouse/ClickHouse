@@ -1639,6 +1639,8 @@ class JobConfigs:
                 "./ci/tools/download_release_packages.py",
                 # ... and both download through this one
                 "./ci/tools/build_download_helper.py",
+                # ... which takes its GitHub API retry policy from here
+                "./ci/praktika/gh.py",
             ]
         ),
         timeout=3600 * 2,
