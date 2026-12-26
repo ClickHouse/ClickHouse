@@ -1069,32 +1069,39 @@ constexpr bool isSwapOnlyJoinStrictness(JoinStrictness strictness)
     return strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti;
 }
 
-/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
-/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
-static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+/// The first node at or below `node` that is not an expression or filter, renaming `name` along; nullptr if the column is computed.
+static const QueryPlan::Node * findColumnThroughRenames(const QueryPlan::Node & node, String & name)
 {
-    for (const auto * current = &node; current != &reading; current = current->children.front())
+    const auto * current = &node;
+    while (true)
     {
-        if (current->children.size() != 1)
-            return false;
         const ActionsDAG * dag = nullptr;
         if (const auto * expression = typeid_cast<const ExpressionStep *>(current->step.get()))
             dag = &expression->getExpression();
         else if (const auto * filter = typeid_cast<const FilterStep *>(current->step.get()))
             dag = &filter->getExpression();
         else
-            return false;
+            return current;
+        if (current->children.size() != 1)
+            return nullptr;
 
         const auto * output = dag->tryFindInOutputs(name);
         if (!output)
-            return false;
+            return nullptr;
         while (output->type == ActionsDAG::ActionType::ALIAS)
             output = output->children.front();
         if (output->type != ActionsDAG::ActionType::INPUT)
-            return false;
+            return nullptr;
         name = output->result_name;
+        current = current->children.front();
     }
-    return name == column;
+}
+
+/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
+/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
+static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+{
+    return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
 /// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
