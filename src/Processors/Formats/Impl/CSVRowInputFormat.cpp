@@ -389,7 +389,7 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
         default_insert_trivial_for_field[i] = types[i]->isDefaultInsertTrivial();
 
         skip_whitespaces_before_field[i]
-            = format_settings.csv.trim_whitespaces || !isStringOrFixedString(removeNullable(types[i]));
+            = format_settings.csv.trim_whitespaces || !isStringOrFixedString(removeLowCardinalityAndNullable(types[i]));
 
         /// Same condition as the one `readField` used to compute for every empty field.
         keep_empty_value_for_field[i] = format_settings.csv.missing_nullable_as_empty_string
