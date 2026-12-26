@@ -44,8 +44,11 @@ public:
     /// `Fetch` from source, whose range may reach past the asked one on either side.
     [[nodiscard]] PlanRun runAt(size_t offset, size_t fetch_limit) const;
 
+    /// `tier` is the position in the chain, 0 is the fastest.
+    struct TierWriter { CacheWriter * writer = nullptr; size_t tier = 0; };
+
     /// The populating tiers' writers overlapping `range` - the write-up targets for one FETCH read.
-    [[nodiscard]] VectorWithMemoryTracking<CacheWriter *> writersFor(ByteRange range) const;
+    [[nodiscard]] VectorWithMemoryTracking<TierWriter> writersFor(ByteRange range) const;
 
     /// Given a position `offset`, returns the end of the filesystem-cache (incrementally filled) miss
     /// segment whose interior contains that position.
