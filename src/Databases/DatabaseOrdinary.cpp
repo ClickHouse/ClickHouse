@@ -712,6 +712,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
         return false;
 
+    /// A lazy proxy is not counted as a user of the `RabbitMQ` queues, so dropping a table that shares them deletes them.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "RabbitMQ")
+        return false;
+
     /// A lazy proxy would hide the dictionary kind from the access checks of `DROP` and `RENAME`.
     if (query.storage && query.storage->engine && query.storage->engine->name == "Dictionary")
         return false;
