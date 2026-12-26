@@ -40,6 +40,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -653,6 +654,10 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
     if (!hasInnerTables())
         return;
 
+    /// `checkTableCanBeDropped` has already checked `max_table_size_to_drop` for all the inner tables.
+    auto drop_context = Context::createCopy(local_context);
+    drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+
     for (auto target_kind : getTargetKinds())
     {
         if (isInnerTable(target_kind))
@@ -662,7 +667,7 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
                 /// DDLGuards must be locked in order of increasing table name, so the inner guard
                 /// may be requested only when this table's name sorts first.
                 bool may_lock_ddl_guard = getStorageID().getQualifiedName() < inner_table_id.getQualifiedName();
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, drop_context, inner_table_id,
                                                     sync, /* ignore_sync_setting= */ true, may_lock_ddl_guard);
             }
         }
@@ -674,13 +679,27 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
     if (!hasInnerTables())
         return;
 
+    /// The check of an inner table over the limit removes the `force_drop_table` flag. One flag allows the whole statement,
+    /// so the inner tables after that one are checked without the limit.
+    const String force_file = getContext()->getFlagsPath() + "force_drop_table";
+    ContextPtr check_context = query_context;
+
     for (auto target_kind : getTargetKinds())
     {
         if (!isInnerTable(target_kind))
             continue;
 
         if (auto inner_table = tryGetTargetTable(target_kind, query_context))
-            inner_table->checkTableSizeBelowDropLimit(query_context);
+        {
+            bool force_file_existed = std::filesystem::exists(force_file);
+            inner_table->checkTableSizeBelowDropLimit(check_context);
+            if (force_file_existed && !std::filesystem::exists(force_file))
+            {
+                auto unlimited_context = Context::createCopy(query_context);
+                unlimited_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+                check_context = unlimited_context;
+            }
+        }
     }
 }
 
@@ -714,6 +733,10 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
         }
     }
 
+    /// `checkTableCanBeDropped` has already checked `max_table_size_to_drop` for all the inner tables.
+    auto truncate_context = Context::createCopy(local_context);
+    truncate_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+
     /// The caches are cleared before the truncation: if it fails in the middle, the next insert writes its rows again instead of skipping them.
     clearCaches();
 
@@ -727,7 +750,7 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
             /// commits it after all the inner tables are truncated. If the server dies in between, the entry is executed
             /// again, which is safe: TRUNCATE is idempotent.
             InterpreterDropQuery::executeDropQuery(
-                ASTDropQuery::Kind::Truncate, local_context, inner_table_id, /* sync= */ true,
+                ASTDropQuery::Kind::Truncate, truncate_context, inner_table_id, /* sync= */ true,
                 /* ignore_sync_setting= */ false, /* need_ddl_guard= */ false, /* propagate_metadata_transaction= */ false);
         }
     }
