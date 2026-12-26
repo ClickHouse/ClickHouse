@@ -20,6 +20,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -29,6 +30,7 @@ namespace ErrorCodes
 {
     extern const int FIRST_AND_NEXT_TOGETHER;
     extern const int LIMIT_BY_WITH_TIES_IS_NOT_SUPPORTED;
+    extern const int NOT_IMPLEMENTED;
     extern const int ROW_AND_ROWS_TOGETHER;
     extern const int SYNTAX_ERROR;
     extern const int TOP_AND_LIMIT_TOGETHER;
@@ -850,14 +852,20 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (!exp_elem.parse(pos, limit_length, expected))
                 return false;
 
+            /// `OFFSET k` before this `LIMIT` is the query-level offset (`DISTINCT ON (x) ... OFFSET k LIMIT n`),
+            /// and a second one would replace it.
             if (s_comma.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 limit_offset = limit_length;
                 if (!exp_elem.parse(pos, limit_length, expected))
                     return false;
             }
             else if (s_offset.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 if (!exp_elem.parse(pos, limit_offset, expected))
                     return false;
             }
@@ -868,10 +876,23 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             parseLimitRange(pos, expected, limit_after, limit_until, select_query->limit_after_all);
         }
     }
+    else if (s_offset.ignore(pos, expected))
+    {
+        /// A query-level OFFSET after LIMIT BY: how `DISTINCT ON (x) ... OFFSET k` is formatted.
+        if (!limit_by_length || limit_length || limit_offset || limit_after || limit_until)
+            return false;
+
+        if (!exp_elem.parse(pos, limit_offset, expected))
+            return false;
+    }
 
     /// WITH TIES was used without ORDER BY
     if (!order_expression_list && select_query->limit_with_ties)
         throw Exception(ErrorCodes::WITH_TIES_WITHOUT_ORDER_BY, "Can not use WITH TIES without ORDER BY");
+
+    /// There is no syntax for an offset without a length next to a range: `DISTINCT ON (x) ... OFFSET k LIMIT AFTER ...`.
+    if (limit_offset && !limit_length && (limit_after || limit_until))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "OFFSET is not supported together with LIMIT AFTER/UNTIL");
 
     /// SETTINGS key1 = value1, key2 = value2, ...
     if (s_settings.ignore(pos, expected))
@@ -906,9 +927,9 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SELECT"] =
     {
@@ -3125,10 +3146,6 @@ It returns the same result as `ORDER BY rand()`, but works in O(n) time instead 
 
 `SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
 
-<Note>
-This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
-</Note>
-
 ## Implementation details {#implementation-details}
 
 The random choices are made just in time: no random values are generated or stored for the rows in advance. Without `LIMIT`, every row is sent to a random one of `max_threads` streams, every stream is shuffled in parallel with the Fisher-Yates algorithm (in parts that fit in the CPU cache), and the streams are concatenated. With `LIMIT n`, every stream keeps a uniformly random sample of `n` rows by reservoir sampling, which skips the rows that cannot get into the sample without looking at them, and the samples are merged: the number of rows taken from every stream is drawn as sampling without replacement from the numbers of rows of the streams. In a distributed query, the remote servers shuffle their data and attach sorted random keys to the rows, and the initiator merges the shuffled streams by the keys, which takes O(1) memory.
@@ -3140,8 +3157,6 @@ Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does 
 ## Examples {#examples}
 
 ```sql
-SET allow_experimental_shuffle_query = 1;
-
 SELECT number FROM numbers(5) SHUFFLE;
 ```
 

@@ -20,6 +20,7 @@
 #include <base/Decimal.h>
 #include <base/sort.h>
 #include <base/types.h>
+#include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
@@ -66,6 +67,7 @@ void callWithType(TypeIndex type, F && f)
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 
@@ -163,6 +165,14 @@ public:
 
 #undef BOUND_ITERATION
         return low;
+    }
+
+    void prefetchSearch() const override
+    {
+        __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
+        /// Only the search knows which `RowRef` matches, so prefetch the start only for short arrays.
+        if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
+            __builtin_prefetch(row_refs.data(), 0, 3);
     }
 
     const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override
@@ -292,8 +302,11 @@ size_t StoredBlock::allocatedBytes() const
     if (hasRowStore())
         allocated_bytes = row_store->allocatedBytes();
 
-    for (const auto & column : columns)
-        allocated_bytes += column->allocatedBytes();
+    /// Aliases can retain the same column at several positions. Avoid allocating a set here:
+    /// `HashJoin` also recomputes this size when shrinking a block fails under memory pressure.
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+        if (std::find(columns.begin(), it, *it) == it)
+            allocated_bytes += (*it)->allocatedBytes();
 
     return allocated_bytes * selector.size() / row_nums;
 }
@@ -620,6 +633,7 @@ std::optional<TypeIndex> SortedLookupVectorBase::getTypeSize(const IColumn & aso
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 

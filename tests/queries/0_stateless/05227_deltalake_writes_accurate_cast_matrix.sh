@@ -25,7 +25,7 @@ EOF
 CREATE="CREATE TABLE t (b Int32, sh Int32, i Int64, l UInt64, f Float64, d Decimal(18, 2), dt Date32, ts DateTime64(9), s String, bo Int32) ENGINE = DeltaLakeLocal('${TABLE}')"
 
 state() {
-    echo "versions: $(find "${TABLE}/_delta_log" -name '*.json' | wc -l | tr -d ' '), data files: $(find "${TABLE}" -name '*.parquet' | wc -l | tr -d ' ')"
+    echo "versions: $(find "${TABLE}/_delta_log" -name '*.json' | wc -l | tr -d ' '), data files: $(find "${TABLE}" -name '*.parquet' -not -path '*/_delta_log/*' | wc -l | tr -d ' ')"
 }
 
 error_code() {

@@ -1,18 +1,27 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Compression/CachedCompressedReadBuffer.h>
+#include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadPipeline.h>
 
 #include <base/getThreadId.h>
 #include <base/range.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <algorithm>
 #include <utility>
 #include <filesystem>
 #include <IO/ByteRangeSet.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 namespace fs = std::filesystem;
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsCountedRanges;
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -35,7 +44,8 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     size_t file_size_,
     MergeTreeMarksLoaderPtr marks_loader_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-    clockid_t clock_type_)
+    clockid_t clock_type_,
+    std::optional<FileView> file_view_)
     : profile_callback(profile_callback_)
     , clock_type(clock_type_)
     , all_mark_ranges(all_mark_ranges_)
@@ -46,6 +56,7 @@ MergeTreeReaderStream::MergeTreeReaderStream(
     , settings(settings_)
     , marks_count(marks_count_)
     , file_size(file_size_)
+    , file_view(std::move(file_view_))
     , marks_loader(std::move(marks_loader_))
 {
 }
@@ -77,30 +88,51 @@ void MergeTreeReaderStream::init()
     if (settings.adjust_read_buffer_size && max_mark_range_bytes != 0)
         read_settings = read_settings.adjustBufferSize(max_mark_range_bytes);
 
+    /// A view never reads past its end, so no buffer of it is larger, also not the floor of a read through the filesystem
+    /// cache: the pipeline caps the buffers by the size of the shared file, which does not bound the view.
+    if (file_view)
+    {
+        read_settings = read_settings.adjustBufferSize(file_view->end - file_view->begin);
+        read_settings.remote_fs_settings.large_buffer_size
+            = std::min(std::max<size_t>(1, file_view->end - file_view->begin), read_settings.remote_fs_settings.large_buffer_size);
+    }
+
     //// Empty buffer does not makes progress.
     if (!read_settings.local_fs_settings.buffer_size || !read_settings.remote_fs_settings.buffer_size)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read to empty buffer.");
 
-    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front
-    /// lets a pipeline stage that reads before the bound is set, such as the encryption header, already use it.
-    const size_t right_offset = getRightOffset(getLastMark(all_mark_ranges));
+    /// A view stream reads the slice [begin, end) of the shared file; its buffer and its cache key name it by that slice.
+    const String data_file_name = path_prefix + data_file_extension;
+    const String view_file_name = file_view ? data_file_name + "#" + std::to_string(file_view->begin) : data_file_name;
+
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front lets
+    /// a pipeline stage that reads before the bound is set, such as the encryption header, already use it. A view bounds
+    /// its reads to its slice itself, so the pipeline only bounds the header read.
+    const size_t right_offset = file_view ? 0 : getRightOffset(getLastMark(all_mark_ranges));
+    auto set_initial_bounds = [this, right_offset](ReadPipeline & pipeline)
+    {
+        if (file_view)
+            pipeline.boundEncryptionHeaderRead();
+        else if (right_offset)
+            pipeline.setInitialReadUntilPosition(right_offset);
+    };
 
     auto build_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         ReadPipeline pipeline;
         data_part_storage->prepareRead(
-            path_prefix + data_file_extension,
+            data_file_name,
             read_settings,
             estimated_sum_mark_range_bytes,
             pipeline);
-        if (right_offset)
-            pipeline.setInitialReadUntilPosition(right_offset);
+        set_initial_bounds(pipeline);
 
-        return pipeline.build();
+        auto buffer = pipeline.build();
+        if (file_view)
+            return std::make_unique<ReadBufferFromFileView>(
+                std::move(buffer), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
+        return buffer;
     };
-
-    /// The same for every part of the table, so that the read streams of a column share decoder statistics.
-    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / (path_prefix + data_file_extension)).string()) | 1;
 
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
@@ -117,21 +149,24 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
-            [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
+            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
+            [this, estimated_sum_mark_range_bytes, read_settings, data_file_name, view_file_name, set_initial_bounds]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
                 auto local_component_guard = Coordination::setCurrentComponent("MergeTreeReaderStream::create_buffer");
                 ReadPipeline pipeline;
                 data_part_storage->prepareRead(
-                    path_prefix + data_file_extension,
+                    data_file_name,
                     read_settings,
                     estimated_sum_mark_range_bytes,
                     pipeline);
-                if (right_offset)
-                    pipeline.setInitialReadUntilPosition(right_offset);
+                set_initial_bounds(pipeline);
 
-                return pipeline.build();
+                auto inner = pipeline.build();
+                if (file_view)
+                    return std::make_unique<ReadBufferFromFileView>(
+                        std::move(inner), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
+                return inner;
             },
             uncompressed_cache,
             /* allow_different_codecs */ true);
@@ -141,7 +176,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -157,7 +191,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -212,6 +245,16 @@ void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
     {
+        seekToMark(MarkInCompressedFile{0, 0});
+        return;
+    }
+
+    /// The prefixes read a metadata stream whole from its start, so its marks are not loaded and it is only ever
+    /// positioned at the start.
+    if (settings.is_metadata_file)
+    {
+        if (row_index != 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Metadata stream {} is positioned at mark {}, not at its start", path_prefix, row_index);
         seekToMark(MarkInCompressedFile{0, 0});
         return;
     }
@@ -356,7 +399,7 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
     }
 }
 
-ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+void MergeTreeReaderStream::initAndSeek()
 {
     init();
     if (deferred_seek)
@@ -365,72 +408,194 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
         deferred_seek.reset();
         seekToMarkAndColumn(row_index, column_position);
     }
+}
+
+ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+{
+    initAndSeek();
     return data_buffer;
+}
+
+MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t column_position)
+{
+    /// All marks of an empty file point to its beginning, so don't load them.
+    if (file_size == 0)
+        return MarkInCompressedFile{0, 0};
+
+    loadMarks();
+    return marks_getter->getMark(row_index, column_position);
+}
+
+std::optional<CompressedReadBufferBase::CompressedBlock> MergeTreeReaderStream::readCompressedBlock()
+{
+    /// A seek to a mark before the first read is deferred, and the first block is the one at the mark.
+    initAndSeek();
+
+    /// The cached buffer gives decompressed blocks of the cache, and has no compressed block to give.
+    if (!compressed_data_buffer || uncompressed_cache)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Compressed blocks are read from stream {} that is not compressed or is read through the uncompressed cache",
+            path_prefix);
+
+    return compressed_data_buffer->readCompressedBlock();
 }
 
 ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
     : block(std::move(block_))
     , duplicated(duplicated_)
 {
+    block->addReadRangesRegistry(this);
 }
 
-ReadRangesRegistry::ReadRanges & ReadRangesRegistry::getReadRanges(const String & path)
+ReadRangesRegistry::~ReadRangesRegistry()
 {
-    std::lock_guard lock(mutex);
-    /// References to the elements of an unordered map stay valid when it grows.
-    return read_ranges_by_path[path];
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    /// Freed here rather than with the members, which are destroyed after the timer. Before leaving the statistics, so
+    /// that a sweep meanwhile can free the ranges too rather than see a charge it can't free.
+    countAndFree();
+    block->removeReadRangesRegistry(this);
 }
 
-size_t ReadRangesRegistry::ReadRanges::add(CompressedBlockRanges & ranges)
+void ReadRangesRegistry::countAndFree()
 {
-    std::lock_guard lock(mutex);
     size_t bytes = 0;
-    for (const auto & [begin, end] : ranges)
+    for (auto & shard : shards)
     {
-        chassert(begin <= end);
-        /// The first counted range that overlaps or touches the range.
-        auto it = united_ranges.upper_bound(begin);
-        if (it != united_ranges.begin() && std::prev(it)->second >= begin)
-            --it;
-        if (it == united_ranges.end() || it->first > end)
+        /// Merged and freed after the lock.
+        Ranges ranges;
+        size_t merged = 0;
         {
-            bytes += end - begin;
-            united_ranges.emplace_hint(it, begin, end);
-            continue;
+            std::lock_guard lock(shard.mutex);
+            ranges.swap(shard.ranges);
+            merged = std::exchange(shard.merged, 0);
         }
-
-        /// Merge the range and the counted ranges it overlaps or touches into the first of them, which is extended in place,
-        /// as reading goes on from where the previous block ended.
-        const auto first = it;
-        size_t covered = 0;
-        size_t merged_end = end;
-        for (; it != united_ranges.end() && it->first <= end; ++it)
-        {
-            if (it->second > begin && it->first < end)
-                covered += std::min(end, it->second) - std::max(begin, it->first);
-            merged_end = std::max(merged_end, it->second);
-        }
-        bytes += end - begin - covered;
-        first->second = merged_end;
-        united_ranges.erase(std::next(first), it);
-        if (begin < first->first)
-        {
-            auto node = united_ranges.extract(first);
-            node.key() = begin;
-            united_ranges.insert(std::move(node));
-        }
+        const size_t capacity = ranges.capacity();
+        merge(ranges, merged);
+        for (const auto & range : ranges)
+            bytes += range.end - range.begin;
+        /// Given back shard by shard, so that a sweep makes room for the readers as it goes.
+        Ranges().swap(ranges);
+        block->read_ranges.fetch_sub(capacity, std::memory_order_relaxed);
     }
-    ranges.clear();
-    return bytes;
+    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
 }
 
-void ReadRangesRegistry::registerRanges(ReadRanges & file_ranges, CompressedBlockRanges & ranges)
+UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
 {
-    if (ranges.empty())
+    SipHash hash;
+    hash.update(part);
+    hash.update(file_name);
+    return hash.get64();
+}
+
+void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
+{
+    for (auto * file : files)
+    {
+        auto & file_ranges = file->ranges;
+        size_t range_index = 0;
+        while (range_index < file_ranges.size())
+        {
+            const size_t segment = file_ranges[range_index].first >> segment_bits;
+            const size_t segment_end = (segment + 1) << segment_bits;
+            auto & shard = shards[(file->file + segment) % shards.size()];
+            /// The ranges grow only within the limit, or within twice the limit while a sweep frees them. Past it, they
+            /// are counted and freed before going on.
+            size_t over_limit_growth = 0;
+            {
+                std::lock_guard lock(shard.mutex);
+                auto & ranges = shard.ranges;
+                while (range_index < file_ranges.size())
+                {
+                    auto & range = file_ranges[range_index];
+                    if ((range.first >> segment_bits) != segment)
+                        break;
+                    const UInt64 begin = range.first;
+                    const UInt64 end = std::min<UInt64>(range.second, segment_end);
+                    chassert(begin <= end);
+                    /// The rest of a range past the segment goes to the shard of the next one.
+                    const bool split = end < range.second;
+                    /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
+                    /// began. That range is extended in place while it is among the appended ones, which are in no
+                    /// order. Whatever is there now is checked to be a range the new one touches, so a position a
+                    /// merge or a free made stale, or one in another shard, does no harm.
+                    bool extended = false;
+                    if (shard.merged <= file->last_range && file->last_range < ranges.size())
+                    {
+                        auto & last = ranges[file->last_range];
+                        if (last.file == file->file && begin <= last.end && last.begin <= end)
+                        {
+                            last.begin = std::min<UInt64>(last.begin, begin);
+                            last.end = std::max<UInt64>(last.end, end);
+                            extended = true;
+                        }
+                    }
+                    if (!extended)
+                    {
+                        if (ranges.size() == ranges.capacity())
+                        {
+                            /// A full vector doubles its capacity, at least to one range.
+                            const size_t growth = std::max<size_t>(ranges.capacity(), 1);
+                            if (block->readRangesOverLimit(growth))
+                            {
+                                over_limit_growth = growth;
+                                break;
+                            }
+                        }
+                        const size_t capacity_before = ranges.capacity();
+                        file->last_range = ranges.size();
+                        ranges.emplace_back(file->file, begin, end);
+                        /// Charged by the memory the ranges hold, which merging does not give back.
+                        if (ranges.capacity() != capacity_before)
+                            charge(ranges.capacity() - capacity_before);
+                    }
+                    if (split)
+                    {
+                        range.first = end;
+                        break;
+                    }
+                    ++range_index;
+                }
+                /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+                /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+                /// the continuation of its range once, and these alone must not bring the next merge.
+                if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                    merge(ranges, shard.merged);
+            }
+            if (over_limit_growth)
+                block->countAndFreeReadRanges(over_limit_growth);
+        }
+        file_ranges.clear();
+    }
+}
+
+void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
+{
+    if (merged == ranges.size())
         return;
 
-    const size_t bytes = file_ranges.add(ranges);
-    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+    const auto appended = ranges.begin() + merged;
+    std::sort(appended, ranges.end());
+    /// Without the memory for a buffer, it merges without one.
+    std::inplace_merge(ranges.begin(), appended, ranges.end());
+
+    size_t last = 0;
+    for (size_t i = 1; i < ranges.size(); ++i)
+    {
+        if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
+            ranges[last].end = std::max(ranges[last].end, ranges[i].end);
+        else
+            ranges[++last] = ranges[i];
+    }
+    ranges.resize(last + 1);
+    merged = ranges.size();
+}
+
+void ReadRangesRegistry::charge(size_t num_ranges)
+{
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
+    block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
@@ -455,6 +620,20 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
         return 0;
+
+    /// Special case for streams with dynamic/object structure.
+    /// It consists of 2 parts of data - during the serialization the first part is written before the data and second - after the data.
+    /// But during deserialization we read both parts before the data, so we can't use the marks and need to always return the
+    /// whole file size.
+    if (settings.is_metadata_file)
+        return file_size;
+
+    /// Special case for a stream that holds a single value for the whole part (the product quantization codebook).
+    /// The value is written after the data of all granules, so every granule's mark points at its start and no mark
+    /// delimits its end. In particular, when the value spans several compressed blocks, the final mark points into
+    /// the middle of it, and bounding the read by that mark truncates the value (`CANNOT_READ_ALL_DATA`).
+    if (settings.is_single_value_per_part)
+        return file_size;
 
     chassert(right_mark <= marks_count);
     loadMarks();
@@ -497,20 +676,6 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
 
         right_mark = next_different_mark;
     }
-
-    /// Special case for streams with dynamic/object structure.
-    /// It consists of 2 parts of data - during the serialization the first part is written before the data and second - after the data.
-    /// But during deserialization we read both parts before the data, so we can't use the marks and need to always return the
-    /// whole file size.
-    if (settings.is_metadata_file)
-        return file_size;
-
-    /// Special case for a stream that holds a single value for the whole part (the product quantization codebook).
-    /// The value is written after the data of all granules, so every granule's mark points at its start and no mark
-    /// delimits its end. In particular, when the value spans several compressed blocks, the final mark points into
-    /// the middle of it, and bounding the read by that mark truncates the value (`CANNOT_READ_ALL_DATA`).
-    if (settings.is_single_value_per_part)
-        return file_size;
 
     /// This is a good scenario. The compressed block is finished within the right mark,
     /// and previous mark was different.
@@ -561,6 +726,10 @@ std::pair<size_t, size_t> MergeTreeReaderStreamSingleColumn::estimateMarkRangeBy
     if (file_size == 0)
         return {0, 0};
 
+    /// The prefixes read a metadata stream whole, once.
+    if (settings.is_metadata_file)
+        return {file_size, file_size};
+
     loadMarks();
 
     size_t max_range_bytes = 0;
@@ -604,6 +773,14 @@ std::pair<size_t, size_t> MergeTreeReaderStreamSingleColumnWholePart::estimateMa
 
 void MergeTreeReaderStreamSingleColumnWholePart::seekToMark(size_t row_index)
 {
+    /// A stream read through a view is also positioned at the granules that marks inside its data refer to, so it
+    /// loads its marks for that.
+    if (file_view)
+    {
+        seekToMarkAndColumn(row_index, 0);
+        return;
+    }
+
     /// The only mark of the whole part is the start of the file.
     if (row_index != 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeReaderStreamSingleColumnWholePart cannot seek to mark {}", row_index);

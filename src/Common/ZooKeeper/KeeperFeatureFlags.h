@@ -34,6 +34,8 @@ enum class KeeperFeatureFlag : size_t
     CREATE_CONTAINER,
     MAX_REQUEST_SIZE,
     LIST_WITH_OPTIONS,
+    PIPELINED_REQUESTS,
+    INCREMENT,
 };
 
 class KeeperFeatureFlags

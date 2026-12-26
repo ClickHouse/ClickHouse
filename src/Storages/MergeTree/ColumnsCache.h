@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -190,6 +192,43 @@ struct ColumnsCacheWeightFunction
     }
 };
 
+/// A stripe of a column that a reader is reading from the part to write it to the cache, see `ColumnsCache::claimFills`.
+struct ColumnsCacheFill
+{
+    std::mutex mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+};
+
+using ColumnsCacheFillPtr = std::shared_ptr<ColumnsCacheFill>;
+
+/// Exponential moving average with weight `1 / inverse_weight`; starts at the first sample.
+inline double updateRunningAverage(double average, double sample, double inverse_weight)
+{
+    return average > 0 ? average + (sample - average) / inverse_weight : sample;
+}
+
+class ColumnsCache;
+
+/// The keys a reader has claimed, see `ColumnsCache::claimFills`. Released on destruction, which wakes up their waiters.
+class ColumnsCacheFillClaims
+{
+public:
+    ColumnsCacheFillClaims() = default;
+    ColumnsCacheFillClaims(ColumnsCacheFillClaims && other) noexcept;
+    ColumnsCacheFillClaims & operator=(ColumnsCacheFillClaims &&) = delete;
+    ~ColumnsCacheFillClaims();
+
+    [[nodiscard]] bool empty() const { return keys.empty(); }
+
+private:
+    friend class ColumnsCache;
+
+    ColumnsCache * cache = nullptr;
+    ColumnsCacheFillPtr fill;
+    std::vector<ColumnsCacheKey> keys;
+};
+
 /// Cache of deserialized columns for MergeTree tables.
 /// Eliminates the need to read compressed data, decompress, and deserialize
 /// for frequently accessed data parts and columns.
@@ -230,6 +269,9 @@ public:
     /// Does not update hit/miss profile events; the reader counts them per granule it reads.
     std::vector<MappedPtr> getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe);
 
+    /// nullptr for the keys that are not in the cache.
+    std::vector<MappedPtr> getMany(const std::vector<Key> & keys);
+
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
     /// An entry that holds a part of a stripe is merged with the entry the cache holds for the
@@ -258,6 +300,41 @@ public:
     /// priorities of the entries nor marks them as used, so a writer can check what of its write survived.
     bool containsAll(const std::vector<Key> & keys) const;
 
+    /// Concurrent reads of the same uncached stripes read them from the part once: one reader claims
+    /// a stripe, the others wait for its write and are served from the cache.
+    ///
+    /// `needed` are the keys a reader is about to read from the part, `to_claim` those of them it will
+    /// write to the cache in full. Fills of `needed` by other readers are returned in `in_progress`;
+    /// only when there are none, the unclaimed keys of `to_claim` are claimed.
+    ///
+    /// A reader must not wait while it holds claims, and must release them before it returns to the
+    /// pipeline executor, so that waits cannot form a cycle. The claimant's write can still be
+    /// rejected; the waiters then read for themselves.
+    ColumnsCacheFillClaims claimFills(const std::vector<Key> & needed, const std::vector<Key> & to_claim, std::vector<ColumnsCacheFillPtr> & in_progress);
+
+    /// Unchanged since a lookup: no fill has written anything since.
+    [[nodiscard]] UInt64 releasedFills() const { return released_fills.load(); }
+    [[nodiscard]] bool anyFillsInProgress() const { return claimed_keys.load() != 0; }
+
+    /// Waits until the fills are released, at most `max_wait_ns` if given, and not after the query is cancelled.
+    ///
+    /// The claimant can be slower than the waiter (slower storage, less CPU), so a reader waits at most
+    /// `MAX_WAIT_TO_READ_RATIO` times as long as reading the data itself would take, then reads it itself.
+    /// Not less: with oversubscribed CPUs, waiters that give up early read the data again and slow down
+    /// every other read.
+    static constexpr double MAX_WAIT_TO_READ_RATIO = 4;
+    /// And never longer than this: the estimate extrapolates from reads that can be dominated by a fixed
+    /// latency (a remote disk), and a claimant can be stuck far longer than any read takes.
+    static constexpr UInt64 MAX_FILL_WAIT_NANOSECONDS = 1'000'000'000;
+    static void waitForFills(const std::vector<ColumnsCacheFillPtr> & fills, std::optional<UInt64> max_wait_ns);
+
+    /// Average over all readers, for a reader that has not measured its own reads yet. The averages of
+    /// the time and of the values of the reads rather than of their ratio, so that small reads, whose
+    /// time is mostly a fixed latency, do not count as much as large ones.
+    static constexpr double DEFAULT_READ_NANOSECONDS_PER_VALUE = 1.0;
+    [[nodiscard]] double readNanosecondsPerValue() const;
+    void recordRead(double nanoseconds, double values);
+
     /// Whether a stripe that is not in the cache should be written to it. Nothing is written
     /// while the cache is shrunk to nothing by `autoResize`: the copy would be rejected anyway.
     ///
@@ -265,10 +342,11 @@ public:
     /// entries of one pass evicted before the next pass reaches them, every read pays for
     /// copying its rows into the cache and none is served from it. The protected segment of
     /// the SLRU policy keeps what was found at least once, but the probationary segment churns.
-    /// So the entries evicted before any read found them are counted against the entries
-    /// admitted: while most of the admitted entries go unused, the admission probability is
-    /// halved (down to 1/64), and while most of them are used, or nothing is evicted, it is
-    /// doubled back. A cache that holds its working set is not affected: nothing is evicted.
+    /// So the bytes of the entries evicted before any read found them are counted against the
+    /// bytes of the entries admitted: while most of what is admitted goes unused, the admission
+    /// probability is halved (down to 1/64), and while most of it is used, or nothing is
+    /// evicted, it is doubled back. A cache that holds its working set is not affected: nothing
+    /// is evicted.
     bool shouldAdmit();
 
     /// Current invalidation token for a table. Advances each time removeTable is
@@ -374,6 +452,21 @@ public:
     std::function<void()> on_entries_inserted_for_test;
 
 private:
+    friend class ColumnsCacheFillClaims;
+
+    /// See `claimFills`. Touched only by reads that miss, once per block, so one mutex is enough.
+    std::unordered_map<Key, ColumnsCacheFillPtr, ColumnsCacheKeyHash> fills;
+    std::mutex fills_mutex;
+    /// See `releasedFills` and `anyFillsInProgress`. Changed under `fills_mutex`, read without it.
+    std::atomic<UInt64> released_fills{0};
+    std::atomic<size_t> claimed_keys{0};
+
+    /// Updated without a lock: a lost update only delays the average. Own cache line: every reader writes it.
+    alignas(64) std::atomic<double> read_nanoseconds_average{0.0};
+    std::atomic<double> read_values_average{0.0};
+
+    void releaseFills(ColumnsCacheFillClaims & claims);
+
     using Base = CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
 
     class Shard : public Base
@@ -477,15 +570,25 @@ private:
     size_t peak_memory_buckets[2] = {0, 0};
 
     /// Admission control, see `shouldAdmit`: the entries admitted and the entries evicted before
-    /// any read found them, since the last adjustment, and the current admission probability as
-    /// 2^-admission_log2.
+    /// any read found them, since the last adjustment, counted and in bytes, and the current
+    /// admission probability as 2^-admission_log2.
+    ///
+    /// The two are compared in bytes: an entry of a column of long values is thousands of times
+    /// larger than an entry of a column of numbers, and what the churn costs is the bytes copied.
+    /// The adjustment is made after `ADMISSION_WINDOW` entries, or earlier, after
+    /// `ADMISSION_WINDOW_MIN_ENTRIES` entries that are as large together as the cache: with
+    /// entries of tens of MB a window of entries is many times the cache, which would churn
+    /// through all of it before the first adjustment.
     static constexpr size_t ADMISSION_WINDOW = 1024;
+    static constexpr size_t ADMISSION_WINDOW_MIN_ENTRIES = 8;
     static constexpr UInt64 MAX_ADMISSION_LOG2 = 6;
     std::atomic<size_t> recent_admitted{0};
     std::atomic<size_t> recent_evicted_unused{0};
+    std::atomic<size_t> recent_admitted_bytes{0};
+    std::atomic<size_t> recent_evicted_unused_bytes{0};
     std::atomic<UInt64> admission_log2{0};
 
-    void accountAdmitted(size_t admitted);
+    void accountAdmitted(size_t entries, size_t bytes);
 
     void setShardsMaxSize(size_t total_max_size_in_bytes);
 

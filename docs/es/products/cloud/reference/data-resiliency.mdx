@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', 'resiliencia de datos', 'recuperación ante desas
 
 Esta página describe las recomendaciones de recuperación ante desastres para ClickHouse Cloud y ofrece orientación para que los clientes se recuperen de una interrupción.
 Actualmente, ClickHouse Cloud no admite la conmutación por error automática ni la sincronización automática entre varias regiones geográficas.
+La [replicación cross-region](/es/products/cloud/features/infrastructure/cross-region-replication), que replica de forma síncrona los datos de un servicio en una segunda región y admite la conmutación por error manual, está disponible en vista previa privada en AWS.
 
 <Tip>
   Los clientes deben realizar pruebas periódicas de restauración de copias de seguridad para comprender el RTO específico según el tamaño y la configuración de su servicio.
