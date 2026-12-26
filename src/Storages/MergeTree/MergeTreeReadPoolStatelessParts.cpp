@@ -2,6 +2,7 @@
 
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Disks/IDisk.h>
 #include <Disks/SingleDiskVolume.h>
@@ -383,6 +384,12 @@ MergeTreeDataPartInfoForReaderPtr MergeTreeReadPoolStatelessParts::buildReaderIn
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Part {} with path {} has no `columns.txt`", part_name, part_root);
     NamesAndTypesList serialization_columns;
     serialization_columns.readText(*columns_buf);
+
+    /// As a table does when it loads the columns of a part (`IMergeTreeDataPart::loadColumns`): the type of an
+    /// aggregate function state is written to `columns.txt` without a version when its version is 0, while a type
+    /// parsed without a version gets the current default version of the function, which reads another format.
+    for (auto & column : serialization_columns)
+        setVersionToAggregateFunctions(column.type, true);
 
     /// The lightweight delete mask is stored in the part as the `_row_exists` column, so whether it exists is a fact
     /// of the part. Trusting a wrong flag would return rows hidden as deleted, or fail to read a missing column.
