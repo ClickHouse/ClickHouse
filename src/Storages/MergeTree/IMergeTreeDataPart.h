@@ -317,6 +317,8 @@ public:
     /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
     /// archive is not loaded yet, the part is assumed to have them.
     bool mayHaveStatistics(const NameSet & columns) const;
+    /// Whether the part has files with statistics. Nothing is read from disk, and the cost does not depend on the number of columns.
+    bool hasAnyStatistics() const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;

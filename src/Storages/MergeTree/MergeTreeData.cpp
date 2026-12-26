@@ -1436,16 +1436,12 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
 }
 
 ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
-    const RangesInDataParts & parts, const StorageMetadataPtr & metadata, ContextPtr local_context) const
+    const RangesInDataParts & parts, ContextPtr local_context) const
 {
     if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
         return nullptr;
 
-    /// Checked without reading anything, see `mayHaveStatistics`. A part without statistics is checked for every column,
-    /// and such parts are usually the old ones, so the newest parts go first.
-    const Names column_names = metadata->getColumns().getNamesOfPhysical();
-    const NameSet columns(column_names.begin(), column_names.end());
-    if (std::ranges::none_of(parts | std::views::reverse, [&](const RangesInDataPart & part) { return part.data_part->mayHaveStatistics(columns); }))
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
         return nullptr;
 
     ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
