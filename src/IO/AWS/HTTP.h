@@ -61,17 +61,17 @@ public:
     void add(String name, std::optional<String> value);
 
     /// The first value of the name. Throws if there is no such parameter.
-    const std::optional<String> & at(const String & name) const;
-    bool contains(const String & name) const { return parameters.contains(name); }
+    [[nodiscard]] const std::optional<String> & at(const String & name) const;
+    [[nodiscard]] bool contains(const String & name) const { return parameters.contains(name); }
     /// Removes the first parameter with this name and returns it, or an empty node if there is none.
     node_type extract(const String & name) { return parameters.extract(name); }
 
-    size_t size() const { return parameters.size(); }
-    bool empty() const { return parameters.empty(); }
+    [[nodiscard]] size_t size() const { return parameters.size(); }
+    [[nodiscard]] bool empty() const { return parameters.empty(); }
     void clear() { parameters.clear(); }
 
-    const_iterator begin() const { return parameters.begin(); }
-    const_iterator end() const { return parameters.end(); }
+    [[nodiscard]] const_iterator begin() const { return parameters.begin(); }
+    [[nodiscard]] const_iterator end() const { return parameters.end(); }
 
 private:
     Container parameters;
