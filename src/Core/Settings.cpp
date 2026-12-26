@@ -1390,6 +1390,7 @@ Move more conditions from WHERE to PREWHERE and do reads from disk and filtering
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
+The conditions on the primary key columns that follow a range on an earlier primary key column are ordered by cost like the other conditions. If one of them reads a primary key column that can have wide values, such as `String`, the cost uses the uncompressed size of all such columns.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `parquet_adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
@@ -2978,6 +2979,26 @@ Enable the bulk filtering algorithm for indices. It is expected to be always bet
 )", 0, secondary_indices_enable_bulk_filtering, \
         {"26.10", true, true, "Added an alias for setting `secondary_indices_enable_bulk_filtering`."}, \
         {"25.5", false, true, "A new algorithm for filtering by data skipping indices"}) \
+    DECLARE(Bool, use_minmax_index_bulk_filtering, true, R"(
+Evaluate `minmax` skip indexes in batches. This speeds up index analysis for parts with many granules.
+
+This requires [secondary_indexes_enable_bulk_filtering](#secondary_indexes_enable_bulk_filtering). Unsupported conditions are evaluated one granule at a time.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to evaluate minmax skip indexes in vectorized chunks. Enabled by default."}) \
+    DECLARE(UInt64, minmax_index_bulk_filtering_min_granules, 1024, R"(
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
+)", 0, \
+        {"27.1", 0, 1024, "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}) \
     DECLARE(Float, max_streams_to_max_threads_ratio, 1, R"(
 Allows you to use more sources than the number of threads - to more evenly distribute work across threads. It is assumed that this is a temporary solution since it will be possible in the future to make the number of sources equal to the number of threads, but for each source to dynamically select available work for itself.
 )", 0) \
@@ -3510,7 +3531,7 @@ Write exception in output format to produce valid output. Works with JSON and XM
     DECLARE(UInt64, http_response_buffer_size, 0, R"(
 The number of bytes to buffer in the server memory before sending a HTTP response to the client or flushing to disk (when http_wait_end_of_query is enabled).
 )", 0) \
-    DECLARE(String, framing_output_format, "None", R"(
+    DECLARE(FramingOutputFormat, framing_output_format, FramingOutputFormat::None, R"(
 Allows to multiplex different parts of the query response in a single stream: chunks of data, totals and extremes, progress packets, profile events (metrics), and server logs - everything that the native protocol supports.
 
 Framing formats are independent of output formats: they encapsulate bytes produced by any output format, by separating and potentially encoding these chunks of bytes. The concatenation of the payloads of all `data`, `totals` and `extremes` packets is exactly what the output format would have produced without framing. Auxiliary packets (progress, logs, profile events, exceptions) are represented as JSON.
@@ -3552,6 +3573,7 @@ Result:
 {"packet":"progress","progress":{"read_rows":"3","read_bytes":"24","total_rows_to_read":"3","result_rows":"3","result_bytes":"24","elapsed_ns":"1265958"}}
 ```
 )", BETA, \
+        {"27.1", "None", "None", "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}, \
         {"26.8", "None", "None", "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}) \
     \
     DECLARE(Bool, fsync_metadata, true, R"(
@@ -4845,7 +4867,7 @@ The same limit also bounds the number of nodes created by substituting `WITH` el
 
 The same limit also bounds the number of nodes copied when the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The nodes of the query and every copy of a body or of an argument are counted, including the copies that a later replacement drops.
 
-When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
+When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. The bodies that the function composition operator `|` copies and walks, and the `tupleElement` calls that it creates for a member access such as `x.a`, are counted as copies of lambda functions, including the copies that a later composition drops. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -6342,9 +6364,10 @@ Maximum number of allowed addresses (For external storages, table functions, etc
 
 The `url` table function and the `URL` table engine generate the addresses of a pattern one by one, so for them this limits how many addresses a single query is allowed to generate rather than how large the pattern is. A query that stops early, for example under a `LIMIT`, can use a pattern that describes many more addresses than this. A `_path` or `_file` predicate is applied to every generated address, so the ones it rejects are counted as well.
 )", 0) \
-    DECLARE_WITH_ALIAS(Bool, allow_url_wildcard_from_index_pages, false, R"(
-Allow wildcard expansion for `url()` and `ENGINE = URL` from HTTP index pages.
-)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_url_wildcard_from_index_pages, \
+    DECLARE_WITH_ALIAS(Bool, allow_url_wildcard_from_index_pages, true, R"(
+Allow the `url` table function and the `URL` table engine to expand `*` and `**` in URL paths by reading HTTP directory listings.
+)", FEATURE_GATE, allow_experimental_url_wildcard_from_index_pages, \
+        {"27.1", false, true, "Enable wildcard expansion from HTTP index pages by default for the `url` table function and the `URL` table engine."}, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_url_wildcard_from_index_pages`."}, \
         {"26.7", false, false, "New setting to enable expanding wildcards in the `url` table function by listing HTTP index pages. At the time the setting was named `allow_experimental_url_wildcard_from_index_pages`, which is now an alias of it."}) \
     DECLARE(UInt64, url_wildcard_max_directories_to_read, 100000, R"(
@@ -6669,7 +6692,7 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
-Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
+Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the `Parquet` format read by the table functions/engines `file`, `url`, `s3`, `azureBlobStorage` and `hdfs` (not to data lakes or files inside archives) and to the `Vortex` format read by the table function/engine `file`, for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
 
 Possible values:
 
@@ -8135,7 +8158,8 @@ Possible values:
 - Positive integer >= 0.
 )", 0) \
     DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
-Maximum time in seconds (fractional values allowed) to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Maximum time in seconds (fractional values allowed) to wait for another execution of the same `SELECT` or cacheable subquery to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Different outer queries can share a cached subquery. To avoid circular waits, a query already computing a cached subquery does not wait for another one.
 A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
 Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
 )", 0, \

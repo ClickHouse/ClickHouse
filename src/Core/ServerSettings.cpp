@@ -1527,7 +1527,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
     DECLARE(Bool, workloads_respect_server_cpu_limit, false, R"(
 When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
 
-Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value, and the background merges and mutations that use the default workload, are not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to them either. With `throw_on_unknown_workload = 1`, such queries fail instead.
+Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value is not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to it either. With `throw_on_unknown_workload = 1`, such queries fail instead. Merges and mutations do not take CPU slots, so this budget does not limit them.
 
 Changeable at runtime. Disabled by default.
 
@@ -1571,7 +1571,7 @@ Changeable at runtime. Default 0.8.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, implicit_default_workload, false, R"(
-When enabled, a `default` workload is created implicitly if one is not defined explicitly, so that queries using the default `workload` setting are scheduled. The implicit `default` workload cannot be a parent of other workloads; create `default` explicitly for that. Enable it together with `workloads_respect_server_cpu_limit` and `workloads_respect_server_memory_limit`: it brings those queries under the server-wide budgets, and the background merges and mutations that use the default workload under the CPU budget. Changeable at runtime. Disabled by default.
+When enabled, a `default` workload is created implicitly if one is not defined explicitly, so that queries using the default `workload` setting are scheduled. The implicit `default` workload cannot be a parent of other workloads; create `default` explicitly for that. Enable it together with `workloads_respect_server_cpu_limit` and `workloads_respect_server_memory_limit`: it brings those queries under the server-wide budgets. Changeable at runtime. Disabled by default.
 
 **Example**
 
