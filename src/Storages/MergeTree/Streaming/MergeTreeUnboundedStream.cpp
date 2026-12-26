@@ -79,7 +79,7 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
     , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
-    , read_state(stream_settings)
+    , read_state(reading_context.context, stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, read_budget)
 {
@@ -197,11 +197,11 @@ IProcessor::Status MergeTreeUnboundedStream::prepare()
     }
 
     const auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    const auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool has_work = subscription_updated && read_state.hasWork(classification, stream_settings);
+    const bool has_work = subscription_updated && read_state.hasWork(classification);
     return handleReconfiguration(has_work);
 }
 
@@ -216,11 +216,11 @@ void MergeTreeUnboundedStream::work()
         return;
 
     auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool has_work = subscription_updated && read_state.hasWork(classification, stream_settings);
+    const bool has_work = subscription_updated && read_state.hasWork(classification);
     if (!has_work)
         return;
 
@@ -235,7 +235,7 @@ void MergeTreeUnboundedStream::work()
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
     const bool is_proctime = stream_settings.time && stream_settings.time->proctime;
-    Int64 timeout_ms = is_proctime ? read_state.calculateTimeToNextClockStep(stream_settings) : read_state.calculateTimeToNextIdle(stream_settings);
+    Int64 timeout_ms = is_proctime ? read_state.calculateTimeToNextClockStep() : read_state.calculateTimeToNextIdle();
 
     if (read_budget.hasLimits())
     {

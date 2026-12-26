@@ -2,7 +2,10 @@
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
+
+#include <Core/Settings.h>
 
 #include <algorithm>
 #include <optional>
@@ -11,8 +14,15 @@
 namespace DB
 {
 
-ReadState::ReadState(const StreamSettings & stream_settings)
-    : partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
+namespace Setting
+{
+    extern const SettingsMilliseconds streaming_queries_proctime_watermark_interval_ms;
+}
+
+ReadState::ReadState(const ContextPtr & context, const StreamSettings & stream_settings_)
+    : stream_settings(stream_settings_)
+    , clock_step(context->getSettingsRef()[Setting::streaming_queries_proctime_watermark_interval_ms].totalMilliseconds())
+    , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
 {
 }
 
@@ -74,14 +84,14 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
     }
 }
 
-bool ReadState::hasWork(const ClassifiedPartitions & partitions, const StreamSettings & stream_settings) const
+bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
 {
     return !partitions.pending_partitions.empty()
         || partitions.caught_up_partitions != last_round_active_partitions
-        || calculateTimeToNextClockStep(stream_settings) == 0;
+        || calculateTimeToNextClockStep() == 0;
 }
 
-int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_settings) const
+int64_t ReadState::calculateTimeToNextIdle() const
 {
     const auto & time_settings = stream_settings.time;
     const auto now = std::chrono::steady_clock::now();
@@ -107,15 +117,13 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
     return std::max<int64_t>(0, time_to_idle.count());
 }
 
-int64_t ReadState::calculateTimeToNextClockStep(const StreamSettings & stream_settings) const
+int64_t ReadState::calculateTimeToNextClockStep() const
 {
-    static constexpr std::chrono::seconds clock_step{1};
-
     const auto & time_settings = stream_settings.time;
     const auto now = std::chrono::steady_clock::now();
 
     const bool has_active_partitions = last_round_active_partitions && !last_round_active_partitions->empty();
-    if (!time_settings || !time_settings->proctime || !has_active_partitions)
+    if (!time_settings || !time_settings->proctime || clock_step.count() == 0 || !has_active_partitions)
         return -1;
 
     const auto time_to_step = std::chrono::ceil<std::chrono::milliseconds>(last_round_start_time + clock_step - now);
@@ -149,7 +157,7 @@ Field ReadState::getGlobalWatermark() const
     return last_emitted_watermark;
 }
 
-bool ReadState::isPartitionIdle(const std::string & partition, const StreamSettings & stream_settings) const
+bool ReadState::isPartitionIdle(const std::string & partition) const
 {
     const auto now = std::chrono::steady_clock::now();
 
