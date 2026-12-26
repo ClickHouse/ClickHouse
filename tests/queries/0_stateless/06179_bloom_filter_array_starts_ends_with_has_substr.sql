@@ -80,3 +80,18 @@ SELECT count() FROM t_bf_arr_dates WHERE endsWith(a, [toDate32('2024-01-02')]) S
 SELECT count() FROM t_bf_arr_dates WHERE hasSubstr(a, [toDate32('2024-01-02')]) SETTINGS session_timezone = 'Europe/Moscow';
 SELECT count() FROM t_bf_arr_dates WHERE startsWith(a, [toDateTime('2024-01-01 21:00:00', 'UTC')]) SETTINGS force_data_skipping_indices = 'idx_a';
 DROP TABLE t_bf_arr_dates;
+
+SELECT '-- A needle that the element type cannot hold directly declines the index instead of throwing';
+CREATE TABLE t_bf_arr_mixed
+(
+    e Array(Enum8('one' = 1)),
+    u Array(UInt32),
+    INDEX idx_e e TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX idx_u u TYPE bloom_filter(0.001) GRANULARITY 1
+) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_bf_arr_mixed VALUES (['one'], [1]);
+SELECT count() FROM t_bf_arr_mixed WHERE startsWith(e, [1.]) SETTINGS use_skip_indexes = 1;
+SELECT count() FROM t_bf_arr_mixed WHERE endsWith(e, [2]) SETTINGS use_skip_indexes = 1;
+SELECT count() FROM t_bf_arr_mixed WHERE hasSubstr(u, [toIPv4('0.0.0.1')]) SETTINGS use_skip_indexes = 1;
+SELECT count() FROM t_bf_arr_mixed WHERE startsWith(e, ['one']) SETTINGS force_data_skipping_indices = 'idx_e';
+DROP TABLE t_bf_arr_mixed;

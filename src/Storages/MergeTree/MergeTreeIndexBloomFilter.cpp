@@ -1567,11 +1567,15 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
             const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
 
-            /// `hasSubstr`, `startsWith` and `endsWith` compare a date or time needle with differently typed
-            /// elements in their common type, which can be interpreted in the session time zone (a `Date32`
-            /// needle against `DateTime('UTC')` elements is compared as `DateTime64(0)`), while
-            /// `convertFieldToType` converts it in the time zone of the elements. The hashed value would differ
-            /// from the compared one, so decline the index unless the types are the same.
+            /// `hasSubstr`, `startsWith` and `endsWith` compare the needle with the elements in their least
+            /// supertype, while `createColumnFromConstantArray` converts the needle straight to the element type.
+            /// For other type pairs that conversion can throw where the comparison does not (a `Float64` or
+            /// undeclared integer needle against `Enum` elements, an `IPv4` needle against `UInt32` elements),
+            /// or hash another value than the compared one (a date or time needle, whose common type can be
+            /// interpreted in the session time zone), so use the index only for the pairs where both agree:
+            /// an empty needle, the same type (a float zero is declined per value), integers (see
+            /// `bloomFilterHashDomainMatches`), and strings against strings or `Enum` names, which
+            /// `createColumnFromConstantArray` coerces like the cast.
             if (function_name != "hasAny" && function_name != "hasAll")
             {
                 const auto * value_array_type = value_type
@@ -1581,9 +1585,11 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                     return false;
 
                 const DataTypePtr value_element_type = removeLowCardinalityAndNullable(value_array_type->getNestedType());
-                if ((isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(value_element_type)
-                        || isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(actual_type))
-                    && !value_element_type->equals(*actual_type))
+                const bool converts_like_supertype = isNothing(value_element_type)
+                    || value_element_type->equals(*actual_type)
+                    || bloomFilterHashDomainMatches(value_element_type, actual_type)
+                    || (isStringOrFixedString(value_element_type) && (isStringOrFixedString(actual_type) || isEnum(actual_type)));
+                if (!converts_like_supertype)
                     return false;
             }
 
