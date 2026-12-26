@@ -266,14 +266,16 @@ bool dispatchCompare(const IColumn & elems, const IColumn & needles, Callback &&
     return false;
 }
 
-/// Returns the null map of a `Nullable` column and replaces the column by the nested one, or returns nullptr.
+/// Replaces a `Nullable` column by the nested one and returns its null map, or nullptr if the column has no NULLs
+/// because it is not `Nullable` or has no null map.
 const UInt8 * unwrapNullable(const IColumn *& column)
 {
     const auto * nullable = checkAndGetColumn<ColumnNullable>(column);
     if (!nullable)
         return nullptr;
     column = &nullable->getNestedColumn();
-    return nullable->getNullMapData().data();
+    const auto * null_map = nullable->tryGetNullMapColumn();
+    return null_map ? null_map->getData().data() : nullptr;
 }
 
 /// The types of the elements of the searched array and of the needles.
