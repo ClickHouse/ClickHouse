@@ -233,5 +233,9 @@ private:
 /// The sorting key columns a condition may filter by before `FINAL` without changing its result
 NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_snapshot);
 
+/// Whether the column is the set of a `Set` table, which a concurrent `INSERT` changes while the query runs,
+/// or a folded lambda that captures one
+bool isSetMutableDuringQuery(const IColumn & column);
+
 
 }

@@ -83,3 +83,27 @@ SELECT count() FROM (EXPLAIN actions=1 SELECT t_prewhere_final_rf.data FROM t_pr
 
 DROP TABLE t_prewhere_final_rf;
 DROP TABLE t_prewhere_final_rf_right;
+
+-- a concurrent INSERT into a Set table changes its set while the query runs, so a condition reading it stays in WHERE
+SELECT '= condition with IN a Set table is not moved =';
+
+DROP TABLE IF EXISTS t_prewhere_final_in_set;
+DROP TABLE IF EXISTS t_prewhere_final_in_set_keys;
+
+CREATE TABLE t_prewhere_final_in_set (k UInt64, data String, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY k;
+CREATE TABLE t_prewhere_final_in_set_keys (k UInt64) ENGINE = Set;
+
+INSERT INTO t_prewhere_final_in_set SELECT number, 'old', 1 FROM numbers(100);
+INSERT INTO t_prewhere_final_in_set SELECT number, 'new', 2 FROM numbers(100);
+INSERT INTO t_prewhere_final_in_set_keys VALUES (1), (2);
+
+SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE k IN t_prewhere_final_in_set_keys) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE k NOT IN t_prewhere_final_in_set_keys) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE arrayExists(x -> x IN t_prewhere_final_in_set_keys, [k])) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE arrayExists(x -> (x IN t_prewhere_final_in_set_keys) AND (x = k), [k])) WHERE explain LIKE '%Prewhere filter%';
+
+-- a set the query builds itself does not change while it runs, so the condition is still moved
+SELECT count() > 0 FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE k IN (SELECT 1)) WHERE explain LIKE '%Prewhere filter%';
+
+DROP TABLE t_prewhere_final_in_set;
+DROP TABLE t_prewhere_final_in_set_keys;
