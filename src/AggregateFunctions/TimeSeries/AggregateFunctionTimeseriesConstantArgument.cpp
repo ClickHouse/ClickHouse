@@ -24,13 +24,10 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
+/// The argument may be NaN, and NaN is not equal to itself, so `==` alone would report the same NaN in two rows as different values.
+bool AggregateFunctionTimeseriesConstantArgument::sameValue(Float64 lhs, Float64 rhs)
 {
-    /// The argument may be NaN, and NaN is not equal to itself, so `==` alone would report the same NaN in two rows as different values.
-    bool sameValue(Float64 lhs, Float64 rhs)
-    {
-        return (lhs == rhs) || (std::isnan(lhs) && std::isnan(rhs));
-    }
+    return (lhs == rhs) || (std::isnan(lhs) && std::isnan(rhs));
 }
 
 
