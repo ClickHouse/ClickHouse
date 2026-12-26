@@ -18,6 +18,12 @@ struct MultiplyDecimalsImpl
     static constexpr auto suitable_for_short_circuit = false;
     static constexpr bool valid_on_default_arguments = true;
 
+    template <typename ResultDecimal>
+    static auto prepare(UInt16 scale_a, UInt16 scale_b, UInt16 result_scale)
+    {
+        return [=](auto a, auto b) { return execute<ResultDecimal>(a, b, scale_a, scale_b, result_scale); };
+    }
+
     /// `ResultDecimal` is `Decimal256`, or `Decimal512` when an argument is a `Decimal512`.
     template <typename ResultDecimal, typename FirstType, typename SecondType>
     static ResultDecimal
