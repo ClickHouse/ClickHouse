@@ -9,7 +9,7 @@ CREATE TABLE c (id UInt64, v UInt8 DEFAULT dictIsIn('d', id, toUInt64(1))) ENGIN
 ACCESS_DENIED
 ALTER TABLE t UPDATE s = dictGetString('d', 'value', id) WHERE 1 SETTINGS mutations_sync = 2
 ACCESS_DENIED
-SELECT dictHas('d', number) FROM numbers(0)
+DESCRIBE (SELECT dictHas('d', number) FROM numbers(0))
 ACCESS_DENIED
 DESCRIBE (SELECT dictGetString('d', 'value', number) FROM numbers(1))
 ACCESS_DENIED
@@ -38,7 +38,7 @@ INSERT INTO c (id) VALUES (1)
 SELECT * FROM c
 1	secret	1
 --- missing dictionary
-SELECT dictHas('no_such_dictionary', number) FROM numbers(0)
+DESCRIBE (SELECT dictHas('no_such_dictionary', number) FROM numbers(0))
 ACCESS_DENIED
 dictGet ON current_database.no_such_dictionary
 --- missing dictionary, name without a database
@@ -46,4 +46,4 @@ CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary',
 ACCESS_DENIED
 --- dictionary in the default database of the server
 ACCESS_DENIED
-1
+has	UInt8					
