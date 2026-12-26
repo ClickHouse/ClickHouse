@@ -36,6 +36,8 @@ public:
 };
 
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
+/// The cast takes the settings of the query `context` holds, as the one the query plan adds does.
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const ContextPtr & context);
 /// For the input format readers, which have no context.
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings);
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);

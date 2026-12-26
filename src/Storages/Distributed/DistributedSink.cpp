@@ -141,7 +141,7 @@ bool shouldSkipShardOnInsert(const Settings & settings, int exception_code)
 
 }
 
-static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log)
+static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log, const ContextPtr & context)
 {
     if (blocksHaveEqualStructure(header, block))
         return block;
@@ -154,7 +154,7 @@ static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log
         block.cloneEmpty().getColumnsWithTypeAndName(),
         header.getColumnsWithTypeAndName(),
         ActionsDAG::MatchColumnsMode::Name,
-        nullptr);
+        context);
 
     auto converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
     Block converted = block;
@@ -169,9 +169,10 @@ static void writeBlockConvert(
     const Block & block,
     size_t repeats,
     LoggerPtr log,
+    const ContextPtr & context,
     const std::function<void()> & check_before_push = {})
 {
-    Block adopted_block = adoptBlock(executor.getHeader(), block, log);
+    Block adopted_block = adoptBlock(executor.getHeader(), block, log, context);
     for (size_t i = 0; i < repeats; ++i)
     {
         if (check_before_push)
@@ -552,7 +553,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
             CurrentMetrics::Increment metric_increment{CurrentMetrics::DistributedSend};
 
-            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log);
+            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log, context);
             FailPointInjection::pauseFailPoint(FailPoints::distributed_sink_pause_before_push);
             throwIfCancelled();
             job.executor->push(adopted_shard_block);
@@ -586,7 +587,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                 job.executor->start();
             }
 
-            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, [this] { throwIfCancelled(); });
+            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, context, [this] { throwIfCancelled(); });
         }
 
         job.blocks_written += 1;
@@ -904,7 +905,7 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
         PushingPipelineExecutor executor(block_io.pipeline);
 
         executor.start();
-        writeBlockConvert(executor, block, repeats, log);
+        writeBlockConvert(executor, block, repeats, log, context);
         executor.finish();
     }
     catch (...)
