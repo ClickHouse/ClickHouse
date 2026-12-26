@@ -57,6 +57,59 @@ inline bool matchesAnchoredLiteral(
     }
 }
 
+enum class OrderedLiteralsMatch : uint8_t
+{
+    No,
+    Yes,
+    /// The literals occur in order, but some bytes between them are not valid UTF-8, which `.*` in RE2 does not match.
+    Unknown,
+};
+
+/// Matches one row with `pattern`, given `occurrence`, the leftmost occurrence of literal `required` in the row. Taking the
+/// leftmost occurrence of each literal after the end of the previous one finds a placement of the literals if there is any.
+inline OrderedLiteralsMatch matchesOrderedLiterals(
+    const LikePatternOrderedLiterals & pattern,
+    const VectorWithMemoryTracking<CaseSensitiveStringSearcher> & searchers,
+    size_t required,
+    const UInt8 * occurrence,
+    const UInt8 * row_begin,
+    const UInt8 * row_end)
+{
+    const auto & literals = pattern.literals;
+    const UInt8 * pos = row_begin; /// Where the next literal can start.
+    bool gaps_are_utf8 = true;
+    for (size_t k = 0; k < literals.size(); ++k)
+    {
+        const String & literal = literals[k];
+        const UInt8 * found = nullptr;
+        if (k + 1 == literals.size() && pattern.anchored_end)
+        {
+            if (static_cast<size_t>(row_end - pos) < literal.size() || 0 != memcmp(row_end - literal.size(), literal.data(), literal.size()))
+                return OrderedLiteralsMatch::No;
+            found = row_end - literal.size();
+        }
+        else if (k == 0 && pattern.anchored_start)
+        {
+            if (static_cast<size_t>(row_end - pos) < literal.size() || 0 != memcmp(pos, literal.data(), literal.size()))
+                return OrderedLiteralsMatch::No;
+            found = pos;
+        }
+        else if (k == required && occurrence >= pos)
+            found = occurrence;
+        else
+        {
+            found = searchers[k].search(pos, row_end);
+            if (found == row_end)
+                return OrderedLiteralsMatch::No;
+        }
+        /// RE2 matches any bytes before the first literal and after the last one: the regular expression is not anchored there.
+        if (k > 0 && gaps_are_utf8 && !UTF8::isValidUTF8(pos, found - pos))
+            gaps_are_utf8 = false;
+        pos = found + literal.size();
+    }
+    return gaps_are_utf8 ? OrderedLiteralsMatch::Yes : OrderedLiteralsMatch::Unknown;
+}
+
 }
 
 // For more readable instantiations of MatchImpl<>
@@ -213,13 +266,14 @@ struct MatchImpl
     }
 
 #ifndef NDEBUG
-    /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
+    /// Assert that a matcher used instead of RE2 (the JIT, the ordered literals of LIKE) agrees with RE2. Debug builds only.
     static void verifyMatchAgainstRE2(
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         PaddedSpan<const UInt8> res,
-        size_t input_rows_count)
+        size_t input_rows_count,
+        bool check_invalid_utf8 = false)
     {
         const auto regexp = OptimizedRegularExpression(Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle));
         size_t prev_offset = 0;
@@ -228,7 +282,7 @@ struct MatchImpl
             const char * data = reinterpret_cast<const char *>(&haystack_data[prev_offset]);
             const size_t size = haystack_offsets[i] - prev_offset;
             /// Byte-wise matching only matches RE2 (UTF-8 mode) on valid UTF-8; invalid UTF-8 may differ.
-            if (UTF8::isValidUTF8(&haystack_data[prev_offset], size))
+            if (check_invalid_utf8 || UTF8::isValidUTF8(&haystack_data[prev_offset], size))
             {
                 const bool re2_match = regexp.match(data, size);
                 chassert(res[i] == static_cast<UInt8>(negate ^ re2_match));
@@ -407,6 +461,47 @@ struct MatchImpl
         regexp.getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
         const RegexpMatchKind match_kind = regexp.getMatchKind();
 
+        /// Special case that the LIKE expression is literals separated by `%`: RE2 checks only the rows they cannot decide.
+        LikePatternOrderedLiterals ordered_literals;
+        VectorWithMemoryTracking<CaseSensitiveStringSearcher> ordered_literal_searchers;
+        size_t ordered_literal_required = 0;
+        bool use_ordered_literals = false;
+        if constexpr (is_like && !case_insensitive)
+        {
+            if (likePatternIsOrderedLiterals(needle, ordered_literals))
+            {
+                chassert(!is_trivial && !isAnchoredLiteralMatchKind(match_kind) && regexp.getRE2());
+                const auto & literals = ordered_literals.literals;
+                for (size_t k = 1; k < literals.size(); ++k)
+                    if (literals[k].size() > literals[ordered_literal_required].size())
+                        ordered_literal_required = k;
+                required_substring = literals[ordered_literal_required];
+                required_substring_is_prefix = false;
+                ordered_literal_searchers.reserve(literals.size());
+                for (const auto & literal : literals)
+                    ordered_literal_searchers.emplace_back(literal.data(), literal.size());
+                use_ordered_literals = true;
+            }
+        }
+
+        /// Once RE2 has to decide most rows anyway (data mostly not valid UTF-8), RE2 alone checks the rest.
+        size_t ordered_literals_checked_rows = 0;
+        size_t ordered_literals_unknown_rows = 0;
+        auto match_ordered_literals = [&](const UInt8 * row_begin, const UInt8 * row_end, const UInt8 * occurrence)
+        {
+            if (!use_ordered_literals)
+                return impl::OrderedLiteralsMatch::Unknown;
+            ++ordered_literals_checked_rows;
+            const auto result = impl::matchesOrderedLiterals(
+                ordered_literals, ordered_literal_searchers, ordered_literal_required, occurrence, row_begin, row_end);
+            if (result == impl::OrderedLiteralsMatch::Unknown)
+            {
+                ++ordered_literals_unknown_rows;
+                use_ordered_literals = ordered_literals_checked_rows < 256 || ordered_literals_unknown_rows * 2 <= ordered_literals_checked_rows;
+            }
+            return result;
+        };
+
         if (only_rows_with_substring)
         {
             memset(res.data(), negate, input_rows_count * sizeof(res[0]));
@@ -476,6 +571,11 @@ struct MatchImpl
 
                         res[i] = negate ^ impl::matchesAnchoredLiteral(match_kind, required_substring, row_begin, row_end, pos);
                     }
+                    else if (const auto ordered_match = match_ordered_literals(begin + haystack_offsets[static_cast<ssize_t>(i) - 1], row_end, pos);
+                             ordered_match != impl::OrderedLiteralsMatch::Unknown)
+                    {
+                        res[i] = negate ^ (ordered_match == impl::OrderedLiteralsMatch::Yes);
+                    }
                     else
                     {
                         const char * str_data = reinterpret_cast<const char *>(&haystack_data[haystack_offsets[static_cast<ssize_t>(i) - 1]]);
@@ -508,6 +608,11 @@ struct MatchImpl
             /// Tail, in which there can be no substring.
             if (i < res.size())
                 memset(&res[i], negate, (res.size() - i) * sizeof(res[0]));
+
+#ifndef NDEBUG
+            if (ordered_literals_checked_rows)
+                verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count, /*check_invalid_utf8*/ true);
+#endif
         }
     }
 

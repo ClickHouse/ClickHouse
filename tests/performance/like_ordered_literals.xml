@@ -1,0 +1,26 @@
+<!-- Constant LIKE patterns made of two or more literals separated by `%`, on TPC-H scale factor 10. -->
+<test>
+    <settings>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <query>SELECT count() FROM tpch10.orders WHERE o_comment NOT LIKE '%special%requests%'</query>
+    <query>SELECT count() FROM tpch10.orders WHERE o_comment LIKE '%special%requests%deposits%'</query>
+    <query>SELECT count() FROM tpch10.orders WHERE o_comment LIKE 'ironic%requests%'</query>
+    <query>SELECT count() FROM tpch10.orders WHERE o_comment LIKE '%e%s%'</query>
+    <query>SELECT count() FROM tpch10.partsupp WHERE ps_comment LIKE '%final%deposits%'</query>
+    <!-- TPC-H Q13 -->
+    <query>
+        SELECT c_count, count(*) AS custdist
+        FROM
+        (
+            SELECT c_custkey, count(o_orderkey) AS c_count
+            FROM tpch10.customer
+            LEFT OUTER JOIN tpch10.orders ON (c_custkey = o_custkey) AND (o_comment NOT LIKE '%special%requests%')
+            GROUP BY c_custkey
+        ) AS c_orders
+        GROUP BY c_count
+        ORDER BY custdist DESC, c_count DESC
+        SETTINGS join_use_nulls = 1
+    </query>
+</test>
