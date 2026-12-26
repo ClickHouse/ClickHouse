@@ -104,6 +104,10 @@ public:
         // Including 0-group, which is the whole regexp.
         Regexps::MatchedGroups matched_groups(groups_count + 1);
 
+        /// A search can read past its match up to the end of the row. That is charged too, but capped per match,
+        /// so that a long row with many short matches does not run the check on every match.
+        constexpr size_t max_read_ahead_units = CancellationBudget::units_per_check / 64;
+
         ColumnArray::ColumnOffsets::MutablePtr root_offsets_col = ColumnArray::ColumnOffsets::create();
         ColumnArray::ColumnOffsets::MutablePtr nested_offsets_col = ColumnArray::ColumnOffsets::create();
         ColumnString::MutablePtr data_col = ColumnString::create();
@@ -137,7 +141,8 @@ public:
                         data_col->insertData(matched_groups[group].data(), matched_groups[group].size());
 
                     const auto * match_end = matched_groups[0].data() + matched_groups[0].size();
-                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit);
+                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit
+                        + std::min(static_cast<size_t>(end - match_end) / CancellationBudget::bytes_per_unit, max_read_ahead_units));
 
                     /// If match is empty - it's technically Ok but we have to shift one character nevertheless
                     /// to avoid infinite loop.
@@ -195,7 +200,8 @@ public:
                                 regexp_max_matches_per_row, getName());
 
                     const auto * match_end = matched_groups[0].data() + matched_groups[0].size();
-                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit);
+                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit
+                        + std::min(static_cast<size_t>(end - match_end) / CancellationBudget::bytes_per_unit, max_read_ahead_units));
 
                     pos = matched_groups[0].data() + std::max<size_t>(1, matched_groups[0].size());
                 }
