@@ -1325,6 +1325,14 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 if (!failed_object || getCurrentExceptionCode() == ErrorCodes::QUERY_WAS_CANCELLED)
                     throw;
 
+                /// The file takes a place in the batch, the same as a file which was opened.
+                if (!reserve_before_claim && !reserve_file())
+                {
+                    file_iterator->returnForRetry(last_object_iterator->last_object, failed_object->file_metadata);
+                    failed_without_file = false;
+                    break;
+                }
+
                 /// `createReader` took the file from the iterator, but failed to open it.
                 /// Set the file as failed, the same as a file with a read error.
                 const auto message = getCurrentExceptionMessage(true);
@@ -1340,6 +1348,16 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 /// The same as for a read error: stop in ordered mode, to preserve the order.
                 if (mode == ObjectStorageQueueMode::ORDERED)
                     return {};
+
+                /// End the batch if it is full, the same as after a processed file.
+                if (commit_settings.max_processed_files_before_commit
+                    && progress->processed_files >= commit_settings.max_processed_files_before_commit)
+                    break;
+
+                if (commit_settings.max_processing_time_sec_before_commit
+                    && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
+                    break;
+
                 continue;
             }
 
