@@ -557,6 +557,16 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
     return plan;
 }
 
+/// With `sampling_key` parallel replicas every replica of the shard reads its own range of the sampling key.
+static bool isReadSplitBySamplingKey(const ContextPtr & context)
+{
+    const Settings & settings = context->getSettingsRef();
+    return context->isParallelReplicasEnabled()
+        && settings[Setting::max_parallel_replicas] > 1
+        && settings[Setting::parallel_replicas_mode] == ParallelReplicasMode::SAMPLING_KEY
+        && settings[Setting::parallel_replicas_count] > 1;
+}
+
 MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     const SelectQueryInfo & select_query_info,
     const RangesInDataParts & parts,
@@ -649,25 +659,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         * It is also important that the entire universe can be covered using SAMPLE 0.1 OFFSET 0, ... OFFSET 0.9 and similar decimals.
         */
 
-    const bool can_use_sampling_key_parallel_replicas =
-        context->isParallelReplicasEnabled()
-        && settings[Setting::max_parallel_replicas] > 1
-        && settings[Setting::parallel_replicas_mode] == ParallelReplicasMode::SAMPLING_KEY;
-
-    /// Parallel replicas has been requested but there is no way to sample data.
-    /// Select all data from first replica and no data from other replicas.
-    if (can_use_sampling_key_parallel_replicas && settings[Setting::parallel_replicas_count] > 1
-        && !data.supportsSampling() && settings[Setting::parallel_replica_offset] > 0)
-    {
-        LOG_DEBUG(
-            log,
-            "Will use no data on this replica because parallel replicas processing has been requested"
-            " (the setting 'max_parallel_replicas') but the table does not support sampling and this replica is not the first.");
-        sampling.read_nothing = true;
-        return sampling;
-    }
-
-    sampling.use_sampling = relative_sample_size > 0 || (can_use_sampling_key_parallel_replicas && settings[Setting::parallel_replicas_count] > 1 && data.supportsSampling());
+    sampling.use_sampling = relative_sample_size > 0 || (isReadSplitBySamplingKey(context) && data.supportsSampling());
     bool no_data = false; /// There is nothing left after sampling.
 
     if (sampling.use_sampling)
@@ -2737,6 +2729,17 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     std::shared_ptr<ParallelReadingExtension> extension_,
     bool build_empty_step_for_distributed_read) const
 {
+    /// Parallel replicas has been requested but there is no way to sample data.
+    /// Select all data from first replica and no data from other replicas.
+    if (isReadSplitBySamplingKey(context) && !data.supportsSampling() && context->getSettingsRef()[Setting::parallel_replica_offset] > 0)
+    {
+        LOG_DEBUG(
+            log,
+            "Will use no data on this replica because parallel replicas processing has been requested"
+            " (the setting 'max_parallel_replicas') but the table does not support sampling and this replica is not the first.");
+        return {};
+    }
+
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
     {

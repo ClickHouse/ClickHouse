@@ -15,6 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #     rebuild is impossible and the load fails closed instead;
 #   * a rebuild that cannot produce an index detaches the part as broken instead of activating it;
 #   * an index with another number of entries than the part has rows is rebuilt;
+#   * a rebuild reads the whole part, whatever parallel replicas settings the profile has;
 #   * a damaged data block is not detected at load: the INSERT that reads it fails, so no duplicate gets in.
 # A part with no SST entry is the case MergeTreeData.cpp:3737 names: a UNIQUE KEY that arrived after
 # the part was written. The test is one private `clickhouse-local` database, so the planted state
@@ -75,6 +76,8 @@ INSERT INTO uk.duplicate_uk VALUES (1), (1);
 CREATE TABLE uk.repeated_across_parts (a Int32) ENGINE = MergeTree ORDER BY a SETTINGS merge_selector_algorithm = 'Manual';
 INSERT INTO uk.repeated_across_parts VALUES (1), (2);
 INSERT INTO uk.repeated_across_parts VALUES (1);
+CREATE TABLE uk.replica (a Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO uk.replica VALUES (1), (2);
 CREATE TABLE uk.damaged_data (k String) ENGINE = MergeTree ORDER BY k;
 INSERT INTO uk.damaged_data SELECT toString(number) FROM numbers(1000);
 CREATE TABLE uk.stale (k String) ENGINE = MergeTree ORDER BY k;
@@ -138,6 +141,15 @@ SELECT count() FROM uk.readonly;
 " 2> "${work}/err"
 echo -n 'readonly load fails '
 failure_code
+
+# Every instance loads all tables, so the key is added right before the one that must rebuild the index.
+add_unique_key replica "(\`a\` Int32) ENGINE = MergeTree ORDER BY a UNIQUE KEY (a)"
+# With these settings a query reads nothing from this table, so the rows are taken from `system.parts`.
+run "
+SELECT 'second replica rows', sum(rows) FROM system.parts WHERE database = 'uk' AND table = 'replica' AND active;
+SELECT 'second replica detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 'replica';
+" --enable_parallel_replicas 1 --max_parallel_replicas 2 --parallel_replicas_mode sampling_key \
+    --parallel_replicas_count 2 --parallel_replica_offset 1
 
 run "OPTIMIZE TABLE uk.repeated_across_parts FINAL" 2> "${work}/err"
 echo -n 'repeated key merge fails '

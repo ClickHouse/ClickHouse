@@ -32,7 +32,7 @@ void StorageFromMergeTreeDataPart::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    query_plan.addStep(MergeTreeDataSelectExecutor(storage).readFromParts(
+    auto step = MergeTreeDataSelectExecutor(storage).readFromParts(
         std::make_shared<RangesInDataParts>(parts),
         mutations_snapshot,
         column_names,
@@ -42,7 +42,10 @@ void StorageFromMergeTreeDataPart::read(
         max_block_size,
         num_streams,
         nullptr,
-        analysis_result_ptr));
+        analysis_result_ptr);
+
+    if (step)
+        query_plan.addStep(std::move(step));
 }
 
 }
