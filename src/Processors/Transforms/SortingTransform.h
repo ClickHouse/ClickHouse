@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include <Processors/IProcessor.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
@@ -31,10 +33,12 @@ public:
     /// A nonzero `preferred_block_bytes` reduces the row limit using the average allocated row size.
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
+    /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
+    /// The sparse columns of the keys are materialized; of a payload, with a `limit`, only as its rows are copied.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const SortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
-        size_t group_limit_ = 1);
+        size_t group_limit_ = 1, size_t max_reserved_rows_ = std::numeric_limits<size_t>::max());
 
     /// Consumes at most `max_merged_block_size` rows. Duplicate-only progress returns columns with zero
     /// rows; an empty chunk marks completion. A nonzero `limit` counts emitted rows.
@@ -47,12 +51,25 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
+    /// Whether the bytes of the rows of every column can be counted without `IColumn::byteSizeAt` of an `Array`.
+    static bool canCountRowBytes(const Block & header);
+
+    /// The bytes the first `rows` rows of the merge would occupy, found without copying them and stopping once past
+    /// `max_bytes`; `size_t(-1)` for a column that cannot be counted, or a sort key a merge materializes.
+    static size_t byteSizeOfMergedRows(
+        const Block & header,
+        const Chunks & chunks,
+        const SortDescription & description,
+        size_t rows,
+        size_t max_bytes);
+
 private:
     Chunks chunks;
     size_t max_merged_block_size;
     UInt64 limit;
     const Mode mode;
     const size_t group_limit;
+    const size_t max_reserved_rows;
     SortQueueVariants queue_variants;
     size_t total_merged_rows = 0;
     size_t total_input_rows = 0;
@@ -82,6 +99,14 @@ private:
     VectorWithMemoryTracking<size_t> other_columns;
     /// Output data of `fixed_size_columns` in the current call of `mergeBatchImpl`.
     VectorWithMemoryTracking<char *> fixed_size_output;
+
+    /// For every cursor and column: the column to insert from when it holds a sparse one under `Replicated`, converted
+    /// once with its indexes kept. Empty for the others.
+    VectorWithMemoryTracking<ColumnPtr> replicated_sources;
+    size_t column_count = 0;
+
+    /// The column of a cursor as the merge inserts from it.
+    const IColumn & sourceOf(size_t cursor, size_t position);
 
     void initFixedSizeColumns();
 

@@ -7,8 +7,16 @@
 #include <limits>
 #include <type_traits>
 
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedSizeHelper.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
 #include <Common/CurrentThread.h>
@@ -43,21 +51,53 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
+/// Appends the rows [start, start + length) to `merged`, a full column, materializing a column that holds a sparse one.
+void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t start, size_t length)
+{
+    if (!recursiveHasSparse(column.getPtr()))
+    {
+        if (length == 1)
+            merged.insertFrom(column, start);
+        else
+            merged.insertRangeFrom(column, start, length);
+        return;
+    }
+    merged.insertRangeFrom(*recursiveRemoveSparse(column.cut(start, length)), 0, length);
+}
+
+/// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
+bool holdsReplicated(const IColumn & column)
+{
+    if (column.isReplicated())
+        return true;
+    const auto * tuple = checkAndGetColumn<ColumnTuple>(&column);
+    return tuple && std::any_of(tuple->getColumns().begin(), tuple->getColumns().end(), [](const ColumnPtr & element)
+    {
+        return element->isReplicated();
+    });
+}
+
 }
 
 MergeSorter::MergeSorter(
     SharedHeader header, Chunks chunks_, const SortDescription & description,
-    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
+    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_,
+    size_t max_reserved_rows_)
     : chunks(std::move(chunks_))
     , max_merged_block_size(max_merged_block_size_)
     , limit(limit_)
     , mode(mode_)
     , group_limit(group_limit_)
+    , max_reserved_rows(max_reserved_rows_)
     , queue_variants(*header, description)
 {
     chassert(group_limit > 0);
     Chunks nonempty_chunks;
     size_t chunks_size = chunks.size();
+    const bool materialize_everything = !limit;
+    VectorWithMemoryTracking<bool> is_sort_key(header->columns(), false);
+    for (const auto & column_desc : description)
+        is_sort_key[header->getPositionByName(column_desc.column_name)] = true;
 
     for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
     {
@@ -70,11 +110,17 @@ MergeSorter::MergeSorter(
         if (chunk.getNumRows() == 0)
             continue;
 
-        /// Materialize sparse columns to avoid searching their offsets during comparisons.
-        convertToFullIfSparse(chunk);
-
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
+
+        /// With a `limit`, the other columns are materialized only as their rows are copied to the result.
+        {
+            auto columns = chunk.getColumns();
+            for (size_t position = 0; position < columns.size(); ++position)
+                if (materialize_everything || is_sort_key[position])
+                    columns[position] = recursiveRemoveSparse(columns[position]);
+            chunk.setColumns(std::move(columns), chunk.getNumRows());
+        }
 
         size_t num_rows = chunk.getNumRows();
         total_input_rows += num_rows;
@@ -93,6 +139,9 @@ MergeSorter::MergeSorter(
     }
 
     chunks.swap(nonempty_chunks);
+
+    column_count = header->columns();
+    replicated_sources.assign(cursors.size() * column_count, ColumnPtr());
 
     if (preferred_block_bytes && !chunks.empty())
     {
@@ -188,6 +237,8 @@ Chunk MergeSorter::read()
     {
         auto res = std::move(chunks[0]);
         chunks.clear();
+        /// Full columns, as a merge of it would return.
+        convertToFullIfSparse(res);
         return res;
     }
 
@@ -216,8 +267,9 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
     {
         if (range_length == 0)
             return;
+        const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
         for (size_t i = 0; i < merged_columns.size(); ++i)
-            merged_columns[i]->insertRangeFrom(*current->all_columns[i], range_start, range_length);
+            insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
         inserted_rows += range_length;
         range_length = 0;
     };
@@ -252,6 +304,225 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
     return {.consumed_rows = row - first_row, .inserted_rows = inserted_rows};
 }
 
+namespace
+{
+    /// By offsets, or by one `IColumn::byteSizeAt` per row of a `LowCardinality`, `Sparse` or `Replicated` column.
+    /// Never by `byteSizeAt` of an `Array`: it visits every element, and no byte limit bounds that.
+    enum class Counting
+    {
+        ByOffsets,
+        ByByteSizeAt,
+        NotAtAll,
+    };
+
+    bool holdsArray(const IColumn & column)
+    {
+        if (checkAndGetColumn<ColumnArray>(&column) || checkAndGetColumn<ColumnMap>(&column))
+            return true;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return holdsArray(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+            for (const auto & element : tuple->getColumns())
+                if (holdsArray(*element))
+                    return true;
+        return false;
+    }
+
+    Counting countingOf(const IColumn & column);
+
+    /// A wrapper: counted by `byteSizeAt` of the column nested in it, which must then hold no `Array`.
+    Counting countingOfWrapped(const IColumn & nested)
+    {
+        const Counting nested_counting = countingOf(nested);
+        if (nested_counting == Counting::NotAtAll || holdsArray(nested))
+            return Counting::NotAtAll;
+        return Counting::ByByteSizeAt;
+    }
+
+    Counting countingOf(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous() || checkAndGetColumn<ColumnString>(&column))
+            return Counting::ByOffsets;
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+            return countingOf(array->getData()) == Counting::ByOffsets ? Counting::ByOffsets : Counting::NotAtAll;
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return countingOf(map->getNestedColumn());
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return countingOf(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            Counting res = Counting::ByOffsets;
+            for (const auto & element : tuple->getColumns())
+                res = std::max(res, countingOf(*element));
+            return res;
+        }
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&column))
+            return countingOfWrapped(*low_cardinality->getDictionary().getNestedColumn());
+        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
+            return countingOfWrapped(*sparse->getValuesPtr());
+        if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(&column))
+            return countingOfWrapped(*replicated->getNestedColumn());
+        return Counting::NotAtAll;
+    }
+
+    /// The bytes of the rows [begin, end), as `IColumn::byteSizeAt` counts them.
+    size_t bytesOfRows(const IColumn & column, size_t begin, size_t end)
+    {
+        if (begin == end)
+            return 0;
+
+        if (column.isFixedAndContiguous())
+            return (end - begin) * column.byteSizeAt(begin);
+
+        if (const auto * strings = checkAndGetColumn<ColumnString>(&column))
+        {
+            const auto & offsets = strings->getOffsets();
+            /// The bytes with the terminators, and the offset of each string.
+            return offsets[end - 1] - (begin ? offsets[begin - 1] : 0)
+                + (end - begin) * sizeof(ColumnString::Offset);
+        }
+
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+        {
+            const auto & offsets = array->getOffsets();
+            return (end - begin) * sizeof(ColumnArray::Offset)
+                + bytesOfRows(array->getData(), begin ? offsets[begin - 1] : 0, offsets[end - 1]);
+        }
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return (end - begin) * sizeof(UInt8) + bytesOfRows(nullable->getNestedColumn(), begin, end);
+
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            size_t bytes = 0;
+            for (const auto & element : tuple->getColumns())
+                bytes += bytesOfRows(*element, begin, end);
+            return bytes;
+        }
+
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return bytesOfRows(map->getNestedColumn(), begin, end);
+
+        size_t bytes = 0;
+        for (size_t row = begin; row < end; ++row)
+            bytes += column.byteSizeAt(row);
+        return bytes;
+    }
+
+    size_t bytesOfRow(const IColumn & column, size_t row)
+    {
+        return bytesOfRows(column, row, row + 1);
+    }
+
+    /// The bytes of a row when every row takes the same, else 0.
+    size_t bytesOfRowIfFixed(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous())
+            return column.sizeOfValueIfFixed();
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
+            nullable && nullable->getNestedColumn().isFixedAndContiguous())
+            return sizeof(UInt8) + nullable->getNestedColumn().sizeOfValueIfFixed();
+
+        return 0;
+    }
+}
+
+bool MergeSorter::canCountRowBytes(const Block & header)
+{
+    for (const auto & column : header)
+        if (countingOf(*column.column) == Counting::NotAtAll)
+            return false;
+    return true;
+}
+
+size_t MergeSorter::byteSizeOfMergedRows(
+    const Block & header,
+    const Chunks & chunks,
+    const SortDescription & description,
+    size_t rows,
+    size_t max_bytes)
+{
+    /// Counted as the chunks hold the columns: a column read from a part may be `Sparse` where the header has it plain.
+    /// The merge below materializes its sort keys for every buffered row: a sparse or a `Replicated` key keeps the
+    /// full threshold.
+    VectorWithMemoryTracking<bool> is_sort_key(header.columns(), false);
+    for (const auto & column_desc : description)
+        is_sort_key[header.getPositionByName(column_desc.column_name)] = true;
+    for (const auto & chunk : chunks)
+        for (size_t position = 0; position < chunk.getNumColumns(); ++position)
+        {
+            const auto & column = *chunk.getColumns()[position];
+            const bool materialized_key
+                = is_sort_key[position] && (recursiveHasSparse(column.getPtr()) || column.isReplicated());
+            if (materialized_key || countingOf(column) == Counting::NotAtAll)
+                return std::numeric_limits<size_t>::max();
+        }
+
+    size_t total_rows = 0;
+    for (const auto & chunk : chunks)
+        total_rows += chunk.getNumRows();
+
+    /// With every column of the same row size, the bytes do not depend on which rows are kept.
+    size_t row_bytes = 0;
+    bool fixed_size_rows = !chunks.empty();
+    for (const auto & column : chunks.front().getColumns())
+    {
+        const size_t bytes = bytesOfRowIfFixed(*column);
+        if (!bytes)
+        {
+            fixed_size_rows = false;
+            break;
+        }
+        row_bytes += bytes;
+    }
+    if (fixed_size_rows)
+        return std::min(rows, total_rows) * row_bytes;
+
+    /// Over copies of the chunks, the sort keys materialized as by the merge; the columns are shared.
+    Chunks inputs;
+    inputs.reserve(chunks.size());
+    for (const auto & chunk : chunks)
+        inputs.emplace_back(chunk.getColumns(), chunk.getNumRows());
+
+    MergeSorter sorter(std::make_shared<const Block>(header), std::move(inputs), description, rows, rows);
+
+    return sorter.queue_variants.callOnBatchVariant(
+        [&](auto & queue)
+        {
+            size_t bytes = 0;
+            size_t left = std::min(rows, sorter.total_input_rows);
+            while (left && queue.isValid())
+            {
+                auto [current_ptr, batch_size] = queue.current();
+                const auto & current = *current_ptr;
+                /// In steps, so that the lookup can stop as soon as its question is answered.
+                const size_t batch_rows = std::min({batch_size, left, size_t(64)});
+                const size_t first_row = current->getRow();
+                for (size_t row = first_row; row < first_row + batch_rows; ++row)
+                    for (const auto * column : current->all_columns)
+                        bytes += bytesOfRow(*column, row);
+                if (bytes > max_bytes)
+                    return bytes;
+                left -= batch_rows;
+                queue.next(batch_rows);
+            }
+            return bytes;
+        });
+}
+
+const IColumn & MergeSorter::sourceOf(size_t cursor, size_t position)
+{
+    /// The column of a cursor as the merge inserts from it: one holding a sparse column under `Replicated` is
+    /// converted once, its indexes kept, so that the merged column goes on reusing the nested rows.
+    const IColumn * column = cursors[cursor].all_columns[position];
+    if (!recursiveHasSparse(column->getPtr()) || !holdsReplicated(*column))
+        return *column;
+    ColumnPtr & converted = replicated_sources[cursor * column_count + position];
+    if (!converted)
+        converted = recursiveRemoveSparse(column->getPtr());
+    return *converted;
+}
 
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
 Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
@@ -260,7 +531,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
     /// Reserve the whole block: `MergeSortingTransform::remerge` keeps merged blocks and judges itself by their allocated bytes.
     /// Reserve at most one output block because reserved capacity counts toward tracked memory.
-    size_t size_to_reserve = std::min(total_input_rows, max_merged_block_size);
+    size_t size_to_reserve = std::min({total_input_rows, max_merged_block_size, max_reserved_rows});
     for (auto & column : merged_columns)
         column->reserve(size_to_reserve);
 
@@ -295,7 +566,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
     struct OtherColumnsRun
     {
-        const ColumnRawPtrs * columns = nullptr;
+        size_t cursor = 0;
         size_t start = 0;
         size_t length = 0;
     };
@@ -309,12 +580,31 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             return;
         for (size_t position : other_columns)
         {
+            /// The runs of a column without a sparse one go in one call; a column with one is materialized run by run.
+            size_t first_full = 0;
+            auto insert_full_runs = [&](size_t last_full)
+            {
+                for (size_t i = first_full; i < last_full; ++i)
+                {
+                    const auto & run = other_columns_runs[i];
+                    const IColumn & source = sourceOf(run.cursor, position);
+                    other_column_ranges[i - first_full] = {.column = &source, .start = run.start, .length = run.length};
+                }
+                if (last_full > first_full)
+                    merged_columns[position]->insertRangesFrom({other_column_ranges.data(), last_full - first_full});
+            };
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
-                other_column_ranges[i] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+                const IColumn & source = sourceOf(run.cursor, position);
+                if (recursiveHasSparse(source.getPtr()))
+                {
+                    insert_full_runs(i);
+                    first_full = i + 1;
+                    insertRowsMaterializing(*merged_columns[position], source, run.start, run.length);
+                }
             }
-            merged_columns[position]->insertRangesFrom({other_column_ranges.data(), num_other_columns_runs});
+            insert_full_runs(num_other_columns_runs);
         }
         num_other_columns_runs = 0;
     };
@@ -395,10 +685,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 const size_t row = first_row + skipped_rows;
                 auto insert_rows = [&](size_t position)
                 {
-                    if (rows_to_insert == 1)
-                        merged_columns[position]->insertFrom(*current->all_columns[position], row);
-                    else
-                        merged_columns[position]->insertRangeFrom(*current->all_columns[position], row, rows_to_insert);
+                    insertRowsMaterializing(*merged_columns[position], *current->all_columns[position], row, rows_to_insert);
                 };
 
                 if (!fixed_size_columns.empty())
@@ -430,7 +717,8 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
                 if (!other_columns.empty())
                 {
-                    other_columns_runs[num_other_columns_runs++] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
+                    const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
+                    other_columns_runs[num_other_columns_runs++] = {.cursor = cursor_index, .start = row, .length = rows_to_insert};
                     if (num_other_columns_runs == max_other_columns_runs)
                         insert_other_columns_runs();
                 }
@@ -487,6 +775,9 @@ MutableColumns MergeSorter::createMergedColumns() const
     MutableColumns merged_columns = chunks[0].cloneEmptyColumns();
     for (size_t i = 0; i != num_columns; ++i)
     {
+        /// Full, as the rows are materialized as they are inserted.
+        if (recursiveHasSparse(merged_columns[i]->getPtr()))
+            merged_columns[i] = IColumn::mutate(recursiveRemoveSparse(merged_columns[i]->getPtr()));
         if (is_replicated[i] && !merged_columns[i]->isReplicated())
             merged_columns[i] = ColumnReplicated::create(std::move(merged_columns[i]));
     }
