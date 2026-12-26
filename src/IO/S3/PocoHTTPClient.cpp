@@ -1088,10 +1088,12 @@ PocoHTTPClientGCPOAuth::BearerToken PocoHTTPClientGCPOAuth::requestBearerToken()
     request.add("metadata-flavor", "Google");
 
     auto log = getLogger("PocoHTTPClientGCPOAuth");
-    if (enable_s3_requests_logging)
-        LOG_TEST(log, "Make request to: {}", url.toString());
 
     auto session = makeHTTPSession(group, url, getCredentialAcquisitionTimeouts(timeouts), {}, nullptr, getTransport(group));
+
+    if (enable_s3_requests_logging)
+        LOG_TEST(log, "Make request to: {} (IP: {})", url.toString(), session->getResolvedAddress());
+
     sendHTTPRequest(*session, request)->finalize();
 
     Poco::Net::HTTPResponse response;
