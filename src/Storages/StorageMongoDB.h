@@ -3,31 +3,50 @@
 #include "config.h"
 
 #if USE_MONGODB
-#include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
 
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Common/NamedCollections/NamedCollections_fwd.h>
-#include <Core/MongoDB/BSON.h>
-#include <Core/MongoDB/Client.h>
-#include <Core/MongoDB/URI.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/SecretArgumentsSpec.h>
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 
-#include <memory>
-#include <optional>
-#include <unordered_set>
+#include <mongocxx/instance.hpp>
+#include <mongocxx/client.hpp>
 
 namespace DB
 {
 
+/// As per MongoDB CXX driver documentation:
+/// You must create a mongocxx::instance object before you use the C++ driver,
+/// and this object must remain alive for as long as any other MongoDB objects are in scope.
+///
+/// mongocxx::instance must not be created more than once, therefore we use a singleton.
+class MongoDBInstanceHolder final : public boost::noncopyable
+{
+public:
+    MongoDBInstanceHolder(MongoDBInstanceHolder const &) = delete;
+    void operator=(MongoDBInstanceHolder const &) = delete;
+
+    static MongoDBInstanceHolder & instance()
+    {
+        static MongoDBInstanceHolder instance;
+        return instance;
+    }
+private:
+    MongoDBInstanceHolder() = default;
+    mongocxx::instance inst;
+};
+
 struct MongoDBConfiguration
 {
-    std::shared_ptr<const MongoDB::URI> uri;
+    /// Declared first: the driver requires the instance to exist before any other driver object is created,
+    /// and a URI parsed on another thread while the instance installs its log handler races in `mongoc_log`.
+    MongoDBInstanceHolder & instance_holder = MongoDBInstanceHolder::instance();
+
+    std::unique_ptr<mongocxx::uri> uri;
     String collection;
     std::unordered_set<String> oid_fields = {"_id"};
 
@@ -37,7 +56,7 @@ struct MongoDBConfiguration
     void checkServerCredentialsForTable(const ContextPtr & context) const;
     void checkServerCredentialsForDictionary() const;
 
-    [[nodiscard]] bool isOidColumn(const std::string & name) const
+    bool isOidColumn(const std::string & name) const
     {
         return oid_fields.contains(name);
     }
@@ -49,7 +68,7 @@ struct MongoDBConfiguration
  *  Read only.
  *  One stream only.
  */
-class StorageMongoDB final : public StorageWithCommonVirtualColumns
+class StorageMongoDB final : public IStorage
 {
 public:
     static MongoDBConfiguration getConfiguration(ASTs engine_args, ContextPtr context);
@@ -66,10 +85,6 @@ public:
     bool isRemote() const override { return true; }
     bool isExternalDatabase() const override { return true; }
 
-    static VirtualColumnsDescription createVirtuals();
-
-    using StorageWithCommonVirtualColumns::read;
-
     Pipe read(
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
@@ -80,40 +95,36 @@ public:
         size_t num_streams) override;
 
 private:
-    std::optional<BSON::Document> visitWhereConstant(
+    std::optional<bsoncxx::document::value> visitWhereConstant(
         const ContextPtr & context,
         const ConstantNode * const_node,
         const JoinNode * join_node);
 
-    std::optional<BSON::Document> visitWhereFunction(
+    std::optional<bsoncxx::document::value> visitWhereFunction(
         const ContextPtr & context,
         const FunctionNode * func,
         const JoinNode * join_node);
 
-    std::optional<BSON::Document> visitWhereFunctionArguments(
+    std::optional<bsoncxx::document::value> visitWhereFunctionArguments(
         const ColumnNode * column_node,
         const ConstantNode * const_node,
         const FunctionNode * func,
         bool invert_comparison);
 
-    std::optional<BSON::Document> visitWhereNode(
+    std::optional<bsoncxx::document::value> visitWhereNode(
         const ContextPtr & context,
         const QueryTreeNodePtr & where_node,
         const JoinNode * join_node);
 
-    /// Returns the filter, and fills the projection, the sort order and the limit of the options.
-    BSON::Document buildMongoDBQuery(
+    bsoncxx::document::value buildMongoDBQuery(
         const ContextPtr & context,
-        MongoDB::FindOptions & options,
+        mongocxx::options::find & options,
         const SelectQueryInfo & query,
         const Block & sample_block);
 
     const MongoDBConfiguration configuration;
     LoggerPtr log;
 };
-
-/// The `SecretArgumentsSpec` of `mongodb` and the `MongoDB` table engine.
-SecretArgumentsSpec mongoDBSecretArguments();
 
 }
 #endif

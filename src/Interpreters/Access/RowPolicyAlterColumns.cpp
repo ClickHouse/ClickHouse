@@ -4,6 +4,7 @@
 #include <Access/RowPolicy.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
+#include <Core/Defines.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/NestedUtils.h>
@@ -14,11 +15,19 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
 #include <base/range.h>
 
 #include <algorithm>
+
+#include "config.h"
+
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 
 namespace DB
 {
@@ -33,6 +42,19 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// whether the query re-executes a DDL that its initiator already validated and committed
+bool isSecondaryDDLReplay(const ContextPtr & context)
+{
+    const auto txn = context->getZooKeeperMetadataTransaction();
+    if (txn && !txn->isInitialQuery())
+        return true;
+#if CLICKHOUSE_CLOUD
+    return context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(context);
+#else
+    return false;
+#endif
+}
 
 /// if exists on a missing column is a no-op, clear column keeps the column
 bool removesColumn(const AlterCommand & command)
@@ -141,11 +163,12 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
             ASTPtr ast;
             try
             {
-                ast = parseRowPolicyFilter(policy->getName(), filter_type, filter);
+                ParserExpression parser;
+                ast = parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
             }
             catch (const Exception & e)
             {
-                /// a filter text that never parses lets no rows through, so no alter can change its rows
+                /// a filter text that never parses reads no column, so no alter can change its rows
                 if (e.code() != ErrorCodes::SYNTAX_ERROR && e.code() != ErrorCodes::TOO_DEEP_RECURSION
                     && e.code() != ErrorCodes::TOO_SLOW_PARSING)
                     throw;

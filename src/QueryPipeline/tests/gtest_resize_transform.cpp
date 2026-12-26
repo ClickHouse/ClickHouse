@@ -20,7 +20,7 @@ static Block getBlockWithSize(const std::vector<std::string> & columns, size_t r
         auto column_ptr = ColumnUInt64::create(rows, 0);
         for (size_t j = 0; j < rows; ++j)
             column_ptr->getElement(j) = j;
-        cols.emplace_back(std::move(column_ptr), DB::make_intrusive<DataTypeUInt64>(), column);
+        cols.emplace_back(std::move(column_ptr), std::make_shared<DataTypeUInt64>(), column);
     }
     return Block(cols);
 }
@@ -74,9 +74,7 @@ testSplitResizeTransform(size_t instreams, size_t outstreams, size_t min_outstre
     size_t null_sink_count = 0;
     for (auto i = 0; i < resize_procs.size(); ++i)
     {
-        auto it = resize_procs.begin();
-        std::advance(it, i);
-        const auto & resize = *it;
+        const auto & resize = resize_procs[i];
         EXPECT_EQ(resize->getInputs().size(), instreams_per_group);
         EXPECT_EQ(resize->getOutputs().size(), outstreams_per_group);
         if (groups_with_extra_instream != 0 && i >= groups_with_extra_instream)

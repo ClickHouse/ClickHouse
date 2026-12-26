@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-msan
 # During parsing, `INSERT ... SELECT ... FORMAT` and `EXPLAIN ... INSERT ... SELECT` search the SELECT for the `input`
 # table function. That happens before `max_ast_depth` and the access checks, so the search must not overflow the stack.
 
@@ -33,7 +32,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT 1"
 
 (python3 -c "print('INSERT INTO t_victim SELECT x + ' + '1+' * 20 + '1 FROM input(\'x UInt64\') FORMAT TSV')"; echo 1) \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @-
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "INSERT INTO t_victim SELECT 1000 FORMAT TSV;"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "INSERT INTO t_victim SELECT 1000 FORMAT TSV"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT x FROM t_victim ORDER BY x"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${USER_NAME}"
