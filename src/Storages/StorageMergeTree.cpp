@@ -25,6 +25,7 @@
 #include <Disks/supportWritingWithAppend.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/copyData.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
@@ -534,10 +535,14 @@ StorageMergeTree::StorageMergeTree(
 
     increment.set(getMaxBlockNumber());
 
-    /// Block numbers restart from the parts on disk, so new parts can get the names of removed ones,
-    /// which the query condition cache still holds verdicts for.
-    if (isAttachQuery(mode) && getStorageID().hasUUID())
-        getContext()->clearQueryConditionCache();
+    /// Block numbers restart from the parts on disk, so new parts can get the names and paths of removed ones,
+    /// which the caches still hold entries for.
+    if (isAttachQuery(mode))
+    {
+        clearCachesOfTable();
+        if (auto cache = getContext()->getQueryConditionCache(); cache && getStorageID().hasUUID())
+            cache->removeTable(getStorageID().uuid);
+    }
 
     loadMutations();
     loadDeduplicationLog();
@@ -1043,7 +1048,9 @@ void StorageMergeTree::drop()
     /// `startup` was never called.
     bool skip_data_cleanup = (*getSettings())[MergeTreeSetting::leader_election];
     shutdown(true);
-    if (!skip_data_cleanup)
+    if (skip_data_cleanup)
+        clearCachesOfTable(); /// A table with this UUID can be created again after the shared data is removed.
+    else
         dropAllData();
 }
 

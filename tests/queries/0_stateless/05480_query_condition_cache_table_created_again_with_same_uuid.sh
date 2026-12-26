@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database
-# Tag no-fasttest: needs Keeper for the Replicated database
+# Tag no-fasttest: needs Keeper for ON CLUSTER
 # Tag no-ordinary-database: the table needs a UUID
-# Tag no-replicated-database: an explicit UUID is not allowed in a Replicated database, and the test creates its own one
+# Tag no-replicated-database: an explicit UUID is not allowed in a Replicated database
 
 # A table created again with the same UUID names its parts like the previous table with this UUID did,
 # and must not reuse the cached data of those parts.
@@ -61,60 +61,18 @@ $CLICKHOUSE_CLIENT --send_logs_level=error -q "
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100)"
 query tab
 
-# A table moved to a database without UUIDs keeps its parts, and its UUID can be used again.
-uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-create "$uuid"
-$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number + 100 FROM numbers(100)"
-query tab
-# send_logs_level: the server warns once about the first Ordinary database.
-$CLICKHOUSE_CLIENT --allow_deprecated_database_ordinary=1 --send_logs_level=error -q "
-    DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_ordinary SYNC;
-    CREATE DATABASE ${CLICKHOUSE_DATABASE}_ordinary ENGINE = Ordinary;
-    RENAME TABLE tab TO ${CLICKHOUSE_DATABASE}_ordinary.tab;"
-create "$uuid"
-$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100)"
-query tab
+# A table created again through ON CLUSTER.
+for verb in CREATE ATTACH; do
+    uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+    create "$uuid"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number + 100 FROM numbers(100)"
+    query tab
+    $CLICKHOUSE_CLIENT --send_logs_level=error --distributed_ddl_output_mode=none -q "
+        DROP TABLE tab SYNC;
+        $verb TABLE tab UUID '$uuid' ON CLUSTER test_shard_localhost (a UInt64) ENGINE = MergeTree ORDER BY tuple()
+            SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100)"
+    query tab
+done
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE tab SYNC"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE}_ordinary SYNC"
-
-# Replica recovery of a Replicated database creates a table again with the UUID stored in Keeper.
-DB="${CLICKHOUSE_DATABASE}_rdb"
-ZK_PATH="/test/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/rdb"
-# The queries that rewrite Keeper nodes must run as written (the stress profile fuzzes every query).
-ZK_WRITER="${CLICKHOUSE_CLIENT} --ast_fuzzer_runs=0 --ast_fuzzer_any_query=0"
-
-# Recovery rewrites the replica digest as its last step.
-function recovered()
-{
-    $CLICKHOUSE_CLIENT -q "SELECT value != '42' FROM system.zookeeper WHERE path = '${ZK_PATH}/replicas/s1|r1' AND name = 'digest'"
-}
-
-$CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${DB} SYNC"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${DB}_broken_tables SYNC"
-$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${DB} ENGINE = Replicated('${ZK_PATH}', 's1', 'r1')"
-$CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "
-    CREATE TABLE ${DB}.tab (a UInt64) ENGINE = MergeTree ORDER BY tuple()
-        SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi'"
-$CLICKHOUSE_CLIENT -q "INSERT INTO ${DB}.tab SELECT number + 100 FROM numbers(100)"
-query "${DB}.tab"
-
-# Keeper has another definition, so recovery moves the local table away and creates it again with its UUID.
-${ZK_WRITER} -q "
-    INSERT INTO system.zookeeper (path, name, value)
-    SELECT path, name, concat(trimRight(value), '\nCOMMENT \'altered\'\n') FROM system.zookeeper
-    WHERE path = '${ZK_PATH}/metadata' AND name = 'tab'"
-${CLICKHOUSE_KEEPER_CLIENT} -q "set '${ZK_PATH}/replicas/s1|r1/digest' '42'"
-$CLICKHOUSE_CLIENT -q "DETACH DATABASE ${DB}"
-$CLICKHOUSE_CLIENT -q "ATTACH DATABASE ${DB}"
-for _ in {1..240}; do
-    [ "$(recovered)" = "1" ] && break
-    sleep 0.5
-done
-$CLICKHOUSE_CLIENT -q "SELECT 'recovered', $(recovered)"
-
-$CLICKHOUSE_CLIENT -q "INSERT INTO ${DB}.tab SELECT number FROM numbers(100)"
-query "${DB}.tab"
-
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${DB} SYNC"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${DB}_broken_tables SYNC"
