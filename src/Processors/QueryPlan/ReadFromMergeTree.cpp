@@ -3759,6 +3759,18 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
     return !columns.has("_part_offset") && !columns.has("_part_starting_offset");
 }
 
+/// the types of skip indexes that the read-time analysis of a JOIN runtime filter uses
+static bool isRuntimeFilterSkipIndexType(const String & type)
+{
+    return type == "minmax" || type == "set" || type == "bloom_filter" || type == "text";
+}
+
+/// the primary key condition cannot use an element of an array column
+static bool isRuntimeFilterPrimaryKeyUsable(const RuntimeFilterIndexAnalysisDescriptor & descriptor, const Names & primary_key_columns)
+{
+    return descriptor.tryGetKeyColumn() && descriptor.readsAnyOf(primary_key_columns);
+}
+
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
     const auto & key_name = descriptor.getKeyNode().result_name;
@@ -3773,21 +3785,13 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         return;
     }
 
-    /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
+    /// Prunable only if in the primary key or has a minmax/set/bloom_filter/text skip index.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
-    const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
+    const bool is_primary_key_column = isRuntimeFilterPrimaryKeyUsable(descriptor, primary_key_columns);
 
-    bool has_applicable_skip_index = false;
-    for (const auto & index : metadata.getSecondaryIndices())
-    {
-        if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
-            continue;
-        if (descriptor.readsAnyOf(index.column_names))
-        {
-            has_applicable_skip_index = true;
-            break;
-        }
-    }
+    const bool has_applicable_skip_index = std::ranges::any_of(
+        metadata.getSecondaryIndices(),
+        [&](const auto & index) { return isRuntimeFilterSkipIndexType(index.type) && descriptor.readsAnyOf(index.column_names); });
 
     if (!is_primary_key_column && !has_applicable_skip_index)
         return;
@@ -3844,7 +3848,7 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
         key_descriptors.push_back(descr);
 
         /// A key in the primary key prunes by it, not by the skip indexes.
-        if (descr.readsAnyOf(pk_columns))
+        if (isRuntimeFilterPrimaryKeyUsable(descr, pk_columns))
         {
             pruning.prune_primary_key = true;
             pruning_filter_ids.push_back(descr.filter_id);
@@ -3857,7 +3861,7 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
         {
             if (ignored_index_names.contains(index.name))
                 continue;
-            if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+            if (!isRuntimeFilterSkipIndexType(index.type))
                 continue;
             if (!descr.readsAnyOf(index.column_names))
                 continue;
@@ -3871,17 +3875,21 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
 
     if (!key_descriptors.empty())
     {
-        pruning.key_predicate_builder = [lookup, key_descriptors, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
+        pruning.key_predicate_builder
+            = [lookup, key_descriptors, local_context](ActionsDAG & dag, const Names & key_columns) -> const ActionsDAG::Node *
         {
-            return buildRuntimeRangePredicate(*lookup, key_descriptors, dag, local_context);
+            auto filters = key_descriptors
+                | std::views::filter([&](const auto & descriptor) { return descriptor.readsAnyOf(key_columns); })
+                | std::ranges::to<VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor>>();
+            return buildRuntimeRangePredicate(*lookup, filters, dag, local_context);
         };
 
-        /// A `bloom_filter` index answers an `IN` of few values only; a large set or a range is not worth its read.
+        /// A `bloom_filter` or `text` index answers an `IN` of few values only; a large set or a range is not worth its read.
         const UInt64 bloom_filter_in_cap = settings[Setting::join_runtime_filter_exact_values_limit] / 100;
         pruning.skip_index_filter
             = [lookup, keys = std::move(key_descriptors), bloom_filter_in_cap](const IMergeTreeIndex & index) -> bool
         {
-            if (index.index.type != "bloom_filter")
+            if (index.index.type != "bloom_filter" && index.index.type != "text")
                 return true;
             for (const auto & descr : keys)
             {
@@ -7186,7 +7194,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             context->getIndexUncompressedCache(),
             context->getVectorSimilarityIndexCache(),
             reader_settings,
-            MergeTreeSkipIndexReader::DynamicPredicateBuilder{},
+            MergeTreeSkipIndexReader::DynamicKeyPredicateBuilder{},
             /*prune_primary_key=*/false,
             MergeTreeIndices{},
             MergeTreeSkipIndexReader::DynamicSkipIndexFilter{},

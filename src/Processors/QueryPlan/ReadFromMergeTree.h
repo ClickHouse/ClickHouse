@@ -369,12 +369,12 @@ public:
     }
 
     /// What the JOIN runtime filters of a read prune at read time, in the form `MergeTreeSkipIndexReader` takes: the
-    /// granules by the primary key, by the `minmax`, `set` and `bloom_filter` skip indexes on the join keys, and by the
+    /// granules by the primary key, by the `minmax`, `set`, `bloom_filter` and `text` skip indexes on the join keys, and by the
     /// global row index.
     struct RuntimeFilterPruning
     {
-        /// The predicate on the join keys, for the primary key and the skip indexes.
-        std::function<const ActionsDAG::Node *(ActionsDAG &)> key_predicate_builder;
+        /// The predicate on the join keys that read any of `key_columns`, for the primary key or one skip index.
+        std::function<const ActionsDAG::Node *(ActionsDAG &, const Names & key_columns)> key_predicate_builder;
         bool prune_primary_key = false;
         MergeTreeIndices skip_indexes;
         std::function<bool(const IMergeTreeIndex &)> skip_index_filter;
