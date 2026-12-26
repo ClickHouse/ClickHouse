@@ -19,6 +19,7 @@ import argparse
 import base64
 import bz2
 import hashlib
+import hmac
 import http.client
 import json
 import lzma
@@ -882,14 +883,44 @@ class PostgreSQLClient(QueryClient):
             kind, body = self.read_message()
             if kind == b"R":
                 code = struct.unpack("!I", body[:4])[0]
-                if code == 3:  # Cleartext password; the password of the test user is empty.
+                # The password of the test user is empty.
+                if code == 3:  # Cleartext password, from a server built before the SCRAM-SHA-256 exchange for all users.
                     self.send_message(b"p", b"\0")
+                elif code == 10:  # SCRAM-SHA-256
+                    self.scram_sha256_login(b"")
                 elif code != 0:
                     raise QueryError(f"Unsupported PostgreSQL authentication request {code}")
             elif kind == b"E":
                 raise QueryError(self.error_message(body))
             elif kind == b"Z":
                 return
+
+    def scram_sha256_login(self, password):
+        """Answers `AuthenticationSASL` with a SCRAM-SHA-256 exchange and checks the server signature."""
+        client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+        client_first = ("n,," + client_first_bare).encode()
+        self.send_message(b"p", b"SCRAM-SHA-256\0" + struct.pack("!I", len(client_first)) + client_first)
+        server_first = self.read_authentication_request(11).decode()
+        attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+        salted_password = hashlib.pbkdf2_hmac("sha256", password, base64.b64decode(attributes["s"]), int(attributes["i"]))
+        client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+        client_final_without_proof = "c=biws,r=" + attributes["r"]
+        auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+        client_signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+        proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, client_signature))).decode()
+        self.send_message(b"p", (client_final_without_proof + ",p=" + proof).encode())
+        server_key = hmac.new(salted_password, b"Server Key", hashlib.sha256).digest()
+        server_signature = base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest())
+        if self.read_authentication_request(12) != b"v=" + server_signature:
+            raise QueryError("Wrong server signature in the PostgreSQL AuthenticationSASLFinal message")
+
+    def read_authentication_request(self, expected_code):
+        kind, body = self.read_message()
+        if kind == b"E":
+            raise QueryError(self.error_message(body))
+        if kind != b"R" or struct.unpack("!I", body[:4])[0] != expected_code:
+            raise QueryError(f"Unexpected PostgreSQL message {kind!r} {body[:4]!r} during the SCRAM-SHA-256 exchange")
+        return body[4:]
 
     def read_exact(self, size):
         data = bytearray()

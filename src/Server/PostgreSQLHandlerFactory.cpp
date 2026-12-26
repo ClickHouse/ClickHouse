@@ -2,9 +2,34 @@
 #include <memory>
 #include <Server/PostgreSQLHandler.h>
 #include <Core/PostgreSQLProtocol.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/WriteBufferFromFile.h>
+#include <Interpreters/Context.h>
+#include <Common/Hex.h>
+#include <Common/OpenSSLHelpers.h>
+#include <Common/StringUtils.h>
+#include <base/pathToString.h>
+#include <Poco/Util/LayeredConfiguration.h>
+
+#include <algorithm>
+#include <filesystem>
+
+#if USE_SSL
+#    include <openssl/rand.h>
+#endif
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+    extern const int INVALID_CONFIG_PARAMETER;
+    extern const int OPENSSL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
+}
 
 namespace
 {
@@ -13,6 +38,78 @@ namespace
 /// it is what a `CancelRequest` from an unrelated connection resolves to, and it is the query ID
 /// of every statement of its connection.
 std::atomic<Int32> last_connection_id = 0;
+
+/// The secret of the PostgreSQL mock salts. Like a real user's salt, it must survive restarts and be the same on every
+/// server that shares the users: a salt that changes would tell a name without a user from a user.
+String loadMockSaltSecret(IServer & server)
+{
+    static constexpr size_t min_configured_size = 32;
+    static constexpr size_t generated_size = 32;
+
+    String secret = server.config().getString("postgresql_mock_salt_secret", "");
+    if (!secret.empty())
+    {
+        if (secret.size() < min_configured_size)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "The value of `postgresql_mock_salt_secret` must be at least {} characters long, for example the output of `openssl rand -hex 32`",
+                min_configured_size);
+        return secret;
+    }
+
+    const auto file = fs::path(server.context()->getPath()) / "postgresql_mock_salt_secret";
+    if (fs::exists(file))
+    {
+        try
+        {
+            ReadBufferFromFile in(pathToGenericString(file));
+            secret.resize(generated_size * 2 + 2);
+            secret.resize(in.read(secret.data(), secret.size()));
+        }
+        catch (...)
+        {
+            tryLogCurrentException("PostgreSQLHandlerFactory", fmt::format("Cannot read {}", file.string()));
+            secret.clear();
+        }
+
+        if (!secret.empty() && secret.back() == '\n')
+            secret.pop_back();
+
+        /// Never replace an existing file: a new secret would change the mock salts while the salts of the users stay.
+        if (secret.size() != generated_size * 2 || !std::ranges::all_of(secret, isHexDigit))
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "The file {} must contain the secret of the PostgreSQL protocol as {} hexadecimal characters. "
+                "Restore it, or delete it to generate a new secret",
+                file.string(), generated_size * 2);
+        return secret;
+    }
+
+#if USE_SSL
+    uint8_t key[generated_size];
+    if (RAND_bytes(key, sizeof(key)) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "RAND_bytes failed: {}", getOpenSSLErrors());
+
+    secret.resize(sizeof(key) * 2);
+    char * pos = secret.data();
+    for (uint8_t byte : key)
+    {
+        writeHexByteUppercase(byte, pos);
+        pos += 2;
+    }
+
+    const auto tmp_file = fs::path(file.string() + ".tmp");
+    fs::remove(tmp_file);
+    {
+        WriteBufferFromFile out(pathToGenericString(tmp_file), DBMS_DEFAULT_BUFFER_SIZE, -1, {}, 0600);
+        out.write(secret.data(), secret.size());
+        out.sync();
+        out.finalize();
+    }
+    fs::rename(tmp_file, file);
+    return secret;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "PostgreSQL protocol requires ClickHouse built with SSL support");
+#endif
+}
 
 }
 
@@ -38,8 +135,7 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     auth_methods =
     {
         std::make_shared<PostgreSQLProtocol::PGAuthentication::NoPasswordAuth>(),
-        std::make_shared<PostgreSQLProtocol::PGAuthentication::CleartextPasswordAuth>(),
-        std::make_shared<PostgreSQLProtocol::PGAuthentication::ScrambleSHA256Auth>(),
+        std::make_shared<PostgreSQLProtocol::PGAuthentication::ScrambleSHA256Auth>(loadMockSaltSecret(server)),
     };
 }
 

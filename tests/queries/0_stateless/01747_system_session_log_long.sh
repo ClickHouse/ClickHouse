@@ -265,10 +265,16 @@ function testMySQL()
     #executeQueryExpectError \
     #    <<< "SELECT 1 FROM postgresql('localhost:${CLICKHOUSE_PORT_POSTGRESQL', 'system', 'one', '${username}', '${password}') LIMIT 1 FORMAT Null" \
 
-    # Wrong username
+    # Wrong username. The server asks every such name for a SCRAM exchange, so with the empty password of a
+    # `no_password` user the client gives up before it sends anything.
+    local wrong_username_error="Invalid user or password"
+    if [[ "${auth_type}" == "no_password" ]]
+    then
+        wrong_username_error="no password supplied"
+    fi
     executeQueryExpectError \
         <<< "SELECT 1 FROM postgresql('localhost:${CLICKHOUSE_PORT_POSTGRESQL}', 'system', 'one', 'invalid_${username}', '${password}') LIMIT 1 FORMAT Null" \
-        | grep -Eq "Invalid user or password"
+        | grep -Eq "${wrong_username_error}"
 
     if [[ "${auth_type}" == "no_password" ]]
     then

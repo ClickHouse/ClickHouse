@@ -17,10 +17,18 @@
 #include "config.h"
 
 #include <algorithm>
+#include <memory>
 #include <string_view>
 #include <Common/StringUtils.h>
 
 #include <openssl/sha.h>
+
+#if USE_LIBPQXX
+extern "C"
+{
+#include <common/saslprep.h>
+}
+#endif
 
 namespace DB
 {
@@ -28,6 +36,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -107,31 +116,10 @@ namespace
 #endif
     }
 
-    bool checkScramSHA256Authentication(
-        const ScramSHA256Credentials * scram_sha256_credentials,
-        const AuthenticationData & authentication_method)
+    bool scramClientProofMatches(const Digest & salted_password, const ScramSHA256Credentials & scram_sha256_credentials)
     {
-        /// Only the `scram_sha256_password` method stores the salted password which the client proof
-        /// is verified against. Other methods (e.g. `ssh_key`) must not be checked against a SCRAM
-        /// client proof: their password hash is empty, and using it as an HMAC key would throw,
-        /// aborting the whole authentication instead of letting the next method of the user be tried.
-        if (authentication_method.getType() != AuthenticationType::SCRAM_SHA256_PASSWORD)
-            return false;
-
-        /// The SCRAM client proof is derived from the password alone, so it cannot carry or verify
-        /// a one-time password. Accepting it would let the client skip the second factor.
-        /// The PostgreSQL frontend refuses to run the SCRAM exchange for such users (see `getScramSalt`);
-        /// this check keeps the bypass closed for any other producer of SCRAM credentials.
-        if (authentication_method.getOneTimePassword())
-            return false;
-
-        const auto & client_proof = scram_sha256_credentials->getClientProof();
-        const auto & auth_message = scram_sha256_credentials->getAuthMessage();
-        const auto & password = authentication_method.getPasswordHashBinary();
-        if (password.empty())
-            return false;
-
-        auto computed_client_proof = computeScramSHA256ClientProof(password, auth_message);
+        const auto & client_proof = scram_sha256_credentials.getClientProof();
+        auto computed_client_proof = computeScramSHA256ClientProof(salted_password, scram_sha256_credentials.getAuthMessage());
 
         if (computed_client_proof.size() != client_proof.size())
             return false;
@@ -142,6 +130,73 @@ namespace
                 return false;
         }
         return true;
+    }
+
+    std::optional<Digest> findPlaintextPasswordScramSaltedPassword(
+        const ScramSHA256Credentials & scram_sha256_credentials,
+        const AuthenticationData & authentication_method)
+    {
+        const auto & stored_password = authentication_method.getPasswordHashBinary();
+        const std::string_view password(reinterpret_cast<const char *>(stored_password.data()), stored_password.size());
+        const auto & salt = scram_sha256_credentials.getSalt();
+
+        auto salted_password = Util::encodeScramSHA256(password, salt);
+        if (scramClientProofMatches(salted_password, scram_sha256_credentials))
+            return salted_password;
+
+#if USE_LIBPQXX
+        /// libpq derives the proof from the SASLprep form of the password (`pg_fe_scram_init`); `pg_saslprep` stops at a NUL.
+        if (!password.contains('\0'))
+        {
+            const String password_str(password);
+            char * prepared = nullptr;
+            const auto rc = pg_saslprep(password_str.c_str(), &prepared);
+            std::unique_ptr<char, decltype(&free)> prepared_holder(prepared, &free);
+            if (rc == SASLPREP_SUCCESS && prepared && password != std::string_view(prepared))
+            {
+                salted_password = Util::encodeScramSHA256(prepared, salt);
+                if (scramClientProofMatches(salted_password, scram_sha256_credentials))
+                    return salted_password;
+            }
+        }
+#endif
+
+        return std::nullopt;
+    }
+
+    /// The salted password the client proof was derived from, or nothing if the proof does not match `authentication_method`.
+    std::optional<Digest> findScramSaltedPassword(
+        const ScramSHA256Credentials & scram_sha256_credentials,
+        const AuthenticationData & authentication_method)
+    {
+        /// A SCRAM client proof is derived from the password alone and cannot verify a one-time password: accepting it
+        /// would let the client skip the second factor.
+        if (authentication_method.getOneTimePassword())
+            return std::nullopt;
+
+        /// Only these methods store what the proof can be checked against. For others (e.g. `ssh_key`) the hash is empty, and
+        /// using it as an HMAC key would throw and abort the authentication instead of trying the next method of the user.
+        switch (authentication_method.getType())
+        {
+            case AuthenticationType::SCRAM_SHA256_PASSWORD:
+            {
+                const auto & salted_password = authentication_method.getPasswordHashBinary();
+                if (salted_password.empty() || !scramClientProofMatches(salted_password, scram_sha256_credentials))
+                    return std::nullopt;
+                return salted_password;
+            }
+            case AuthenticationType::PLAINTEXT_PASSWORD:
+                return findPlaintextPasswordScramSaltedPassword(scram_sha256_credentials, authentication_method);
+            default:
+                return std::nullopt;
+        }
+    }
+
+    bool checkScramSHA256Authentication(
+        const ScramSHA256Credentials * scram_sha256_credentials,
+        const AuthenticationData & authentication_method)
+    {
+        return findScramSaltedPassword(*scram_sha256_credentials, authentication_method).has_value();
     }
 
     bool checkMySQLAuthentication(
@@ -512,6 +567,47 @@ bool Authentication::mysqlNative41CannotVerify(const AuthenticationData & authen
         default:
             return false;
     }
+}
+
+bool Authentication::scramProofCanVerify(const AuthenticationData & authentication_method, const String & salt)
+{
+    if (authentication_method.getOneTimePassword())
+        return false;
+
+    switch (authentication_method.getType())
+    {
+        case AuthenticationType::PLAINTEXT_PASSWORD:
+            return true;
+        case AuthenticationType::SCRAM_SHA256_PASSWORD:
+            return authentication_method.getSalt() == salt;
+        default:
+            return false;
+    }
+}
+
+bool Authentication::scramProofCannotEnforce(const AuthenticationData & authentication_method, const String & salt)
+{
+    const bool narrows_session = authentication_method.getValidUntil() != 0 || !authentication_method.getGrants().structurallyEmpty();
+    return narrows_session
+        && authenticationTypeIsVerifiedLocally(authentication_method.getType())
+        && !scramProofCanVerify(authentication_method, salt);
+}
+
+String Authentication::computeScramServerFinalMessage(
+    const ScramSHA256Credentials & credentials [[maybe_unused]], const AuthenticationData & authentication_method [[maybe_unused]])
+{
+#if USE_SSL
+    const auto salted_password = findScramSaltedPassword(credentials, authentication_method);
+    if (!salted_password)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The SCRAM client proof does not match the authentication method the user logged in with");
+
+    /// RFC 5802, section 3: ServerSignature = HMAC(HMAC(SaltedPassword, "Server Key"), AuthMessage).
+    const auto server_key = hmacSHA256(*salted_password, "Server Key");
+    const auto server_signature = hmacSHA256(server_key, credentials.getAuthMessage());
+    return "v=" + base64Encode(String(server_signature.begin(), server_signature.end()));
+#else
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Server signature can be computed only with USE_SSL compile flag.");
+#endif
 }
 
 bool Authentication::acceptsEmptyPassword(const AuthenticationData & authentication_method)
