@@ -9,35 +9,76 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workload=w_$CLICKHOUSE_TEST_UNIQUE_NAME
 resource=r_$CLICKHOUSE_TEST_UNIQUE_NAME
 user=u_$CLICKHOUSE_TEST_UNIQUE_NAME
+other_user=o_$CLICKHOUSE_TEST_UNIQUE_NAME
 query_id=${CLICKHOUSE_TEST_UNIQUE_NAME}_same
 address=127.0.0.1:$CLICKHOUSE_PORT_TCP
 
 function cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE initial_query_id = '$query_id' SYNC" >& /dev/null
+    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE initial_query_id LIKE '$CLICKHOUSE_TEST_UNIQUE_NAME%' SYNC" >& /dev/null
     wait
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS $workload" >& /dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS $resource" >& /dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user" >& /dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, $other_user" >& /dev/null
 }
 trap cleanup EXIT
 
+function wait_for_query()
+{
+    while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE initial_query_id = '$1' AND query_kind = 'Select'") == 0 ]]; do
+        sleep 0.1
+    done
+}
+
+# Arguments: user, query kind, initial query id, start time of the initial query, query id
+function send_query()
+{
+    python3 "$CUR_DIR"/06493_secondary_query_slot_identity.python "$@" "$workload" "SELECT 1"
+}
+
 $CLICKHOUSE_CLIENT -nm -q "
 CREATE USER $user;
+CREATE USER $other_user;
 GRANT SELECT ON system.one TO $user;
+GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
+GRANT READ ON REMOTE TO $user;
 CREATE RESOURCE $resource (QUERY);
 CREATE WORKLOAD $workload SETTINGS max_concurrent_queries = 1;
 "
 
-echo "A secondary query of another user shares the slot of its query"
+echo "A secondary query that arrives as another user shares the slot of its query"
 $CLICKHOUSE_CLIENT --workload "$workload" --prefer_localhost_replica 0 --workload_admission_timeout_ms 10000 \
     -q "SELECT dummy FROM remote('$address', system.one, '$user')"
+$CLICKHOUSE_CLIENT --user "$user" --workload "$workload" --prefer_localhost_replica 0 --workload_admission_timeout_ms 10000 \
+    -q "SELECT dummy FROM remote('$address', system.one)"
 
 echo "Queries with the same query id from two initiators do not share a slot"
 $CLICKHOUSE_LOCAL --query_id "$query_id" \
     -q "SELECT sum(x) FROM remote('$address', view(SELECT sleepEachRow(1) AS x FROM numbers(60))) FORMAT Null SETTINGS workload = '$workload', max_block_size = 1" >& /dev/null &
-while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE initial_query_id = '$query_id' AND query_kind = 'Select'") == 0 ]]; do
-    sleep 0.1
-done
+wait_for_query "$query_id"
 $CLICKHOUSE_LOCAL --query_id "$query_id" \
     -q "SELECT dummy FROM remote('$address', system.one) SETTINGS workload = '$workload', workload_admission_timeout_ms = 500" 2>&1 | grep -o -m1 "QUERY_SLOT_ACQUISITION_TIMEOUT"
+$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE initial_query_id = '$query_id' SYNC" >& /dev/null
+wait
+
+echo "A client that knows the identity of a query of another user does not share its slot"
+victim=${CLICKHOUSE_TEST_UNIQUE_NAME}_victim
+$CLICKHOUSE_CLIENT --query_id "$victim" --workload "$workload" --max_block_size 1 \
+    -q "SELECT sum(sleepEachRow(1)) FROM numbers(60) FORMAT Null" >& /dev/null &
+wait_for_query "$victim"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+start_time=$($CLICKHOUSE_CLIENT -q "
+    SELECT toUnixTimestamp64Micro(initial_query_start_time_microseconds) FROM system.query_log
+    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query_id = '$victim' AND type = 'QueryStart'")
+send_query "$other_user" secondary "$victim" "$start_time" "${CLICKHOUSE_TEST_UNIQUE_NAME}_forged"
+send_query default secondary "$victim" "$start_time" "${CLICKHOUSE_TEST_UNIQUE_NAME}_same_user"
+$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE initial_query_id = '$victim' SYNC" >& /dev/null
+wait
+
+echo "A client does not choose the start time of an initial query"
+initial=${CLICKHOUSE_TEST_UNIQUE_NAME}_initial
+send_query "$other_user" initial "$initial" 1700000000000000 "$initial"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT DISTINCT initial_query_start_time_microseconds = query_start_time_microseconds FROM system.query_log
+    WHERE event_date >= yesterday() AND query_id = '$initial'"

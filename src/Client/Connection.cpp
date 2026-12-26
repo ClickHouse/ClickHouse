@@ -46,6 +46,7 @@
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/ISink.h>
@@ -1171,6 +1172,11 @@ void Connection::sendQuery(
 
     if (!cluster_secret.empty() && client_info)
         checkCanSendOverClusterSecret(*client_info);
+
+    /// Without the cluster secret, the receiving server, maybe this one, runs the query as the user of the connection.
+    if (cluster_secret.empty() && client_info && client_info->query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+        QuerySchedulingGroup::addRemoteUser(
+            {client_info->initial_query_id, client_info->initial_query_start_time_microseconds.value}, client_info->current_user, user);
 
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);

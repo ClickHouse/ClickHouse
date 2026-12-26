@@ -8,7 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
-#include <optional>
+#include <vector>
 
 
 namespace DB
@@ -37,12 +37,21 @@ public:
     explicit QuerySchedulingGroup(ClassifierPtr classifier_) : classifier(std::move(classifier_)) {}
     ~QuerySchedulingGroup();
 
-    /// Lets the secondary queries of the distributed query `id` find `group`, without keeping it alive.
-    /// Returns the group that is registered under `id`: another one if it is already there.
-    static QuerySchedulingGroupPtr registerGroup(const DistributedQueryID & id, const QuerySchedulingGroupPtr & group);
+    /// Lets the secondary queries of the distributed query `id` that arrive as `user` find `group`, without keeping
+    /// it alive. Returns the group that is registered for them: another one if it is already there.
+    /// `is_initial_query` tells that `group` belongs to the initial query, so this server made `id` itself.
+    static QuerySchedulingGroupPtr registerGroup(
+        const DistributedQueryID & id, const String & user, const QuerySchedulingGroupPtr & group, bool is_initial_query);
 
-    /// Returns the group of the distributed query `id` on this server, or `nullptr`.
-    static QuerySchedulingGroupPtr find(const DistributedQueryID & id);
+    /// Returns the group of the distributed query `id` for a secondary query that arrived as `user`, or `nullptr`.
+    /// A client chooses the `id` that it sends, so `user` has to be the authenticated one: it keeps the queries of
+    /// other users out of the group.
+    static QuerySchedulingGroupPtr find(const DistributedQueryID & id, const String & user);
+
+    /// The initial query `id` of `user` sends a secondary query as `remote_user`. If it arrives at this server, it
+    /// joins the group too. Does nothing for the group of a secondary query: a client could have made up its `id`,
+    /// and would open a group for the queries of another user.
+    static void addRemoteUser(const DistributedQueryID & id, const String & user, const String & remote_user);
 
     [[nodiscard]] const ClassifierPtr & getClassifier() const { return classifier; }
 
@@ -53,7 +62,11 @@ public:
 
 private:
     const ClassifierPtr classifier;
-    std::optional<DistributedQueryID> registered_id; /// Set once, before the group is found by others
+
+    /// Where the registry has this group. Guarded by the mutex of the registry.
+    DistributedQueryID registered_id;
+    std::vector<String> registered_users; /// The user of the query, then the remote users
+    bool is_initial_query = false;
 
     std::timed_mutex admission_mutex;
     std::weak_ptr<QuerySlot> query_slot; /// Guarded by `admission_mutex`

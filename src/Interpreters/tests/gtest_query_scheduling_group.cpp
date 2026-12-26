@@ -18,12 +18,14 @@ ContextMutablePtr makeQuery()
 }
 
 /// A query that knows the distributed query it belongs to, as the initial query or as a secondary one.
-ContextMutablePtr makeDistributedQuery(ClientInfo::QueryKind kind, const String & initial_query_id, Int64 start_time_microseconds)
+ContextMutablePtr makeDistributedQuery(
+    ClientInfo::QueryKind kind, const String & initial_query_id, Int64 start_time_microseconds, const String & user = "alice")
 {
     auto query = makeQuery();
     auto client_info = query->getClientInfo();
     client_info.query_kind = kind;
     client_info.initial_query_id = initial_query_id;
+    client_info.current_user = user;
     client_info.initial_query_start_time_microseconds = start_time_microseconds;
     query->setClientInfo(client_info);
     return query;
@@ -125,14 +127,55 @@ TEST(QuerySchedulingGroup, InnerQueryDoesNotReplaceGroup)
     EXPECT_EQ(secondary->getSchedulingGroup(), group);
 }
 
+/// A secondary query with the id of another user's query does not join it, whichever of the two comes first.
+TEST(QuerySchedulingGroup, OtherUserDoesNotJoin)
+{
+    auto forged = makeDistributedQuery(SECONDARY, "other_user", 1, "bob");
+    auto forged_group = forged->getSchedulingGroup();
+    auto initial = makeDistributedQuery(INITIAL, "other_user", 1);
+    auto group = initial->getSchedulingGroup();
+    EXPECT_NE(forged_group, group);
+
+    EXPECT_NE(makeDistributedQuery(SECONDARY, "other_user", 1, "bob")->getSchedulingGroup(), group);
+    EXPECT_EQ(makeDistributedQuery(SECONDARY, "other_user", 1)->getSchedulingGroup(), group);
+}
+
+/// A secondary query that the server of the initial query sent as another user joins the group.
+TEST(QuerySchedulingGroup, RemoteUserOfInitialQueryJoins)
+{
+    const QuerySchedulingGroup::DistributedQueryID id{"remote_user", 1};
+    auto initial = makeDistributedQuery(INITIAL, "remote_user", 1);
+    auto group = initial->getSchedulingGroup();
+    QuerySchedulingGroup::addRemoteUser(id, "alice", "default");
+    /// Only the user of the query adds remote users.
+    QuerySchedulingGroup::addRemoteUser(id, "default", "bob");
+    QuerySchedulingGroup::addRemoteUser(id, "bob", "bob");
+
+    EXPECT_EQ(makeDistributedQuery(SECONDARY, "remote_user", 1, "default")->getSchedulingGroup(), group);
+    EXPECT_NE(makeDistributedQuery(SECONDARY, "remote_user", 1, "bob")->getSchedulingGroup(), group);
+}
+
+/// The id of a secondary query can be made up, so it does not open its group for the queries of another user.
+TEST(QuerySchedulingGroup, SecondaryQueryDoesNotAddRemoteUser)
+{
+    auto forged = makeDistributedQuery(SECONDARY, "forged", 1, "bob");
+    auto forged_group = forged->getSchedulingGroup();
+    QuerySchedulingGroup::addRemoteUser({"forged", 1}, "bob", "alice");
+
+    EXPECT_NE(makeDistributedQuery(SECONDARY, "forged", 1)->getSchedulingGroup(), forged_group);
+}
+
 /// The registry does not keep a group alive.
 TEST(QuerySchedulingGroup, FinishedQueryIsForgotten)
 {
     const QuerySchedulingGroup::DistributedQueryID id{"finished", 1};
     auto query = makeDistributedQuery(INITIAL, "finished", 1);
     auto group = query->getSchedulingGroup();
-    EXPECT_EQ(QuerySchedulingGroup::find(id), group);
+    QuerySchedulingGroup::addRemoteUser(id, "alice", "default");
+    EXPECT_EQ(QuerySchedulingGroup::find(id, "alice"), group);
+    EXPECT_EQ(QuerySchedulingGroup::find(id, "default"), group);
     group.reset();
     query.reset();
-    EXPECT_EQ(QuerySchedulingGroup::find(id), nullptr);
+    EXPECT_EQ(QuerySchedulingGroup::find(id, "alice"), nullptr);
+    EXPECT_EQ(QuerySchedulingGroup::find(id, "default"), nullptr);
 }

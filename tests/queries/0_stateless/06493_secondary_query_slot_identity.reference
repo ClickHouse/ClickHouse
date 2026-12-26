@@ -1,4 +1,11 @@
-A secondary query of another user shares the slot of its query
+A secondary query that arrives as another user shares the slot of its query
+0
 0
 Queries with the same query id from two initiators do not share a slot
 QUERY_SLOT_ACQUISITION_TIMEOUT
+A client that knows the identity of a query of another user does not share its slot
+Code 1019
+Executed
+A client does not choose the start time of an initial query
+Executed
+1
