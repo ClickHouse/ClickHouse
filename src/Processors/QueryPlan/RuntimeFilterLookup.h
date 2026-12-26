@@ -103,6 +103,8 @@ struct RuntimeFilterConfig
 namespace detail
 {
 
+struct UInt32RangeBitmap;
+
 struct RuntimeFilterBuildState
 {
     explicit RuntimeFilterBuildState(size_t filters_to_merge_, bool inserts_are_finished_ = false)
@@ -237,7 +239,8 @@ private:
         SetPtr exact_values;
     };
 
-    using LookupState = std::variant<Empty, Single, Many>;
+    using BitmapPtr = std::shared_ptr<const detail::UInt32RangeBitmap>;
+    using LookupState = std::variant<Empty, Single, Many, BitmapPtr>;
 
     Set & getExactValues();
     [[nodiscard]] const Set & getExactValues() const;
