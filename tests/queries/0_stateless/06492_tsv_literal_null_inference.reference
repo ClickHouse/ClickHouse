@@ -1,0 +1,9 @@
+Nullable(String)	NULL	0
+Nullable(String)	42	0
+Nullable(String)	\N	1
+String	2020-01-01
+String	NuLl
+42
+Nullable(Int64)	1
+Nullable(Int64)	0
+Array(Nullable(Int64))	[NULL,42]

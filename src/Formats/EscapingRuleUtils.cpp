@@ -434,7 +434,8 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
                 && isInteger(removeNullable(recursiveRemoveLowCardinality(type))))
                 return make_intrusive<DataTypeString>();
 
-            if (!type)
+            /// The configured null marker was handled above. A bare `NULL` recognized by the generic parser is text here.
+            if (!type || isNothingOrNullableNothing(type))
                 return make_intrusive<DataTypeString>();
             return type;
         }

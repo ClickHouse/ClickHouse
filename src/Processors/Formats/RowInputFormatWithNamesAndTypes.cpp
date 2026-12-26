@@ -1,5 +1,6 @@
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
@@ -634,15 +635,18 @@ void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracki
 
     const auto & [first_row_values, first_row_types] = *first_row;
 
-    /// A literal empty TSV field can infer String, but using it as a name would drop the column.
+    /// Empty fields and literal `NULL` can infer `String` in TSV. Keep them as data instead of consuming the row as a header.
     const auto rule = format_reader->getEscapingRule();
-    const bool has_empty_field = (rule == FormatSettings::EscapingRule::Escaped || rule == FormatSettings::EscapingRule::Raw)
-        && std::ranges::any_of(first_row_values, [](const auto & field) { return field.empty(); });
+    const bool has_tsv_data_field = (rule == FormatSettings::EscapingRule::Escaped || rule == FormatSettings::EscapingRule::Raw)
+        && std::ranges::any_of(first_row_values, [](const auto & field)
+        {
+            return field.empty() || equalsCaseInsensitive(trimWhitespace(field), "NULL");
+        });
     /// With the JSON escaping rule, unquoted values (objects, big integers) can be inferred as String, but they cannot be column names.
     const bool has_unquoted_json = rule == FormatSettings::EscapingRule::JSON
         && std::ranges::any_of(first_row_values, [](const String & value) { return !value.starts_with('"'); });
 
-    if (has_empty_field || has_unquoted_json || !checkIfAllTypesAreString(first_row_types))
+    if (has_tsv_data_field || has_unquoted_json || !checkIfAllTypesAreString(first_row_types))
     {
         buffered_types = first_row_types;
         return;
