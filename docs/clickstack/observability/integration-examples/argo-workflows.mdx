@@ -1,0 +1,127 @@
+---
+slug: /clickstack/observability/integration-examples/argo-workflows
+title: 'Monitoring Argo Workflows with ClickHouse Observability'
+sidebarTitle: 'Argo Workflows'
+description: 'Send workflow controller metrics from Argo Workflows to ClickHouse Observability over OTLP.'
+doc_type: 'guide'
+keywords: ['Argo Workflows', 'Kubernetes', 'workflow controller', 'OTLP', 'metrics', 'traces', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['metrics']} />
+
+The Argo Workflows controller exports its metrics over OTLP when you set the standard OpenTelemetry environment variables on it: workflow counts and phases, queue depth and latency, and the controller's Kubernetes API calls. You set the variables on the controller you already run; there's no collector to install. Argo Workflows 4.1 and later can also export traces of each workflow, a beta feature covered in [Traces](#traces).
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Argo Workflows 3.7.5 or later for metrics over OTLP HTTP; 4.1 or later for traces.
+- **Status:** OpenTelemetry is Argo Workflows' recommended way to collect metrics. Tracing is beta: Argo Workflows says it can change in incompatible ways in minor releases.
+- **Tested with:** Argo Workflows 4.1.7, December 2026.
+- Access to the controller's configuration: Helm values if you installed with the Argo Workflows Helm chart, or `kubectl` access to the `workflow-controller` Deployment if you installed from the release manifests.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `OTEL_EXPORTER_OTLP_HEADERS` variable. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, put that token after `authorization=` without the `Bearer%20` prefix.
+
+</Tab>
+</Tabs>
+
+## Configure the controller {#configure-controller}
+
+The controller sends OTLP over gRPC unless you set the protocol, so set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/protobuf`. `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` takes the full URL, including the `/v1/metrics` path. Keep the API key in a Secret in the controller's namespace, `argo` in the examples below:
+
+```shell
+kubectl -n argo create secret generic clickstack-otlp \
+  --from-literal=headers='authorization=Bearer%20YOUR_API_KEY'
+```
+
+`%20` encodes the space between `Bearer` and the key in the header variable.
+
+<Tabs>
+<Tab title="Manifests">
+
+Save this patch as `clickstack-otel.yaml`:
+
+```yaml
+spec:
+  template:
+    spec:
+      containers:
+        - name: workflow-controller
+          env:
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: http/protobuf
+            - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+              value: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: clickstack-otlp
+                  key: headers
+```
+
+Apply it to the controller. Kubernetes restarts the controller with the new variables:
+
+```shell
+kubectl -n argo patch deployment workflow-controller --patch-file clickstack-otel.yaml
+```
+
+</Tab>
+<Tab title="Helm chart">
+
+Add the variables to `controller.extraEnv` in your Argo Workflows chart values, then upgrade the release:
+
+```yaml
+controller:
+  extraEnv:
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+    - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+      value: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+    - name: OTEL_EXPORTER_OTLP_HEADERS
+      valueFrom:
+        secretKeyRef:
+          name: clickstack-otlp
+          key: headers
+```
+
+</Tab>
+</Tabs>
+
+The controller keeps serving Prometheus metrics on its `/metrics` endpoint, so existing scrapes keep working.
+
+## Traces {#traces}
+
+On Argo Workflows 4.1 and later, the controller can also export traces of each workflow, with spans for the workflow, its nodes, and their phases. Tracing is beta, so span names and attributes can change between minor releases. To turn it on, add the traces endpoint next to the other variables:
+
+```yaml
+- name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+  value: https://YOUR_OTEL_ENDPOINT:4318/v1/traces
+```
+
+These spans come from the controller. A workflow that's running while the controller restarts, for example when you apply this change, has no `workflow` span; workflows that start afterwards are traced in full. Spans for the work inside each workflow pod, such as staging files and saving artifacts, come from the pods' `init` and `wait` containers and need the same variables on the executor; see [Telemetry configuration](https://argo-workflows.readthedocs.io/en/latest/telemetry-configuration/) in the Argo Workflows docs.
+
+## Verify {#verify}
+
+Run a workflow, then open **Chart Explorer** in ClickHouse Observability and select your metrics source. The controller reports as service `workflows-controller`; look for metrics such as `total_count`, `queue_depth_gauge`, and `k8s_request_total`. If you turned on traces, search your traces source for service `workflows-controller` and the `workflow` span.
+
+## Troubleshooting {#troubleshooting}
+
+- **Nothing arrives.** Check that `OTEL_EXPORTER_OTLP_PROTOCOL` is `http/protobuf` and that the endpoint ends in `/v1/metrics`. On startup the controller logs `Starting OTLP metrics exporter` with the protocol and endpoint it uses, and its logs show export errors.
+- **The controller logs HTTP 401.** Check that the `headers` value in the Secret reads `authorization=Bearer%20` followed by your API key.
+- **The patch doesn't change anything.** The container in the patch must be named `workflow-controller`, matching the Deployment from the release manifests. Helm installs name the container `controller`; use the Helm chart values instead.
