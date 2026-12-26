@@ -131,6 +131,7 @@ void KafkaConsumer::createConsumer(
 
     client_id = client_config.client_id;
     statistics_interval = statistics_interval_;
+    offset_reset_reads_from_beginning = group_config.auto_offset_reset == Kafka::OffsetResetPolicy::Earliest;
 
     auto link = std::make_shared<CallbackLink>();
     link->owner = this;
