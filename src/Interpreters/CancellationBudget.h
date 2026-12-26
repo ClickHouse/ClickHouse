@@ -48,7 +48,6 @@ private:
     size_t units_left = units_per_check;
 };
 
-/// For code that can also be called without a budget.
 inline void charge(CancellationBudget * cancellation, size_t units)
 {
     if (cancellation)
