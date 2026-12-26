@@ -39,6 +39,24 @@ constexpr size_t adaptive_extreme_bin_shift = 3;
 constexpr size_t adaptive_extreme_bins = adaptive_count_bins >> adaptive_extreme_bin_shift;
 constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_bucket >> adaptive_extreme_bin_shift;
 
+/// The magnitude of the value of `key`, the order-preserving key of a `sum` (see `Aggregator::extremumRankKey`): the
+/// key of a `UInt64` sum is its value, that of an `Int64` sum its value with the sign bit flipped.
+inline UInt64 adaptiveSumMagnitudeOfKey(UInt64 key, bool signed_keys)
+{
+    if (!signed_keys)
+        return key;
+    const Int64 value = static_cast<Int64>(key ^ (1ULL << 63));
+    return value < 0 ? static_cast<UInt64>(-(value + 1)) + 1 : static_cast<UInt64>(value);
+}
+
+/// The largest key of a `sum` whose value has a magnitude of at most `bound`.
+inline UInt64 adaptiveSumBoundToKey(UInt64 bound, bool signed_keys)
+{
+    if (!signed_keys)
+        return bound;
+    return std::min<UInt64>(bound, std::numeric_limits<Int64>::max()) + (1ULL << 63);
+}
+
 /// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache. A saturated counter
 /// leaves its bin unbounded so the merge cannot discard a group by undercounting it. For `min` and `max`,
 /// each bin holds the best rank seen so far. These ranks need 64 bits, so the producer uses fewer bins
@@ -46,9 +64,43 @@ constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_buck
 class AdaptiveTopKCountBins
 {
 public:
-    [[nodiscard]] bool isAllocated() const { return bins != nullptr || extremes != nullptr; }
+    [[nodiscard]] bool isAllocated() const { return bins != nullptr || extremes != nullptr || sums != nullptr; }
 
     [[nodiscard]] bool isExtremum() const { return extremes != nullptr; }
+
+    /// Whether the bins hold the sum of the magnitudes of the values of their rows and groups.
+    [[nodiscard]] bool isPositiveSum() const { return sums != nullptr; }
+
+    void allocatePositiveSums() { sums = std::make_unique<UInt32[]>(adaptive_count_bins); }
+
+    /// Adds `amount`, the magnitude of the value of a row or of the sum of a group, to the bin of `hash`, saturating.
+    ALWAYS_INLINE void addSum(UInt64 hash, UInt64 amount)
+    {
+        const UInt64 clamped = std::min<UInt64>(amount, std::numeric_limits<UInt32>::max());
+        UInt32 & bin = sums[adaptiveCountBin(hash)];
+        bin = static_cast<UInt32>(std::min<UInt64>(UInt64{bin} + clamped, std::numeric_limits<UInt32>::max()));
+        sums_max_bin = std::max(sums_max_bin, bin);
+        if (__builtin_add_overflow(sums_total, clamped, &sums_total))
+            sums_total = std::numeric_limits<UInt64>::max();
+    }
+
+    /// Counts the records whose values `addSum` took, and gives the bins up once they show that they cannot prune: after
+    /// four records per bin on average, when the largest bin is below eight times the mean bin.
+    void countPositiveSumRecords(size_t records)
+    {
+        sums_records += records;
+        if (sums_records >= 4 * adaptive_count_bins && UInt64{sums_max_bin} * adaptive_count_bins / 8 < sums_total)
+            giveUpPositiveSums();
+    }
+
+    /// Saturates every bin, so that no bin bounds anything, and stops taking values.
+    void giveUpPositiveSums()
+    {
+        std::fill(sums.get(), sums.get() + adaptive_count_bins, std::numeric_limits<UInt32>::max());
+        sums_given_up = true;
+    }
+
+    [[nodiscard]] bool positiveSumsGivenUp() const { return sums_given_up; }
 
     [[nodiscard]] bool holdsRowCounts() const { return bins != nullptr; }
 
@@ -111,6 +163,11 @@ private:
 
     std::unique_ptr<UInt16[]> bins;
     std::unique_ptr<UInt64[]> extremes;
+    std::unique_ptr<UInt32[]> sums;
+    size_t sums_records = 0;
+    UInt64 sums_total = 0;
+    UInt32 sums_max_bin = 0;
+    bool sums_given_up = false;
 };
 
 /// Bounds the ranks of groups for a descending top-K by `count`, `uniqExact`, `uniqExactIf` or `max`,
@@ -124,12 +181,33 @@ private:
 ///
 /// The merge starts with the buckets with the highest bounds so the threshold rises early. It skips
 /// buckets, units, records and cells whose bounds fall below the threshold (see `AdaptiveTopKThreshold`).
+///
+/// A positive-sum rank (`Aggregator::Params::bucket_top_k_positive_sum`) bounds a bin by the saturating sum of the
+/// magnitudes of the values of its rows and groups, at least the magnitude of a group's final sum unless that sum can
+/// wrap, when the bound is the largest key. Such bounds add like row counts and become rank keys (see `boundToKey`).
 class AdaptiveTopKPruning
 {
 public:
-    explicit AdaptiveTopKPruning(bool extremum_) : extremum(extremum_) {}
+    explicit AdaptiveTopKPruning(bool extremum_, bool positive_sum_ = false, bool signed_keys_ = false)
+        : extremum(extremum_), positive_sum(positive_sum_), signed_keys(signed_keys_)
+    {
+    }
 
     [[nodiscard]] bool isExtremum() const { return extremum; }
+
+    [[nodiscard]] bool isPositiveSum() const { return positive_sum; }
+
+    [[nodiscard]] UInt64 magnitudeOfKey(UInt64 key) const { return adaptiveSumMagnitudeOfKey(key, signed_keys); }
+
+    [[nodiscard]] UInt64 boundToKey(UInt64 bound) const { return positive_sum ? adaptiveSumBoundToKey(bound, signed_keys) : bound; }
+
+    /// Maps the bounds of a bucket's bins to rank keys, before `selectBins` compares them with the threshold.
+    void boundsToKeys(std::span<UInt64> bounds) const
+    {
+        if (positive_sum)
+            for (auto & bound : bounds)
+                bound = boundToKey(bound);
+    }
 
     /// A producer's finished bins and the largest bin of each bucket.
     struct ProducerBins
@@ -161,11 +239,20 @@ public:
     /// the largest bins of its producers by summing counts or taking the best rank for `min` and `max`.
     void addProducerBins(ProducerBins && bins)
     {
+        positive_sums_given_up |= bins.counts.positiveSumsGivenUp();
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
         {
             if (extremum)
             {
                 rank_bound_per_bucket[bucket] = std::max(rank_bound_per_bucket[bucket], bins.max_extreme_per_bucket[bucket]);
+                continue;
+            }
+            if (positive_sum)
+            {
+                addSaturating(rank_bound_per_bucket[bucket], bins.max_extreme_per_bucket[bucket]);
+                /// A saturated bin holds an unknown sum.
+                if (bins.max_extreme_per_bucket[bucket] == std::numeric_limits<UInt32>::max())
+                    bucket_is_unbounded[bucket] = true;
                 continue;
             }
             rank_bound_per_bucket[bucket] += bins.max_bin_per_bucket[bucket];
@@ -186,13 +273,20 @@ public:
         const AggregatedDataVariants & table, const std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket)
     {
         merge_counted_tables.push_back(&table);
-        if (max_rank_per_bucket)
-            for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
-                rank_bound_per_bucket[bucket] = extremum
-                    ? std::max(rank_bound_per_bucket[bucket], (*max_rank_per_bucket)[bucket])
-                    : rank_bound_per_bucket[bucket] + (*max_rank_per_bucket)[bucket];
-        else
+        if (!max_rank_per_bucket)
+        {
             bucket_is_unbounded.fill(true);
+            return;
+        }
+        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+        {
+            if (extremum)
+                rank_bound_per_bucket[bucket] = std::max(rank_bound_per_bucket[bucket], (*max_rank_per_bucket)[bucket]);
+            else if (positive_sum)
+                addSaturating(rank_bound_per_bucket[bucket], (*max_rank_per_bucket)[bucket]);
+            else
+                rank_bound_per_bucket[bucket] += (*max_rank_per_bucket)[bucket];
+        }
     }
 
     /// Whether `table` is the table of a producer without bins, whose groups the merge adds to the bounds.
@@ -200,6 +294,9 @@ public:
     {
         return std::ranges::find(merge_counted_tables, &table) != merge_counted_tables.end();
     }
+
+    /// Whether some producer gave its positive-sum bins up, which leaves no bin or bucket bounded.
+    [[nodiscard]] bool positiveSumsGivenUp() const { return positive_sums_given_up; }
 
     /// Orders the buckets by their bounds after all producers have handed over their bins or tables.
     /// The NULL group belongs to bucket 0 but has no bin, so its bound also contributes there.
@@ -214,7 +311,7 @@ public:
     /// The merge skips a bucket whose bound falls below the threshold without reading its bins.
     [[nodiscard]] UInt64 bucketBound(size_t bucket) const
     {
-        return bucket_is_unbounded[bucket] ? std::numeric_limits<UInt64>::max() : rank_bound_per_bucket[bucket];
+        return bucket_is_unbounded[bucket] ? std::numeric_limits<UInt64>::max() : boundToKey(rank_bound_per_bucket[bucket]);
     }
 
     /// Sums the producers' counts or takes their best extremum ranks. Saturated counters have no bound.
@@ -249,7 +346,15 @@ public:
         AliveBins & alive);
 
 private:
+    static void addSaturating(UInt64 & bound, UInt64 amount)
+    {
+        bound = amount > std::numeric_limits<UInt64>::max() - bound ? std::numeric_limits<UInt64>::max() : bound + amount;
+    }
+
     const bool extremum;
+    const bool positive_sum;
+    /// Whether the rank keys of a positive-sum rank are those of an `Int64` sum.
+    const bool signed_keys;
 
     /// The finished bins of the producers (see `boundsForBucket`).
     std::vector<AdaptiveTopKCountBins> producer_bins;
@@ -261,6 +366,7 @@ private:
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> rank_bound_per_bucket{};
     std::array<bool, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_is_unbounded{};
     std::array<UInt8, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_order{};
+    bool positive_sums_given_up = false;
 };
 
 }
