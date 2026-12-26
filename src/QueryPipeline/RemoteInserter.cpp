@@ -25,6 +25,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool send_header_and_column_defaults_for_insert;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsBool send_profile_events;
 }
@@ -87,6 +88,11 @@ void RemoteInserter::initialize()
     /// with `send_logs_level` above: the remote server sends the profile events of a secondary `INSERT`
     /// only once, after it has received all the data, when this side is already waiting in `onFinish`.
     settings[Setting::send_profile_events] = true;
+
+    /// The header block sent by the remote server describes the structure of the blocks to send,
+    /// so it must be requested even when the query disabled it for its own client.
+    settings[Setting::send_header_and_column_defaults_for_insert] = true;
+
     /** Send query and receive "header", that describes table structure.
       * Header is needed to know, what structure is required for blocks to be passed to 'write' method.
       */
