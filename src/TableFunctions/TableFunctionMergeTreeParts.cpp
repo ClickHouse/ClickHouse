@@ -676,8 +676,9 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
         ///
         /// The location says where the disk reads only when the metadata derives the object keys from
         /// the paths of the files: `plain`, `plain_rewritable` and `web`. A metadata storage that keeps
-        /// the keys in metadata files (`local`, `keeper`) reads whatever key a metadata file names,
-        /// which need not be below the location, so such a disk needs the unfiltered grant as well.
+        /// the keys elsewhere (`keeper`) reads whatever key its metadata names, which need not be below
+        /// the location, so such a disk needs the unfiltered grant as well. The same goes for `local`
+        /// metadata here, although the disk is refused when it is validated, after the access check.
         /// Without a `metadata_type`, the disk picks it the same way `registerDiskObjectStorage` does:
         /// from its `type`, and failing that from its backend. A `metadata_type` that is not a plain
         /// literal is not trusted to confine anything.
@@ -783,21 +784,18 @@ The function configures a disk from its arguments, so it is not allowed in reado
 restrictions on dynamically configured disks apply: a local disk must live under
 `custom_local_disks_base_directory`, and an S3 disk must not resolve the server's own credentials.
 An object storage disk with `local` metadata (the default for `type = s3`, `azure_blob_storage`, `hdfs`
-and `local_blob_storage` without a `metadata_type`) needs an explicit `metadata_path` under
-`custom_local_disks_base_directory`; to read the parts directly from the object storage, use
-`metadata_type = plain`.
+and `local_blob_storage` without a `metadata_type`) is not accepted: its metadata is a directory of the
+server, and the function reads the parts as they are in the object storage, without any state of the
+server. Give `metadata_type = plain` or `plain_rewritable`, or use a type that has it (`s3_plain`, ...).
 The `type` of the disk (and `object_storage_type` when `type = object_storage`) must be a literal
 value: it decides what kind of source the access of the query is checked for (`READ ON S3`,
 `READ ON FILE`, ...), and the disk is only created after that check passes. A filtered grant, such as
 `GRANT READ ON S3('https://mybucket.s3.amazonaws.com/data/.*')`, is matched against the `endpoint` of
 the disk description, which then has to be a literal value as well; a local disk needs the unfiltered
 `READ ON FILE` grant, as the `file` table function does, and an Azure disk needs the unfiltered
-`READ ON AZURE` grant, because it reads any blob of its container. A disk with `local` metadata needs
-the unfiltered grant too: its metadata files name the objects to read, and those need not be under the
-`endpoint`. The keys that decide the source and its location (`type`, `object_storage_type`,
-`metadata_type`, `endpoint`, `storage_account_url`, ...) can be given only once. `persistent_removal_log`
-is not allowed: a query must not replay the queue of removed objects of the disk. The disk is local to
-the query and is not registered on the server.
+`READ ON AZURE` grant, because it reads any blob of its container. The keys that decide the source and
+its location (`type`, `object_storage_type`, `metadata_type`, `endpoint`, `storage_account_url`, ...) can
+be given only once. The disk is local to the query and is not registered on the server.
 
 A disk of the server can be given by its name instead, as `disk('name')`. Nothing is created for the query
 then: the disk is used as the server has it, with its metadata loaded and with its caches, which saves the

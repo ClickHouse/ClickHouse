@@ -4,8 +4,8 @@
 
 # A disk with `local` metadata keeps the queue of removed blobs in a file next to the metadata, and when the disk
 # starts, its removal thread removes the blobs of that queue from the object storage. The disk of `mergeTreeParts`
-# only reads, and the query needs only `READ` on the source, so the disk does not take the queue, also when its
-# description does not mention `persistent_removal_log` (with it, the description is rejected).
+# only reads, and the query needs only `READ` on the source. Such a disk is not accepted, so it is never started:
+# a query with a part to read, which would create the disk, leaves the queue and its blob as they are.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -40,7 +40,7 @@ ${CLICKHOUSE_CLIENT} --query "
 
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "CHECK GRANT WRITE ON FILE"
 
-# The disk is created and started, because there is a part to read, and the read fails, because the part is empty.
+# There is a part to read, so the disk would be created and started if its description were accepted.
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
     SELECT count() FROM mergeTreeParts(
         structure('x UInt8'),

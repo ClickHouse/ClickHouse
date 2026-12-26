@@ -627,9 +627,9 @@ std::string DiskFromAST::createCustomDisk(
 }
 
 /// The local paths a resolved configuration of a query-local disk can carry: the `path` of a `local` disk
-/// or of a local object storage backend (the disk root and every `locations.<name>` child), and the
-/// `metadata_path`. The disk creators check them as well when they create the disk, but a query that
-/// never creates the disk (`DESCRIBE`) has to be held to the same restriction.
+/// or of a local object storage backend (the disk root and every `locations.<name>` child). The disk
+/// creators check them as well when they create the disk, but a query that never creates the disk
+/// (`DESCRIBE`) has to be held to the same restriction. A disk with `local` metadata is refused here as well.
 static void checkTransientDiskLocalPaths(const Poco::Util::AbstractConfiguration & config, ContextPtr context)
 {
     /// `local` is a disk of its own; for every other type the backend is `object_storage_type` when it is
@@ -661,16 +661,14 @@ static void checkTransientDiskLocalPaths(const Poco::Util::AbstractConfiguration
             check_backend("locations." + location + ".", /* is_root */ false);
     }
 
-    if (config.has("metadata_path"))
-        checkCustomLocalDiskPath(config.getString("metadata_path"), context);
-
     /// Without a `metadata_type`, an object storage disk picks it from its `type` and, failing that, from its
     /// backend, the same way `registerDiskObjectStorage` and `MetadataStorageFactory::getCompatibilityMetadataTypeHint`
-    /// do. A `local` metadata storage without a `metadata_path` keeps its metadata in `disks/<disk name>/` under
-    /// the data directory of the server, which `MetadataStorageFactory` creates unchecked, and the name of a
-    /// query-local disk is a hash of its description - so every description would leave a directory behind
-    /// outside `custom_local_disks_base_directory`. A query-local disk with `local` metadata has to give its
-    /// `metadata_path` explicitly, and that is checked above.
+    /// do.
+    ///
+    /// A query-local disk reads what is in a storage, without any state of the server. `local` metadata is such a
+    /// state: a directory of the server with a file for every file of the disk, which names the objects to read
+    /// and is read through a local disk, and next to it the queue of the objects that the disk still has to remove.
+    /// A disk that is created for a query must neither trust nor maintain it, so it is not accepted.
     auto type = config.getString("type", "local");
     if (type == "local")
         return;
@@ -690,10 +688,11 @@ static void checkTransientDiskLocalPaths(const Poco::Util::AbstractConfiguration
             metadata_type = "local";
     }
 
-    if (metadata_type == "local" && !config.has("metadata_path"))
+    if (metadata_type == "local")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "A query-local object storage disk with `local` metadata requires an explicit `metadata_path` inside "
-            "`custom_local_disks_base_directory`; use another `metadata_type` (such as `plain`) to read without local metadata");
+            "A query-local object storage disk cannot have `local` metadata{}: the metadata is a directory of the server, "
+            "and such a disk reads what is in the object storage. Use `metadata_type = plain` or `plain_rewritable`",
+            config.has("metadata_type") ? "" : fmt::format(" (it is the default for the type `{}`)", type));
 }
 
 /// Resolve and validate the configuration of a query-local disk without creating it.
@@ -724,19 +723,6 @@ static ValidatedDiskConfig getValidatedTransientDiskConfig(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The description of a query-local disk cannot have a `name`");
 
     checkTransientDiskLocalPaths(*config, context);
-
-    /// Starting a disk with `local` metadata and a persistent removal log loads the queue of removed
-    /// blobs that an earlier owner of the metadata left behind, and the background removal of the disk
-    /// then deletes them from the object storage. That goes directly to the object storage, so neither
-    /// a read-only disk nor the grants of the query stand in its way. A query-local disk exists to serve
-    /// one query and must never do maintenance on behalf of the data it was pointed at.
-    if (config->has("persistent_removal_log"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The description of a query-local disk cannot have `persistent_removal_log`: "
-            "a query must not replay the queue of removed blobs of the disk");
-
-    /// Without the key the queue would be persistent as well, so `MetadataStorageFromDisk` gives a query-local disk
-    /// a queue in memory (`isCreatingTransientDisk`): it starts empty, and a read-only disk adds nothing to it.
 
     return validated;
 }
