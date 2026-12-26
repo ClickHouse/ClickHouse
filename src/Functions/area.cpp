@@ -4,6 +4,8 @@
 
 #include <Common/Geometry/Measures.h>
 
+#include <cmath>
+
 namespace DB
 {
 
@@ -12,7 +14,33 @@ struct AreaCalculator
 {
     Float64 operator()(const Geo::GeometryView & geometry, GeometryKind)
     {
-        return Geo::area<CoordinateSystem>(geometry);
+        /// Unlike `Geo::area`, which follows Boost.Geometry and gives signed ring areas, the area of a geometry
+        /// does not depend on the orientation of its rings: the area of a polygon is the absolute area of its
+        /// exterior ring minus the absolute areas of its holes, and the polygons of a multi-polygon are summed
+        /// separately, so components with opposite winding do not cancel.
+        if (geometry.dimension != Geo::Dimension::Areal)
+            return 0;
+
+        Float64 total = 0;
+        Float64 polygon_area = 0;
+        bool has_polygon = false;
+
+        for (const Geo::Part & part : geometry.parts)
+        {
+            Float64 ring_area = std::abs(Geo::ringArea<CoordinateSystem>(part.points()));
+            if (part.starts_polygon || !has_polygon)
+            {
+                total += polygon_area;
+                polygon_area = ring_area;
+            }
+            else
+            {
+                polygon_area -= ring_area;
+            }
+            has_polygon = true;
+        }
+
+        return total + polygon_area;
     }
 };
 
