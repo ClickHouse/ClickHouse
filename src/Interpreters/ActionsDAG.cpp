@@ -3349,13 +3349,14 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
     first.nodes.splice(first.nodes.end(), std::move(second.nodes));
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
 {
     NodeNameToNode node_name_to_node;
-    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+    mergeNodes(std::move(second), node_name_to_node, out_outputs, inputs_map);
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::mergeNodes(
+    ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
 {
     if (node_name_to_node.empty())
     {
@@ -3391,6 +3392,16 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_
         {
             nodes_to_process.pop_back();
             continue;
+        }
+
+        if (inputs_map)
+        {
+            if (auto it = inputs_map->find(node); it != inputs_map->end())
+            {
+                second_node_to_result.emplace(node, it->second);
+                nodes_to_process.pop_back();
+                continue;
+            }
         }
 
         auto node_it = node_name_to_node.find(node->result_name);

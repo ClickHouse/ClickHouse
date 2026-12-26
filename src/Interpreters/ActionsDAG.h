@@ -541,12 +541,14 @@ public:
 
     /// Merge current nodes with specified dag nodes.
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
-    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
+    /// A node of `second` found in `inputs_map` is bound to the node it maps to.
+    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr, const NodeMapping * inputs_map = nullptr);
 
     using NodeNameToNode = std::unordered_map<std::string_view, const Node *>;
     /// `node_name_to_node` indexes this DAG's nodes by name: built if empty, extended with the merged nodes,
     /// so it can be reused for the next merge into this DAG as long as nothing else changes the DAG in between.
-    void mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr);
+    void mergeNodes(
+        ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr, const NodeMapping * inputs_map = nullptr);
 
     /// Union current nodes with second dag without any matching of inputs and outputs.
     void unite(ActionsDAG && second);
