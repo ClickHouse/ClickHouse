@@ -22,7 +22,6 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
-extern const int TOO_DEEP_RECURSION;
 }
 
 UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncoding(const std::string * geo_json_str)
@@ -94,8 +93,6 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
                 result_type = GeoType::MultiLineString;
             else if (type == "MultiPolygon")
                 result_type = GeoType::MultiPolygon;
-            else if (type == "GeometryCollection")
-                result_type = GeoType::GeometryCollection;
             else
                 /// Unknown or unsupported type name (e.g. "Point Z" for 3D geometries).
                 result_type = GeoType::Mixed;
@@ -191,10 +188,8 @@ inline bool readWKTEmptyToken(ReadBuffer & in_buffer)
     if (!in_buffer.peek(ch) || ch == '(')
         return false;
 
-    /// The token ends at a separator or at a bracket or a comma: a member of a geometry collection
-    /// is followed by one of them, as in "GEOMETRYCOLLECTION(LINESTRING EMPTY, POINT(1 2))".
     std::string token;
-    while (in_buffer.peek(ch) && !isWKTSeparator(ch) && ch != '(' && ch != ')' && ch != ',')
+    while (in_buffer.peek(ch) && !isWKTSeparator(ch) && ch != '(')
     {
         token.push_back(ch);
         in_buffer.ignore();
@@ -383,11 +378,11 @@ inline Geo::MultiPolygon parseWKTMultiPolygon(ReadBuffer & in_buffer, bool preci
     return poly;
 }
 
-/// The type keyword is a single WKT token: skip leading separators, then read the keyword up
-/// to the first separator or '('. readOpenBracket consumes any separators before '('. This
-/// matches `readWKT`, which treats ' \t\n\r' as token separators.
-static std::string readWKTTypeKeyword(ReadBuffer & in_buffer)
+GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
+    /// The type keyword is a single WKT token: skip leading separators, then read the keyword up
+    /// to the first separator or '('. readOpenBracket consumes any separators before '('. This
+    /// matches `readWKT`, which treats ' \t\n\r' as token separators.
     std::string type;
     skipWKTSeparators(in_buffer);
     while (true)
@@ -400,67 +395,7 @@ static std::string readWKTTypeKeyword(ReadBuffer & in_buffer)
         type.push_back(current_symbol);
         in_buffer.ignore();
     }
-    return type;
-}
 
-static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::string & type, bool precise_float_parsing);
-
-/// The members of a geometry collection after its keyword: a list of geometries with their keywords.
-/// They are appended to `collection`. A member that is a collection is not stored as such: its members are appended instead.
-/// `depth` is the depth of this collection, starting from one.
-static void parseWKTGeometryCollectionMembers(
-    ReadBuffer & in_buffer, bool precise_float_parsing, size_t depth, Geo::GeometryCollection & collection)
-{
-    if (depth > Geo::MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
-        throw Exception(
-            ErrorCodes::TOO_DEEP_RECURSION,
-            "Error while reading WKT format: too deep nesting of geometry collections (limit: {})",
-            Geo::MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
-
-    readOpenBracket(in_buffer);
-    if (checkWKTEmptyList(in_buffer))
-        return;
-    while (true)
-    {
-        std::string type = readWKTTypeKeyword(in_buffer);
-        if (boost::iequals(type, "GEOMETRYCOLLECTION"))
-        {
-            if (!readWKTEmptyToken(in_buffer))
-                parseWKTGeometryCollectionMembers(in_buffer, precise_float_parsing, depth + 1, collection);
-        }
-        else
-        {
-            std::visit(
-                [&](auto && member)
-                {
-                    if constexpr (std::is_same_v<std::decay_t<decltype(member)>, Geo::GeometryCollection>)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "A nested geometry collection must have been flattened");
-                    else
-                        collection.emplace_back(std::forward<decltype(member)>(member));
-                },
-                parseWKTGeometry(in_buffer, type, precise_float_parsing));
-        }
-        if (readItemEnding(in_buffer))
-            break;
-    }
-}
-
-GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsing)
-{
-    GeometricObject result = parseWKTGeometry(in_buffer, readWKTTypeKeyword(in_buffer), precise_float_parsing);
-
-    /// Only separators may follow the geometry (each caller passes a buffer holding a single WKT
-    /// value). readWKT rejects trailing tokens, e.g. "POINT(1 2) trailing" or "POINT(1 2))".
-    skipWKTSeparators(in_buffer);
-    if (!in_buffer.eof())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: unexpected trailing data");
-
-    return result;
-}
-
-/// Reads a geometry after its type keyword.
-static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::string & type, bool precise_float_parsing)
-{
     /// The keyword is matched case-insensitively with boost::iequals, like `readWKT`.
     /// Diagnostics keep the original spelling.
     GeometricObject result;
@@ -511,15 +446,14 @@ static GeometricObject parseWKTGeometry(ReadBuffer & in_buffer, const std::strin
         else
             result = parseWKTMultiPolygon(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "GEOMETRYCOLLECTION"))
-    {
-        Geo::GeometryCollection collection;
-        if (!readWKTEmptyToken(in_buffer))
-            parseWKTGeometryCollectionMembers(in_buffer, precise_float_parsing, 1, collection);
-        result = std::move(collection);
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: type {}", type);
+
+    /// Only separators may follow the geometry (each caller passes a buffer holding a single WKT
+    /// value). readWKT rejects trailing tokens, e.g. "POINT(1 2) trailing" or "POINT(1 2))".
+    skipWKTSeparators(in_buffer);
+    if (!in_buffer.eof())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: unexpected trailing data");
 
     return result;
 }
@@ -535,7 +469,6 @@ DataTypePtr getGeoDataType(GeoType type)
         case GeoType::MultiLineString: return DataTypeFactory::instance().get("MultiLineString");
         case GeoType::MultiPolygon: return DataTypeFactory::instance().get("MultiPolygon");
         case GeoType::Mixed: return DataTypeFactory::instance().get("Geometry");
-        case GeoType::GeometryCollection: return DataTypeFactory::instance().get("GeometryCollection");
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid GeoType: {}", uint8_t(type));
 }
@@ -604,54 +537,14 @@ static void appendMultiPolygonToGeoColumn(const Geo::MultiPolygon & multipolygon
     offsets.push_back(offsets.back() + multipolygon.size());
 }
 
-static void appendGeometryCollectionToGeoColumn(const Geo::GeometryCollection & collection, IColumn & col)
-{
-    auto & array = assert_cast<ColumnArray &>(col);
-    auto & members = assert_cast<ColumnVariant &>(array.getData());
-
-    for (const auto & member : collection)
-    {
-        /// The index of an alternative of `Geo::GeometryCollectionMember` is the discriminator of the member.
-        const auto global_discr = static_cast<ColumnVariant::Discriminator>(member.index());
-        IColumn & member_col = members.getVariantByGlobalDiscriminator(global_discr);
-
-        /// The discriminator and the offset are recorded before appending, like for `Geometry` below.
-        members.getLocalDiscriminators().push_back(members.localDiscriminatorByGlobal(global_discr));
-        members.getOffsets().push_back(member_col.size());
-
-        std::visit(
-            [&](const auto & geometry)
-            {
-                using Member = std::decay_t<decltype(geometry)>;
-                if constexpr (std::is_same_v<Member, Geo::Point>)
-                    appendPointToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::MultiPoint>)
-                    appendMultiPointToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::LineString>)
-                    appendLineStringToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::MultiLineString>)
-                    appendMultiLineStringToGeoColumn(geometry, member_col);
-                else if constexpr (std::is_same_v<Member, Geo::Polygon>)
-                    appendPolygonToGeoColumn(geometry, member_col);
-                else
-                    appendMultiPolygonToGeoColumn(geometry, member_col);
-            },
-            member);
-    }
-
-    auto & offsets = array.getOffsets();
-    offsets.push_back(offsets.back() + collection.size());
-}
-
 /// Global discriminators for the Geometry type (fixed order, new geo types are appended):
-/// LineString=0, MultiLineString=1, MultiPolygon=2, Point=3, Polygon=4, Ring=5, MultiPoint=6, GeometryCollection=7
+/// LineString=0, MultiLineString=1, MultiPolygon=2, Point=3, Polygon=4, Ring=5, MultiPoint=6
 static constexpr ColumnVariant::Discriminator kLineStringDiscriminator = 0;
 static constexpr ColumnVariant::Discriminator kMultiLineStringDiscriminator = 1;
 static constexpr ColumnVariant::Discriminator kMultiPolygonDiscriminator = 2;
 static constexpr ColumnVariant::Discriminator kPointDiscriminator = 3;
 static constexpr ColumnVariant::Discriminator kPolygonDiscriminator = 4;
 static constexpr ColumnVariant::Discriminator kMultiPointDiscriminator = 6;
-static constexpr ColumnVariant::Discriminator kGeometryCollectionDiscriminator = 7;
 
 void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColumn & col)
 {
@@ -687,11 +580,6 @@ void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColu
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multi polygon");
             appendMultiPolygonToGeoColumn(std::get<Geo::MultiPolygon>(object), col);
             return;
-        case GeoType::GeometryCollection:
-            if (!std::holds_alternative<Geo::GeometryCollection>(object))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected geometry collection");
-            appendGeometryCollectionToGeoColumn(std::get<Geo::GeometryCollection>(object), col);
-            return;
         case GeoType::Mixed:
         {
             auto & variant_col = assert_cast<ColumnVariant &>(col);
@@ -709,8 +597,6 @@ void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColu
                 global_discr = kMultiPolygonDiscriminator;
             else if (std::holds_alternative<Geo::MultiPoint>(object))
                 global_discr = kMultiPointDiscriminator;
-            else if (std::holds_alternative<Geo::GeometryCollection>(object))
-                global_discr = kGeometryCollectionDiscriminator;
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type in WKB/WKT data");
 
@@ -732,8 +618,6 @@ void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColu
                 appendMultiLineStringToGeoColumn(std::get<Geo::MultiLineString>(object), nested_col);
             else if (std::holds_alternative<Geo::MultiPoint>(object))
                 appendMultiPointToGeoColumn(std::get<Geo::MultiPoint>(object), nested_col);
-            else if (std::holds_alternative<Geo::GeometryCollection>(object))
-                appendGeometryCollectionToGeoColumn(std::get<Geo::GeometryCollection>(object), nested_col);
             else
                 appendMultiPolygonToGeoColumn(std::get<Geo::MultiPolygon>(object), nested_col);
 

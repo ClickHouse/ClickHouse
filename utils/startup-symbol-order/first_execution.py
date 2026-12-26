@@ -18,7 +18,6 @@ Usage as a program: first_execution.py <executable> <output file> -- <arguments.
 """
 
 import ctypes
-import errno
 import mmap
 import os
 import signal
@@ -113,16 +112,6 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
     libc.ptrace.restype = ctypes.c_long
     libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
 
-    def regset(request, tid):
-        """Reads or writes `registers` of the thread `tid` in a ptrace stop. False if the thread was killed in the stop:
-        another thread exited the process, `waitpid` reports the exit, and the exit status decides."""
-        if libc.ptrace(request, tid, NT_PRSTATUS, ctypes.byref(iov)) == 0:
-            return True
-        error = ctypes.get_errno()
-        if error == errno.ESRCH:
-            return False
-        raise OSError(error, "PTRACE_GETREGSET" if request == PTRACE_GETREGSET else "PTRACE_SETREGSET")
-
     def file_offset(vaddr):
         for p_vaddr, p_offset, p_filesz in loads:
             if p_vaddr <= vaddr < p_vaddr + p_filesz:
@@ -188,8 +177,8 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
             libc.ptrace(PTRACE_CONT, tid, None, 0)  # a clone event: the new thread reports its own stop
             continue
         if sig == signal.SIGTRAP:
-            if not regset(PTRACE_GETREGSET, tid):
-                continue
+            if libc.ptrace(PTRACE_GETREGSET, tid, NT_PRSTATUS, ctypes.byref(iov)) != 0:
+                raise OSError(ctypes.get_errno(), "PTRACE_GETREGSET")
             address = registers[pc_index] - pc_after_trap
             if address in original:
                 if address not in restored:
@@ -198,8 +187,8 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
                     order.extend(functions[address - base])
                 if pc_after_trap:
                     registers[pc_index] = address
-                    if not regset(PTRACE_SETREGSET, tid):
-                        continue
+                    if libc.ptrace(PTRACE_SETREGSET, tid, NT_PRSTATUS, ctypes.byref(iov)) != 0:
+                        raise OSError(ctypes.get_errno(), "PTRACE_SETREGSET")
                 libc.ptrace(PTRACE_CONT, tid, None, 0)
                 continue
             libc.ptrace(PTRACE_CONT, tid, None, sig)

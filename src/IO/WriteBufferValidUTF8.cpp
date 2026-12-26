@@ -89,7 +89,7 @@ void WriteBufferValidUTF8::nextImpl()
             ++p;
             valid_start = p;
         }
-        else if (pos - p < len)
+        else if (p + len > pos)
         {
             /// Sequence was not fully written to this buffer.
             break;
@@ -158,7 +158,7 @@ void WriteBufferValidUTF8::finalizeImpl()
         while (p < end)
         {
             UInt8 len = length_of_utf8_sequence[static_cast<const unsigned char>(*p)];
-            if (end - p < len)
+            if (p + len > end)
             {
                 /// Incomplete sequence. Skip one byte.
                 putReplacement();

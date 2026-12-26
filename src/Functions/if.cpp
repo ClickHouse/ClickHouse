@@ -69,16 +69,11 @@ using namespace GatherUtils;
   * cond - UInt8
   * then, else - numeric types for which there is a general type, or dates, datetimes, or strings, or arrays of these types.
   * For better performance, try to use branch free code for numeric types(i.e. cond ? a : b --> !!cond * a + !cond * b)
-  * The values of 128 bits and wider (numbers, decimals, `UUID`) are chosen without a jump as well, see `selectWideValues`.
 */
 
 template <typename ResultType>
 concept is_native_int_or_decimal_v
     = std::is_integral_v<ResultType> || (is_decimal<ResultType> && sizeof(ResultType) <= 8);
-
-/// The values of the array are stored as the type of the result, so they are chosen (and copied) without a conversion.
-template <typename Array, typename ResultType>
-concept is_array_of_result_type_v = std::is_same_v<typename Array::value_type, ResultType>;
 
 // This macro performs a branch-free conditional assignment for floating point types.
 // It uses bitwise operations to avoid branching, which can be beneficial for performance.
@@ -101,21 +96,6 @@ inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & r
 {
 
     size_t size = cond.size();
-
-    if constexpr (IsWideFixedSizeValue<ResultType>)
-    {
-        if constexpr (is_array_of_result_type_v<ArrayA, ResultType> && is_array_of_result_type_v<ArrayB, ResultType>)
-        {
-            selectWideValues<ResultType, false, false>(res.data(), cond.data(), a.data(), b.data(), size);
-        }
-        else
-        {
-            for (size_t i = 0; i < size; ++i)
-                selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), static_cast<ResultType>(b[i]));
-        }
-        return;
-    }
-
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -135,22 +115,6 @@ template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult,
 inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
-
-    if constexpr (IsWideFixedSizeValue<ResultType>)
-    {
-        const ResultType new_b = static_cast<ResultType>(b);
-        if constexpr (is_array_of_result_type_v<ArrayA, ResultType>)
-        {
-            selectWideValues<ResultType, false, true>(res.data(), cond.data(), a.data(), &new_b, size);
-        }
-        else
-        {
-            for (size_t i = 0; i < size; ++i)
-                selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), new_b);
-        }
-        return;
-    }
-
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -168,22 +132,6 @@ template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult,
 inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
-
-    if constexpr (IsWideFixedSizeValue<ResultType>)
-    {
-        const ResultType new_a = static_cast<ResultType>(a);
-        if constexpr (is_array_of_result_type_v<ArrayB, ResultType>)
-        {
-            selectWideValues<ResultType, true, false>(res.data(), cond.data(), &new_a, b.data(), size);
-        }
-        else
-        {
-            for (size_t i = 0; i < size; ++i)
-                selectWideValue(res[i], cond[i] != 0, new_a, static_cast<ResultType>(b[i]));
-        }
-        return;
-    }
-
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -442,7 +390,7 @@ private:
     ColumnPtr executeRightTypeArray(
         [[maybe_unused]] const ColumnUInt8 * cond_col,
         [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const DataTypePtr & result_type,
+        [[maybe_unused]] const DataTypePtr result_type,
         [[maybe_unused]] const ColumnArray * col_left_array,
         [[maybe_unused]] size_t input_rows_count) const
     {
@@ -1832,12 +1780,7 @@ public:
         if (!potential_const_column.column || !isColumnConst(*potential_const_column.column))
             return {};
 
-        /// This function gets the arguments with `LowCardinality`, `executeImpl` without it.
-        ColumnWithTypeAndName branch = potential_const_column;
-        branch.column = recursiveRemoveLowCardinality(branch.column);
-        branch.type = recursiveRemoveLowCardinality(branch.type);
-
-        auto result = castForIf(branch, result_type);
+        auto result = castForIf(potential_const_column, result_type);
         if (!isColumnConst(*result))
             return {};
 

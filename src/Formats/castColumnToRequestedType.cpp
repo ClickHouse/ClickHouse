@@ -72,9 +72,8 @@ ColumnWithTypeAndName prepareForCast(
         return from;
 
     const bool to_can_be_null = isNullableOrLowCardinalityNullable(to);
-    /// `Dynamic` and `Variant` hold NULL themselves, and `CAST` needs the dictionary to give them the `LowCardinality(T)` type.
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from.type.get());
-        from_lc && from_lc->getDictionaryType()->isNullable() && !canContainNull(*to) && settings.null_as_default)
+        from_lc && from_lc->getDictionaryType()->isNullable() && !to_can_be_null && settings.null_as_default)
     {
         const auto & lc_column = assert_cast<const ColumnLowCardinality &>(*from.column);
         DataTypePtr dictionary_type = removeNullable(from_lc->getDictionaryType());
@@ -102,8 +101,7 @@ ColumnWithTypeAndName prepareForCast(
         /// A column without a null map has no NULLs.
         std::optional<NullMapView> null_map = from_null_column.tryGetNullMapData();
         const bool has_nulls = null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
-        /// `Dynamic` and `Variant` hold NULL themselves, so their NULL rows stay NULL whatever `null_as_default` is.
-        const bool strip_nullable = !canContainNull(*to)
+        const bool strip_nullable = !to_can_be_null
             && (settings.null_as_default || (settings.null_tuple_as_default && isTuple(nested.type) && isTuple(to)));
         if (has_nulls && strip_nullable && settings.null_as_default && block_missing_values)
             block_missing_values->setBitsFromNullMap(column_i, *null_map);
@@ -240,19 +238,13 @@ void castImpl(
     column.column = removeSpecialRepresentations(column.column);
     column = prepareForCast(column, requested_type, settings, column_i, block_missing_values);
     if (!settings.allow_types_conversion)
-    {
         column.column = recursiveLowCardinalityTypeConversion(column.column, column.type, requested_type);
-    }
+    else if (settings.tuple_elements_by_name)
+        column.column = castColumnMatchingTupleElementsByName(column, requested_type, settings.case_insensitive, settings.format_settings);
+    else if (settings.format_settings)
+        column.column = castColumn(column, requested_type, *settings.format_settings);
     else
-    {
-        InternalCastSettings internal_settings{
-            .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
-            .format_settings = settings.format_settings};
-        if (settings.tuple_elements_by_name)
-            internal_settings.tuple_elements_matching
-                = settings.case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;
-        column.column = castColumn(column, requested_type, internal_settings);
-    }
+        column.column = castColumn(column, requested_type);
     column.type = requested_type;
 }
 
@@ -345,7 +337,7 @@ void matchTupleElementsByName(ColumnWithTypeAndName & column, const DataTypePtr 
     if (column.type->isNullable())
         target_type = make_intrusive<DataTypeNullable>(target_type);
 
-    column.column = castColumn(column, target_type, InternalCastSettings{.tuple_elements_matching = TupleElementsMatching::ByName});
+    column.column = castColumnMatchingTupleElementsByName(column, target_type);
     column.type = target_type;
 }
 

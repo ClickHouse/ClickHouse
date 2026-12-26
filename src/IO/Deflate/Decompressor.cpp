@@ -3,12 +3,11 @@
 #include <IO/Deflate/CPUFeatures.h>
 
 #include <base/sanitizer_defs.h>
-#include <base/simd.h>
 
 #include <algorithm>
 #include <cstring>
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
 #elif defined(__x86_64__)
 #    include <immintrin.h>
@@ -479,7 +478,7 @@ constexpr size_t FASTLOOP_MAX_BYTES_WRITTEN = 6 + 1 + MAX_MATCH_LEN + 31 + 1;
 constexpr size_t COMBINED_ENTRIES_MIN_INPUT = 512;
 
 
-#if CH_SIMD_ARM && !defined(MEMORY_SANITIZER)
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(MEMORY_SANITIZER)
 #    define DEFLATE_PATTERN_COPY 1
 using Vector16 = uint8x16_t;
 ALWAYS_INLINE Vector16 loadVector16(const UInt8 * p) { return vld1q_u8(reinterpret_cast<const unsigned char *>(p)); }

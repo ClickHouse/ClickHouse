@@ -481,7 +481,7 @@ public:
             catalog);
     }
 
-    std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr context, const StorageID & table_id) const override
+    std::shared_ptr<DataLake::ICatalog> getCatalog([[maybe_unused]] ContextPtr context, [[maybe_unused]] const StorageID & table_id) const override
     {
 #if USE_AVRO && USE_PARQUET
         const auto current_settings = getDataLakeSettings();
@@ -495,13 +495,12 @@ public:
             return nullptr;
         return datalake_database->getCatalog();
 #else
-        UNUSED(context, table_id);
         return nullptr;
 #endif
     }
 
     ASTs completeEngineArgsFromCatalog(
-        const StorageID & table_id, ContextPtr context) override
+        [[maybe_unused]] const StorageID & table_id, [[maybe_unused]] ContextPtr context) override
     {
 #if USE_AVRO && USE_PARQUET
         auto datalake_database = tryGetDataLakeDatabase(table_id, context);
@@ -511,7 +510,6 @@ public:
         datalake_database->applyCatalogSpecificConfiguration(*this);
         return args;
 #else
-        UNUSED(table_id, context);
         return {};
 #endif
     }

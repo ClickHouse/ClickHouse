@@ -13,7 +13,6 @@
 #include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Core/QueryPlanProtocolDefines.h>
 
 using namespace DB;
 
@@ -55,7 +54,7 @@ QueryPlan makeSourcePlan()
     auto type = make_intrusive<DataTypeUInt64>();
     auto header = std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
     QueryPlan plan;
-    plan.addStep(ReadNothingStep::create(header));
+    plan.addStep(std::make_unique<ReadNothingStep>(header));
     return plan;
 }
 

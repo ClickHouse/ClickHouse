@@ -52,7 +52,6 @@ namespace FailPoints
     extern const char transaction_pause_before_mutation_csn_store[];
     extern const char transaction_rollback_pause_after_mark[];
     extern const char transaction_rollback_reset_removal_tid_fail[];
-    extern const char transaction_commit_pause_before_csn_cas[];
 }
 
 static void checkNotOrdinaryDatabase(const StoragePtr & storage)
@@ -269,11 +268,6 @@ void MergeTreeTransaction::addNewPartAndRemoveCovered(
     }
     else
     {
-        /// Under `leader_election` a follower part refresh (`loadNewlyAppearedParts`, committed with
-        /// `is_refresh`) reaches this path when the leader merged parts. The removal TID is still set
-        /// in memory, so that the covered parts can be removed once this node takes over, but it is
-        /// not persisted: `VersionMetadataOnDisk::storeInfoUnlocked` does not write non-transactional
-        /// version metadata unless `mayMutateSharedStorage`, the leader owns the on-disk metadata.
         if (removal_locks)
         {
             removal_locks->lock(storage, new_part, covered_parts, kind);
@@ -326,15 +320,6 @@ void MergeTreeTransaction::removeOldPart(
                 storages.insert(storage);
                 removing_parts.push_back({storage, part_to_remove, kind, held_lock_fingerprint});
             });
-            return;
-        }
-
-        /// Already locked and registered by this transaction: a caller may register a part ahead of the commit that
-        /// removes it
-        if (part_to_remove->version->getRemovalTIDLockHash() == tid.getHash())
-        {
-            chassert(std::ranges::any_of(removing_parts, [&](const LockedPart & locked) { return locked.part == part_to_remove; }),
-                fmt::format("Part {} is locked for removal by {}, which has not registered it", part_to_remove->name, tid));
             return;
         }
 
@@ -493,8 +478,6 @@ scope_guard MergeTreeTransaction::beforeCommit()
         return mutations == mutations_to_wait;
     }());
 
-    FailPointInjection::pauseFailPoint(FailPoints::transaction_commit_pause_before_csn_cas);
-
     /// Flip to COMMITTING under `commit_gate` so a background merge of this transaction's parts
     /// never sees the state change mid-commit. See `isRunning`.
     {
@@ -573,7 +556,7 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
         removed.part->version->setAndStoreRemovalCSN(assigned_csn);
     }
 
-    /// Test-only pause point: lets `KILL MUTATION` race the CSN store of a committed mutation.
+    /// Test-only pause point: lets `KILL MUTATION` erase a committed mutation before its CSN is stored.
     FailPointInjection::pauseFailPoint(FailPoints::transaction_pause_before_mutation_csn_store);
 
     for (const auto & storage_and_mutation : committed_mutations)
@@ -599,23 +582,7 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
     notifyStateChange();
 }
 
-bool MergeTreeTransaction::claimRollback() noexcept
-{
-    /// Exclusive like `beforeCommit`: a background merge holds the gate across both its commit `multi`
-    /// and the adoption that registers its parts here, so rollback cannot land between the two.
-    bool claimed = false;
-    {
-        std::unique_lock commit_gate_lock{commit_gate};
-        CSN expected = Tx::UnknownCSN;
-        claimed = csn.compare_exchange_strong(expected, Tx::RolledBackCSN);
-    }
-
-    if (claimed)
-        notifyStateChange();
-    return claimed;
-}
-
-MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback(bool already_claimed) noexcept
+MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
@@ -623,10 +590,20 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback(bool already
     TransientStoreRetryScope retry_scope;
     /// A cancelled query or merge must not interrupt this: an escaping exception terminates the server.
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+    /// Exclusive like `beforeCommit`: a background merge holds the gate across both its commit `multi`
+    /// and the adoption that registers its parts here, so rollback cannot land between the two.
+    bool need_rollback = false;
+    {
+        std::unique_lock commit_gate_lock{commit_gate};
+        CSN expected = Tx::UnknownCSN;
+        need_rollback = csn.compare_exchange_strong(expected, Tx::RolledBackCSN);
+    }
 
     /// Check that it was not rolled back concurrently
-    if (!already_claimed && !claimRollback())
+    if (!need_rollback)
         return RollbackResult::NotNeeded;
+
+    notifyStateChange();
 
     /// The transaction reads as rolled back, but no removal stamp is cleared yet.
     FailPointInjection::pauseFailPoint(FailPoints::transaction_rollback_pause_after_mark);

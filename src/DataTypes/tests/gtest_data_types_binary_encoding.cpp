@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <Formats/FormatSettings.h>
-#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -121,7 +120,7 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(DataTypeFactory::instance().get("Variant(String, UInt32, Date32)"));
     check(make_intrusive<DataTypeDynamic>());
     check(make_intrusive<DataTypeDynamic>(10));
-    check(make_intrusive<DataTypeDynamic>(ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT));
+    check(make_intrusive<DataTypeDynamic>(255));
     check(DataTypeFactory::instance().get("Bool"));
     check(DataTypeFactory::instance().get("SimpleAggregateFunction(sum, UInt64)"));
     check(DataTypeFactory::instance().get("SimpleAggregateFunction(maxMap, Tuple(Array(UInt32), Array(UInt32)))"));

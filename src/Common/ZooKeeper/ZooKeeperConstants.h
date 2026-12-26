@@ -57,7 +57,6 @@ enum class OpNum : int32_t
     ListRecursive = 507,
     ListWithOptions = 508,
     EnablePipelinedRequests = 509,
-    Increment = 510,
 
     SessionID = 997, /// Special internal request
 };

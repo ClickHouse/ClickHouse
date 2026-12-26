@@ -1,9 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/IOutputFormat.h>
-#include <Processors/Formats/Impl/TextOutputColumn.h>
 #include <Formats/FormatSettings.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <string>
 
@@ -34,11 +32,8 @@ private:
 
     const FormatSettings format_settings;
     Serializations serializations;
-    DataTypes types;
-    VectorWithMemoryTracking<TextOutputColumn> chunk_columns;
 
-    template <bool with_number_columns>
-    void writeRow(size_t row_idx, WriteBufferFromOwnString & text_out);
+    void writeRow(const Columns & columns, size_t row_idx, WriteBufferFromOwnString & text_out);
     void write(Chunk chunk, PortKind port_kind);
 };
 

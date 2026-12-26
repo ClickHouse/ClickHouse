@@ -32,8 +32,9 @@ DistributedExecutionFormatsVersion getDistributedExecutionFormats(UInt64 version
 
 UInt64 distributedExecutionFormatsVersionOfPlanVersion(UInt64 plan_version)
 {
-    /// Plan version 21 is release 26.11 and 22 is release 26.12. 23 is 26.12 with the backport of the plan format, and the 27.1 builds
-    /// before plan version 24. Their builds before the setting send none.
+    /// Plan version 21 is release 26.11. Plan versions 22 and 23 are release 26.12, whose builds before the setting send none:
+    /// 26.12 writes plan version 23 since the backport of the plan format (https://github.com/ClickHouse/ClickHouse/pull/141455),
+    /// with the same formats as at plan version 22.
     if (plan_version <= 21)
         return 1;
     if (plan_version <= 23)

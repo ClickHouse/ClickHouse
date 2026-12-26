@@ -210,7 +210,8 @@ private:
         const size_t value_slot = plan.argument(ticks_type);
         plan.argument(arguments[1].type);
         plan.argument(arguments[2].type);
-        const size_t nanoseconds = plan.narrowToInt64(plan.toNanoseconds(value_slot, kind));
+        const size_t scale = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+        const size_t nanoseconds = plan.step("multiply", {value_slot, scale});
         plan.step("toIntervalNanosecond", {nanoseconds});
         return std::move(plan).finish(name, arguments);
     }

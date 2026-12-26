@@ -77,7 +77,7 @@ DirectoryWatcherBase::DirectoryWatcherBase(
             (*settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds());
         watch_state->followed_files = owner.read_files;
 
-        watch_state->dir_fd = ::open(path.c_str(), O_EVTONLY | O_CLOEXEC);
+        watch_state->dir_fd = ::open(path.c_str(), O_EVTONLY);
         if (watch_state->dir_fd == -1)
             ErrnoException::throwFromPath(ErrorCodes::IO_SETUP_ERROR, path, "Cannot open directory to watch");
 #endif
@@ -393,7 +393,7 @@ void DirectoryWatcherBase::syncFileWatches(DarwinDirectoryWatchState::Listing & 
             /// the kernel will remove the fd from kqueue's watch automatically when the fd is closed
             watch_state->unwatchFile(it);
         }
-        int fd = ::open((std::filesystem::path(path) / name).c_str(), O_EVTONLY | O_CLOEXEC);
+        int fd = ::open((std::filesystem::path(path) / name).c_str(), O_EVTONLY);
         if (fd == -1)
         {
             /// The file vanished since the scan. Without a watch a same-inode recreate would be invisible and reuse a

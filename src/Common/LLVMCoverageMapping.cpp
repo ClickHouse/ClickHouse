@@ -98,14 +98,9 @@ std::vector<FilenameTable> parseCovMapFilenames(
         {
             const uintptr_t off = static_cast<uintptr_t>(p - covmap_data);
             if (off % 8 != 0)
-            {
-                const size_t padding = 8 - (off % 8);
-                if (static_cast<size_t>(section_end - p) < padding)
-                    break;
-                p += padding;
-            }
+                p += 8 - (off % 8);
         }
-        if (section_end - p < 16)
+        if (p + 16 > section_end)
             break;
 
         uint32_t n_records;
@@ -119,7 +114,7 @@ std::vector<FilenameTable> parseCovMapFilenames(
 
         p += 16;
 
-        if (filenames_size > static_cast<size_t>(section_end - p))
+        if (p + filenames_size > section_end)
             break;
 
         const uint8_t * const fnames_start = p;
@@ -150,7 +145,7 @@ std::vector<FilenameTable> parseCovMapFilenames(
         std::string uncompressed;
         if (compressed_len > 0)
         {
-            if (compressed_len > static_cast<size_t>(fnames_end - fp))
+            if (fp + compressed_len > fnames_end)
                 continue;
 
             uncompressed.resize(uncompressed_len);
@@ -169,7 +164,7 @@ std::vector<FilenameTable> parseCovMapFilenames(
         }
         else
         {
-            if (uncompressed_len > static_cast<size_t>(fnames_end - fp))
+            if (fp + uncompressed_len > fnames_end)
                 continue;
             uncompressed.assign(reinterpret_cast<const char *>(fp), uncompressed_len);
             fp += uncompressed_len;
@@ -187,7 +182,7 @@ std::vector<FilenameTable> parseCovMapFilenames(
         {
             bool ok2 = true;
             const uint64_t len = readULEB128(up, uend, ok2);
-            if (!ok2 || len > static_cast<size_t>(uend - up))
+            if (!ok2 || up + len > uend)
                 break;
             filenames.emplace_back(reinterpret_cast<const char *>(up), static_cast<size_t>(len));
             up += len;
@@ -251,7 +246,7 @@ std::vector<CoverageRegion> readLLVMCoverageMapping(const char * binary_path)
     }
 
     /// Bounds check: verify section header table fits in the file.
-    if (elf->e_shoff > size || static_cast<size_t>(elf->e_shnum) * sizeof(Elf64_Shdr) > size - elf->e_shoff)
+    if (elf->e_shoff + static_cast<size_t>(elf->e_shnum) * sizeof(Elf64_Shdr) > size)
     {
         cleanup();
         return result;
@@ -260,8 +255,8 @@ std::vector<CoverageRegion> readLLVMCoverageMapping(const char * binary_path)
     const Elf64_Shdr * const shdrs =
         reinterpret_cast<const Elf64_Shdr *>(base + elf->e_shoff);
 
-    /// Bounds check: verify the string table section is within the file.
-    if (shdrs[elf->e_shstrndx].sh_offset >= size || shdrs[elf->e_shstrndx].sh_size > size - shdrs[elf->e_shstrndx].sh_offset)
+    /// Bounds check: verify the string table section offset is within the file.
+    if (shdrs[elf->e_shstrndx].sh_offset >= size)
     {
         cleanup();
         return result;
@@ -361,14 +356,9 @@ std::vector<CoverageRegion> readLLVMCoverageMapping(const char * binary_path)
         {
             const uintptr_t off = static_cast<uintptr_t>(p - covfun_data);
             if (off % 8 != 0)
-            {
-                const size_t padding = 8 - (off % 8);
-                if (static_cast<size_t>(end - p) < padding)
-                    break;
-                p += padding;
-            }
+                p += 8 - (off % 8);
         }
-        if (end - p < 28)
+        if (p + 28 > end)
             break;
 
         int64_t  name_ref_raw;
@@ -384,7 +374,7 @@ std::vector<CoverageRegion> readLLVMCoverageMapping(const char * binary_path)
         const uint64_t name_hash = static_cast<uint64_t>(name_ref_raw);
         p += 28;
 
-        if (data_size > static_cast<size_t>(end - p))
+        if (p + data_size > end)
             break;
 
         const uint8_t * const mp   = p;

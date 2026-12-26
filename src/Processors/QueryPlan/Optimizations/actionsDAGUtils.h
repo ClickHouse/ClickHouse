@@ -21,9 +21,6 @@ namespace DB
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG::Node * predicate);
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name);
 
-/// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
-VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
-
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
@@ -211,10 +208,5 @@ bool allOutputsDependsOnlyOnAllowedNodes(
     const ActionsDAG::NodeRawConstPtrs & key_nodes, const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches);
 bool allOutputsDependsOnlyOnAllowedNodes(
     const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches, const ActionsDAG::Node * node, NodeMap & visited);
-
-/// Names of the outputs computed with a JIT-compiled function. The pipeline can have a full column for such an output
-/// where the output header of the step, computed before compilation, has a constant.
-/// An input named in `compiled_inputs` counts as computed with a JIT-compiled function.
-NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs = nullptr);
 
 }

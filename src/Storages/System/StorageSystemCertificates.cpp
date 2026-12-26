@@ -100,10 +100,10 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
         /// must not make the whole table unreadable: this table exists to show what the trust store
         /// contains, and a single unreadable file would otherwise hide all of it.
         const std::string path = pathToGenericString(dir_entry.path());
-        std::optional<X509Certificate> cert;
         try
         {
-            cert.emplace(path);
+            X509Certificate cert(path);
+            populateTable(cert, res_columns, path, def, protocol);
         }
         catch (...)
         {
@@ -112,10 +112,7 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
                 "Cannot read the certificate {}: {}",
                 path,
                 getCurrentExceptionMessage(false));
-            continue;
         }
-
-        populateTable(*cert, res_columns, path, def, protocol);
     }
 }
 
@@ -181,7 +178,7 @@ void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_c
         return ssl_context->getCAPaths();
     };
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
 
     try
     {

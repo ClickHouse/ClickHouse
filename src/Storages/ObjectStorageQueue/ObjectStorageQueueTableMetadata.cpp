@@ -126,7 +126,10 @@ String ObjectStorageQueueTableMetadata::toString() const
     json.set("partition_component", partition_component);
     json.set("source_hash", source_hash);
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 ObjectStorageQueueAction ObjectStorageQueueTableMetadata::actionFromString(const std::string & action)

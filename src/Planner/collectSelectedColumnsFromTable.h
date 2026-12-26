@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

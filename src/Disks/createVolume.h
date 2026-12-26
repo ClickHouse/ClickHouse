@@ -8,7 +8,7 @@ namespace DB
 VolumePtr createVolumeFromReservation(const ReservationPtr & reservation, VolumePtr other_volume);
 
 VolumePtr createVolumeFromConfig(
-    const String & name_,
+    String name_,
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix,
     DiskSelectorPtr disk_selector
