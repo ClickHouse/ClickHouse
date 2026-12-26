@@ -69,7 +69,7 @@ MarkRanges splitRanges(const MarkRanges & ranges, size_t max_granules_in_range)
 
         while (begin < range.end)
         {
-            size_t next = std::min<size_t>(range.end, begin + max_granules_in_range);
+            size_t next = begin + std::min<size_t>(max_granules_in_range, range.end - begin);
             split_ranges.emplace_back(begin, next);
             begin = next;
         }

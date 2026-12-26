@@ -25,8 +25,8 @@ DataTypePtr stagedType(const Block & header, size_t position)
 /// the arguments of an aggregate come from one row of the record, so every aggregate that is not compared
 /// links its arguments, and the aggregate of an ordering group links them to its slot as well. A set's base,
 /// whose row the fields of its columns hold, is its lowest slot, and a set that no slot reads has none. A
-/// column that every row of a record repeats, the single numeric key's or a compared aggregate's, has the same
-/// value in every row, so it links nothing. For example, under `argMax(x, t), argMin(x, t), max(u), any(v)`
+/// column that every row of a record repeats, the single non-float numeric key's or a compared aggregate's, has
+/// the same value in every row, so it links nothing. For example, under `argMax(x, t), argMin(x, t), max(u), any(v)`
 /// slots 0 and 1 form a set with `x` and `t`, slot 2 one with `u`, and `v` a set of its own.
 class ArgumentSets
 {
@@ -209,12 +209,16 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
     std::span<const size_t> compared_aggregates)
 {
     auto layout = std::make_unique<AdaptiveArgumentLayout>();
-    /// Every row of a record has the value of a single numeric key. When the records store the key as a
-    /// fixed-width value, it holds the argument's exact bytes. Other key layouts may pack several fields or null
-    /// markers, so their arguments need separate storage.
+    /// Every row of a record has the value of a single numeric key, unless it is a float: `-0.` and `0.` are one
+    /// key, stored as `0.`. When the records store the key as a fixed-width value, it holds the argument's exact
+    /// bytes. Other key layouts may pack several fields or null markers, so their arguments need separate storage.
     std::optional<size_t> key_position;
-    if (keys_positions.size() == 1 && stagedType(header, keys_positions.front())->isValueRepresentedByNumber())
-        key_position = keys_positions.front();
+    if (keys_positions.size() == 1)
+    {
+        const auto key_type = stagedType(header, keys_positions.front());
+        if (key_type->isValueRepresentedByNumber() && !isFloat(key_type))
+            key_position = keys_positions.front();
+    }
     ArgumentSets sets(aggregates_positions, aggregate_slots, compared_aggregates, key_position);
     layout->num_positions = sets.positionsEnd();
 
