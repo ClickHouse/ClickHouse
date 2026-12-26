@@ -99,7 +99,6 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsBool use_legacy_to_time;
     extern const SettingsBool data_type_default_nullable;
-    extern const SettingsBool prefer_column_name_to_alias;
 }
 
 namespace ServerSetting
@@ -1357,6 +1356,62 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
     }
 }
 
+namespace
+{
+
+/// Returns whether a name is a column that the statement `commands` keeps or adds, or a subcolumn of one that is stored. Not if it is
+/// also the name of a `Nested`, or of a column that the statement drops or renames: then it means something else after the statement.
+/// Without `metadata`, a dotted name can be qualified with a table instead, so it does not count.
+std::function<bool(const String &)> getColumnCheckForStoredExpressions(const IAST & commands, const StorageMetadataHandle & metadata)
+{
+    if (!metadata)
+        return [](const String & name) { return !name.contains('.'); };
+
+    ColumnsDescription columns = metadata->getColumns();
+    NameSet nested_names;
+    const auto add_nested_names = [&](const String & name)
+    {
+        for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+            nested_names.insert(name.substr(0, pos));
+    };
+    for (const auto & column : columns)
+        add_nested_names(column.name);
+
+    Names removed_names;
+    for (const auto & child : commands.children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::ADD_COLUMN)
+        {
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            const auto type = declaration.getType() ? DataTypeFactory::instance().tryGet(declaration.getType()) : nullptr;
+            const bool may_be_nested = !type || isNested(type);
+            add_nested_names(may_be_nested ? declaration.name + "." : declaration.name);
+            if (!may_be_nested && !command.if_not_exists && !columns.has(declaration.name))
+            {
+                ColumnDescription column(declaration.name, type);
+                column.default_desc.kind = toColumnDefaultKind(declaration.default_specifier);
+                columns.add(std::move(column));
+            }
+        }
+        else if (command.type == ASTAlterCommand::DROP_COLUMN)
+            removed_names.push_back(getIdentifierName(command.column));
+        else if (command.type == ASTAlterCommand::RENAME_COLUMN)
+        {
+            removed_names.push_back(getIdentifierName(command.column));
+            add_nested_names(getIdentifierName(command.rename_to));
+        }
+    }
+
+    return [columns, nested_names, removed_names](const String & name)
+    {
+        return (columns.has(name) || columns.hasSubcolumn(GetColumnsOptions::AllPhysical, name)) && !nested_names.contains(name)
+            && std::ranges::none_of(removed_names, [&](const String & removed) { return name == removed || name.starts_with(removed + "."); });
+    };
+}
+
+}
+
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
@@ -1383,32 +1438,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
-
-    /// The default of a column is analyzed over the columns that the table has after the whole statement.
-    NameSet all_columns_added_by_statement;
-    NameSet nested_added_by_statement;
-    const auto add_nested_of = [&](const String & name)
-    {
-        if (const size_t pos = name.rfind('.'); pos != String::npos)
-            nested_added_by_statement.insert(name.substr(0, pos));
-    };
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-        if (command.type == ASTAlterCommand::ADD_COLUMN && command.col_decl)
-        {
-            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
-            if (!command.if_not_exists)
-                all_columns_added_by_statement.insert(declaration.name);
-            const auto type = declaration.getType() ? DataTypeFactory::instance().tryGet(declaration.getType()) : nullptr;
-            if (!type || isNested(type))
-                nested_added_by_statement.insert(declaration.name);
-            else
-                add_nested_of(declaration.name);
-        }
-        else if (command.type == ASTAlterCommand::RENAME_COLUMN && command.rename_to)
-            add_nested_of(command.rename_to->as<const ASTIdentifier &>().name());
-    }
+    std::function<bool(const String &)> is_column_for_stored_expressions;
 
     for (const auto & child : alter.command_list->children)
     {
@@ -1438,23 +1468,19 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
         {
             const StorageID table_id(alter.getDatabase(), alter.getTable());
-            /// The table that the query of a projection is analyzed over is named `system.one`.
-            const Strings other_table_names
-                = command.type == ASTAlterCommand::ADD_PROJECTION ? Strings{"one", "system.one"} : Strings{};
-            const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, table_id, metadata, getContext(), columns_added_by_statement, other_table_names);
+            const Names columns_read
+                = getColumnsReadByExpressionsOverTable(expressions, table_id, metadata, getContext(), columns_added_by_statement);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
 
             const bool stores_expression = command.type != ASTAlterCommand::UPDATE && command.type != ASTAlterCommand::DELETE;
+            if (stores_expression && !is_column_for_stored_expressions)
+                is_column_for_stored_expressions = getColumnCheckForStoredExpressions(*alter.command_list, metadata);
+
             /// The subqueries of a projection or a constraint run without the user.
             const bool has_unchecked_subqueries = (command.projection_decl || command.constraint_decl) && readThroughSubquery(expressions);
-            /// The default of a column is analyzed with the settings of any query that computes it, a projection with those of the server.
-            const bool prefer_column_name_to_alias = command.col_decl
-                || (command.projection_decl && getContext()->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias]);
             if (has_unchecked_subqueries
-                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, metadata, all_columns_added_by_statement,
-                        nested_added_by_statement, other_table_names, prefer_column_name_to_alias))
+                || (stores_expression && mayReadColumnsAddedLater(expressions, table_id, is_column_for_stored_expressions))
                 || mayReadAnyColumn(expressions, getContext()))
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

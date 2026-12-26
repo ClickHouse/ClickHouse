@@ -1,15 +1,13 @@
 -- denied: expressions reading columns without SELECT
 -- denied: a matcher or the name of a Nested in a projection, a constraint or a column, which also read the columns that are added later
--- denied: an alias in the default of a column
+-- denied: an alias
 -- denied: a subquery or a table after IN
 -- denied: a column with the internal name of the table
 -- denied: a name that is not a column of the table
+-- denied: a virtual column, a name that means something else after the statement, a subcolumn of an ALIAS column
 -- denied: a name that can become a SQL function
 -- denied: ON CLUSTER
--- an alias of a projection: denied only if the server prefers a column that is added later
-prefer_column_name_to_alias = 1	['l3']
-prefer_column_name_to_alias = 0	['l1','l2','l3','l4']
--- allowed: granted columns, count(*), ASSUME over granted columns, a column of the same statement, IN with a list
+-- allowed: granted columns, count(*), ASSUME over granted columns, a column of the same statement, a subcolumn, IN with a list
 -- allowed: UPDATE that reads a field through a matcher, or a column named one
 (\'s_1\',\'p_1\')
 field_1
@@ -17,6 +15,8 @@ field_1
 public_1_public_1
 -- allowed after GRANT: the columns by name, then the matcher and the subquery with the whole table
 index	a1
+index	a16
+index	a17
 index	a2
 index	a7
 index	a8
@@ -31,6 +31,7 @@ projection	a4
 projection	a9
 projection	g3
 projection	g4
+projection	g7
 constraint	a5	length(public) > 0
 constraint	a6	public != \'\'
 constraint	existing	id < 1000

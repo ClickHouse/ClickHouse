@@ -57,8 +57,6 @@ struct CollectedNames
 
     /// The identifiers as written, except the parameters of lambdas and the names of tables.
     NameSet names_as_written;
-
-    Strings other_table_names;
 };
 
 /// Stored expressions (`DEFAULT`, `ALIAS`, `TTL`) are analyzed against a table with one of these names: `dummy.s` is the column `s`.
@@ -66,7 +64,7 @@ constexpr std::array<std::string_view, 4> placeholder_table_names
     = {"dummy", "dummy.dummy", "_analyze_expression_table", "_analyze_expression_db._analyze_expression_table"};
 
 /// Every reading of a name without the qualifier of the table: on `x.x`, `x.x.s` is `x.s` and `s`. A table name may have dots.
-Strings withoutTableQualifier(const Strings & parts, const StorageID & table_id, const Strings & other_table_names)
+Strings withoutTableQualifier(const Strings & parts, const StorageID & table_id)
 {
     Strings names;
     for (size_t size = 1; size < parts.size(); ++size)
@@ -74,7 +72,7 @@ Strings withoutTableQualifier(const Strings & parts, const StorageID & table_id,
         const auto qualifier_end = parts.begin() + size;
         const String qualifier = fmt::format("{}", fmt::join(parts.begin(), qualifier_end, "."));
         if (qualifier == table_id.table_name || (table_id.hasDatabase() && qualifier == table_id.getFullNameNotQuoted())
-            || std::ranges::contains(placeholder_table_names, qualifier) || std::ranges::contains(other_table_names, qualifier))
+            || std::ranges::contains(placeholder_table_names, qualifier))
             names.push_back(fmt::format("{}", fmt::join(qualifier_end, parts.end(), ".")));
     }
     return names;
@@ -118,7 +116,7 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         /// `w.tup.s` in `tup -> w.tup.s` reads the column `tup`: the analyzer resolves a name qualified with the table
         /// before it looks at the parameters of the lambda, while the stripped copy sees `tup.s`, a field of the
         /// parameter. So the name without the qualifier counts as written too.
-        for (const String & rest : withoutTableQualifier(identifier->name_parts, table_id, collected.other_table_names))
+        for (const String & rest : withoutTableQualifier(identifier->name_parts, table_id))
             collected.dotted_names_as_written.insert(rest);
     }
 
@@ -173,10 +171,9 @@ void translateQualifiedNames(ASTPtr & expression, const StorageID & table_id)
 
 /// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
 /// aliases, the tables and the prefix of the table are dealt with, the dotted ones as written, and the operands of `IN`.
-CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id, const Strings & other_table_names)
+CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id)
 {
     CollectedNames collected;
-    collected.other_table_names = other_table_names;
     for (const auto & expression : expressions)
     {
         if (!expression)
@@ -257,7 +254,7 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     /// a column is, `db.x` as the subcolumn `x` of the column `db`.
     for (const auto & operand : collected.in_operands)
     {
-        for (const String & name : withoutTableQualifier({operand.database, operand.table}, table_id, collected.other_table_names))
+        for (const String & name : withoutTableQualifier({operand.database, operand.table}, table_id))
         {
             if (is_column(name))
                 names.push_back(name);
@@ -317,22 +314,19 @@ Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const S
             names.push_back(operand.database);
         if (const String full_name = operand.getFullName(); has_explicit_grant(full_name))
             names.push_back(full_name);
-        for (const String & name : withoutTableQualifier({operand.database, operand.table}, table_id, collected.other_table_names))
+        for (const String & name : withoutTableQualifier({operand.database, operand.table}, table_id))
             add_prefixes(name, /* first_part_always= */ true);
     }
     return names;
 }
 
-/// Whether `name` is `qualifier`, a dot and at least one more part.
-bool isQualifiedWith(std::string_view name, std::string_view qualifier)
-{
-    return name.size() > qualifier.size() && name[qualifier.size()] == '.' && name.starts_with(qualifier);
-}
-
 /// Whether `name` is one of `columns`, or a subcolumn of one of them.
 bool isColumnOrSubcolumnOf(const String & name, const NameSet & columns)
 {
-    return std::ranges::any_of(columns, [&](const String & column) { return name == column || isQualifiedWith(name, column); });
+    return std::ranges::any_of(columns, [&](const String & column)
+    {
+        return name == column || (name.starts_with(column) && name.size() > column.size() && name[column.size()] == '.');
+    });
 }
 
 bool canNameSQLFunction(const ASTPtr & argument, const ContextPtr & context)
@@ -376,50 +370,20 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context)
     });
 }
 
-bool mayReadColumnsAddedLater(
-    const ASTs & expressions,
-    const StorageID & table_id,
-    const StorageMetadataHandle & metadata,
-    const NameSet & columns_added_by_statement,
-    const NameSet & nested_added_by_statement,
-    const Strings & other_table_names,
-    bool prefer_column_name_to_alias)
+bool mayReadColumnsAddedLater(const ASTs & expressions, const StorageID & table_id, const std::function<bool(const String &)> & is_column)
 {
-    const CollectedNames collected = collectNames(expressions, table_id, other_table_names);
-    if (prefer_column_name_to_alias && !collected.aliases.empty())
+    const CollectedNames collected = collectNames(expressions, table_id);
+    if (!collected.aliases.empty() || !collected.in_operands.empty())
         return true;
 
-    /// `dummy.x` is the field `x` of a column `dummy` only while there is one, otherwise it is the column `x`. `a IN db.t` can
-    /// read a column `db` in the same way. So each `ALTER` of such a column changes what the stored expression reads.
-    const auto has_placeholder_qualifier = [&](const String & name)
+    /// `dummy.x` is the field `x` of a column `dummy` only while there is one, otherwise it is the column `x`.
+    static constexpr std::array internal_table_prefixes = {
+        "dummy.", "_analyze_expression_table.", "_analyze_expression_db._analyze_expression_table.", "one.", "system.one."};
+    const auto means_same_column = [&](const String & name)
     {
-        const auto is_qualifier = [&](std::string_view table_name) { return isQualifiedWith(name, table_name); };
-        return std::ranges::any_of(placeholder_table_names, is_qualifier) || std::ranges::any_of(other_table_names, is_qualifier);
+        return is_column(name) && std::ranges::none_of(internal_table_prefixes, [&](const char * prefix) { return name.starts_with(prefix); });
     };
-    if (!collected.in_operands.empty() || std::ranges::any_of(collected.names_as_written, has_placeholder_qualifier))
-        return true;
-
-    /// Also when an alias or a column has the same name: the analyzer may still read the `Nested`.
-    const auto is_nested = [&](const String & name)
-    {
-        const String nested_prefix = name + ".";
-        return (metadata && std::ranges::any_of(metadata->getColumns(), [&](const auto & column) { return column.name.starts_with(nested_prefix); }))
-            || std::ranges::any_of(nested_added_by_statement, [&](const String & nested) { return nested == name || nested.starts_with(nested_prefix); });
-    };
-    if (std::ranges::any_of(collected.identifiers.required_names, [&](const auto & required) { return is_nested(required.first); })
-        || std::ranges::any_of(collected.dotted_names_as_written, is_nested))
-        return true;
-
-    /// A name that is no column yet can become one, also while the statement waits for the lock of the table.
-    NameSet known_names = columns_added_by_statement;
-    for (const auto & [alias, _] : collected.aliases)
-        known_names.insert(alias);
-    const auto is_unknown = [&](const String & name)
-    {
-        return metadata && !metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) && !metadata->isVirtualColumn(name)
-            && !isColumnOrSubcolumnOf(name, known_names);
-    };
-    if (std::ranges::any_of(collected.names_as_written, is_unknown))
+    if (!std::ranges::all_of(collected.names_as_written, means_same_column))
         return true;
 
     return std::ranges::any_of(expressions, [&](const ASTPtr & expression)
@@ -458,10 +422,9 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
-    const NameSet & columns_to_skip,
-    const Strings & other_table_names)
+    const NameSet & columns_to_skip)
 {
-    const CollectedNames collected = collectNames(expressions, table_id, other_table_names);
+    const CollectedNames collected = collectNames(expressions, table_id);
     Names names = metadata
         ? filterColumnNamesWithMetadata(collected, table_id, *metadata)
         : filterColumnNamesWithoutMetadata(collected, table_id, context);

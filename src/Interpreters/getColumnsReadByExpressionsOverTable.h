@@ -6,6 +6,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -16,7 +18,6 @@ namespace DB
 ///    right side of `IN` with the database, and `db.x` is the column `x` of a table named `db`, or the subcolumn `x` of a
 ///    column `db`, when there is no such table;
 ///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
-///  - `one.col` is also checked as `col` when `one` is in `other_table_names`, the names of the table besides its own;
 ///  - the names in `columns_to_skip`, and their subcolumns, are left out.
 ///
 /// Note: `metadata` is null when this host does not have the table, or must not rely on its copy of it (`ON CLUSTER`:
@@ -27,26 +28,16 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageID & table_id,
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
-    const NameSet & columns_to_skip = {},
-    const Strings & other_table_names = {});
+    const NameSet & columns_to_skip = {});
 
 /// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
 /// The text does not show which columns these read, so `SELECT` on the whole table is needed.
 bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 
-/// Whether stored `expressions` may also read columns that are added later: through `*`, `COLUMNS(...)`, an alias with
-/// `prefer_column_name_to_alias`, a name after `IN`, a name with the internal name of the table in front (`dummy.x`), or a name
-/// that is no column in `metadata` or `columns_added_by_statement`, such as the name of a flattened `Nested`.
-/// `nested_added_by_statement`: the `Nested` whose new columns are not in `metadata` yet.
-/// Note: without `metadata`, a name that is no column is not found.
-bool mayReadColumnsAddedLater(
-    const ASTs & expressions,
-    const StorageID & table_id,
-    const StorageMetadataHandle & metadata,
-    const NameSet & columns_added_by_statement,
-    const NameSet & nested_added_by_statement,
-    const Strings & other_table_names,
-    bool prefer_column_name_to_alias);
+/// Whether stored `expressions` may also read columns that are added later. Any name in them that `is_column` does not know (a virtual
+/// column, a flattened `Nested`, `dummy.x`) means a column of that name once there is one, and with `prefer_column_name_to_alias` so
+/// does an alias. `*`, `COLUMNS(...)` and a name after `IN` can read it too.
+bool mayReadColumnsAddedLater(const ASTs & expressions, const StorageID & table_id, const std::function<bool(const String &)> & is_column);
 
 /// Whether `expressions` have a subquery or a table after `IN`. These can read any column, also through a view or `merge()`.
 bool readThroughSubquery(const ASTs & expressions);
