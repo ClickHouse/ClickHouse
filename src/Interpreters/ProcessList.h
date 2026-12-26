@@ -270,9 +270,9 @@ protected:
     /// Called by `ProcessList::insert` once the query has passed admission and the `ProcessList` limits.
     void markAdmitted();
 
-    /// Stops the wait for workload admission, if the query is waiting or is going to wait. The query fails with
-    /// `exception`, or with `QUERY_WAS_CANCELLED` if it is null.
-    void cancelAdmission(const std::exception_ptr & exception);
+    /// The only way to set `is_killed`: also stops the wait for workload admission, if the query is waiting or is going to
+    /// wait. Then it fails with `exception`, or with `QUERY_WAS_CANCELLED` if it is null.
+    void setKilled(const std::exception_ptr & exception);
 
     bool is_internal;
     const bool is_ddl_or_on_cluster_internal;

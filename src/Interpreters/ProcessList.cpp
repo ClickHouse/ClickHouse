@@ -231,9 +231,8 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask queries to cancel. They will check this flag. A query waiting for admission is woken up.
-                    running_query->second->is_killed.store(true, std::memory_order_relaxed);
-                    running_query->second->cancelAdmission(nullptr);
+                    /// Ask queries to cancel. They will check this flag.
+                    running_query->second->setKilled(nullptr);
 
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                     if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
@@ -242,7 +241,8 @@ ProcessList::EntryPtr ProcessList::insert(
                             running_query = user_process_list->second.queries.find(client_info.current_query_id);
                             if (running_query == user_process_list->second.queries.end())
                                 return true;
-                            running_query->second->is_killed.store(true, std::memory_order_relaxed);
+                            /// It can be another query that replaces the same one and has been registered first.
+                            running_query->second->setKilled(nullptr);
                             return false;
                         }))
                     {
@@ -701,8 +701,11 @@ void QueryStatus::markAdmitted()
     execution_watch.restart();
 }
 
-void QueryStatus::cancelAdmission(const std::exception_ptr & exception)
+void QueryStatus::setKilled(const std::exception_ptr & exception)
 {
+    is_killed = true;
+    if (admission_cancellation.isCancelled())
+        return;
     /// A private copy: the caller may still decorate `exception` (e.g. rethrow it with a message added).
     admission_cancellation.cancel(exception
         ? copyMutableException(exception)
@@ -769,13 +772,11 @@ CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::except
 
         LOG_TRACE(getLogger("ProcessList"), "Cancelling the query (reason: {})", reason);
 
-        is_killed = true;
         cancel_reason = reason;
         /// Only ever read (copied) after this, so it must not alias an object a caller still decorates.
         cancellation_exception = exception ? copyMutableException(exception) : nullptr;
+        setKilled(exception);
     }
-
-    cancelAdmission(exception);
 
     std::vector<ExecutorHolderPtr> executors_snapshot;
 
