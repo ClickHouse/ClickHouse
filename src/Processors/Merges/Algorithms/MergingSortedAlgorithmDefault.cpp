@@ -75,12 +75,12 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeImpl(TSortingHeap & queue
             if (limit && total_merged_rows_after_insertion > limit)
                 chunk_num_rows -= total_merged_rows_after_insertion - limit;
 
-            insertChunk(source_num);
+            Chunk merged_chunk = insertChunk(source_num);
 
             /// We will get the next block from the corresponding source, if there is one.
             queue.removeTop();
 
-            auto status = Status(merged_data.pull(), limit_reached);
+            auto status = Status(std::move(merged_chunk), limit_reached);
 
             if (!limit_reached)
                 status.required_source = source_num;

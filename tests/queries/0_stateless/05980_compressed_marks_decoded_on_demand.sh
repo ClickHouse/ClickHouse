@@ -13,9 +13,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #
 # Every pair of tables differs only in the compression of marks, so the difference in the number of decompressed
 # blocks between the tables of a pair is the number of decompressed blocks of marks.
+#
+# The repeated reads have to read the parts: the columns cache would serve them without the marks.
 
 $CLICKHOUSE_LOCAL --query "
-    SET load_marks_asynchronously = 0, max_threads = 1, use_uncompressed_cache = 0;
+    SET load_marks_asynchronously = 0, max_threads = 1, use_uncompressed_cache = 0, use_columns_cache = 0;
 
     -- Marks that compress several times better than they are bit-packed: 6250 marks in 10 compressed blocks per file,
     -- and the blocks of data are small, so the offsets inside them repeat every few marks.

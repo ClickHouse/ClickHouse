@@ -22,6 +22,7 @@
 <tags><tag>long</tag></tags>
 
 <settings>
+    <use_columns_cache>0</use_columns_cache>
     <max_execution_time>0</max_execution_time>
     <use_uncompressed_cache>0</use_uncompressed_cache>
     <max_bytes_ratio_before_external_group_by>0</max_bytes_ratio_before_external_group_by>
@@ -120,14 +121,14 @@
 <query>SELECT SearchPhrase, count() AS c FROM enc_num WHERE SearchPhrase != '' GROUP BY SearchPhrase ORDER BY c DESC, SearchPhrase LIMIT 10 FORMAT Null</query>
 <query>SELECT URL, count() AS c FROM enc_num GROUP BY URL ORDER BY c DESC, URL LIMIT 10 FORMAT Null</query>
 
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_none' 'INSERT INTO enc_w_num_none SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_lz4' 'INSERT INTO enc_w_num_lz4 SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_zstd' 'INSERT INTO enc_w_num_zstd SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_dd' 'INSERT INTO enc_w_num_dd SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_t64' 'INSERT INTO enc_w_num_t64 SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_lz4' 'INSERT INTO enc_w_url_lz4 SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_zstd' 'INSERT INTO enc_w_url_zstd SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
-<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_lc' 'INSERT INTO enc_w_url_lc SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_none' 'INSERT INTO enc_w_num_none SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_lz4' 'INSERT INTO enc_w_num_lz4 SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_zstd' 'INSERT INTO enc_w_num_zstd SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_dd' 'INSERT INTO enc_w_num_dd SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_num_t64' 'INSERT INTO enc_w_num_t64 SELECT EventTime, UserID FROM hits_10m_single'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_lz4' 'INSERT INTO enc_w_url_lz4 SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_zstd' 'INSERT INTO enc_w_url_zstd SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
+<query type="shell"><![CDATA[for q in 'TRUNCATE TABLE enc_w_url_lc' 'INSERT INTO enc_w_url_lc SELECT URL FROM hits_10m_single WHERE CounterID < 57'; do ${CLICKHOUSE_CURL} "${CLICKHOUSE_URL}?max_threads=1&max_insert_threads=1&min_insert_block_size_rows=20000000&min_insert_block_size_bytes=0&use_columns_cache=0" --data-binary "$q"; done]]></query>
 
 <drop_query>DROP TABLE IF EXISTS enc_num, enc_url, enc_w_num_none, enc_w_num_lz4, enc_w_num_zstd, enc_w_num_dd, enc_w_num_t64, enc_w_url_lz4, enc_w_url_zstd, enc_w_url_lc SYNC</drop_query>
 
