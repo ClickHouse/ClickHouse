@@ -31,8 +31,10 @@
 #include <Poco/String.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
 #include <ranges>
 
 namespace DB
@@ -90,6 +92,12 @@ namespace
 
         explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
         {
+            for (const auto & [path, _] : paths)
+            {
+                auto it = std::ranges::find_if_not(path, DataTypeTuple::isValidElementName);
+                if (it != path.end())
+                    json_objects.emplace(path.begin(), it);
+            }
         }
 
         DataTypeJSONPaths() = default;
@@ -127,6 +135,8 @@ namespace
 
         bool merge(const DataTypeJSONPaths & rhs, std::function<void(DataTypePtr & type1, DataTypePtr & type2)> transform_types)
         {
+            json_objects.insert(rhs.json_objects.begin(), rhs.json_objects.end());
+
             for (const auto & [rhs_path, rhs_type] : rhs.paths)
             {
                 auto [it, inserted] = paths.insert({rhs_path, rhs_type});
@@ -140,7 +150,7 @@ namespace
                         transform_types(type, rhs_type_copy);
                         /// If types for the same path are different even after transform, we cannot merge these objects,
                         /// unless the path is inside an object that will be JSON.
-                        if (!type->equals(*rhs_type_copy) && !isInsideJSON(rhs_path, paths) && !isInsideJSON(rhs_path, rhs.paths))
+                        if (!type->equals(*rhs_type_copy) && !isInsideJSON(rhs_path))
                             return false;
                     }
                 }
@@ -186,18 +196,18 @@ namespace
         }
 
     private:
-        /// Whether an object on this path has a key that makes it JSON (see PathNode::getType).
-        static bool isInsideJSON(const VectorWithMemoryTracking<String> & path, const Paths & all_paths)
+        /// Whether the path is inside an object that becomes JSON.
+        bool isInsideJSON(const VectorWithMemoryTracking<String> & path) const
         {
-            for (const auto & [other_path, _] : all_paths)
+            if (json_objects.empty())
+                return false;
+
+            VectorWithMemoryTracking<String> object;
+            for (const auto & name : path)
             {
-                for (size_t i = 0; i != std::min(path.size(), other_path.size()); ++i)
-                {
-                    if (!DataTypeTuple::isValidElementName(other_path[i]))
-                        return true;
-                    if (other_path[i] != path[i])
-                        break;
-                }
+                if (json_objects.contains(object))
+                    return true;
+                object.push_back(name);
             }
             return false;
         }
@@ -263,6 +273,8 @@ namespace
         };
 
         Paths paths;
+        /// Paths of the objects that have a key that makes them JSON (see PathNode::getType).
+        UnorderedSetWithMemoryTracking<VectorWithMemoryTracking<String>, PathHash> json_objects;
     };
 
     void updateTypeIndexes(DataTypes & data_types, TypeIndexesSet & type_indexes)
@@ -684,6 +696,38 @@ namespace
         }
     }
 
+    /// If we have both JSON and named Tuples, change the Tuples to JSON, because it can hold any object.
+    void transformJSONAndNamedTuplesToJSON(DataTypes & data_types, TypeIndexesSet & type_indexes)
+    {
+        if (!type_indexes.contains(TypeIndex::Object) || !type_indexes.contains(TypeIndex::Tuple))
+            return;
+
+        auto json_type = *std::ranges::find_if(data_types, [](const auto & type) { return isObject(type); });
+        for (auto & type : data_types)
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+            if (tuple_type && tuple_type->hasExplicitNames())
+                type = json_type;
+        }
+
+        updateTypeIndexes(data_types, type_indexes);
+    }
+
+    /// A Nullable named Tuple that was changed to JSON must not stay Nullable, unless the setting asks for Nullable JSON.
+    void removeNullableFromJSON(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings)
+    {
+        if (settings.schema_inference_make_json_columns_nullable || !type_indexes.contains(TypeIndex::Nullable))
+            return;
+
+        for (auto & type : data_types)
+        {
+            if (auto nested_type = removeNullable(type); isObject(nested_type))
+                type = nested_type;
+        }
+
+        updateTypeIndexes(data_types, type_indexes);
+    }
+
     void mergeNamedTuples(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
         if (!type_indexes.contains(TypeIndex::Tuple))
@@ -811,7 +855,11 @@ namespace
                 transformMapsAndStringsToStrings(data_types, type_indexes);
 
             if (json_info && json_info->allow_merging_named_tuples)
+            {
+                transformJSONAndNamedTuplesToJSON(data_types, type_indexes);
+                removeNullableFromJSON(data_types, type_indexes, settings);
                 mergeNamedTuples(data_types, type_indexes, settings, json_info);
+            }
 
             if (settings.try_infer_variant)
                 transformVariant(data_types, type_indexes);

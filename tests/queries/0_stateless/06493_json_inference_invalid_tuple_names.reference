@@ -28,6 +28,13 @@ d	JSON
 d	JSON					
 {"":1,"a":1}
 {"":1,"a":[1]}
+d	JSON					
+-- Union of a file with a named Tuple and a file with JSON
+d	JSON					
+{"":2}
+{"a":1}
+{"":2}
+{"a":1}
 -- Variant
 d	Array(Variant(Int64, JSON))					
 ['{"":0}',1]

@@ -36,7 +36,15 @@ DESC format(JSONEachRow, '{"d":{"":1}}, {"d":{"":[1]}}');
 SELECT * FROM format(JSONEachRow, '{"d":{"":1}}, {"d":{"":[1]}}');
 DESC format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":[1]}}');
 SELECT * FROM format(JSONEachRow, '{"d":{"":1,"a":1}}, {"d":{"":1,"a":[1]}}');
+DESC format(JSONEachRow, '{"d":{"a":1}}, {"d":{"":1,"a":[1]}}');
 DESC format(JSONEachRow, '{"d":{"x":{"":1},"a":1}}, {"d":{"x":{"":1},"a":[1]}}'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+
+SELECT '-- Union of a file with a named Tuple and a file with JSON';
+INSERT INTO FUNCTION file(currentDatabase() || '_06493_1.jsonl', TSVRaw, 's String') SELECT '{"d":{"a":1}}' SETTINGS engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_06493_2.jsonl', TSVRaw, 's String') SELECT '{"d":{"":2}}' SETTINGS engine_file_truncate_on_insert = 1;
+DESC file(currentDatabase() || '_06493_{1,2}.jsonl', JSONEachRow) SETTINGS schema_inference_mode = 'union';
+SELECT d FROM file(currentDatabase() || '_06493_{1,2}.jsonl', JSONEachRow) ORDER BY toString(d) SETTINGS schema_inference_mode = 'union';
+SELECT d FROM file(currentDatabase() || '_06493_{1,2}.jsonl', JSONEachRow) ORDER BY toString(d) SETTINGS schema_inference_mode = 'union', input_format_try_infer_variants = 1;
 
 SELECT '-- Variant';
 DESC format(JSONEachRow, '{"d":[{"":0}, 1]}') SETTINGS input_format_try_infer_variants = 1;
