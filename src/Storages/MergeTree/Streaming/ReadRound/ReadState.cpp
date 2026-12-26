@@ -11,16 +11,15 @@
 namespace DB
 {
 
-ReadState::ReadState(const StreamSettings & stream_settings_, const MonotonicClock & clock_)
+ReadState::ReadState(const StreamSettings & stream_settings_)
     : stream_settings(stream_settings_)
-    , clock(clock_)
     , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
 {
 }
 
 void ReadState::startReadRound(const ClassifiedPartitions & partitions)
 {
-    const auto now = clock.now();
+    const auto now = std::chrono::steady_clock::now();
 
     last_round_active_partitions = partitions.pending_partitions;
     last_round_active_partitions->insert_range(partitions.caught_up_partitions);
@@ -40,13 +39,13 @@ void ReadState::finishReadRound(const ClassifiedPartitions & partitions, const s
 
 void ReadState::updatePartitionCursor(const std::string & partition, PartitionCursor cursor)
 {
-    partition_last_read_time[partition] = clock.now();
+    partition_last_read_time[partition] = std::chrono::steady_clock::now();
     partition_cursors[partition] = cursor;
 }
 
 void ReadState::updatePartitionWatermark(const std::string & partition, Field watermark)
 {
-    partition_last_read_time[partition] = clock.now();
+    partition_last_read_time[partition] = std::chrono::steady_clock::now();
     partition_watermarks[partition] = std::move(watermark);
 }
 
@@ -66,7 +65,7 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
     std::erase_if(partition_last_read_time, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
     std::erase_if(partition_watermarks, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
 
-    const auto now = clock.now();
+    const auto now = std::chrono::steady_clock::now();
     for (const auto & partition_id : table_partitions)
     {
         partition_cursors.try_emplace(partition_id, PartitionCursor{});
@@ -83,12 +82,12 @@ bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
 int64_t ReadState::calculateTimeToNextIdle() const
 {
     const auto & time_settings = stream_settings.time;
-    const auto now = clock.now();
+    const auto now = std::chrono::steady_clock::now();
 
     if (!time_settings || time_settings->idle_timeout.count() == 0 || !last_round_active_partitions)
         return -1;
 
-    std::optional<std::chrono::system_clock::time_point> next_idle_time;
+    std::optional<std::chrono::steady_clock::time_point> next_idle_time;
     for (const auto & [partition_id, last_read_time] : partition_last_read_time)
     {
         if (!last_round_active_partitions->contains(partition_id))
@@ -135,7 +134,7 @@ Field ReadState::getGlobalWatermark() const
 
 bool ReadState::isPartitionIdle(const std::string & partition) const
 {
-    const auto now = clock.now();
+    const auto now = std::chrono::steady_clock::now();
 
     if (!stream_settings.time)
         return false;
