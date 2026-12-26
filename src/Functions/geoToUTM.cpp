@@ -39,7 +39,8 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+        /// The default value of an explicit zone is 0, outside the valid range [1, 60].
+        return arguments.size() == 2;
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
