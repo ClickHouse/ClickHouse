@@ -7,11 +7,12 @@ SET query_plan_optimize_join_order_randomize = 0;
 SET use_hash_table_stats_for_join_reordering = 0;
 SET enable_parallel_replicas = 0;
 SET automatic_parallel_replicas_mode = 0;
+SET materialize_statistics_on_insert = 1;
 
-CREATE TABLE tp (id UInt64, k String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tp (id UInt64, k String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE tp_small (id UInt64, k String) ENGINE = MergeTree ORDER BY id;
-CREATE TABLE tw (src String, k String, brand String) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE tc (src String, id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tw (src String, k String, brand String) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE tc (src String, id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic, uniq_v2';
 INSERT INTO tp SELECT number % 1000, 'k' || toString(number % 1000) FROM numbers(100000);
 INSERT INTO tp_small SELECT number, '' FROM numbers(10000);
 INSERT INTO tw SELECT 'wlr', 'k' || toString(number), 'b' FROM numbers(1000);
@@ -138,14 +139,17 @@ WHERE explain ILIKE '%Selectivity: estimated (NDV) 1';
 
 -- An `ANY` join keeps one row per row of its preserved side, also on a constant key, so the join above it builds from it.
 -- `query_plan_remove_unused_joins = 0` keeps the `ANY` join, whose right side is not read.
+-- The join above gets the row count of the `ANY` join only with column statistics.
 SELECT 'any join', countIf(explain ILIKE '%Output rows: estimated 1.00 thousand%'), countIf(explain ILIKE '%tp[%] ⋈ (s)%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT w.k AS k FROM w ANY LEFT JOIN r ON r.src = w.src) AS s JOIN tp ON tp.k = s.k
-    SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0, query_plan_remove_unused_joins = 0);
+    SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0, query_plan_remove_unused_joins = 0,
+        use_statistics = 1, min_marks_per_part_to_load_statistics = 0);
 
 SELECT 'any join, greedy', countIf(explain ILIKE '%Output rows: estimated 1.00 thousand%'), countIf(explain ILIKE '%tp[%] ⋈ (s)%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT w.k AS k FROM w ANY LEFT JOIN r ON r.src = w.src) AS s JOIN tp ON tp.k = s.k
     SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0,
-        query_plan_optimize_join_order_algorithm = 'greedy', query_plan_remove_unused_joins = 0);
+        query_plan_optimize_join_order_algorithm = 'greedy', query_plan_remove_unused_joins = 0,
+        use_statistics = 1, min_marks_per_part_to_load_statistics = 0);
 
 -- A semi join on a constant key, reordered with the other joins, does not multiply rows either: it keeps the key-join cost.
 SELECT 'semi join', count() FROM (EXPLAIN PLAN
