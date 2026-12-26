@@ -111,7 +111,8 @@ namespace DB
                     insert<Float64>(column, string_value);
                     break;
                 case ValueType::vtString:
-                    assert_cast<ColumnString &>(column).insert(parse<String>(string_value));
+                    /// Redis bulk strings are length-prefixed and contain the original bytes.
+                    assert_cast<ColumnString &>(column).insertData(string_value.data(), string_value.size());
                     break;
                 case ValueType::vtDate:
                     assert_cast<ColumnUInt16 &>(column).insertValue(parse<LocalDate>(string_value).getDayNum());
