@@ -10,6 +10,8 @@
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <span>
+
 
 namespace DB
 {
@@ -34,7 +36,7 @@ public:
     /// Adds computed gradient in new point (weights, bias) to batch_gradient
     virtual void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -61,7 +63,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -86,7 +88,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
