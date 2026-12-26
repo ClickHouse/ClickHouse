@@ -19,8 +19,8 @@ apache-datasketches-theta-v1	123	7	[17]		{'ndv':'150'}
 apache-datasketches-theta-v1	123	7	[18]		{'ndv':'160'}
 apache-datasketches-theta-v1	123	7	[19]		{'ndv':'170'}
 apache-datasketches-theta-v1	123	7	[20]		{'ndv':'135'}
---- NULLs and empty strings are skipped, empty inputs give empty sketches ---
-[1]	5
+--- NULLs are skipped and empty strings count once, empty inputs give empty sketches ---
+[1]	6
 [2]	0
 [1]	8	0
 --- the same values give the same sketch for all integer types of Iceberg int, and another one for long ---
