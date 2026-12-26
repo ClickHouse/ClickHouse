@@ -1,7 +1,11 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Common/typeid_cast.h>
 
 namespace DB
@@ -27,6 +31,17 @@ bool hasTrailingSettings(const ASTSelectWithUnionQuery & inner_union)
     return ASTSelectIntersectExceptQuery::getTrailingSettings(inner_union.list_of_selects->children.back()) != nullptr;
 }
 
+/// Whether `inner_union` is a list of `UNION` operands, so its selects can become operands of an enclosing
+/// `UNION DISTINCT` list. A normalized node can also hold a binary `INTERSECT` / `EXCEPT` (the form
+/// `UnionNode::toAST` writes, which the AST JSON reader accepts): its operands are not operands of the
+/// enclosing union, and lifting them would silently replace the set operation with `UNION DISTINCT`.
+bool isUnionList(const ASTSelectWithUnionQuery & inner_union)
+{
+    return inner_union.union_mode == SelectUnionMode::UNION_DEFAULT
+        || inner_union.union_mode == SelectUnionMode::UNION_ALL
+        || inner_union.union_mode == SelectUnionMode::UNION_DISTINCT;
+}
+
 bool canLiftUnionAll(const ASTSelectWithUnionQuery * inner_union)
 {
     return inner_union && inner_union->union_mode == SelectUnionMode::UNION_ALL && !hasTrailingSettings(*inner_union);
@@ -38,7 +53,9 @@ void NormalizeSelectWithUnionQueryMatcher::getSelectsFromUnionListNode(ASTPtr as
 {
     /// Same as in `canLiftUnionAll`: a union whose last operand carries a trailing `SETTINGS` clause stays
     /// a separate operand of the `UNION DISTINCT` list, so that the clause keeps applying to it alone.
-    if (const auto * inner_union = ast_select->as<ASTSelectWithUnionQuery>(); inner_union && !hasTrailingSettings(*inner_union))
+    /// An `INTERSECT` / `EXCEPT` node stays a separate operand as well, see `isUnionList`.
+    if (const auto * inner_union = ast_select->as<ASTSelectWithUnionQuery>();
+        inner_union && isUnionList(*inner_union) && !hasTrailingSettings(*inner_union))
     {
         for (const auto & child : inner_union->list_of_selects->children)
             getSelectsFromUnionListNode(child, selects);
@@ -47,6 +64,24 @@ void NormalizeSelectWithUnionQueryMatcher::getSelectsFromUnionListNode(ASTPtr as
     }
 
     selects.push_back(ast_select);
+}
+
+bool NormalizeSelectWithUnionQueryMatcher::needChildVisit(const ASTPtr & node, const ASTPtr & child, Data & data)
+{
+    /// Same places where `QueryTreeBuilder` marks a union as a recursive CTE.
+    if (const auto * select = node->as<ASTSelectQuery>(); select && select->recursive_with && child == select->with())
+    {
+        for (const auto & element : child->children)
+            if (const auto * with_element = element->as<ASTWithElement>();
+                with_element && with_element->subquery && !with_element->subquery->children.empty())
+                data.recursive_cte_unions.insert(with_element->subquery->children[0].get());
+    }
+    else if (const auto * table_expression = node->as<ASTTableExpression>(); table_expression && child == table_expression->subquery)
+    {
+        if (const auto & subquery = child->as<ASTSubquery &>(); subquery.recursive_with && !subquery.children.empty())
+            data.recursive_cte_unions.insert(subquery.children[0].get());
+    }
+    return true;
 }
 
 void NormalizeSelectWithUnionQueryMatcher::visit(ASTPtr & ast, Data & data)
@@ -90,7 +125,11 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
     SelectUnionModesSet current_set_of_modes;
     bool distinct_found = false;
 
-    for (Int64 i = union_modes.size() - 1; i >= 0; --i)
+    /// A recursive CTE's union classifies each operand as a whole (run once, or at every step), so a later operand
+    /// that is a `UNION ALL` is not lifted. The first operand is lifted: its queries are classified one by one.
+    const bool keep_operands = data.recursive_cte_unions.contains(&ast);
+
+    for (Int64 i = static_cast<Int64>(union_modes.size()) - 1; i >= 0; --i)
     {
         current_set_of_modes.insert(union_modes[i]);
         if (const auto * union_ast = typeid_cast<const ASTSelectWithUnionQuery *>(select_list[i + 1].get()))
@@ -121,7 +160,7 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
 
         if (union_modes[i] == SelectUnionMode::UNION_ALL)
         {
-            if (auto * inner_union = select_list[i + 1]->as<ASTSelectWithUnionQuery>(); canLiftUnionAll(inner_union))
+            if (auto * inner_union = select_list[i + 1]->as<ASTSelectWithUnionQuery>(); !keep_operands && canLiftUnionAll(inner_union))
             {
                 /// Inner_union is an UNION ALL list, just lift up
                 for (auto child = inner_union->list_of_selects->children.rbegin(); child != inner_union->list_of_selects->children.rend();

@@ -1,11 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string_view>
 #include <vector>
 
 #include <base/defines.h>
 #include <base/types.h>
+#include <Common/CacheLine.h>
 
 namespace DB
 {
@@ -73,6 +75,59 @@ public:
         return at;
     }
 
+    /// Appends `count` records of `bytes` bytes each, as many calls of `append` would: the `i`-th goes to the
+    /// partition `partition_of(i)`, and `write(i, storage)` fills it. A record for which `takes_own_path(i)` holds
+    /// is appended by `own_path(i, partition)` instead, for example as several records. It prefetches the storage
+    /// of the record `prefetch_distance` ahead, as `prefetchAppend` does. The inner loop holds no call, so it keeps
+    /// the cursors' array and what the callbacks capture by value in registers: a call to `startChunk` in it would
+    /// make the loop keep them in memory and load them again for every record. The loop leaves for the record that
+    /// needs a new chunk, which a partition needs once per chunk, or its own path.
+    template <typename PartitionOf, typename Write, typename TakesOwnPath, typename OwnPath>
+    ALWAYS_INLINE void appendFixed(
+        size_t count,
+        size_t bytes,
+        size_t prefetch_distance,
+        PartitionOf && partition_of,
+        Write && write,
+        TakesOwnPath && takes_own_path,
+        OwnPath && own_path)
+    {
+        chassert(bytes > 0);
+        size_t i = 0;
+        while (i < count)
+        {
+            Cursor * const partition_cursors = cursors.get();
+            size_t partition = 0;
+            for (; i < count; ++i)
+            {
+                if (i + prefetch_distance < count)
+                    __builtin_prefetch(partition_cursors[partition_of(i + prefetch_distance)].pos, 1);
+                partition = partition_of(i);
+                Cursor & cursor = partition_cursors[partition];
+                if (cursor.remaining < bytes || takes_own_path(i)) [[unlikely]]
+                    break;
+                char * const at = cursor.pos;
+                cursor.pos += bytes;
+                cursor.remaining -= bytes;
+                ++cursor.records;
+                write(i, at);
+            }
+            if (i == count)
+                break;
+            if (takes_own_path(i))
+                own_path(i, partition);
+            else
+                write(i, append(partition, bytes));
+            ++i;
+        }
+    }
+
+    /// Gives back the last record of the partition, of `bytes` bytes, so the next append to the partition
+    /// reuses its storage. The caller guarantees that the record is the partition's last and that neither
+    /// `finishAppending` nor `clear` came after its append. A record never straddles two chunks, so it lies
+    /// in the partition's current chunk, which the rollback can leave empty.
+    ALWAYS_INLINE void rollback(size_t partition, size_t bytes);
+
     /// Prefetches the storage of a later record, whose append can target any partition.
     ALWAYS_INLINE void prefetchAppend(size_t partition) const { __builtin_prefetch(cursors[partition].pos, 1); }
 
@@ -89,7 +144,25 @@ public:
 
     /// Releases the partition's chunks and resets its cursor. Consumers may release distinct partitions
     /// concurrently, after `finishAppending`.
-    void releasePartition(size_t partition);
+    void releasePartition(size_t partition) { releasePartitions(partition, 1); }
+
+    /// Releases the chunks of the `count` consecutive partitions from `first_partition` on, and resets their cursors.
+    /// The chunks of consecutive partitions often share blocks, and the chunks of one block give their references back
+    /// with one decrement of its counter. Consumers may release distinct partitions concurrently, after
+    /// `finishAppending`.
+    void releasePartitions(size_t first_partition, size_t count);
+
+    /// Prefetches what `releasePartitions` reads first for the same partitions, for a caller that releases the same
+    /// partitions of many buffers in a row.
+    ALWAYS_INLINE void prefetchRelease(size_t first_partition, size_t count) const
+    {
+        const char * chain = reinterpret_cast<const char *>(&chains[first_partition]);
+        for (size_t offset = 0; offset < count * sizeof(Chain); offset += CH_CACHE_LINE_SIZE)
+            __builtin_prefetch(chain + offset, /*rw=*/1);
+        const char * cursor = reinterpret_cast<const char *>(&cursors[first_partition]);
+        for (size_t offset = 0; offset < count * sizeof(Cursor); offset += CH_CACHE_LINE_SIZE)
+            __builtin_prefetch(cursor + offset, /*rw=*/1);
+    }
 
     /// The total capacity of chunks allocated since construction or `clear`. This counts chunk headers and
     /// padding, excludes unused block capacity, and is not reduced by concurrent partition releases.
@@ -100,8 +173,10 @@ public:
 
 private:
     static constexpr size_t max_block_bytes = 256 << 10;
-    /// The chunks whose block counters `releasePartition` prefetches before it decrements them.
-    static constexpr size_t release_batch_chunks = 16;
+    /// The blocks whose counters `releasePartitions` prefetches before it decrements them.
+    static constexpr size_t release_batch_blocks = 16;
+    /// How many partitions ahead `releasePartitions` prefetches the header of a partition's first chunk.
+    static constexpr size_t release_prefetch_partitions = 8;
 
     struct Block;
     struct ChunkHeader;
@@ -136,6 +211,10 @@ private:
     /// The cold path of `append`: closes the partition's current chunk and starts one that holds `bytes`.
     NO_INLINE void startChunk(size_t partition, size_t bytes);
 
+    /// Gives back `references` references to `block`: that of its carver, or those of chunks carved from it. The block
+    /// is freed with its last reference, and then leaves `live_allocations`.
+    void releaseBlock(Block * block, UInt32 references = 1);
+
     /// Ends the claims on the blocks being carved, so each block is freed with its last chunk. The groups
     /// keep their totals: appends resumed after `finishAppending` continue the growth of their blocks.
     void releaseCurrentBlocks();
@@ -152,6 +231,11 @@ private:
     std::unique_ptr<Chain[]> chains;
     std::vector<Carver> carvers;
     size_t allocated_chunk_bytes = 0;
+    /// The blocks and the chunks allocated on their own that are not freed yet. The appending thread counts each one
+    /// where it allocates it, and whoever frees one counts it out: a consumer does for a block when it releases the
+    /// last chunk of the block, which happens once per block rather than once per partition. `clear` skips its walk
+    /// over the partitions when none is left.
+    std::atomic<size_t> live_allocations{0};
 };
 
 /// The head of every chunk: the next chunk of the partition, the block it was carved from (null for a chunk
@@ -166,6 +250,15 @@ struct PartitionedRecordBuffer::ChunkHeader
     char * records() { return reinterpret_cast<char *>(this) + sizeof(ChunkHeader); }
     [[nodiscard]] const char * records() const { return reinterpret_cast<const char *>(this) + sizeof(ChunkHeader); }
 };
+
+inline void PartitionedRecordBuffer::rollback(size_t partition, size_t bytes)
+{
+    Cursor & cursor = cursors[partition];
+    chassert(cursor.records > 0 && bytes <= static_cast<size_t>(cursor.pos - chains[partition].last->records()));
+    cursor.pos -= bytes;
+    cursor.remaining += static_cast<UInt32>(bytes);
+    --cursor.records;
+}
 
 template <typename Callback>
 void PartitionedRecordBuffer::forEachChunk(size_t partition, Callback && callback) const

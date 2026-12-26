@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/DagNameTranslation.h>
 #include <Common/logger_useful.h>
@@ -46,16 +47,16 @@ public:
     [[nodiscard]] bool isTransformation() const override { return false; }
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
+    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
-        std::vector<GroupExpressionPtr> result;
+        GroupExpressions result;
 
         /// Per-block and non-deterministic functions (`rowNumberInAllBlocks`, `blockNumber`,
         /// `nowInBlock`, `rand`, ...) produce different values when the stream is split across
         /// nodes or recomputed per replica, so such a step runs on a single node only.
         /// The rule-based planner applies the same rule when moving gathers across steps.
-        if (const ActionsDAG * step_dag = tryGetActionsDAG(expression->getQueryPlanStep());
-            step_dag && QueryPlanOptimizations::dagContainsNonDeterministicFunction(*step_dag))
+        const ActionsDAG * step_dag = tryGetActionsDAG(expression->getQueryPlanStep());
+        if (step_dag && QueryPlanOptimizations::dagContainsNonDeterministicFunction(*step_dag))
         {
             DistributionDescription single_node;    /// node_count=1, not replicated (default)
             if (auto implementation_expression = tryCreateAtDistribution(expression, single_node))
@@ -63,8 +64,12 @@ protected:
             return result;
         }
 
-        /// Implementation at the parent's required distribution.
-        if (auto implementation_expression = tryCreateAtDistribution(expression, required_properties.distribution))
+        /// Implementation at the parent's required distribution. A step whose values differ between servers must not
+        /// process the same rows on each node: the nodes share the rows, and a `BroadcastExchange` above replicates the result.
+        DistributionDescription distribution = required_properties.distribution;
+        if (step_dag && !QueryPlanOptimizations::dagGivesSameValuesOnEachServer(*step_dag))
+            distribution.is_replicated = false;
+        if (auto implementation_expression = tryCreateAtDistribution(expression, distribution))
             addPhysicalToMemo(implementation_expression, required_properties, memo, result);
 
         /// Speculative implementations at each candidate node count.
@@ -113,6 +118,8 @@ protected:
 
                     sorted_input_props.distribution = input_dist;
                     sorted_input_props.sorting = input_sorting;
+                    /// The sort delegated to the input is still the sort of the window above.
+                    sorted_input_props.sorting_for_window = required_properties.sorting_for_window;
                     /// Translation renames columns, so the canonical set order must be rebuilt.
                     if (input_layout == StreamLayout::Disjoint)
                     {
@@ -126,6 +133,7 @@ protected:
 
                     sorted_impl->properties.distribution = output_dist;
                     sorted_impl->properties.sorting = required_properties.sorting;
+                    sorted_impl->properties.sorting_for_window = required_properties.sorting_for_window;
                     sorted_impl->properties.stream_layout = required_properties.stream_layout;
                     sorted_impl->properties.stream_disjoint_columns = required_properties.stream_disjoint_columns;
 

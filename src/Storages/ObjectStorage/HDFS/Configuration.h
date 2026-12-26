@@ -53,6 +53,7 @@ public:
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return engine_name; }
+    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     [[nodiscard]] bool supportsPartialPathPrefix() const override { return false; }
 
@@ -62,7 +63,9 @@ public:
     /// Therefore in the below methods we use supports_partial_prefix=false.
     [[nodiscard]] Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    [[nodiscard]] const String & getRawURI() const override { return url; }
+    [[nodiscard]] String getRawURI() const override { return url; }
+    /// The raw URI is only the authority, so grants never filter paths, and any path is checked as the authority.
+    [[nodiscard]] String getURIForAccessCheck(const String & /*write_path*/) const override { return url; }
 
     [[nodiscard]] String getNamespace() const override { return ""; }
     [[nodiscard]] String getDataSourceDescription() const override { return url; }
@@ -97,6 +100,10 @@ private:
     Paths paths TSA_GUARDED_BY(paths_mutex);
     bool read_only = false;
 };
+
+/// The `SecretArgumentsSpec` of the `HDFS` table engines and table functions.
+SecretArgumentsSpec hdfsSecretArguments();
+
 }
 
 #endif

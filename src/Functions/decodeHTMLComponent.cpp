@@ -26,8 +26,8 @@ namespace
     {
     public:
         static void vector(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             ColumnString::Chars & res_data,
             ColumnString::Offsets & res_offsets,
             size_t input_rows_count)
@@ -59,7 +59,7 @@ namespace
             res_data.resize(res_offset);
         }
 
-        [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+        [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
         {
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function decodeHTMLComponent cannot work with FixedString argument");
         }
@@ -85,6 +85,9 @@ namespace
                 memcpySmallAllowReadWriteOverflow15(dst_pos, src_pos, bytes_to_copy);
                 dst_pos += bytes_to_copy;
                 src_pos = entity_pos;
+
+                if (entity_pos == src_end)
+                    break;
 
                 ++entity_pos;
 
@@ -186,7 +189,7 @@ namespace
 
         [[maybe_unused]] static bool isValidNumericEntity(const char * src, const char * end, uint32_t & code_point)
         {
-            if (src + strlen("#") >= end)
+            if (static_cast<size_t>(end - src) <= strlen("#"))
                 return false;
             if (src[0] != '#' || (end - src > 1 + max_decimal_length_of_unicode_point))
                 return false;

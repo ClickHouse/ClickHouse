@@ -46,7 +46,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -105,11 +105,11 @@ REGISTER_FUNCTION(GeohashEncode)
     FunctionDocumentation::Description description = R"(
 Encodes longitude and latitude as a [geohash](https://en.wikipedia.org/wiki/Geohash)-string.
 
-:::
+<Note>
 All coordinate parameters must be of the same type: either `Float32` or `Float64`.
 
 For the `precision` parameter, any value less than `1` or greater than `12` is silently converted to `12`.
-:::
+</Note>
     )";
     FunctionDocumentation::Syntax syntax = "geohashEncode(longitude, latitude, [precision])";
     FunctionDocumentation::Arguments arguments = {

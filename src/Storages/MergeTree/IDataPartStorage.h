@@ -189,10 +189,15 @@ public:
         bool is_temp,
         LoggerPtr log) = 0;
 
+    /// Answers "is this directory name already taken?". The part storage can only see its own
+    /// disk, so a caller that owns a storage policy passes a predicate covering all of its disks.
+    using NameTakenChecker = std::function<bool(const String & /*dir_name*/)>;
+
     /// Get a name like 'prefix_partdir_tryN' which does not exist in a root dir.
     /// TODO: remove it.
     [[nodiscard]] virtual std::optional<String> getRelativePathForPrefix(
-        LoggerPtr log, const String & prefix, bool detached, bool broken) const = 0;
+        LoggerPtr log, const String & prefix, bool detached, bool broken,
+        const NameTakenChecker & name_taken_anywhere) const = 0;
 
     /// Reset part directory, used for in-memory parts.
     /// TODO: remove it.
@@ -244,8 +249,10 @@ public:
     [[nodiscard]] virtual ReplicatedFilesDescription getReplicatedFilesDescriptionForRemoteDisk(const NameSet & file_names) const = 0;
 
     /// Create a backup of a data part.
-    /// This method adds a new entry to backup_entries.
+    /// This method adds the entries of the part's files to backup_entries.
     /// Also creates a new tmp_dir for internal disk (if disk is mentioned the first time).
+    /// Each entry keeps `files_holder` until it is destroyed, unless `make_temporary_hard_links`: then the entries keep
+    /// the hard links, and `files_holder` must be null.
     using TemporaryFilesOnDisks = std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>>;
     virtual void backup(
         const MergeTreeDataPartChecksums & checksums,
@@ -253,6 +260,7 @@ public:
         const String & path_in_backup,
         const BackupSettings & backup_settings,
         bool make_temporary_hard_links,
+        const std::shared_ptr<const void> & files_holder,
         BackupEntries & backup_entries,
         TemporaryFilesOnDisks * temp_dirs,
         bool is_projection_part,
@@ -400,6 +408,8 @@ public:
     /// It may be flush of buffered data or similar.
     virtual void precommitTransaction() = 0;
     [[nodiscard]] virtual bool hasActiveTransaction() const = 0;
+    /// The active transaction was passed in at construction (e.g. the one of the parent part), and its owner commits or undoes it.
+    [[nodiscard]] virtual bool hasSharedTransaction() const = 0;
 
     /// Lets the active transaction move the buffered data of the files being written to `tmp_data`
     /// once it takes more than `max_bytes_in_memory` of memory. Applies until the transaction
