@@ -136,6 +136,7 @@ namespace DB
     M(PARALLEL_WITH_QUERY, "ParallelWithQry") \
     M(PARQUET_DECODER, "ParquetDecoder") \
     M(PARQUET_PREFETCH, "ParquetPrefetch") \
+    M(PARTS_COLUMNS_MTIME, "PartsColMtime") \
     M(PLAIN_REWRITABLE_META_LOAD, "PlainRWMetaLoad") \
     M(POLYGON_DICT_LOAD, "PolygonDict") \
     M(POOL_DELAYED_EXECUTION, "PoolDelayExec") \

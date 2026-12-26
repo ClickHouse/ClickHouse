@@ -22,7 +22,13 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
+#include <IO/SharedThreadPools.h>
+
+#include <atomic>
 
 namespace DB
 {
@@ -58,6 +64,79 @@ private:
     ColumnArray * array;
     NestedColumn * data;
 };
+
+/// Fills `times` with `getColumnModificationTime` of every column of `part`, positionally aligned with
+/// `part->getColumns`.
+///
+/// For a `Wide` part this is one `stat` per column data file. Done serially, a table with many columns
+/// spends nearly all of the query issuing independent, latency-bound syscalls, so the columns are split
+/// into chunks that are handled in parallel on the IO thread pool, as `StorageSystemDetachedParts` does.
+void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, VectorWithMemoryTracking<std::optional<time_t>> & times)
+{
+    const auto & part_columns = part->getColumns();
+    times.clear();
+    if (part_columns.empty())
+        return;
+
+    /// A `Compact` part keeps all of its columns in one file, so they necessarily share its
+    /// modification time and a single lookup answers for the whole part.
+    if (part->getType() == MergeTreeDataPartType::Compact)
+    {
+        times.assign(part_columns.size(), part->getColumnModificationTime(part_columns.front().name));
+        return;
+    }
+
+    const size_t num_columns = part_columns.size();
+    times.resize(num_columns);
+
+    /// Below this many files per worker the dispatch overhead outweighs the work itself.
+    /// The worker count is capped so that one query cannot take over the shared IO pool;
+    /// same cap as `StorageSystemDetachedParts`.
+    constexpr size_t columns_per_task = 32;
+    constexpr size_t max_workers = 35;
+    const size_t num_tasks = (num_columns + columns_per_task - 1) / columns_per_task;
+    const size_t num_workers = std::min(max_workers, num_tasks);
+
+    /// `NamesAndTypesList` has no random access, so remember where each chunk begins.
+    VectorWithMemoryTracking<NamesAndTypesList::const_iterator> task_begins;
+    task_begins.reserve(num_tasks);
+    {
+        auto it = part_columns.begin();
+        for (size_t i = 0; i < num_columns; ++i, ++it)
+            if (i % columns_per_task == 0)
+                task_begins.push_back(it);
+    }
+
+    auto fill_task = [&part, &task_begins, &times, num_columns](size_t task)
+    {
+        const size_t end = std::min(num_columns, (task + 1) * columns_per_task);
+        auto it = task_begins[task];
+        for (size_t i = task * columns_per_task; i < end; ++i, ++it)
+            times[i] = part->getColumnModificationTime(it->name);
+    };
+
+    if (num_workers <= 1)
+    {
+        for (size_t task = 0; task < num_tasks; ++task)
+            fill_task(task);
+        return;
+    }
+
+    std::atomic<size_t> next_task = 0;
+    /// `runner` is declared after everything the jobs reference, so it is destroyed first and
+    /// its destructor joins every job before those objects go out of scope, including when
+    /// scheduling throws.
+    ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::PARTS_COLUMNS_MTIME);
+    for (size_t i = 0; i < num_workers; ++i)
+    {
+        runner.enqueueAndKeepTrack([fill_task, &next_task, num_tasks]
+        {
+            for (size_t task = next_task++; task < num_tasks; task = next_task++)
+                fill_task(task);
+        });
+    }
+    runner.waitForAllToFinishAndRethrowFirstError();
+}
 
 }
 
@@ -140,13 +219,28 @@ struct StorageSystemPartsColumns::ColumnsProcessingState : StorageProcessingStat
 
     std::unordered_map<String, ColumnInfo> columns_info;
     QueryStatusPtr query_status;
+
+    /// Whether `column_modification_time` is selected.
+    bool need_column_modification_time = false;
+    /// `column_modification_time` of the columns of the current part, aligned with `part->getColumns`.
+    /// Kept here to reuse the allocation across parts.
+    VectorWithMemoryTracking<std::optional<time_t>> column_modification_times;
 };
 
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemPartsColumns::prepareStorage(
-    ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
+    ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & columns_mask)
 {
     auto state = std::make_unique<ColumnsProcessingState>();
     state->query_status = context->getProcessListElement();
+
+    /// The column list of this system table is fixed, so resolve the position only once:
+    /// `prepareStorage` is called for every table.
+    static const size_t modification_time_position = [this, &context]
+    {
+        const auto system_table_metadata = getInMemoryMetadataPtr(context, false);
+        return system_table_metadata->getSampleBlock().getPositionByName("column_modification_time");
+    }();
+    state->need_column_modification_time = columns_mask[modification_time_position];
 
     auto metadata_snapshot = info.storage->getInMemoryMetadataPtr(context, false);
     size_t metadata_column_number = 0;
@@ -218,6 +312,10 @@ void StorageSystemPartsColumns::processPart(
         partition_str = part->partition.serializeToString(state.partition_key_samples.get(*part));
 
     const auto data_settings = info.data->getSettings();
+
+    auto & column_modification_times = state.column_modification_times;
+    if (state.need_column_modification_time)
+        fillColumnModificationTimes(part, column_modification_times);
 
     size_t column_position = 0;
     for (const auto & column : part->getColumns())
@@ -349,7 +447,7 @@ void StorageSystemPartsColumns::processPart(
             columns[res_index++]->insert(column_size.marks);
         if (columns_mask[src_index++])
         {
-            if (auto column_modification_time = part->getColumnModificationTime(column.name))
+            if (auto column_modification_time = column_modification_times[column_position - 1])
                 columns[res_index++]->insert(UInt64(column_modification_time.value()));
             else
                 columns[res_index++]->insertDefault();
