@@ -6,10 +6,11 @@ The upgrade check restarts the previous release right before the upgrade, on the
 loads, and <previous release log> is the log of that restart. A line of <errors> whose error the previous release
 logs there too is not caused by the upgrade: it is moved to <preexisting>, and the other lines stay in <errors>.
 
-An error is the text after `<Error> `, without the stack trace header and the version that end it, which differ
-between the two servers. The error of a MergeTree background task keeps the task id (`<table>::<part>`) with it,
-so that the same error of another table or part is another error. The two servers load the same objects, so
-nothing else is normalized.
+An error is the text after `<Error> `, without the stack trace header that ends it and without the server
+version, which differ between the two servers. The version ends the message, and an inner exception that the
+message quotes has its own one in the middle. The error of a MergeTree background task keeps the task id
+(`<table>::<part>`) with it, so that the same error of another table or part is another error. The two servers
+load the same objects, so nothing else is normalized.
 """
 
 import os
@@ -20,7 +21,7 @@ ERROR = "<Error> "
 STACK_TRACE_SUFFIX = (
     ", Stack trace (when copying this message, always include the lines below):"
 )
-VERSION_SUFFIX = re.compile(r" \(version [0-9][0-9.]*(?: \(official build\))?\)$")
+VERSION = re.compile(r" \(version [0-9]+(?:\.[0-9]+){3,}(?: \(official build\))?\)")
 CONTEXT = re.compile(r"\{([^{}]*)\} <Error> ")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -36,7 +37,7 @@ def key(line):
         message = message[:-1]
     if message.endswith(STACK_TRACE_SUFFIX):
         message = message[: -len(STACK_TRACE_SUFFIX)]
-    message = VERSION_SUFFIX.sub("", message)
+    message = VERSION.sub("", message)
 
     # A query id, or a background schedule pool id `<pool>::<UUID>`, is different on every server.
     context = CONTEXT.search(line, 0, end)
