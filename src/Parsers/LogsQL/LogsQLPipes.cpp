@@ -1631,11 +1631,31 @@ void LogsQLParser::parsePipeReplace(Layer & layer, bool is_regexp)
             throwSyntaxError(fmt::format("invalid regexp {} in the replace_regexp pipe: {}", args[0], checked_regexp.error()));
     }
 
-    String function = is_regexp
-        ? (limit == 1 ? "replaceRegexpOne" : "replaceRegexpAll")
-        : (limit == 1 ? "replaceOne" : "replaceAll");
-
-    ASTPtr expression = makeASTFunction(function, stringValueExpr(field), makeStringLiteral(args[0]), makeStringLiteral(args[1]));
+    ASTPtr expression = stringValueExpr(field);
+    if (is_regexp && args[0].empty())
+    {
+        /// An empty LogsQL regexp matches before the first code point and after each code point.
+        /// Match whole UTF-8 code points and escape backslashes in the literal replacement.
+        if (limit != 1 && !args[1].empty())
+        {
+            String replacement = "\\0";
+            for (char c : args[1])
+            {
+                if (c == '\\')
+                    replacement += '\\';
+                replacement += c;
+            }
+            expression = makeASTFunction("replaceRegexpAll", expression, makeStringLiteral("."), makeStringLiteral(replacement));
+        }
+        expression = makeASTFunction("concat", makeStringLiteral(args[1]), expression);
+    }
+    else
+    {
+        String function = is_regexp
+            ? (limit == 1 ? "replaceRegexpOne" : "replaceRegexpAll")
+            : (limit == 1 ? "replaceOne" : "replaceAll");
+        expression = makeASTFunction(function, expression, makeStringLiteral(args[0]), makeStringLiteral(args[1]));
+    }
     if (condition)
         expression = makeASTFunction("if", condition, expression, stringValueExpr(field));
 
