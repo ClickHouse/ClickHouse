@@ -1235,9 +1235,16 @@ Since version 27.1, a document can be read into these columns:
 
 - `Tuple` with element names. Fields are matched by name. A missing or null field gets the default value. Other fields are ignored.
 - `Map`. The field names are the keys.
-- `JSON`. The types are inferred as for JSON text: a string with a date also becomes a date, and doubles without a fraction become `Int64`. If `date_time_input_format` is `basic`, `best_effort` is used instead. MongoDB dates become `DateTime64(9)`, or `String` outside the range of this type. For a typed path use `DateTime` or `DateTime64`, not `Date`. `Decimal128` values are read as JSON numbers and can lose digits. To keep them, use a `Tuple` or a `Map` with a `Decimal` type.
+- `JSON`.
 
 Use `Array(Tuple(...))`, `Array(Map(...))` or `Array(JSON)` for an array of documents.
+
+The types in a `JSON` column are inferred as for JSON text:
+
+- A string with a date also becomes a date. If `date_time_input_format` is `basic`, `best_effort` is used instead.
+- Doubles without a fraction become `Int64`.
+- MongoDB dates become `DateTime64(9)`, or `String` outside the range of this type. For a typed path use `DateTime` or `DateTime64`, not `Date`.
+- `Decimal128` values are read as JSON numbers and can lose digits. To keep them, use a `Tuple` or a `Map` with a `Decimal` type.
 
 `FixedString`, `IPv4`, `IPv6`, `Enum` and `LowCardinality` columns are also supported since version 27.1.
 
