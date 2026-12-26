@@ -119,8 +119,9 @@ SELECT 'pk DateTime in Dynamic, other session_timezone', (SELECT count() FROM t_
 SELECT 'pk DateTime in JSON, other session_timezone', (SELECT count() FROM t_tz_json WHERE toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON'))) = (SELECT toString(tuple(toUInt64(1), CAST(map('a', toDateTime(0)), 'JSON'))))) = (SELECT count() FROM t_tz_json WHERE toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON'))) = (SELECT toString(tuple(toUInt64(1), CAST(map('a', toDateTime(0)), 'JSON')))) SETTINGS use_primary_key = 0);
 SELECT 'pk DateTime, other session_timezone', (SELECT count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')') = (SELECT count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')' SETTINGS use_primary_key = 0);
 SELECT 'pk DateTime64, other session_timezone', (SELECT count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')') = (SELECT count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')' SETTINGS use_primary_key = 0);
-SET session_timezone = 'UTC';
-SELECT 'pk DateTime, same session_timezone uses key', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 00:00:00\')' SETTINGS force_primary_key = 1;
+-- INSERTs and merges compute the key in the time zone of merges, the server one here, whatever the `session_timezone` of the INSERT.
+SET session_timezone = '';
+SELECT 'pk DateTime, same session_timezone uses key', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = (SELECT toString(tuple(toUInt64(1), toDateTime(0)))) SETTINGS force_primary_key = 1;
 DROP TABLE t_tz;
 DROP TABLE t_tz64;
 DROP TABLE t_tz_dynamic;
