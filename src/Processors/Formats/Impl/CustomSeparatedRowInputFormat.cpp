@@ -30,6 +30,12 @@ namespace
     /// 1 million is comfortably above every realistic CustomSeparated schema.
     constexpr size_t MAX_FIELDS_PER_ROW = 1'000'000;
 
+    /// An `Escaped` value has no line feed, so a row delimiter with a line feed cannot be a part of the values.
+    bool isRowEndExact(const FormatSettings & settings)
+    {
+        return settings.custom.row_after_delimiter.contains('\n') && !settings.custom.field_delimiter.contains('\n');
+    }
+
     /// An `Escaped` value read without its type ends at a tab or a line feed,
     /// so the last value would swallow a row delimiter that starts with another character.
     bool needsRowEndLookup(const FormatSettings & settings)
@@ -41,7 +47,7 @@ namespace
 
         /// With a variable number of columns every value can be the last one in its row,
         /// so a delimiter that can be a part of a value does not show where the row ends.
-        return !settings.custom.allow_variable_number_of_columns || row_after_delimiter.contains('\n');
+        return !settings.custom.allow_variable_number_of_columns || isRowEndExact(settings);
     }
 }
 
@@ -153,6 +159,7 @@ CustomSeparatedFormatReader::CustomSeparatedFormatReader(
     , buf(&buf_)
     , ignore_spaces(ignore_spaces_)
     , needs_row_end_lookup(needsRowEndLookup(format_settings_))
+    , is_row_end_exact(isRowEndExact(format_settings_))
     , default_csv_delimiter(format_settings_.csv.delimiter)
 {
 }
@@ -192,12 +199,7 @@ void CustomSeparatedFormatReader::skipRowBetweenDelimiter()
     assertString(format_settings.custom.row_between_delimiter, *buf);
 }
 
-void CustomSeparatedFormatReader::skipField(size_t file_column)
-{
-    skipFieldImpl(columns == 0 || format_settings.custom.allow_variable_number_of_columns || file_column + 1 == columns);
-}
-
-void CustomSeparatedFormatReader::skipFieldImpl(bool can_be_last)
+void CustomSeparatedFormatReader::skipField()
 {
     skipSpaces();
     /// Skipping is the main cost of reading a few columns from a wide file, so the `Escaped` and `Raw`
@@ -207,7 +209,7 @@ void CustomSeparatedFormatReader::skipFieldImpl(bool can_be_last)
     switch (format_settings.custom.escaping_rule)
     {
         case FormatSettings::EscapingRule::Escaped:
-            if (needs_row_end_lookup && can_be_last)
+            if (needs_row_end_lookup && is_row_end_exact)
                 readEscapedBeforeEndOfRow(out);
             else
                 readEscapedStringInto<NullOutput, false>(out, *buf);
@@ -297,7 +299,8 @@ String CustomSeparatedFormatReader::readFieldIntoString(bool is_first, bool is_l
     skipSpaces();
     updateFormatSettings(is_last);
 
-    if (needs_row_end_lookup && (is_unknown || is_last))
+    /// Header detection only compares the values with names, so there the end of the row can be a guess.
+    if (needs_row_end_lookup && (is_unknown || is_last) && (mode == ReadFieldMode::AS_POSSIBLE_STRING || is_row_end_exact))
     {
         String value;
         readEscapedBeforeEndOfRow(value);
@@ -394,7 +397,7 @@ void CustomSeparatedFormatReader::skipRow()
                 skipFieldDelimiter();
             first = false;
 
-            skipFieldImpl(true);
+            skipField();
         }
         while (!checkForEndOfRow());
     }
@@ -404,7 +407,7 @@ void CustomSeparatedFormatReader::skipRow()
         {
             if (i != 0)
                 skipFieldDelimiter();
-            skipFieldImpl(i + 1 == columns);
+            skipField();
         }
     }
 

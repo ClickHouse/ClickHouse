@@ -45,16 +45,26 @@ SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTyp
 SELECT b FROM file(currentDatabase() || '_6.txt', CustomSeparatedWithNamesAndTypes, 'a UInt32, b UInt16');
 SELECT * FROM file(currentDatabase() || '_6.txt', CustomSeparated, 'a UInt32, b UInt16') ORDER BY ALL;
 
--- An escaped quote is not the row delimiter.
-INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 'a UInt32, s String') SELECT number, 'it\'s' FROM numbers(2) SETTINGS format_custom_row_after_delimiter = '\'';
-SELECT a FROM file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 'a UInt32, s String') ORDER BY ALL SETTINGS format_custom_row_after_delimiter = '\'';
+-- An escaped quote in a header is not the row delimiter.
+SET format_custom_row_after_delimiter = '\'';
+INSERT INTO FUNCTION file(currentDatabase() || '_12.txt', CustomSeparatedWithNames, 'a UInt32, `it\'s` UInt32') SELECT number, 7 FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_12.txt', CustomSeparated, 'a UInt32, `it\'s` UInt32') ORDER BY ALL;
 
--- The row delimiter is a part of a value that is not the last one, also when this value is skipped.
-SET format_custom_row_after_delimiter = '>';
+-- A value has the first character of the row delimiter, also when this value is skipped.
+SET format_custom_row_after_delimiter = '>\n';
 INSERT INTO FUNCTION file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') SELECT 'p>q', number FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
 SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL;
 SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32');
+INSERT INTO FUNCTION file(currentDatabase() || '_20.txt', CustomSeparatedWithNames, 'a String, m Array(String)') VALUES ('x', ['p>q']), ('y', ['r']);
+SELECT a FROM file(currentDatabase() || '_20.txt', CustomSeparatedWithNames, 'a String, m Array(String)') ORDER BY ALL;
+SELECT count() FROM file(currentDatabase() || '_20.txt', CustomSeparatedWithNames, 'a String, m Array(String)');
+-- A row delimiter without a line feed can be a part of a skipped value: an error, and not a wrong value.
+SET format_custom_row_after_delimiter = '>';
+INSERT INTO FUNCTION file(currentDatabase() || '_21.txt', CustomSeparatedWithNames, 'a String, m Array(String)') VALUES ('x', ['p>q']), ('y', ['r']);
+SELECT a FROM file(currentDatabase() || '_21.txt', CustomSeparatedWithNames, 'a String, m Array(String)') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM file(currentDatabase() || '_21.txt', CustomSeparated, 'a String') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(CustomSeparatedWithNames, 'a UInt32, b UInt16', 'a\tb>0\t7>'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
 
 -- Every value can be the last one in its row. A row delimiter with a line feed still shows where the row ends.
 SET input_format_custom_allow_variable_number_of_columns = 1, format_custom_row_after_delimiter = '>\n';
@@ -65,8 +75,16 @@ SELECT count() FROM file(currentDatabase() || '_17.txt', CustomSeparatedWithName
 -- Without a line feed it can be a part of any value: an error, and not lost or extra rows.
 SET format_custom_row_after_delimiter = '>';
 SELECT * FROM format(CustomSeparated, 'a UInt32, s String', '0\tx>1\ty>'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
-SELECT a FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
-SELECT count() FROM file(currentDatabase() || '_13.txt', CustomSeparatedWithNames, 's String, a UInt32'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(CustomSeparated, 's String, a UInt32', 'x>y\t1>'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT a FROM file(currentDatabase() || '_21.txt', CustomSeparatedWithNames, 'a String, m Array(String)') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT count() FROM file(currentDatabase() || '_21.txt', CustomSeparatedWithNames, 'a String, m Array(String)'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+-- The line feed can belong to the field delimiter.
+SET format_custom_field_delimiter = '\n', format_custom_row_after_delimiter = '>\n';
+SELECT * FROM format(CustomSeparated, 'a UInt32, s String', '0\nx>\n1\ny>\n'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+INSERT INTO FUNCTION file(currentDatabase() || '_22.txt', CustomSeparatedWithNames, 's String, a UInt32') VALUES ('x>', 0), ('y', 1);
+SELECT a FROM file(currentDatabase() || '_22.txt', CustomSeparatedWithNames, 's String, a UInt32') ORDER BY ALL; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT count() FROM file(currentDatabase() || '_22.txt', CustomSeparatedWithNames, 's String, a UInt32'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SET format_custom_field_delimiter = '\t';
 SET input_format_custom_allow_variable_number_of_columns = 0;
 SET format_custom_row_after_delimiter = '>\n';
 
