@@ -1,0 +1,95 @@
+-- Correlated subqueries whose UNION ALL arms read different inner columns or name their result differently.
+
+DROP TABLE IF EXISTS t;
+DROP TABLE IF EXISTS t2;
+DROP TABLE IF EXISTS t3;
+
+CREATE TABLE t (k UInt64, p Tuple(UInt64, String)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t VALUES (1, (1, 'a'));
+
+CREATE TABLE t2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t2 VALUES (1, 10), (2, 20), (3, 30);
+
+CREATE TABLE t3 (k UInt64, p Tuple(UInt64, String)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t3 VALUES (1, (1, 'a')), (2, (3, 'b'));
+
+{% for substitute, buffer, join_kind in [(1, 1, 'right'), (0, 1, 'right'), (1, 0, 'right'), (1, 1, 'left'), (1, 0, 'left')] -%}
+
+SET correlated_subqueries_substitute_equivalent_expressions = {{ substitute }};
+SET correlated_subqueries_use_in_memory_buffer = {{ buffer }};
+SET correlated_subqueries_default_join_kind = '{{ join_kind }}';
+SELECT 'substitute = {{ substitute }}, buffer = {{ buffer }}, join_kind = {{ join_kind }}';
+
+-- One arm filters on a subcolumn.
+SELECT k, (SELECT s FROM (SELECT i.p.2 AS s FROM t i WHERE i.k = o.k AND i.p.1 = o.p.1 UNION ALL SELECT j.p.2 AS s FROM t j WHERE j.k = o.k) LIMIT 1) FROM t o;
+
+-- The arms name their column differently.
+SELECT number FROM numbers(4) AS t
+WHERE EXISTS (
+    SELECT a.number AS x FROM numbers(3) AS a WHERE a.number = t.number
+    UNION ALL
+    SELECT b.number AS y FROM numbers(2) AS b WHERE b.number = t.number)
+ORDER BY number;
+
+SELECT l.number, r.v FROM numbers(3) AS l
+INNER JOIN LATERAL (
+    SELECT a.number * 10 AS v FROM numbers(3) AS a WHERE a.number = l.number
+    UNION ALL
+    SELECT b.number * 100 AS w FROM numbers(2) AS b WHERE b.number = l.number) AS r ON true
+ORDER BY l.number, r.v
+SETTINGS enable_lateral_join = 1;
+
+-- Same name, different expressions.
+SELECT number FROM numbers(5) AS t
+WHERE EXISTS (
+    SELECT a.number + 1 AS v FROM numbers(3) AS a WHERE a.number = t.number
+    UNION ALL
+    SELECT b.number AS v FROM numbers(4) AS b WHERE b.number = t.number)
+ORDER BY number;
+
+SELECT l.number, r.v FROM numbers(3) AS l
+INNER JOIN LATERAL (
+    SELECT a.number + 1 AS v FROM numbers(3) AS a WHERE a.number = l.number
+    UNION ALL
+    SELECT b.number AS v FROM numbers(2) AS b WHERE b.number = l.number) AS r ON true
+ORDER BY l.number, r.v
+SETTINGS enable_lateral_join = 1;
+
+-- Three arms, each with different columns.
+SELECT k, (
+    SELECT arraySort(groupArray(s)) FROM (
+        SELECT i.p.2 AS s FROM t3 i WHERE i.k = o.k AND i.p.1 = o.p.1
+        UNION ALL
+        SELECT toString(j.k) AS r FROM t3 j WHERE j.k = o.k
+        UNION ALL
+        SELECT m.p.2 AS s FROM t3 m WHERE m.k = o.k))
+FROM t3 o
+ORDER BY k;
+
+-- Arms of the same width, but the correlated column is at a different position.
+SELECT o.k, r.c FROM t2 AS o INNER JOIN LATERAL (
+    SELECT max(i.v) AS c FROM t2 AS i WHERE i.k < o.k GROUP BY i.k % 2
+    UNION ALL
+    SELECT j.v AS c FROM t2 AS j WHERE j.k < o.k) AS r ON true
+ORDER BY o.k, r.c
+SETTINGS enable_lateral_join = 1;
+
+SELECT o.k FROM t2 AS o WHERE EXISTS (
+    SELECT max(i.v) AS c FROM t2 AS i WHERE i.k < o.k GROUP BY i.k % 2
+    UNION ALL
+    SELECT j.v AS c FROM t2 AS j WHERE j.k < o.k)
+ORDER BY o.k;
+
+SELECT o.k, (
+    SELECT arraySort(groupArray(c)) FROM (
+        SELECT max(i.v) AS c FROM t2 AS i WHERE i.k < o.k GROUP BY i.k % 2
+        UNION ALL
+        SELECT j.v AS c FROM t2 AS j WHERE j.k < o.k))
+FROM t2 AS o
+ORDER BY o.k;
+
+{% endfor -%}
+
+DROP TABLE t;
+DROP TABLE t2;
+DROP TABLE t3;
