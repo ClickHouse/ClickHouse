@@ -58,7 +58,7 @@ namespace DB
             return std::make_shared<StorageLoop>(args.table_id, inner_storage);
         },
         SecretArgumentsSpec{},
-        {},
+        {.stores_no_table_data = true},
         Documentation{
             .description = "Reads from an inner table or table function repeatedly, returning its rows in an infinite loop. "
                 "It is the backing engine for the `loop` table function and is mainly useful for testing and generating continuous streams of data.",
