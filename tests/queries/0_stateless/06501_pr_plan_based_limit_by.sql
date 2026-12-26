@@ -11,15 +11,21 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0,
     parallel_replicas_local_plan = 1;
 
--- `LimitBy` is below `Union`, after the sort of every replica.
-SELECT replaceRegexpAll(explain, '[│└─├]', ' ') FROM (
-    EXPLAIN description = 0 SELECT k, v FROM t_limit_by ORDER BY k, v DESC LIMIT 2 BY k)
-WHERE match(explain, '^[ │└─├]*(Union|Sorting|LimitBy)$');
+-- The replicas run a local `LIMIT BY` (the steps after `Union`), after their part of the sort, and a local `LIMIT` when the
+-- query has `LIMIT` too.
+SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0
+    SELECT k, v FROM t_limit_by ORDER BY k, v DESC LIMIT 2 BY k)
+WHERE step IN ('Union', 'Sorting', 'LimitBy', 'Limit');
+
+SELECT 'with LIMIT';
+SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0
+    SELECT k, v FROM t_limit_by ORDER BY k DESC, v LIMIT 1 BY k LIMIT 4)
+WHERE step IN ('Union', 'Sorting', 'LimitBy', 'Limit');
 
 SELECT 'without ORDER BY';
-SELECT replaceRegexpAll(explain, '[│└─├]', ' ') FROM (
-    EXPLAIN description = 0 SELECT k, v FROM t_limit_by LIMIT 1 BY k)
-WHERE match(explain, '^[ │└─├]*(Union|LimitBy)$');
+SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0
+    SELECT k, v FROM t_limit_by LIMIT 1 BY k)
+WHERE step IN ('Union', 'LimitBy');
 
 SELECT 'ORDER BY ... LIMIT BY';
 SELECT k, groupArray(v) FROM (SELECT k, v FROM t_limit_by ORDER BY k, v DESC LIMIT 2 BY k) GROUP BY k ORDER BY k LIMIT 3;
