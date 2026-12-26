@@ -1,0 +1,6 @@
+Without a backend URL nothing is offloaded
+0
+With a backend URL a part of the plan that reads a Parquet file runs in the backend
+1
+A read of a MergeTree table stays on CPU
+0

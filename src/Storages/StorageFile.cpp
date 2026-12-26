@@ -3580,6 +3580,33 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     output_header = std::make_shared<const Block>(info.source_header);
 }
 
+std::optional<String> ReadFromFile::getSinglePlainFilePath() const
+{
+    if (!storage->readsFilesByPath() || !storage->file_renamer.isEmpty())
+        return {};
+    if (paths_snapshot.size() != 1)
+        return {};
+
+    const auto & path = paths_snapshot.front();
+    if (!std::filesystem::is_regular_file(path) || chooseCompressionMethod(path, storage->compression_method) != CompressionMethod::None)
+        return {};
+
+    /// The path is relative when the data directory of `clickhouse-local` is.
+    return std::filesystem::absolute(path).lexically_normal();
+}
+
+ColumnsDescription ReadFromFile::getColumnsStoredInFile() const
+{
+    auto format_settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
+    format_settings.schema_inference_make_columns_nullable = 2;
+    format_settings.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+
+    /// An insert may be writing the file right now.
+    const auto read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
+    return StorageFile::getTableStructureFromFile(
+        storage->format_name, paths_snapshot, storage->compression_method, format_settings, getContext());
+}
+
 bool ReadFromFile::canRemoveUnusedColumns() const
 {
     return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
@@ -3610,18 +3637,8 @@ bool ReadFromFile::canUseLazyMaterialization() const
         && !boost::iequals(storage->format_name, "Vortex"))
         return false;
 
-    /// A file descriptor (e.g. stdin) is consumed by the main read and cannot be reopened.
-    if (storage->use_table_fd)
-        return false;
-
-    /// An archive entry has no generation token of its own (the `stat`-based token describes the
-    /// archive, not the entry) and is read through a decompressing stream without random access.
-    if (storage->archive_info.has_value())
-        return false;
-
-    /// With distributed processing the file paths arrive from the initiator at run time and the
-    /// plan of this worker must stay serializable and single-pass.
-    if (storage->distributed_processing)
+    /// The lazy pass reopens every file by its path.
+    if (!storage->readsFilesByPath())
         return false;
 
     /// Files are renamed after the main pass finishes reading them (--rename_files_after_processing),
@@ -3788,8 +3805,7 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     /// Only plain local files have version tokens. A table without a UUID (the `file` table function, or a
     /// `File` table in a database without UUIDs) keeps its entries under a synthetic `table_id`
     /// (see `QueryConditionCache::getTableIdForFileEntries`), which partitions the TopK entries as well.
-    /// With distributed processing the files arrive from the initiator at run time.
-    if (storage->use_table_fd || storage->archive_info || storage->distributed_processing)
+    if (!storage->readsFilesByPath())
         return {};
 
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
@@ -3894,7 +3910,7 @@ StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
     if (max_num_streams < 2 || need_only_count || format_filter_info->min_max_from_statistics
         || top_k_filter || lazy_row_index_registry
         || !context->getSettingsRef()[Setting::parallelize_output_from_storages]
-        || storage->use_table_fd || storage->archive_info || storage->distributed_processing
+        || !storage->readsFilesByPath()
         || !FormatFactory::instance().checkIfFormatHasSplitter(storage->format_name)
         || !storage->parallelizeOutputAfterReading(context))
         return nullptr;

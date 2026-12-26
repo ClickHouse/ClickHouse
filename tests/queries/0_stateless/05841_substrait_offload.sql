@@ -1,0 +1,22 @@
+-- Tags: no-fasttest
+-- no-fasttest: Substrait is not built in fast test
+
+DROP TABLE IF EXISTS t_substrait_offload_parquet;
+CREATE TABLE t_substrait_offload_parquet (k Int64, v Int64) ENGINE = File(Parquet);
+INSERT INTO t_substrait_offload_parquet VALUES (1, 1);
+
+DROP TABLE IF EXISTS t_substrait_offload_merge_tree;
+CREATE TABLE t_substrait_offload_merge_tree (k Int64, v Int64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_substrait_offload_merge_tree VALUES (1, 1);
+
+SELECT 'Without a backend URL nothing is offloaded';
+SELECT count() FROM (EXPLAIN SELECT k, sum(v) FROM t_substrait_offload_parquet GROUP BY k) WHERE explain LIKE '%ReadFromSubstraitBackend%';
+
+SELECT 'With a backend URL a part of the plan that reads a Parquet file runs in the backend';
+SELECT count() FROM (EXPLAIN SELECT k, sum(v) FROM t_substrait_offload_parquet GROUP BY k SETTINGS substrait_backend_url = 'http://localhost:1') WHERE explain LIKE '%ReadFromSubstraitBackend%';
+
+SELECT 'A read of a MergeTree table stays on CPU';
+SELECT count() FROM (EXPLAIN SELECT k, sum(v) FROM t_substrait_offload_merge_tree GROUP BY k SETTINGS substrait_backend_url = 'http://localhost:1') WHERE explain LIKE '%ReadFromSubstraitBackend%';
+
+DROP TABLE t_substrait_offload_parquet;
+DROP TABLE t_substrait_offload_merge_tree;

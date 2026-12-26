@@ -1,0 +1,53 @@
+{
+ "relations": [
+  {
+   "root": {
+    "input": {
+     "read": {
+      "common": {
+       "direct": {}
+      },
+      "baseSchema": {
+       "names": [
+        "k",
+        "s"
+       ],
+       "struct": {
+        "types": [
+         {
+          "i64": {
+           "nullability": "NULLABILITY_REQUIRED"
+          }
+         },
+         {
+          "string": {
+           "nullability": "NULLABILITY_REQUIRED"
+          }
+         }
+        ],
+        "nullability": "NULLABILITY_REQUIRED"
+       }
+      },
+      "localFiles": {
+       "items": [
+        {
+         "uriFile": "file:///PATH",
+         "parquet": {}
+        }
+       ]
+      }
+     }
+    },
+    "names": [
+     "k",
+     "s"
+    ]
+   }
+  }
+ ],
+ "version": {
+  "minorNumber": 102,
+  "producer": "ClickHouse"
+ }
+}
+
