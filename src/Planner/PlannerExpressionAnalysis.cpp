@@ -30,10 +30,13 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerAggregation.h>
 #include <Planner/PlannerWindowFunctions.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Utils.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <stack>
@@ -317,6 +320,15 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
     if (aggregation_keys.empty() && aggregates_descriptions.empty() && grouping_sets_parameters_list.empty())
         return {};
+
+    /// Stream columns of the result rows are available after the aggregation; a key with such a name already is.
+    if (const auto stream_columns_after_aggregation = getStreamColumnsAfterAggregation(query_node); !stream_columns_after_aggregation.empty())
+    {
+        before_aggregation_actions->dag.tryRestoreColumn(getStreamColumnName(StreamColumn::TimeAttribute));
+        for (const auto & stream_column : stream_columns_after_aggregation)
+            if (!std::ranges::contains(aggregation_keys, stream_column.name))
+                available_columns_after_aggregation.push_back(stream_column);
+    }
 
     /** For non ordinary GROUP BY we add virtual __grouping_set column
       * With set number, which is used as an additional key at the stage of merging aggregating data.
