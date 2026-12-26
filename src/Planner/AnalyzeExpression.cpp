@@ -305,6 +305,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
+    /// Do not fold a `multiIf`: a stored key that is a constant is rejected.
+    execution_context->setSetting("optimize_multiif_to_if", false);
+
     /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
     /// `TreeRewriter` executes them before compiling a standalone expression.
     /// Do the same on a private AST copy: standalone actions have no surrounding
