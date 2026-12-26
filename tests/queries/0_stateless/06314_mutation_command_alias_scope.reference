@@ -1,0 +1,19 @@
+delete, delete	[1]
+separate stages	[1]
+update, delete, delete	[1]
+update alias	[(1,0)]
+coalescing on	[2,3]
+coalescing off	[2,3]
+same alias, update	[(0,0),(1,0)]
+same alias used, update	[(0,0),(1,4)]
+same alias used, mutations	0	0
+same alias, delete	[0,1]
+same alias used, delete	[0]
+other alias	[0,4]
+own alias	[(1,10,10),(6,60,60)]
+untouched rows	[1,2,3]
+untouched	1	0
+untouched	2	1
+memory	[1]
+on fly	[1]
+lightweight	[(0,2),(1,0)]
