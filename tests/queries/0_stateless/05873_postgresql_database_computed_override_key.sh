@@ -13,6 +13,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `currentUser` is not deterministic, so a new definition may use it only with this setting.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --allow_nondeterministic_engine_arguments 1"
+
 DB="${CLICKHOUSE_DATABASE}_pg"
 NC="nc_key_${CLICKHOUSE_DATABASE}"
 USER="u_pg_key_${CLICKHOUSE_DATABASE}"
