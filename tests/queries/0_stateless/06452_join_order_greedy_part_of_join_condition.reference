@@ -4,6 +4,11 @@ x ⋈ q2 ⋈ q3
 x ⋈ q2 ⋈ q3
 -- two tables without a condition between them are not joined first when a part of a condition connects each to the third
 q2 ⋈ q3 ⋈ x
+-- a much smaller table joined by a part of a condition is still joined first: it filters `b`
+a ⋈ (b ⋈ c)
+-- the row counts come from the hash tables of the previous run: the columns have no statistics, `x` and `q2` are joined first
+340
+x ⋈ q2 ⋈ q3
 -- the result
 1	123
 2	123

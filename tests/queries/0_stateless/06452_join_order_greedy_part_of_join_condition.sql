@@ -1,7 +1,7 @@
 -- Without column statistics an equi-join is estimated at its larger input. The greedy join order algorithm then
 -- preferred to join the two smaller tables `q2` and `q3` by `c2` alone, a part of the condition of the second join
--- with 3 distinct values, and joined the result of 140 thousand rows with `x`. A join by a part of a written
--- condition now ranks below a join by a whole one when the tables have no statistics.
+-- with 3 distinct values, and joined the result of 140 thousand rows with `x`. A join by a part of a key is now
+-- estimated as if the part had the square root of the distinct values of the whole key.
 -- Each case prints the joins of the plan.
 
 SET explain_query_plan_default = 'pretty'; -- the asserted lines are part of this format
@@ -32,14 +32,24 @@ SET max_bytes_in_join = 0;
 DROP TABLE IF EXISTS t_x;
 DROP TABLE IF EXISTS t_q2;
 DROP TABLE IF EXISTS t_q3;
+DROP TABLE IF EXISTS t_a;
+DROP TABLE IF EXISTS t_b;
+DROP TABLE IF EXISTS t_c;
 
 CREATE TABLE t_x (c1 Int32, c2 Nullable(Int32)) ENGINE = MergeTree ORDER BY c1 SETTINGS auto_statistics_types = '';
 CREATE TABLE t_q2 (c1 Int32, c2 Int32) ENGINE = MergeTree ORDER BY c1 SETTINGS auto_statistics_types = '';
 CREATE TABLE t_q3 (c1 Int32, c2 Int32) ENGINE = MergeTree ORDER BY c1 SETTINGS auto_statistics_types = '';
 
+CREATE TABLE t_a (k UInt32, g UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+CREATE TABLE t_b (k UInt32, id UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+CREATE TABLE t_c (id UInt32, g UInt32) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+
 INSERT INTO t_x SELECT number % 2800, (number % 2800) % 3 + 1 FROM numbers(20000);
 INSERT INTO t_q2 SELECT number, number % 3 + 1 FROM numbers(2800);
 INSERT INTO t_q3 SELECT number, number % 40 + 1 FROM numbers(2000);
+INSERT INTO t_a SELECT number % 100, (number % 100) % 3 FROM numbers(200000);
+INSERT INTO t_b SELECT number % 100, number FROM numbers(20000);
+INSERT INTO t_c SELECT number, number % 3 FROM numbers(100);
 
 SELECT '-- a part of the condition of the second join connects the two small tables: `x` and `q2` are joined first';
 SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
@@ -77,6 +87,34 @@ FROM
 )
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
+SELECT '-- a much smaller table joined by a part of a condition is still joined first: it filters `b`';
+SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM
+(
+    EXPLAIN SELECT count()
+    FROM t_a AS a
+    INNER JOIN t_b AS b ON a.k = b.k
+    INNER JOIN t_c AS c ON b.id = c.id AND a.g = c.g
+)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+
+SELECT '-- the row counts come from the hash tables of the previous run: the columns have no statistics, `x` and `q2` are joined first';
+SELECT count()
+FROM t_x AS x
+INNER JOIN (SELECT * FROM t_q2 WHERE c1 % 100 != 0) AS q2 ON q2.c1 = x.c1
+INNER JOIN (SELECT * FROM t_q3 WHERE c1 % 100 != 0) AS q3 ON q3.c1 = x.c1 AND q3.c2 = q2.c2
+SETTINGS join_algorithm = 'hash', max_threads = 2, use_hash_table_stats_for_join_reordering = 1, collect_hash_table_stats_during_joins = 1;
+SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM
+(
+    EXPLAIN SELECT count()
+    FROM t_x AS x
+    INNER JOIN (SELECT * FROM t_q2 WHERE c1 % 100 != 0) AS q2 ON q2.c1 = x.c1
+    INNER JOIN (SELECT * FROM t_q3 WHERE c1 % 100 != 0) AS q3 ON q3.c1 = x.c1 AND q3.c2 = q2.c2
+    SETTINGS join_algorithm = 'hash', max_threads = 2, use_hash_table_stats_for_join_reordering = 1, collect_hash_table_stats_during_joins = 1
+)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+
 SELECT '-- the result';
 SELECT q2.c2 AS k, count() AS n
 FROM t_x AS x
@@ -88,3 +126,6 @@ ORDER BY k;
 DROP TABLE t_x;
 DROP TABLE t_q2;
 DROP TABLE t_q3;
+DROP TABLE t_a;
+DROP TABLE t_b;
+DROP TABLE t_c;
