@@ -68,11 +68,11 @@ ColumnsDescription TableFunctionDictionary::getActualTableStructure(ContextPtr c
         if (dictionary->getTypeName() == "RegExpTree")
         {
             return ColumnsDescription(NamesAndTypesList({
-                {"id", make_intrusive<DataTypeUInt64>()},
-                {"parent_id", make_intrusive<DataTypeUInt64>()},
-                {"regexp", make_intrusive<DataTypeString>()},
-                {"keys", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())},
-                {"values", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}
+                {"id", std::make_shared<DataTypeUInt64>()},
+                {"parent_id", std::make_shared<DataTypeUInt64>()},
+                {"regexp", std::make_shared<DataTypeString>()},
+                {"keys", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())},
+                {"values", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())}
             }));
         }
     }
@@ -147,7 +147,7 @@ SELECT * FROM dictionary('new_dictionary');
 ## Related {#related}
 
 - [Dictionary engine](/reference/engines/table-engines/special/dictionary)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
 }
 
 }

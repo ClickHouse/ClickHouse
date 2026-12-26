@@ -1,14 +1,13 @@
 #include "config.h"
 
 #include <Backups/BackupFactory.h>
+#include <Core/Settings.h>
 #include <Common/Exception.h>
-#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 
 #if USE_AWS_S3
 #include <Backups/BackupIO_S3.h>
 #include <Backups/BackupImpl.h>
 #include <Backups/BackupInfo.h>
-#include <Backups/BackupLocatorArchive.h>
 #include <Backups/BackupSourceAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <IO/Archives/ArchiveUtils.h>
@@ -21,11 +20,11 @@
 namespace DB::S3AuthSetting
 {
     extern const S3AuthSettingsString access_key_id;
-    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsString secret_access_key;
     extern const S3AuthSettingsString role_arn;
     extern const S3AuthSettingsString role_session_name;
     extern const S3AuthSettingsString external_id;
-    extern const S3AuthSettingsSecretString session_token;
+    extern const S3AuthSettingsString session_token;
     extern const S3AuthSettingsBool use_environment_credentials;
     extern const S3AuthSettingsBool no_sign_request;
     extern const S3AuthSettingsString http_client;
@@ -33,9 +32,8 @@ namespace DB::S3AuthSetting
     extern const S3AuthSettingsString metadata_service;
     extern const S3AuthSettingsString request_token_path;
     extern const S3AuthSettingsString google_adc_client_id;
-    extern const S3AuthSettingsSecretString google_adc_client_secret;
-    extern const S3AuthSettingsSecretString google_adc_refresh_token;
-    extern const S3AuthSettingsSecretString google_service_account_key;
+    extern const S3AuthSettingsString google_adc_client_secret;
+    extern const S3AuthSettingsString google_adc_refresh_token;
 }
 
 #endif
@@ -50,14 +48,35 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
+namespace Setting
+{
+extern const SettingsUInt64 archive_adaptive_buffer_max_size_bytes;
+}
+
 #if USE_AWS_S3
 namespace
 {
     struct ResolvedS3BackupLocation
     {
         String uri;
+        String archive_name;
         NamedCollectionPtr collection;
+        /// `uri` before a trailing archive filename is stripped off it, which is the form the `s3`
+        /// table function authorizes.
+        String uri_with_archive;
     };
+
+    String removeFileNameFromURL(String & url)
+    {
+        Poco::URI url2{url};
+        String path = url2.getPath();
+        size_t slash_pos = path.find_last_of('/');
+        String file_name = path.substr(slash_pos + 1);
+        path.resize(slash_pos + 1);
+        url2.setPath(path);
+        url = url2.toString();
+        return file_name;
+    }
 
     String stripTrailingSlashes(String str)
     {
@@ -110,15 +129,10 @@ namespace
         }
 
         location.uri = removeURLUserInfo(location.uri);
+        location.uri_with_archive = location.uri;
+        if (hasRegisteredArchiveFileExtension(location.uri))
+            location.archive_name = removeFileNameFromURL(location.uri);
         return location;
-    }
-
-    String extractArchiveName(String & uri)
-    {
-        /// A query string that `S3::URI` does not recognize is a part of the key.
-        if (!hasRegisteredArchiveFileExtension(S3::URI(uri).key))
-            return {};
-        return removeFileNameFromURL(uri);
     }
 
     void validateS3CredentialsForIdentity(const BackupInfo & backup_info, const ResolvedS3BackupLocation & location, ContextPtr context)
@@ -128,8 +142,8 @@ namespace
 
         if (backup_info.args.size() == 3)
         {
-            (void)backup_info.args[1].safeGet<String>();
-            (void)backup_info.args[2].safeGet<String>();
+            backup_info.args[1].safeGet<String>();
+            backup_info.args[2].safeGet<String>();
         }
 
         if (backup_info.function_arg)
@@ -158,12 +172,11 @@ namespace
         /// `NAMED_COLLECTION` is enforced.
         if (!backup_info.id_arg.empty())
         {
-            (void)backup_info.getNamedCollection(context);
+            backup_info.getNamedCollection(context);
             return target;
         }
 
-        /// The URL with the archive file name is the form the `s3` table function authorizes.
-        target.uri = resolveS3BackupLocation(backup_info, context).uri;
+        target.uri = resolveS3BackupLocation(backup_info, context).uri_with_archive;
         return target;
     }
 
@@ -173,14 +186,13 @@ namespace
         validateS3CredentialsForIdentity(backup_info, location, context);
         try
         {
-            const String archive_name = extractArchiveName(location.uri);
             S3::URI uri(location.uri);
             return {
                 "endpoint=" + uri.endpoint,
                 "bucket=" + uri.bucket,
                 "key=" + stripTrailingSlashes(uri.key),
                 "version_id=" + uri.version_id,
-                "archive=" + archive_name,
+                "archive=" + location.archive_name,
             };
         }
         catch (const Poco::Exception &)
@@ -196,14 +208,14 @@ void registerBackupEngineS3(BackupFactory &);
 
 void registerBackupEngineS3(BackupFactory & factory)
 {
-    auto creator_fn = [](const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
+    auto creator_fn = []([[maybe_unused]] const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
     {
 #if USE_AWS_S3
         const auto & args = params.backup_info.args;
         auto location = resolveS3BackupLocation(params.backup_info, params.context);
         String & s3_uri = location.uri;
         String access_key_id;
-        SecretString secret_access_key;
+        String secret_access_key;
         String role_arn;
         String role_session_name;
         String external_id;
@@ -215,7 +227,7 @@ void registerBackupEngineS3(BackupFactory & factory)
         if (const auto & collection = location.collection)
         {
             access_key_id = collection->getOrDefault<String>("access_key_id", "");
-            secret_access_key = collection->getOrDefault<SecretString>("secret_access_key");
+            secret_access_key = collection->getOrDefault<String>("secret_access_key", "");
             role_arn = collection->getOrDefault<String>("role_arn", "");
             role_session_name = collection->getOrDefault<String>("role_session_name", "");
             external_id = collection->getOrDefault<String>("external_id", "");
@@ -264,7 +276,7 @@ void registerBackupEngineS3(BackupFactory & factory)
             /// its own key pair without a token.
             auth[S3AuthSetting::session_token]
                 = (drop_collection_keys_for_query_role || drop_inherited_token)
-                ? SecretString{} : collection->getOrDefault<SecretString>("session_token");
+                ? "" : collection->getOrDefault<String>("session_token", "");
             auth[S3AuthSetting::role_arn] = role_arn;
             auth[S3AuthSetting::role_session_name] = role_session_name;
             auth[S3AuthSetting::external_id] = external_id;
@@ -273,9 +285,8 @@ void registerBackupEngineS3(BackupFactory & factory)
             auth[S3AuthSetting::metadata_service] = collection->getOrDefault<String>("metadata_service", "");
             auth[S3AuthSetting::request_token_path] = collection->getOrDefault<String>("request_token_path", "");
             auth[S3AuthSetting::google_adc_client_id] = collection->getOrDefault<String>("google_adc_client_id", "");
-            auth[S3AuthSetting::google_adc_client_secret] = collection->getOrDefault<SecretString>("google_adc_client_secret");
-            auth[S3AuthSetting::google_adc_refresh_token] = collection->getOrDefault<SecretString>("google_adc_refresh_token");
-            auth[S3AuthSetting::google_service_account_key] = collection->getOrDefault<SecretString>("google_service_account_key");
+            auth[S3AuthSetting::google_adc_client_secret] = collection->getOrDefault<String>("google_adc_client_secret", "");
+            auth[S3AuthSetting::google_adc_refresh_token] = collection->getOrDefault<String>("google_adc_refresh_token", "");
 
         }
         else
@@ -314,46 +325,44 @@ void registerBackupEngineS3(BackupFactory & factory)
             }
         }
 
-        const String archive_name = extractArchiveName(s3_uri);
-        if (hasSupportedZipExtension(archive_name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Zip archive format is not supported for S3 backups because zip requires seeking which S3 does not support efficiently. "
-                "Use tar.gz or other tar-based formats instead");
-
-        auto archive_params = makeBackupArchiveParams(params, archive_name);
-
-        /// Everything is captured by value: `snapshot_reader_creator` takes this lambda into `BackupImpl`, which keeps it
-        /// after this function returns.
-        auto make_reader = [access_key_id,
-                            secret_access_key,
-                            role_arn,
-                            role_session_name,
-                            external_id,
-                            named_collection_auth,
-                            allow_s3_native_copy = params.allow_s3_native_copy,
-                            read_settings = params.read_settings,
-                            write_settings = params.write_settings,
-                            context = params.context,
-                            is_internal_backup = params.is_internal_backup](const S3::URI & uri)
+        BackupImpl::ArchiveParams archive_params;
+        if (!location.archive_name.empty())
         {
-            return std::make_shared<BackupReaderS3>(
-                uri,
+            if (hasSupportedZipExtension(location.archive_name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Zip archive format is not supported for S3 backups because zip requires seeking which S3 does not support efficiently. "
+                    "Use tar.gz or other tar-based formats instead");
+
+            if (params.is_internal_backup)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Using archives with backups on clusters is disabled");
+
+            archive_params.archive_name = location.archive_name;
+            archive_params.compression_method = params.compression_method;
+            archive_params.compression_level = params.compression_level;
+            archive_params.password = params.password;
+            archive_params.adaptive_buffer_max_size = params.context->getSettingsRef()[Setting::archive_adaptive_buffer_max_size_bytes];
+        }
+        else
+        {
+            if (!params.password.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Password is not applicable, backup cannot be encrypted");
+        }
+
+        if (params.open_mode == IBackup::OpenMode::UNLOCK)
+        {
+            auto reader = std::make_shared<BackupReaderS3>(
+                S3::URI{s3_uri},
                 access_key_id,
                 secret_access_key,
                 role_arn,
                 role_session_name,
                 external_id,
                 named_collection_auth,
-                allow_s3_native_copy,
-                read_settings,
-                write_settings,
-                context,
-                is_internal_backup);
-        };
-
-        if (params.open_mode == IBackup::OpenMode::UNLOCK)
-        {
-            auto reader = make_reader(S3::URI{s3_uri});
+                params.allow_s3_native_copy,
+                params.read_settings,
+                params.write_settings,
+                params.context,
+                params.is_internal_backup);
 
             return std::make_unique<BackupImpl>(
                 params.backup_info,
@@ -362,35 +371,48 @@ void registerBackupEngineS3(BackupFactory & factory)
         }
         else if (params.open_mode == IBackup::OpenMode::READ)
         {
-            auto reader = make_reader(S3::URI{s3_uri});
+            auto reader = std::make_shared<BackupReaderS3>(
+                S3::URI{s3_uri},
+                access_key_id,
+                secret_access_key,
+                role_arn,
+                role_session_name,
+                external_id,
+                named_collection_auth,
+                params.allow_s3_native_copy,
+                params.read_settings,
+                params.write_settings,
+                params.context,
+                params.is_internal_backup);
 
-            auto snapshot_reader_creator = [make = std::move(make_reader),
-                                            collection = location.collection,
-                                            context = params.context](
-                                               const String & s3_uri_, const String & s3_bucket_)
+
+            auto snapshot_reader_creator = [&](const String & s3_uri_, const String & s3_bucket_)
             {
-                BackupFactory::checkSourceAccessForMetadataLocation(
-                    context, AccessTypeObjects::Source::S3, collection, {"url"}, s3BackupSecretArguments());
                 String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
                 uri_for_lightweight.key = "";
-                return make(uri_for_lightweight);
+                return std::make_shared<BackupReaderS3>(
+                    uri_for_lightweight,
+                    access_key_id,
+                    secret_access_key,
+                    role_arn,
+                    role_session_name,
+                    external_id,
+                    named_collection_auth,
+                    params.allow_s3_native_copy,
+                    params.read_settings,
+                    params.write_settings,
+                    params.context,
+                    params.is_internal_backup);
             };
 
-            return std::make_unique<BackupImpl>(params, archive_params, reader, std::move(snapshot_reader_creator));
+            return std::make_unique<BackupImpl>(params, archive_params, reader, snapshot_reader_creator);
         }
         else
         {
-            S3::URI uri{s3_uri};
-            /// The lock file has its own version, so the backup could neither check nor remove it through this URL.
-            if (!archive_name.empty() && !uri.version_id.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot write a backup to a version of an archive in S3: a version can only be read. "
-                    "Remove `versionId` from the URL");
-
             auto writer = std::make_shared<BackupWriterS3>(
-                uri,
+                S3::URI{s3_uri},
                 access_key_id,
                 secret_access_key,
                 std::move(role_arn),
@@ -407,34 +429,31 @@ void registerBackupEngineS3(BackupFactory & factory)
             return std::make_unique<BackupImpl>(params, archive_params, writer);
         }
 #else
-        UNUSED(params);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto destination_identity_fn = [](const BackupInfo & backup_info, ContextPtr context) -> Strings
+    auto destination_identity_fn = []([[maybe_unused]] const BackupInfo & backup_info, [[maybe_unused]] ContextPtr context) -> Strings
     {
 #if USE_AWS_S3
         return getS3DestinationIdentity(backup_info, context);
 #else
-        UNUSED(backup_info, context);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto source_access_fn = [](const BackupInfo & backup_info,
-                               ContextPtr context,
-                               IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
+    auto source_access_fn = []([[maybe_unused]] const BackupInfo & backup_info,
+                               [[maybe_unused]] ContextPtr context,
+                               [[maybe_unused]] IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
     {
 #if USE_AWS_S3
         return getS3SourceAccess(backup_info, context, open_mode);
 #else
-        UNUSED(backup_info, context, open_mode);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    factory.registerBackupEngine("S3", creator_fn, destination_identity_fn, source_access_fn, s3BackupSecretArguments());
+    factory.registerBackupEngine("S3", creator_fn, destination_identity_fn, source_access_fn);
 }
 
 }

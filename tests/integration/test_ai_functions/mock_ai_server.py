@@ -28,22 +28,11 @@ Endpoints:
   POST /v1/embeddings_flaky          — like `/v1/embeddings`, but flaky in the same way as above.
   POST /v1/chat/completions          — returns response based on request content:
       - If response_format with json_schema is present, returns JSON matching the schema
-        with values derived from the user message (boolean properties are set from the
-        same true/false heuristic used for the `aiFilter` fallback below).
+        with values derived from the user message.
+      - If the system prompt looks like an `aiFilter` boolean filter, returns plain
+        `true` or `false` based on the user message.
       - Otherwise echoes the user message as plain text.
       Fixed tokens: 10 input, 5 output.
-  POST /v1/chat/header_auth, /v1/embeddings/header_auth, /v1/anthropic/header_auth
-      Require x-api-key=gateway-test-key and X-Tenant=tenant-a, otherwise return 401.
-      Return the corresponding normal chat, embedding, or Anthropic-shaped response.
-  POST /v1/chat/completions_null_fields - like `/v1/chat/completions`, but every field of the structured reply is
-      null, as when the text contains none of them.
-  POST /v1/chat/completions_no_structured_output — like `/v1/chat/completions`, but ignores
-      `response_format` even when present, simulating a model/gateway that doesn't support
-      structured output: for an `aiFilter` boolean-filter system prompt, returns plain `true` or
-      `false`, or an unrecognized reply (`"gibberish"`) when the user message asks for it;
-      otherwise echoes the user message as plain text.
-  POST /v1/chat/completions_leading_whitespace — like `/v1/chat/completions`, but the structured
-      reply starts with a newline, as some models return it.
   POST /v1/embeddings                — returns one deterministic embedding per input.
       Honors `dimensions` if provided, otherwise returns DEFAULT_EMBED_DIM floats.
       `prompt_tokens` = sum of input character lengths.
@@ -140,13 +129,8 @@ def is_filter_request(body):
 
 
 def filter_match_response(user_message):
-    """Return plain true/false for `aiFilter`. False when the user message signals an obvious
-    negative. A message asking for "gibberish" gets a reply that is neither, exercising
-    `aiFilter`'s fail-closed handling of unrecognized text from a model that ignores the requested
-    boolean output entirely."""
+    """Return plain true/false for `aiFilter`. False when the user message signals an obvious negative."""
     lowered = user_message.lower()
-    if "gibberish" in lowered:
-        return "gibberish"
     if any(token in lowered for token in ("false", "no match", "does not match")):
         return "false"
     return "true"
@@ -171,9 +155,6 @@ def build_structured_response(json_schema, user_message):
         if "enum" in prop:
             # For classification: return the first enum value
             result[key] = prop["enum"][0]
-        elif prop.get("type") == "boolean":
-            # For aiFilter: same true/false heuristic as the plain-text fallback below.
-            result[key] = filter_match_response(user_message) == "true"
         else:
             result[key] = user_message
 
@@ -327,28 +308,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             LAST_REQUEST["body"] = body
             LAST_REQUEST["headers"] = {k.lower(): v for k, v in self.headers.items()}
 
-        if parsed.path in (
-            "/v1/chat/header_auth",
-            "/v1/embeddings/header_auth",
-            "/v1/anthropic/header_auth",
-        ):
-            if (
-                self.headers.get("x-api-key") != "gateway-test-key"
-                or self.headers.get("X-Tenant") != "tenant-a"
-            ):
-                self._send_json(
-                    401, make_error_response("custom header authentication failed")
-                )
-            elif parsed.path == "/v1/embeddings/header_auth":
-                self._send_json(200, make_embeddings_response(body))
-            elif parsed.path == "/v1/anthropic/header_auth":
-                self._send_json(
-                    200, make_anthropic_response(extract_user_message(body))
-                )
-            else:
-                self._send_json(200, make_success_response(extract_user_message(body)))
-            return
-
         if parsed.path in ("/v1/metrics/openai", "/v1/metrics/anthropic"):
             # A known delay provides a lower bound for the request timer.
             time.sleep(0.02)
@@ -423,56 +382,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             if json_schema:
                 content = build_structured_response(json_schema, user_msg)
-            else:
-                content = user_msg
-
-            self._send_json(200, make_success_response(content))
-            return
-
-        if parsed.path == "/v1/chat/completions_null_fields":
-            # A structured reply with every field `null`, as a model returns when the text has none of them.
-            properties = (extract_response_format(body) or {}).get("schema", {}).get("properties", {})
-            self._send_json(200, make_success_response(json.dumps({key: None for key in properties})))
-            return
-
-        if parsed.path == "/v1/chat/completions_no_structured_output":
-            # Ignores `response_format` on purpose, as a model/gateway that doesn't support
-            # structured output would: replies with bare text for an `aiFilter` boolean-filter
-            # system prompt, otherwise echoes the user message like `/v1/chat/completions` does.
-            user_msg = extract_user_message(body)
-            if is_filter_request(body):
+            elif is_filter_request(body):
                 content = filter_match_response(user_msg)
             else:
                 content = user_msg
+
             self._send_json(200, make_success_response(content))
-            return
-
-        if parsed.path == "/v1/chat/completions_leading_whitespace":
-            user_msg = extract_user_message(body)
-            json_schema = extract_response_format(body)
-            content = "\n" + build_structured_response(json_schema, user_msg)
-            self._send_json(200, make_success_response(content))
-            return
-
-        if parsed.path == "/v1/chat/no_choices":
-            # A `200` the provider bills for, whose body then fails validation.
-            self._send_json(200, {
-                "id": "chatcmpl-no-choices",
-                "object": "chat.completion",
-                "choices": [],
-                "usage": {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7},
-            })
-            return
-
-        if parsed.path == "/v1/anthropic/no_content":
-            # A `200` the provider bills for, whose body then fails validation. Anthropic reports usage
-            # under different keys than OpenAI.
-            self._send_json(200, {
-                "id": "msg-no-content",
-                "type": "message",
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 9, "output_tokens": 0},
-            })
             return
 
         if parsed.path == "/v1/chat/truncated":
@@ -563,14 +478,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # A deterministic client error (e.g. malformed request / bad API key). The url table
             # function never retries 400, so neither should the AI functions.
             self._send_json(400, make_error_response("invalid request", error_type="invalid_request_error"))
-            return
-
-        if parsed.path == "/v1/error_marker":
-            self._send_json(400, make_error_response("rejected credential fixture-credential-marker at gateway"))
-            return
-
-        if parsed.path == "/v1/raw_error_marker":
-            self._send_raw(400, b"rejected credential fixture-credential-marker at gateway")
             return
 
         if parsed.path == "/v1/error_control_chars":

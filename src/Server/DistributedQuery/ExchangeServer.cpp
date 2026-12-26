@@ -5,7 +5,6 @@
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
-#include <Common/makeSocketAddress.h>
 #include <Common/PODArray.h>
 #include <Common/Stopwatch.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -39,11 +38,10 @@ static constexpr size_t HANDSHAKE_POOL_MAX_THREADS = 64;
 static constexpr size_t HANDSHAKE_POOL_MAX_FREE_THREADS = 0;
 static constexpr size_t HANDSHAKE_POOL_QUEUE_SIZE = 10000;
 
-ExchangeServer::ExchangeServer(const String & listen_host, UInt16 port, UInt32 listen_backlog, ExchangeConnectionsPtr connections_, ExchangeConnectionAuthenticator authenticate_connection_)
+ExchangeServer::ExchangeServer(const String & listen_host, UInt16 port, ExchangeConnectionsPtr connections_, ExchangeConnectionAuthenticator authenticate_connection_)
     : connections(std::move(connections_))
     , authenticate_connection(std::move(authenticate_connection_))
-    /// A consumer connects to all its producers at once; connections beyond the backlog are dropped and retried by TCP after 1 s.
-    , server_socket(Poco::Net::ServerSocket(makeSocketAddress(listen_host, port, getLogger("ExchangeServer")), static_cast<int>(listen_backlog)))
+    , server_socket(Poco::Net::ServerSocket(Poco::Net::SocketAddress(listen_host, port)))
     , accept_thread("ExchangeServer")
     , handshake_pool(
         CurrentMetrics::ExchangeServerThreads,
@@ -161,9 +159,6 @@ namespace
                     socket.peerAddress().toString(), StreamingExchangeProtocol::HELLO_TIMEOUT_SECONDS, description));
 
             ssize_t received = StreamingExchangeProtocol::tryReceive(socket, dst + position, size - position, description);
-            if (received < 0)
-                throw Poco::Net::NetException(fmt::format(
-                    "Failed to receive {} from {}, peer closed connection", description, socket.peerAddress().toString()));
             if (received == 0)
                 throw Poco::Net::NetException(fmt::format(
                     "Failed to receive {} from {}, socket reported would-block on a blocking handshake after {} of {} bytes",
@@ -216,12 +211,8 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
     StreamingExchangeProtocol::SourceHelloBody source_hello;
     source_hello.source_version = StreamingExchangeProtocol::SourceHelloBody::readVersion(body_in);
 
-    /// Answered in the source's version; a version this node cannot serve gets its own one for the diagnostic.
-    const bool version_supported = source_hello.source_version >= StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION
-        && source_hello.source_version <= StreamingExchangeProtocol::PROTOCOL_VERSION;
     WriteBufferFromOwnString reply_body;
-    StreamingExchangeProtocol::SinkHelloBody sink_hello{
-        .sink_version = version_supported ? source_hello.source_version : StreamingExchangeProtocol::PROTOCOL_VERSION};
+    StreamingExchangeProtocol::SinkHelloBody sink_hello{.sink_version = StreamingExchangeProtocol::PROTOCOL_VERSION};
     sink_hello.write(reply_body);
     reply_body.finalize();
     const std::string & reply_body_str = reply_body.str();
@@ -244,9 +235,9 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
         out.finalize();
     };
 
-    /// A peer at a version this node cannot serve is rejected after a best-effort SinkHello, so it gets a
-    /// precise diagnostic naming both versions.
-    if (!version_supported)
+    /// The protocol version must match exactly. A mismatched peer is rejected after a
+    /// best-effort SinkHello so it gets a precise diagnostic naming both versions.
+    if (source_hello.source_version != StreamingExchangeProtocol::PROTOCOL_VERSION)
     {
         try
         {
@@ -257,9 +248,9 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
             tryLogCurrentException(log, fmt::format("Failed to send SinkHello to {}", socket.peerAddress().toString()));
         }
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
-            "Streaming exchange protocol version mismatch from {}: peer speaks version {}, this node speaks versions {} to {}",
+            "Streaming exchange protocol version mismatch from {}: peer speaks version {}, this node speaks version {}",
             socket.peerAddress().toString(), source_hello.source_version,
-            StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION, StreamingExchangeProtocol::PROTOCOL_VERSION);
+            StreamingExchangeProtocol::PROTOCOL_VERSION);
     }
 
     /// Version matches, so the body layout is known - parse the rest.
@@ -272,11 +263,11 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
     /// so an unauthenticated peer is never rendezvoused with a local sink. A failure
     /// throws and the connection is dropped without a SinkHello.
     if (authenticate)
-        authenticate(source_hello.auth_token);
+        authenticate(source_hello.jwt_token);
 
     send_sink_hello();
 
-    connections->addConnection(source_hello.query_id, source_hello.stream_name, socket, source_hello.source_version);
+    connections->addConnection(source_hello.query_id, source_hello.stream_name, socket);
 }
 
 }
