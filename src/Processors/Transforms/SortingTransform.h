@@ -34,8 +34,7 @@ public:
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
     /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
-    /// The sparse columns of the sort keys are materialized. With a `limit`, a payload is materialized for the rows
-    /// copied to the result only; without one, for every row beforehand.
+    /// The sparse columns of the keys are materialized; of a payload, with a `limit`, only as its rows are copied.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const SortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
@@ -52,13 +51,11 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
-    /// Whether the bytes of the rows of every column of the header can be counted without `IColumn::byteSizeAt` of
-    /// an `Array`; otherwise the sort keeps the full re-merge threshold.
+    /// Whether the bytes of the rows of every column can be counted without `IColumn::byteSizeAt` of an `Array`.
     static bool canCountRowBytes(const Block & header);
 
-    /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them and stopping once past `max_bytes`; the elements of an `Array` by their offsets.
-    /// `size_t(-1)`, more than any room, for a chunk column that cannot be counted so.
+    /// The bytes the first `rows` rows of the merge would occupy, found without copying them and stopping once past
+    /// `max_bytes`; `size_t(-1)` for a chunk column that cannot be counted.
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,

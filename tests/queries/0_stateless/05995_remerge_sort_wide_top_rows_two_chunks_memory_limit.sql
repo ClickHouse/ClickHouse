@@ -1,7 +1,6 @@
 -- Tags: no-random-settings
--- The wide rows the re-merge keeps arrive in two chunks: the re-merge at the lowered threshold does not pay off and
--- the full threshold comes back. The re-merge that follows must count the kept chunk, otherwise the query needs more
--- memory than before the threshold was lowered (the base commit peaks at 30.6 MiB).
+-- The wide rows the re-merge keeps arrive in two chunks: the re-merge at the lowered threshold does not pay off, the
+-- full threshold comes back, and the re-merge that follows must count the kept chunk.
 SELECT count(), sum(k), sum(length(s))
 FROM
 (

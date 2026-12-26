@@ -1,6 +1,5 @@
 -- Tags: no-random-settings
--- A million narrow top rows: finding their bytes must not take memory of its own (8 bytes per measured row were
--- kept until the next re-merge), and need not visit the rows at all (base peak: 38.3 MiB).
+-- A million narrow top rows: finding their bytes must not take memory of its own, and need not visit the rows at all.
 SELECT sum(k)
 FROM
 (

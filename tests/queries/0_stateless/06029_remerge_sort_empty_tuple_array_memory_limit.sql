@@ -1,6 +1,5 @@
 -- Tags: no-random-settings
--- A top row with an array of fifty million empty `Tuple`s: counted by the offsets, not element by element; the
--- re-merges at the lowered threshold keep the memory bounded (base peak: 22.1 MiB).
+-- A top row with an array of fifty million empty `Tuple`s: counted by the offsets, not element by element.
 SELECT count(), sum(k), sum(length(a)), sum(length(s))
 FROM
 (

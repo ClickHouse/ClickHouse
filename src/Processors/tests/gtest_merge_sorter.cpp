@@ -446,8 +446,7 @@ TEST(MergeSorter, OneIntegerDateTimeOrDecimalKeyComparesCachedKeys)
 
 TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
 {
-    /// A chunk may hold `Replicated` the column the header shows plain. Counting it by `IColumn::byteSizeAt` would
-    /// visit an `Array` in it element by element: such a column is not counted, any other exactly.
+    /// A chunk may hold `Replicated` a column of the header: with an `Array` in it, it is not counted; any other is.
     const auto low_cardinality_string = []
     { return DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()); };
     const auto array_of_empty_tuples = []
@@ -459,11 +458,10 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
         DB::make_intrusive<DataTypeString>(), DB::make_intrusive<DataTypeString>()); };
     const auto tuple_of = [](const DataTypes & elements) { return DB::make_intrusive<DataTypeTuple>(elements); };
     const Tuple with_array{Array{Tuple{}, Tuple{}}, Field("a")};
-    /// Appends one row to a column.
     const auto value_of = [](const Field & value) { return [value](IColumn & column) { column.insert(value); }; };
 
-    /// The type, a row of it, and whether its `Replicated` copy is counted. Alongside an `Array`, a `LowCardinality`
-    /// field makes a `Tuple` be counted by `byteSizeAt` rather than by offsets.
+    /// The type, a row of it, and whether its `Replicated` copy is counted.
+    /// A `LowCardinality` field makes a `Tuple` be counted by `byteSizeAt`, not by offsets.
     const std::vector<std::tuple<DataTypePtr, std::function<void(IColumn &)>, bool>> cases{
         {array_of_empty_tuples(), value_of(Array{Tuple{}}), false},
         {tuple_of({DB::make_intrusive<DataTypeString>(), low_cardinality_string()}),
@@ -542,7 +540,6 @@ DataTypePtr payloadType(Held held)
     return fixed_string();
 }
 
-/// The payload of a row of the column, whatever holds it.
 std::string_view payloadAt(const IColumn & column, size_t row)
 {
     const IColumn * payload = &column;
@@ -691,8 +688,8 @@ TEST(MergeSorter, SparsePayloadIsMaterializedForTheRowsCopied)
 
 TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
 {
-    /// Materialized, the payload of the chunks would take 256 MiB; the lookup counts its rows by `IColumn::byteSizeAt`.
-    /// In a thread of its own, so that only the chunks and the lookup are charged to the tracker.
+    /// Materialized, the payload would take 256 MiB. In a thread of its own, so that only the chunks and the lookup
+    /// are charged to the tracker.
     constexpr size_t chunks_number = 32;
     constexpr size_t rows_in_chunk = 8192;
     const auto fixed_string = [] { return DataTypePtr(DB::make_intrusive<DataTypeFixedString>(1024)); };
@@ -746,8 +743,7 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
                         : ColumnPtr(std::move(payload));
                     chunks.emplace_back(Columns{std::move(key), std::move(column)}, rows_in_chunk);
                 }
-                /// The first chunk's first 1000 rows: 8 bytes of the key, 1024 of the payload, 8 of the offset of the one
-                /// value, and the byte of a `Tuple`.
+                /// The first 1000 rows: key, payload, the byte of a `Tuple`, and 8 for the offset of the one value.
                 const size_t tag_bytes = held == Held::Tuple ? 1000 : 0;
                 EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), 1000, 1 << 30), 1000 * (8 + 1024) + tag_bytes + 8);
             }

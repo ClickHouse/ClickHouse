@@ -1,7 +1,6 @@
 -- Tags: no-random-settings
 -- The wide rows the re-merge keeps arrive after earlier re-merges paid off: the re-merge at the lowered threshold does
--- not pay off, and the full threshold comes back. The re-merge that follows must run on the window the unscaled one
--- would have had, otherwise it does not pay off either and the query exceeds max_memory_usage (base peak: 63.6 MiB).
+-- not pay off; the one that follows must run on the window the full threshold would have had, or it does not either.
 SELECT count(), sum(k), sum(length(s))
 FROM
 (

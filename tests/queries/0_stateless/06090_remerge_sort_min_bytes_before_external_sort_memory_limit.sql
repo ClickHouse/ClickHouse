@@ -1,7 +1,6 @@
 -- Tags: no-random-settings
--- `min_bytes_before_external_sort` brings the spill earlier than `max_bytes_before_external_sort`: a re-merge at the
--- lowered threshold must fit the memory the sort keeps before that spill, not the memory the larger limit allows. The
--- rows it would keep are provisional wide winners; narrower ones replace them before the spill (base peak: 128.8 MiB).
+-- `min_bytes_before_external_sort` brings the spill earlier: a re-merge at the lowered threshold must fit the memory
+-- the sort keeps before that spill, not what the larger limit allows.
 SELECT count(), sum(k), sum(length(s))
 FROM
 (

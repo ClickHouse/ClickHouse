@@ -1,6 +1,6 @@
 -- Tags: no-random-settings
 -- The wide rows the re-merge keeps are most of the bytes when the lowered threshold is first crossed: the re-merge
--- does not pay off then. Narrower rows arrive later and it pays off: it has to be decided again (base peak: 47.9 MiB).
+-- does not pay off then. Narrower rows arrive later and it pays off: it has to be decided again.
 SELECT count(), sum(k), sum(length(s))
 FROM
 (

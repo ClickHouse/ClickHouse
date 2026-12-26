@@ -1,7 +1,6 @@
 -- Tags: no-random-settings
--- A sparse payload of a top-N sort is materialized for the rows kept only: by the lookups and the re-merges at the lowered
--- threshold, and by the final merge, the sparse fields of a `Tuple` too. For every buffered row, it does not fit (base
--- peaks: 1043, 1368 and 613 MiB).
+-- A sparse payload of a top-N sort, in the sparse fields of a `Tuple` too, is materialized for the rows kept only:
+-- by the lookups, the re-merges at the lowered threshold, and the final merge.
 SET allow_suspicious_fixed_string_types = 1;
 
 DROP TABLE IF EXISTS repro_sparse_remerge;

@@ -1,6 +1,5 @@
--- `remerge_sort_lowered_memory_bytes_ratio` is an unrestricted float. The lower bound of the lowered threshold and the
--- window a fallback waits for multiply by it; a negative or huge value must not be converted to `size_t` as it is
--- (undefined behaviour, visible under UBSan).
+-- `remerge_sort_lowered_memory_bytes_ratio` is an unrestricted float: a negative or huge value must not reach `size_t`
+-- as it is.
 SELECT number
 FROM numbers(9)
 ORDER BY bitXor(number, 1) DESC

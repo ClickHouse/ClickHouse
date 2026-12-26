@@ -51,8 +51,7 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
-/// Appends the rows [start, start + length) of the column to `merged`, a full column: a column with a sparse one in
-/// it is materialized for these rows only.
+/// Appends the rows [start, start + length) to `merged`, a full column, materializing a column that holds a sparse one.
 void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t start, size_t length)
 {
     if (!recursiveHasSparse(column.getPtr()))
@@ -102,9 +101,7 @@ MergeSorter::MergeSorter(
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
-        /// They compare materialized sort keys. With a `limit`, the merge reads only up to the rows it keeps: the rest
-        /// of the columns stays as it is, its sparse ones materialized as their rows are copied to the result.
-        /// Without a `limit`, every row is materialized here.
+        /// With a `limit`, the other columns are materialized only as their rows are copied to the result.
         {
             auto columns = chunk.getColumns();
             for (size_t position = 0; position < columns.size(); ++position)
@@ -293,9 +290,8 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
 
 namespace
 {
-    /// How the bytes of the rows of a column are counted: by offsets, or by one `IColumn::byteSizeAt` per row of a
-    /// `LowCardinality`, `Sparse` or `Replicated` column. Never by `IColumn::byteSizeAt` of an `Array`: it visits
-    /// every element, and an empty `Tuple` takes no bytes, so no byte limit bounds that work.
+    /// By offsets, or by one `IColumn::byteSizeAt` per row of a `LowCardinality`, `Sparse` or `Replicated` column.
+    /// Never by `byteSizeAt` of an `Array`: it visits every element, and no byte limit bounds that.
     enum class Counting
     {
         ByOffsets,
@@ -303,7 +299,6 @@ namespace
         NotAtAll,
     };
 
-    /// Whether `IColumn::byteSizeAt` of a row of the column visits the elements of an `Array`.
     bool holdsArray(const IColumn & column)
     {
         if (checkAndGetColumn<ColumnArray>(&column) || checkAndGetColumn<ColumnMap>(&column))
@@ -319,8 +314,7 @@ namespace
 
     Counting countingOf(const IColumn & column);
 
-    /// A `LowCardinality`, `Sparse` or `Replicated` column: one `IColumn::byteSizeAt` per row of the column nested in
-    /// it, which must then hold no `Array`.
+    /// A wrapper: counted by `byteSizeAt` of the column nested in it, which must then hold no `Array`.
     Counting countingOfWrapped(const IColumn & nested)
     {
         const Counting nested_counting = countingOf(nested);
@@ -329,8 +323,6 @@ namespace
         return Counting::ByByteSizeAt;
     }
 
-    /// Numbers, `Decimal`, `FixedString`, `String`, `Nullable`, `Tuple`, `Array` and `Map` of those are counted by
-    /// offsets; an `Array` only when its elements are.
     Counting countingOf(const IColumn & column)
     {
         if (column.isFixedAndContiguous() || checkAndGetColumn<ColumnString>(&column))
@@ -357,20 +349,19 @@ namespace
         return Counting::NotAtAll;
     }
 
-    /// The bytes `IColumn::byteSizeAt` counts for the rows [begin, end) of a column not counted `NotAtAll`.
+    /// The bytes of the rows [begin, end), as `IColumn::byteSizeAt` counts them.
     size_t bytesOfRows(const IColumn & column, size_t begin, size_t end)
     {
         if (begin == end)
             return 0;
 
-        /// Numbers, `Decimal` and `FixedString`: the same bytes for every row.
         if (column.isFixedAndContiguous())
             return (end - begin) * column.byteSizeAt(begin);
 
         if (const auto * strings = checkAndGetColumn<ColumnString>(&column))
         {
             const auto & offsets = strings->getOffsets();
-            /// The offset, the bytes and the terminator of each string.
+            /// The bytes with the terminators, and the offset of each string.
             return offsets[end - 1] - (begin ? offsets[begin - 1] : 0)
                 + (end - begin) * sizeof(ColumnString::Offset);
         }
@@ -378,7 +369,6 @@ namespace
         if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
         {
             const auto & offsets = array->getOffsets();
-            /// The offset of each element, and the elements.
             return (end - begin) * sizeof(ColumnArray::Offset)
                 + bytesOfRows(array->getData(), begin ? offsets[begin - 1] : 0, offsets[end - 1]);
         }
@@ -397,20 +387,18 @@ namespace
         if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
             return bytesOfRows(map->getNestedColumn(), begin, end);
 
-        /// Anything else: one `IColumn::byteSizeAt` per row.
         size_t bytes = 0;
         for (size_t row = begin; row < end; ++row)
             bytes += column.byteSizeAt(row);
         return bytes;
     }
 
-    /// The bytes of a row of the column, as `IColumn::byteSizeAt` counts them.
     size_t bytesOfRow(const IColumn & column, size_t row)
     {
         return bytesOfRows(column, row, row + 1);
     }
 
-    /// The bytes of a row if every row takes the same, else 0: numbers, `FixedString`, `Decimal`, `Nullable` of them.
+    /// The bytes of a row when every row takes the same, else 0.
     size_t bytesOfRowIfFixed(const IColumn & column)
     {
         if (column.isFixedAndContiguous())
@@ -439,8 +427,7 @@ size_t MergeSorter::byteSizeOfMergedRows(
     size_t rows,
     size_t max_bytes)
 {
-    /// The columns as the chunks hold them, not as the header shows them: a column read from a part may be `Sparse`
-    /// where the header has it plain. A column counted neither way is not counted at all.
+    /// Counted as the chunks hold the columns: a column read from a part may be `Sparse` where the header has it plain.
     for (const auto & chunk : chunks)
         for (const auto & column : chunk.getColumns())
             if (countingOf(*column) == Counting::NotAtAll)
@@ -466,8 +453,7 @@ size_t MergeSorter::byteSizeOfMergedRows(
     if (fixed_size_rows)
         return std::min(rows, total_rows) * row_bytes;
 
-    /// Over copies of the chunks, the columns shared: the sort keys materialized as by the merge, a sparse payload
-    /// left to `IColumn::byteSizeAt`, which counts a row as the merge materializes it.
+    /// Over copies of the chunks, the sort keys materialized as by the merge; the columns are shared.
     Chunks inputs;
     inputs.reserve(chunks.size());
     for (const auto & chunk : chunks)

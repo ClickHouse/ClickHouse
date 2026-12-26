@@ -402,9 +402,8 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
 
 size_t MergeSortingTransform::remergeThreshold() const
 {
-    /// Nothing to lower: the sort keeps more than `limit` rows (`LIMIT WITH TIES` keeps the equal rows too), the
-    /// partial sort did not cut the blocks since the previous re-merge, or their bytes cannot be counted without
-    /// visiting the elements of an `Array`.
+    /// Nothing to lower: the sort keeps more than `limit` rows (`LIMIT WITH TIES` keeps the equal rows too), or the
+    /// bytes of the rows cannot be counted without visiting the elements of an `Array`.
     if (merge_mode != MergeSorter::Mode::PreserveRows || rows_after_partial_sort >= sort_input_rows || !row_bytes_countable)
         return max_bytes_before_remerge;
 
@@ -415,8 +414,7 @@ size_t MergeSortingTransform::remergeThreshold() const
     const size_t scaled_bytes = scaled >= static_cast<double>(max_bytes_before_remerge)
         ? max_bytes_before_remerge
         : static_cast<size_t>(scaled);
-    /// At least a few chunks of `limit` rows between re-merges, or 2 MiB: each costs a merge and a log record. The floor
-    /// is per stream: every stream of the sort has its own transform.
+    /// At least a few chunks of `limit` rows apart, or 2 MiB per stream: each re-merge costs a merge and a log record.
     constexpr size_t min_bytes = 2 * 1024 * 1024;
     const size_t few_chunks = 4 * limit * (sum_bytes_in_blocks / std::max<size_t>(1, sum_rows_in_blocks));
     return std::min(max_bytes_before_remerge, std::max({scaled_bytes, few_chunks, min_bytes}));
@@ -435,16 +433,13 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     if (isSpillDue() || bytes_for_remerge <= remergeThreshold())
         return false;
 
-    /// Judged by the rows the re-merge would keep, found without copying at most once per quarter of the threshold,
-    /// or 1 MiB, of chunks; the chunks since are added to what was found, which can only overstate it.
+    /// Judged by the rows the re-merge would keep, found without copying once per quarter of the threshold, or 1 MiB,
+    /// of chunks; the chunks since are added, which can only overstate them.
     const double ratio = remerge_lowered_memory_bytes_ratio;
     const double input = static_cast<double>(sum_bytes_in_blocks);
 
-    /// The merge holds up to 3x its result: its columns grow to twice their bytes as they are filled, and a
-    /// reallocation keeps the old buffer too. Without the lowering the sort holds at least this much before it reacts:
-    /// `max_bytes_before_remerge` by a re-merge, the spill level by a spill. The block a spill adds is not estimated.
-    /// A spill waits for `min_bytes_before_external_sort` and the query memory ratio when the minimum is set, and for
-    /// `max_bytes_before_external_sort` otherwise.
+    /// The merge holds up to 3x its result: columns grow to twice their bytes, a reallocation keeps the old buffer too.
+    /// The budget: what the sort holds before it reacts without the lowering, the threshold or the spill level.
     const size_t spill_bytes_limit = min_bytes_in_block_before_external_sort
         ? min_bytes_in_block_before_external_sort
         : max_bytes_in_block_before_external_sort;
@@ -455,8 +450,8 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
     if (!lowered_result_known || lowered_bytes_since_lookup >= lookup_again_after)
     {
-        /// The result must pay off by the ratio and fit the room, counted three times; only as many rows are
-        /// measured as such a result could hold. A non-positive ratio takes any result, a NaN none.
+        /// Only as many rows are measured as a result that pays off and fits could hold. A non-positive ratio takes
+        /// any result, a NaN none.
         const double never_understated = static_cast<double>(std::numeric_limits<size_t>::max()) / 2.0;
         const double by_ratio = ratio > 0.0 ? input / ratio : (ratio <= 0.0 ? never_understated : 0.0);
         const double max_result = std::min(by_ratio, (held_next - input) / 3.0);
@@ -555,7 +550,6 @@ void MergeSortingTransform::remerge(bool at_full_threshold)
 
     LOG_DEBUG(log, "Memory usage is lowered from {} to {}", ReadableSize(sum_bytes_in_blocks), ReadableSize(new_sum_bytes_in_blocks));
 
-    /// Only a re-merge without the lowering touches this window.
     if (at_full_threshold)
     {
         full_threshold_kept_bytes = new_sum_bytes_unshrunk;

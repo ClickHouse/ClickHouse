@@ -1,6 +1,6 @@
 -- Tags: no-random-settings
 -- With a spill level set, a re-merge at the lowered threshold must fit the level itself, not the level plus the block a
--- spill merges: that block is much smaller than its estimate from the chunks here (base peak: 139.0 MiB).
+-- spill merges: that block is much smaller than its estimate from the chunks here.
 CREATE TABLE repro_remerge_spill ENGINE = Memory AS
 SELECT number FROM numbers(2000000)
 SETTINGS max_threads = 1, max_block_size = 8192;
