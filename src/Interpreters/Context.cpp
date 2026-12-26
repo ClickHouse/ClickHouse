@@ -439,6 +439,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_with_distributed_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsDouble weight;
     extern const SettingsDouble weight_lowering_factor;
     extern const SettingsDouble weight_lowering_age_seconds;
@@ -4985,12 +4986,15 @@ void Context::makeQueryContext()
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
+    /// A merge or mutation is suspended between steps and would keep its CPU slots while it does not run, see #111347.
+    (*settings)[Setting::use_concurrency_control] = false;
     (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
 }
 
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    (*settings)[Setting::use_concurrency_control] = false; /// See makeQueryContextForMerge
     (*settings)[Setting::workload]
         = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
 
@@ -9577,6 +9581,13 @@ const AzureSettingsByEndpoint & Context::getStorageAzureSettings() const
     return *shared->storage_azure_settings;
 }
 
+static thread_local size_t force_drop_flag_consumptions_in_current_thread = 0;
+
+size_t Context::getForceDropFlagConsumptionsInCurrentThread()
+{
+    return force_drop_flag_consumptions_in_current_thread;
+}
+
 void Context::checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const
 {
     if (!max_size_to_drop || size <= max_size_to_drop)
@@ -9589,8 +9600,14 @@ void Context::checkCanBeDropped(const String & database, const String & table, c
     {
         try
         {
-            fs::remove(force_file);
-            return;
+            /// The flag permits a single drop: only the check that actually removed the file may pass.
+            if (fs::remove(force_file))
+            {
+                ++force_drop_flag_consumptions_in_current_thread;
+                return;
+            }
+            /// A concurrent check has consumed the flag.
+            force_file_exists = false;
         }
         catch (...)
         {

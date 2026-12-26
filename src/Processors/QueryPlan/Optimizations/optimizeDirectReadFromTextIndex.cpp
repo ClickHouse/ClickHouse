@@ -985,6 +985,10 @@ private:
                     function_node.result_name);
                 return &function_node;
             }
+
+            /// The index reader fills 0 for the rows where the predicate is NULL.
+            if (canContainNull(*function_node.result_type))
+                exact_default_expression = makeASTFunction("ifNull", exact_default_expression, make_intrusive<ASTLiteral>(Field(0)));
         }
 
         auto add_condition_to_input = [&](SelectedCondition & condition)

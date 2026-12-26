@@ -28,4 +28,8 @@ Names getColumnsReadByExpressionsOverTable(
     const ContextPtr & context,
     const NameSet & columns_to_skip = {});
 
+/// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
+/// The text does not show which columns these read, so `SELECT` on the whole table is needed.
+bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
+
 }
