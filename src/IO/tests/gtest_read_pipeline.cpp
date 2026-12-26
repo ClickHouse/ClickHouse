@@ -1201,11 +1201,15 @@ try
     SCOPE_EXIT({ ServerUUID::set(previous_uuid); });
 
     const String cache_name = "read_pipeline_decrypt_header_bound";
-    auto cache = createTestFileCache(cache_name);
+    const auto cache_path = fs::current_path() / (cache_name + "_cache");
+    /// Register cleanup before creating `cache`: in debug/sanitizer builds `~FileCache` checks
+    /// that cached segment files still exist on disk, so `cache` must be destroyed first, then
+    /// `FileCacheFactory::clear` drops the final reference, and only then may `cache_path` be removed.
     SCOPE_EXIT({
         FileCacheFactory::instance().clear();
-        fs::remove_all(fs::current_path() / (cache_name + "_cache"));
+        fs::remove_all(cache_path);
     });
+    auto cache = createTestFileCache(cache_name);
 
     ReadPipeline pipeline;
     pipeline.setSource(
