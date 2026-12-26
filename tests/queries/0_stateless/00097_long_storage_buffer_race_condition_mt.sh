@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: race, no-parallel, no-flaky-check, no-msan
+# Tags: race, no-parallel, no-flaky-check, no-msan, no-replicated-database
 #  - no-parallel: FIXME start to timeout on bigger machines under high load, no-flaky-check - too long
+#  - no-replicated-database: each DDL waits ~65 ms for the other replicas, so DROP never comes right after CREATE (~130 s)
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
