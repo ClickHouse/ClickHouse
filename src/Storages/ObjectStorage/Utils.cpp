@@ -204,6 +204,33 @@ CompressionMethod chooseCompressionMethodForRead(
     return is_gzip ? CompressionMethod::Gzip : CompressionMethod::None;
 }
 
+static bool matchesFileNameOnly(const String & pattern, size_t start)
+{
+    /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
+    String globs = pattern.substr(start);
+    std::erase(globs, '?');
+    if (globs.contains('/') || globs.contains("**"))
+        return false;
+
+    re2::RE2 matcher(makeRegexpPatternFromGlobs(pattern));
+    if (!matcher.ok())
+        throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", pattern, matcher.error());
+    return true;
+}
+
+std::optional<String> tryGetHivePartitioningArchiveSuffix(const StorageObjectStorageConfiguration & configuration)
+{
+    if (!configuration.isArchive())
+        return String{};
+
+    const auto member = configuration.getPathInArchive();
+    const auto first_glob = member.find_first_of("*?{");
+    if (first_glob != String::npos && !matchesFileNameOnly(member, first_glob))
+        return std::nullopt;
+
+    return "::" + member;
+}
+
 std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration)
 {
     const auto path = configuration.getRawPath();
@@ -211,27 +238,13 @@ std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const Stor
         || path.hasPartitionWildcard() || path.hasSchemaHashWildcard() || containsOnlyEnumGlobs(path.path))
         return std::nullopt;
 
-    auto matches_file_name_only = [](const String & pattern, size_t start)
-    {
-        /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
-        String globs = pattern.substr(start);
-        std::erase(globs, '?');
-        if (globs.contains('/') || globs.contains("**"))
-            return false;
-
-        re2::RE2 matcher(makeRegexpPatternFromGlobs(pattern));
-        if (!matcher.ok())
-            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", pattern, matcher.error());
-        return true;
-    };
-
     const size_t first_glob_pos = path.path.find_first_of("*?{");
-    if (first_glob_pos == std::string::npos || !matches_file_name_only(path.path, first_glob_pos))
+    if (first_glob_pos == std::string::npos || !matchesFileNameOnly(path.path, first_glob_pos))
         return std::nullopt;
 
     /// In `*.zip :: *.csv` the entire suffix is part of the file name. A member in a subdirectory
     /// can contribute partition keys, so keep sampling a real entry in that case.
-    if (configuration.isArchive() && !matches_file_name_only(configuration.getPathInArchive(), 0))
+    if (configuration.isArchive() && !matchesFileNameOnly(configuration.getPathInArchive(), 0))
         return std::nullopt;
 
     return path.path;
