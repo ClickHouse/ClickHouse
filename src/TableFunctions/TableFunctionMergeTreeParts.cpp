@@ -3,6 +3,8 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/Hex.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Parsers/ASTExpressionList.h>
@@ -40,6 +42,52 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+
+/// Whether the path has a `..` component, with `\` taken for a separator as well as `/`.
+static bool hasParentDirectoryComponent(std::string_view path)
+{
+    size_t begin = 0;
+    for (size_t i = 0; i <= path.size(); ++i)
+    {
+        if (i == path.size() || path[i] == '/' || path[i] == '\\')
+        {
+            if (path.substr(begin, i - begin) == "..")
+                return true;
+            begin = i + 1;
+        }
+    }
+    return false;
+}
+
+/// Whether the path has a `..` component as it is written, or once its percent-encoding is decoded, however many
+/// times it is nested (`%2e%2e`, `%252e%252e`, `..%2f`).
+static bool leavesRootAfterPercentDecoding(const String & path)
+{
+    String decoded = path;
+    while (true)
+    {
+        if (hasParentDirectoryComponent(decoded))
+            return true;
+
+        String next;
+        next.reserve(decoded.size());
+        for (size_t i = 0; i < decoded.size(); ++i)
+        {
+            if (decoded[i] == '%' && i + 2 < decoded.size() && isHexDigit(decoded[i + 1]) && isHexDigit(decoded[i + 2]))
+            {
+                next += static_cast<char>(unhex2(decoded.data() + i + 1));
+                i += 2;
+            }
+            else
+                next += decoded[i];
+        }
+
+        /// Every decoded sequence makes the path shorter, so this ends.
+        if (next.size() == decoded.size())
+            return false;
+        decoded = std::move(next);
+    }
+}
 
 /// The kind of source a disk with the given data source reads from; the same kinds that the
 /// `file`, `s3`, ... table functions check access for.
@@ -305,6 +353,15 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
                         if (component == "..")
                             throw_bad_argument(arg_num, fmt::format(
                                 "`path` must not leave the root of the disk, got: {}", part.relative_path));
+
+                    /// A disk over HTTP (`web`) sends the path in a URL, and the server decodes the percent-encoding
+                    /// of the path before it resolves `..`, so `%2e%2e/` is the parent directory there, and some
+                    /// servers take `\` for a separator. The location that a filtered grant is checked against would
+                    /// not confine such a path, so no decoded form of the path may have such a component either.
+                    if (leavesRootAfterPercentDecoding(part.relative_path))
+                        throw_bad_argument(arg_num, fmt::format(
+                            "`path` must not leave the root of the disk, also not after its percent-encoding is decoded, got: {}",
+                            part.relative_path));
                 }
 
                 /// marks_count = n
