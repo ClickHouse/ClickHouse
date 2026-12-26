@@ -1,5 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
@@ -30,6 +31,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -1161,7 +1163,23 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Try to evaluate single expression if other parsers don't work
     buf->position() = const_cast<char *>((*token_iterator)->begin);
 
-    std::pair<Field, DataTypePtr> value_raw = evaluateConstantExpression(ast, context);
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type);
+
+    /// A `Field` does not keep the discriminators of a `Variant` nested in the value, so for a `Variant` column
+    /// the expression is evaluated as a column, and the `Field` is read from that column. The expression is evaluated
+    /// only once: a second evaluation of a non-deterministic constant expression such as `now64()` can give another value.
+    /// A literal has no nested `Variant`, and its `Field` keeps the `Bool` tag, so it takes the usual path.
+    std::optional<ConstantValue> evaluated_column;
+    EvaluateConstantExpressionResult value_raw;
+    if (variant_type && !ast->as<ASTLiteral>())
+    {
+        evaluated_column.emplace(evaluateConstantExpressionAsColumn(ast, context));
+        value_raw = {(*evaluated_column->getColumn())[0], evaluated_column->getType()};
+    }
+    else
+    {
+        value_raw = evaluateConstantExpression(ast, context);
+    }
 
     Field & expression_value = value_raw.first;
 
@@ -1224,9 +1242,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Insert value into the column.
     /// For Dynamic type we cannot just insert Field as we lose information about the data type.
     /// Instead try to create a column with single element and cast it to the destination type.
-    if (type.hasDynamicStructure())
+    /// The same applies to a Variant with an alternative of exactly the type of the value: inserting the Field
+    /// would put it into the first alternative that accepts it, for example Array(Date) for an Array(UInt64).
+    if (type.hasDynamicStructure() || (variant_type && variant_type->tryGetVariantDiscriminator(value_raw.second->getName())))
     {
-        ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
+        ColumnPtr const_column;
+        /// Use the evaluated column unless the replacement of nested NULLs with defaults has changed the value.
+        if (evaluated_column && source_type == value_raw.second && expression_value == (*evaluated_column->getColumn())[0])
+            const_column = evaluated_column->getColumn();
+        else
+            const_column = source_type->createColumnConst(1, expression_value);
         auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
