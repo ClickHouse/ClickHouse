@@ -404,6 +404,9 @@ CacheWriter::FillRole DiskCacheWriter::takeFillRole()
     if (seg.getCurrentWriteOffset() + object_file_offset >= seg_file_end)
         return {};   /// filled since the pre-check: nothing left (the guard releases the role)
 
+    /// The executor reads the source itself, so the remote reader of the previous downloader would fall behind the write offset.
+    seg.resetRemoteFileReader();
+
     /// Hand the role to the FillRole (disarming the guard). The release captures the segment (a shared
     /// ref), not the writer.
     FillRole role = makeFillRole(/*held=*/true, [seg_ptr = segment_holder->getSingleFileSegment(), logger = log]() noexcept

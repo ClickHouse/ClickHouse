@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <limits>
 
 namespace ProfileEvents
@@ -555,9 +556,9 @@ ChainedBuffers ReaderExecutor::fetchFillServe(size_t pos, ByteRange fetch_range,
     /// One pass over the writers (fastest-first) resolving the head inline: serve `pos` from a committed
     /// prefix; else if a concurrent downloader leads it, wait once and serve from cache if it lands; else
     /// take the download role to fill below. A missed wait just falls through to the source read.
-    struct Claimed { CacheWriter * writer; CacheWriter::FillRole role; };
+    struct Claimed { CacheWriter * writer; size_t tier; CacheWriter::FillRole role; };
     VectorWithMemoryTracking<Claimed> claimed;
-    for (auto * writer : writers)
+    for (const auto & [writer, tier] : writers)
     {
         const bool covers_head = writer->range().offset <= pos && pos < writer->range().end();
         CacheWriter::FillRole role = writer->takeFillRole();
@@ -580,7 +581,7 @@ ChainedBuffers ReaderExecutor::fetchFillServe(size_t pos, ByteRange fetch_range,
             if (!waited.empty())
                 return waited;
         }
-        claimed.push_back({writer, std::move(role)});
+        claimed.push_back({writer, tier, std::move(role)});
     }
 
     /// One source read of the whole extent. (With two populating layers a slower tier may already hold
@@ -588,6 +589,10 @@ ChainedBuffers ReaderExecutor::fetchFillServe(size_t pos, ByteRange fetch_range,
     /// source bytes on that non-production path.)
     ChainedBuffers fetched = readSource(fetch_range.offset, fetch_range.size, sizes);
     const size_t fetched_end = fetched.empty() ? fetch_range.offset : fetched.range().end();
+
+    /// Deepest tier first: completing, failing or evicting a segment destroys the remote reader kept in it, and that
+    /// reader releases the segments of the deeper caches that it holds, together with the roles this thread has on them.
+    std::ranges::stable_sort(claimed, std::greater{}, &Claimed::tier);
 
     /// Fill the tiers we hold, and record what each cache ACCEPTED via `committed()` - `write` can reject
     /// bytes (no disk space, reservation failure, a whole-segment cell not fully covered), so the rest is

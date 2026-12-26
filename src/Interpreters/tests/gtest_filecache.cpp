@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <latch>
 #include <mutex>
 #include <thread>
 
@@ -61,6 +62,8 @@
 #include <IO/BoundedReadBuffer.h>
 #include <IO/ChainedBuffers.h>
 #include <IO/DiskCacheProvider.h>
+#include <IO/LocalSourceReader.h>
+#include <IO/ReaderExecutor.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
 
 #include <Disks/SingleDiskVolume.h>
@@ -6352,6 +6355,186 @@ TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeEfficiency)
         EXPECT_EQ(served_cells.back().writer->read(ByteRange{0, data.size()}).totalBytes(), data.size());
         EXPECT_EQ(active_bytes(object), temporary_fill ? 0 : data.size()) << "temporary fill: " << temporary_fill;
     }
+}
+
+namespace
+{
+
+/// Reads one file of 80 bytes with an ordinary reader and with `ReaderExecutor`, through an outer cache with segments of
+/// 40 bytes and, if `with_inner` is set, an inner cache with segments of 10 bytes. All reads run on one thread, so both
+/// readers have the same caller id.
+struct ReaderExecutorTakeover
+{
+    static FileCachePtr createCache(const std::string & path, size_t max_file_segment_size, size_t max_size, size_t background_download_threads)
+    {
+        FileCacheSettings settings;
+        setupCacheSettings(settings, max_file_segment_size);
+        settings[FileCacheSetting::path] = path;
+        settings[FileCacheSetting::max_size] = max_size;
+        settings[FileCacheSetting::background_download_threads] = background_download_threads;
+        auto cache = std::make_shared<FileCache>(fs::path(path).parent_path().filename(), settings);
+        cache->initialize();
+        return cache;
+    }
+
+    explicit ReaderExecutorTakeover(bool with_inner, size_t outer_max_size = 1000, size_t outer_background_download_threads = 0)
+    {
+        outer = createCache(cache_base_path, 40, outer_max_size, outer_background_download_threads);
+        if (with_inner)
+            inner = createCache(cache_base_path2, 10, 1000, 0);
+        read_settings.enable_filesystem_cache = true;
+        read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+        writeSourceFile(file_path, data);
+    }
+
+    std::unique_ptr<ReadBufferFromFileBase> openSource() const
+    {
+        return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+    }
+
+    /// Reads `buffer_size` bytes at a time.
+    std::unique_ptr<ReadBufferFromFileBase> openOrdinaryReader(size_t buffer_size) const
+    {
+        auto open = [=, this](FileCachePtr cache, auto source, bool use_external_buffer)
+        {
+            return std::make_unique<CachedOnDiskReadBufferFromFile>(
+                file_path, key, cache, FileCache::getCommonOrigin(), source, read_settings.filesystem_cache_settings,
+                buffer_size, buffer_size, "query_id", data.size(), /*allow_seeks_after_first_read=*/true, use_external_buffer,
+                /*read_until_position=*/std::nullopt, /*cache_log=*/nullptr);
+        };
+        auto open_source = [this] { return openSource(); };
+        if (!inner)
+            return open(outer, open_source, /*use_external_buffer=*/false);
+        return open(outer, [=, this] { return open(inner, open_source, /*use_external_buffer=*/true); }, /*use_external_buffer=*/false);
+    }
+
+    /// Reads and fetches `[begin, end)` only.
+    std::string readWithExecutor(size_t begin, size_t end) const
+    {
+        ReaderExecutor::Options options;
+        options.cache_chain.push_back(std::make_shared<DiskCacheProvider>(outer, read_settings.filesystem_cache_settings));
+        if (inner)
+            options.cache_chain.push_back(std::make_shared<DiskCacheProvider>(inner, read_settings.filesystem_cache_settings));
+        ReaderExecutor executor(
+            std::make_shared<LocalSourceReader>(read_settings), {StoredObject(file_path, "", data.size())}, std::move(options));
+
+        ByteRangeSet request;
+        request.add(ByteRange{begin, end - begin});
+        executor.setRequestMap(request);
+        executor.setReadUntil(end);
+        executor.seek(begin);
+
+        std::string result;
+        for (auto chunk = executor.readNextWindow(); !chunk.empty(); chunk = executor.readNextWindow())
+        {
+            const size_t size = result.size();
+            result.resize(size + chunk.totalBytes());
+            chunk.copyTo(result.data() + size, chunk.range());
+        }
+        return result;
+    }
+
+    static std::string readRest(ReadBuffer & reader)
+    {
+        WriteBufferFromOwnString rest;
+        copyData(reader, rest);
+        return rest.str();
+    }
+
+    void assertSegments(const FileCachePtr & cache, const Ranges & ranges, const States & states = {}) const
+    {
+        assertEqual(cache->tryGetFileSegmentInfos(key, FileCache::getCommonOrigin().user_id), ranges, states);
+    }
+
+    TestQueryScope query_scope;
+    ReadSettings read_settings;
+    const std::string data = makeSourceData(80);
+    const std::string file_path = fs::current_path() / "test_reader_executor_takeover";
+    const FileCacheKey key = FileCacheKey::fromPath(file_path);
+    FileCachePtr outer;
+    FileCachePtr inner;
+};
+
+const Ranges OUTER_RANGES{{0, 39}, {40, 79}};
+const Ranges INNER_RANGES{{0, 9}, {10, 19}, {20, 29}, {30, 39}, {40, 49}, {50, 59}, {60, 69}, {70, 79}};
+
+}
+
+/// The executor completes an outer segment that keeps the reader of an ordinary read. That reader holds the inner segments
+/// which the executor fills in the same fetch.
+TEST_F(FileCacheTest, ReaderExecutorCompletesSegmentWithReaderOfInnerCache)
+{
+    ReaderExecutorTakeover test(/*with_inner=*/true);
+
+    auto ordinary = test.openOrdinaryReader(/*buffer_size=*/10);
+    ASSERT_TRUE(ordinary->next());
+    test.assertSegments(test.outer, OUTER_RANGES, {State::PARTIALLY_DOWNLOADED, State::EMPTY});
+
+    EXPECT_EQ(test.readWithExecutor(0, 80), test.data);
+    test.assertSegments(test.outer, OUTER_RANGES);
+    test.assertSegments(test.inner, INNER_RANGES);
+
+    EXPECT_EQ(ReaderExecutorTakeover::readRest(*ordinary), test.data);
+}
+
+/// The same, but the executor evicts the outer segment: it waits for the background download, so nobody holds it.
+TEST_F(FileCacheTest, ReaderExecutorEvictsSegmentWithReaderOfInnerCache)
+{
+    /// The background download of another file reads from this source and waits until the end of the test.
+    struct BlockingReadBuffer : public FakeRemoteReadBuffer
+    {
+        BlockingReadBuffer(std::unique_ptr<SeekableReadBuffer> impl_, std::latch & started_, std::latch & unblocked_)
+            : FakeRemoteReadBuffer(std::move(impl_)), started(started_), unblocked(unblocked_) {}
+
+        bool nextImpl() override
+        {
+            if (reads++ == 1)
+            {
+                started.count_down();
+                unblocked.wait();
+            }
+            return FakeRemoteReadBuffer::nextImpl();
+        }
+
+        std::latch & started;
+        std::latch & unblocked;
+        size_t reads = 0;
+    };
+    std::latch started(1);
+    std::latch unblocked(1);
+
+    /// Room for the first 10 bytes of the other file and one full segment.
+    ReaderExecutorTakeover test(/*with_inner=*/true, /*outer_max_size=*/50, /*outer_background_download_threads=*/1);
+    SCOPE_EXIT({ unblocked.count_down(); });
+
+    CachedOnDiskReadBufferFromFile(
+        test.file_path, FileCacheKey::fromPath("other_file"), test.outer, FileCache::getCommonOrigin(),
+        [&] { return std::make_unique<BlockingReadBuffer>(test.openSource(), started, unblocked); },
+        test.read_settings.filesystem_cache_settings, 10, 10, "query_id", test.data.size(), true, false, std::nullopt, nullptr).next();
+    started.wait();
+
+    ASSERT_TRUE(test.openOrdinaryReader(/*buffer_size=*/10)->next());
+    test.assertSegments(test.outer, {{0, 39}}, {State::PARTIALLY_DOWNLOADED});
+
+    EXPECT_EQ(test.readWithExecutor(40, 80), test.data.substr(40));
+    test.assertSegments(test.outer, {{40, 79}});
+    test.assertSegments(test.inner, {{0, 9}, {40, 49}, {50, 59}, {60, 69}, {70, 79}});
+}
+
+/// The executor fills a part of a segment that keeps the reader of an ordinary read, and an ordinary read continues after it.
+TEST_F(FileCacheTest, OrdinaryReaderContinuesSegmentAfterReaderExecutor)
+{
+    ReaderExecutorTakeover test(/*with_inner=*/false);
+
+    auto ordinary = test.openOrdinaryReader(/*buffer_size=*/10);
+    ASSERT_TRUE(ordinary->next());
+
+    EXPECT_EQ(test.readWithExecutor(0, 20), test.data.substr(0, 20));
+    test.assertSegments(test.outer, OUTER_RANGES, {State::PARTIALLY_DOWNLOADED, State::EMPTY});
+    ASSERT_EQ(test.outer->tryGetFileSegmentInfos(test.key, FileCache::getCommonOrigin().user_id)[0].downloaded_size, 20);
+
+    EXPECT_EQ(ReaderExecutorTakeover::readRest(*ordinary), test.data);
+    test.assertSegments(test.outer, OUTER_RANGES);
 }
 
 namespace
