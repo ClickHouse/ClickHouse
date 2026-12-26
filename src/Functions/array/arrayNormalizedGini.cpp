@@ -16,7 +16,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
-#include <numeric>
+#include <cmath>
 #include <pdqsort.h>
 #include <Common/iota.h>
 
@@ -137,6 +137,30 @@ struct Impl
     }
 
 private:
+    /// Neumaier summation retains small terms when larger terms later cancel.
+    struct CompensatedSum
+    {
+        void add(Float64 value)
+        {
+            const Float64 next = sum + value;
+            correction += std::abs(sum) >= std::abs(value) ? (sum - next) + value : (value - next) + sum;
+            sum = next;
+        }
+
+        [[nodiscard]] Float64 get() const { return sum + correction; }
+
+        Float64 sum = 0;
+        Float64 correction = 0;
+    };
+
+    /// Tied predictions get the average rank of their group, so the result does not depend on the order of the records.
+    ///
+    /// With `n` labels summing to `T`, where the label `j` is included in `w_j` of the `n` cumulative gains,
+    /// the coefficient is `(n + 1) / (2 n) - sum(w_j * label_j) / (n T)`. Since the labels sum to `T`, it equals
+    /// `sum((w_mean - w_j) * label_j) / (n T)` with `w_mean = (n + 1) / 2`, and `w_mean - w_j` is `(begin + end - n) / 2`
+    /// for a group of records `[begin, end)` in the sort order. Every term of this sum is bounded by the label itself,
+    /// and the sum is divided by `T` only once, so large signed labels that cancel each other in `T` or in a cumulative
+    /// gain do not overflow intermediate values. Compensated summation keeps small terms that remain after cancellation.
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
         PaddedSpan<const T1> array1, size_t offset,
@@ -152,53 +176,74 @@ private:
         for (size_t i = 0; i < array_size; ++i)
             has_nan_prediction |= isNaN(array1[offset + i]);
 
-        Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
-        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
+        Float64 max_abs_label = 0;
+        for (T2 label : array2)
+            max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
 
-        Float64 pred_gini = nan;
+        /// Scaling all labels by the same power of two preserves the result and leaves room for the sum of the labels.
+        constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
+        const Float64 label_scale = max_abs_label > std::numeric_limits<Float64>::max() * scale ? scale : 1.0;
+        const auto label_at = [&](size_t index) { return static_cast<Float64>(array2[index]) * label_scale; };
+
+        const auto n = static_cast<Float64>(array_size);
+        const auto signed_size = static_cast<ssize_t>(array_size);
+
+        CompensatedSum pred_weighted_sum;
         if (!has_nan_prediction)
         {
-            auto sort_idx = sortIndexes(array1, offset, array_size);
-
-            PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
-            for (size_t i = 0; i < array_size; ++i)
-                sorted_array2[i] = array2[sort_idx[i]];
-
-            PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
-
-            Float64 pred_cumsum = 0;
-            for (size_t i = 0; i < array_size; ++i)
+            auto sort_idx = sortIndexes(array1, offset, array2, array_size);
+            for (size_t begin = 0; begin < array_size;)
             {
-                pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
-                pred_cumsum_ratio[i] = pred_cumsum;
-            }
+                size_t end = begin + 1;
+                while (end < array_size && array1[offset + sort_idx[begin]] == array1[offset + sort_idx[end]])
+                    ++end;
 
-            Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
-            pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
+                const auto weight = static_cast<Float64>(static_cast<ssize_t>(begin + end) - signed_size);
+                for (size_t i = begin; i < end; ++i)
+                    pred_weighted_sum.add(label_at(sort_idx[i]) * weight / (2 * n));
+                begin = end;
+            }
         }
 
+        /// Equal labels are interchangeable, so the sorted labels do not need average ranks.
         pdqsort(array2.begin(), array2.end());
-        PODArrayWithStackMemory<Float64, 1024> ltv_cumsum_ratio(array_size);
 
-        Float64 ltv_cumsum = 0;
+        /// The sum is taken in the sort order, which is the same for every permutation of the records.
+        CompensatedSum total;
+        CompensatedSum labels_weighted_sum;
         for (size_t i = 0; i < array_size; ++i)
         {
-            ltv_cumsum += static_cast<Float64>(array2[i]) / total_sum;
-            ltv_cumsum_ratio[i] = ltv_cumsum;
+            total.add(label_at(i));
+            const auto weight = static_cast<Float64>(2 * static_cast<ssize_t>(i) + 1 - signed_size);
+            labels_weighted_sum.add(label_at(i) * weight / (2 * n));
         }
+        const Float64 total_sum = total.get();
 
-        Float64 accumulate_ltv_ratio = std::accumulate(ltv_cumsum_ratio.begin(), ltv_cumsum_ratio.end(), 0.0);
-        Float64 gini_labels = (random_gain_cumsum_ratio - accumulate_ltv_ratio) / static_cast<Float64>(array_size);
+        /// Avoid a negative zero for a negative sum of the labels.
+        const auto finalize = [&](const CompensatedSum & weighted_sum)
+        {
+            const Float64 gini = weighted_sum.get() / total_sum;
+            return gini == 0 ? 0.0 : gini;
+        };
+
+        const Float64 pred_gini = has_nan_prediction ? nan : finalize(pred_weighted_sum);
+        const Float64 gini_labels = finalize(labels_weighted_sum);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
     }
 
-    template <typename T>
-    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
+    template <typename T1, typename T2>
+    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(
+        PaddedSpan<const T1> predictions, size_t offset, const PODArrayWithStackMemory<T2, 1024> & labels, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
         iota(idx.data(), idx.size(), size_t{0});
-        pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
+        pdqsort(idx.begin(), idx.end(), [&](size_t lhs, size_t rhs)
+        {
+            if (predictions[offset + lhs] == predictions[offset + rhs])
+                return labels[lhs] < labels[rhs];
+            return predictions[offset + lhs] < predictions[offset + rhs];
+        });
         return idx;
     }
 };
