@@ -629,16 +629,25 @@ namespace
         }
     }
 
-    /// The codecs of the generated columns of the samples tables: `Delta`, `T64`, `ZSTD(3)` for the timestamps (the columns `bucket`,
-    /// `min_time` and `max_time` of a table with buckets of samples get it too), `ALP`, `ZSTD(3)` for the values (`ALP`, `ZSTD(4)`
-    /// with buckets of samples). Near-monotonic timestamps barely compress under generic codecs.
-    ASTPtr getDefaultTimestampCodec()
+    /// The last codec of the generated codecs of the samples tables. `Default` depends on the size of the part,
+    /// so small parts, which are merged soon, are not compressed with ZSTD.
+    ASTPtr getGeneralPurposeCodecOfSamples(const TimeSeriesSettings & settings, UInt64 zstd_level_of_earlier_versions)
+    {
+        if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_DEFAULT_CODEC_OF_SAMPLES)
+            return make_intrusive<ASTIdentifier>("Default");
+        return makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level_of_earlier_versions));
+    }
+
+    /// The codecs of the generated columns of the samples tables: `Delta`, `T64`, `Default` for the timestamps (the columns `bucket`,
+    /// `min_time` and `max_time` of a table with buckets of samples get it too), `ALP`, `Default` for the values. The earlier versions
+    /// have `ZSTD` instead of `Default`. Near-monotonic timestamps barely compress under generic codecs.
+    ASTPtr getDefaultTimestampCodec(const TimeSeriesSettings & settings)
     {
         return makeASTFunction(
             "CODEC",
             make_intrusive<ASTIdentifier>("Delta"),
             make_intrusive<ASTIdentifier>("T64"),
-            makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(UInt64{3})));
+            getGeneralPurposeCodecOfSamples(settings, 3));
     }
 
     /// A granule of a table with buckets of samples gives ZSTD less than 128 KiB of ALP output. At that size level 3 matches at least
@@ -646,7 +655,7 @@ namespace
     ASTPtr getDefaultValueCodec(const TimeSeriesSettings & settings)
     {
         UInt64 zstd_level = settings.hasBucketedSamples() ? 4 : 3;
-        return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level)));
+        return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), getGeneralPurposeCodecOfSamples(settings, zstd_level));
     }
 
     /// Parses a codec written as `CODEC(...)`, e.g. `CODEC(ALP, ZSTD(3))`: the form the registry of the histogram elements uses.
@@ -1205,7 +1214,8 @@ namespace
                             return true;
 
                         return timestamp_codec && value_codec
-                            && same_ast(*timestamp_codec, *getDefaultTimestampCodec()) && same_ast(*value_codec, *getDefaultValueCodec(settings));
+                            && same_ast(*timestamp_codec, *getDefaultTimestampCodec(settings))
+                            && same_ast(*value_codec, *getDefaultValueCodec(settings));
                     }
 
                     /// The generated `histograms` column has no codec of its own either, the codecs are declared for the elements of its
@@ -1236,7 +1246,7 @@ namespace
                     }
 
                     /// The generated `bucket`, `min_time` and `max_time` columns have the codec of the timestamps (see `normalizeInnerColumns`).
-                    if (codec && !same_ast(*codec, *getDefaultTimestampCodec()))
+                    if (codec && !same_ast(*codec, *getDefaultTimestampCodec(settings)))
                         return false;
 
                     if (name == TimeSeriesColumnNames::Bucket)
@@ -1258,7 +1268,7 @@ namespace
                         return false;
                     if (!codec || is_version_0)
                         return true;
-                    return same_ast(*codec, *getDefaultTimestampCodec()) || (codec->formatWithSecretsOneLine() == "CODEC(DoubleDelta, ZSTD(1))");
+                    return same_ast(*codec, *getDefaultTimestampCodec(settings)) || (codec->formatWithSecretsOneLine() == "CODEC(DoubleDelta, ZSTD(1))");
                 }
 
                 if (name == TimeSeriesColumnNames::Value)
@@ -1727,12 +1737,12 @@ namespace
 
                 if (time_series_settings.hasBucketedSamples())
                 {
-                    /// The generated `samples` column gets the codec of the `timestamp` column of the earlier versions and `ALP`, `ZSTD(4)`
-                    /// for the values, declared for the elements of its tuples; a declared column keeps the user's codecs.
+                    /// The generated `samples` column gets the generated codecs of the timestamps and values, declared for the elements
+                    /// of its tuples; a declared column keeps the user's codecs.
                     auto samples_type = makeSamplesType(resolved_types.timestamp_type, resolved_types.value_type);
                     if (add_column_if_missing(TimeSeriesColumnNames::Samples, makeSimpleAggregate("timeSeriesGroupArray", samples_type)))
                     {
-                        add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Timestamp, getDefaultTimestampCodec());
+                        add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Timestamp, getDefaultTimestampCodec(time_series_settings));
                         add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Value, getDefaultValueCodec(time_series_settings));
                     }
 
@@ -1751,19 +1761,19 @@ namespace
                     /// `bucket` is computed on insertion from the `*_bucket_step_seconds` setting of the table. The three columns get the codec
                     /// of the timestamps: they are sorted or nearly sorted timestamps, and they dominate the rows with few samples.
                     if (auto * bucket_decl = add_column_if_missing(TimeSeriesColumnNames::Bucket, dataTypeToAST(resolved_types.timestamp_type)))
-                        bucket_decl->setCodec(getDefaultTimestampCodec());
+                        bucket_decl->setCodec(getDefaultTimestampCodec(time_series_settings));
 
                     /// The time range of the samples in the row: it's used to skip rows when reading a time range.
                     if (auto * min_time_decl = add_column_if_missing(TimeSeriesColumnNames::MinTime, makeSimpleAggregate("min", resolved_types.timestamp_type)))
-                        min_time_decl->setCodec(getDefaultTimestampCodec());
+                        min_time_decl->setCodec(getDefaultTimestampCodec(time_series_settings));
                     if (auto * max_time_decl = add_column_if_missing(TimeSeriesColumnNames::MaxTime, makeSimpleAggregate("max", resolved_types.timestamp_type)))
-                        max_time_decl->setCodec(getDefaultTimestampCodec());
+                        max_time_decl->setCodec(getDefaultTimestampCodec(time_series_settings));
                     break;
                 }
 
                 /// Generated `timestamp` and `value` columns get the generated codecs, explicitly declared columns keep the user's codecs.
                 if (auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type)))
-                    timestamp_decl->setCodec(getDefaultTimestampCodec());
+                    timestamp_decl->setCodec(getDefaultTimestampCodec(time_series_settings));
                 if (auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type)))
                     value_decl->setCodec(getDefaultValueCodec(time_series_settings));
 

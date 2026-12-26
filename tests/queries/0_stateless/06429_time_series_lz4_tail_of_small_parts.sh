@@ -4,25 +4,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# From version 17 the inner samples tables have `min_bytes_for_declared_zstd_tail`, so their small parts are written with `LZ4`
-# in place of the final `ZSTD` of the declared codecs.
+# From version 16 the generated codecs of the timestamps and values end in `Default`, so small parts of the samples tables
+# are written with `LZ4`. The earlier versions end them in `ZSTD`, and so do the codecs of the histograms in all versions.
 
 samples_engine="AggregatingMergeTree SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, ratio_of_defaults_for_sparse_serialization = 1, enable_adaptive_codec_selection = 0,
-    auto_statistics_types = '', default_compression_codec = ''"
+    auto_statistics_types = ''"
 # 70 years: the fixed timestamps below stay inside the TTL of the recent samples table.
 recent_ttl="recent_samples_ttl_seconds = 2207520000"
-
-function show_inner_settings() # table
-{
-    $CLICKHOUSE_CLIENT --param_table="$1" -q "
-        SELECT extract(name, '^\\.inner_id\\.(\\w+)\\.') AS inner_table,
-            extract(engine_full, 'min_bytes_for_declared_zstd_tail = (\\d+)') AS min_bytes_for_declared_zstd_tail
-        FROM system.tables
-        WHERE database = currentDatabase()
-            AND endsWith(name, (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = {table:String}))
-        ORDER BY inner_table"
-}
 
 function insert_and_show_codecs() # table
 {
@@ -53,39 +42,46 @@ function insert_and_show_codecs() # table
     done
 }
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_16, ts_16_copy, ts_declared"
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec"
 
 echo '-- The latest version'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries SETTINGS $recent_ttl
-        SAMPLES INNER ENGINE = $samples_engine
-        RECENT SAMPLES INNER ENGINE = $samples_engine"
-show_inner_settings ts
+        SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''
+        RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''"
 insert_and_show_codecs ts
 
-echo '-- Version 16'
+echo '-- Version 15'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts_16 ENGINE = TimeSeries SETTINGS version = 16, $recent_ttl
-        SAMPLES INNER ENGINE = $samples_engine
-        RECENT SAMPLES INNER ENGINE = $samples_engine"
-show_inner_settings ts_16
-insert_and_show_codecs ts_16
+    CREATE TABLE ts_15 ENGINE = TimeSeries SETTINGS version = 15, $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''
+        RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''"
+insert_and_show_codecs ts_15
 
-echo '-- Version 16 created from a table of the latest version'
-$CLICKHOUSE_CLIENT -q "
-    SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts_16_copy AS ts ENGINE = TimeSeries SETTINGS version = 16"
-show_inner_settings ts_16_copy
-
-echo '-- The declared value is kept'
+echo '-- Declared codecs are kept'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
     CREATE TABLE ts_declared ENGINE = TimeSeries SETTINGS $recent_ttl
-        SAMPLES INNER ENGINE = $samples_engine, min_bytes_for_declared_zstd_tail = 0
-        RECENT SAMPLES INNER ENGINE = $samples_engine"
-show_inner_settings ts_declared
+        SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
+                               CODEC samples.timestamp (Delta, T64, Default), CODEC samples.value (ALP, ZSTD(4)))
+        SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''
+        RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''"
 insert_and_show_codecs ts_declared
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_16, ts_16_copy, ts_declared"
+echo '-- Declared codecs are kept by a copy'
+$CLICKHOUSE_CLIENT -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE TABLE ts_declared_copy AS ts_declared"
+insert_and_show_codecs ts_declared_copy
+
+echo '-- The default codec of the inner tables is ZSTD'
+$CLICKHOUSE_CLIENT -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE TABLE ts_default_codec ENGINE = TimeSeries SETTINGS $recent_ttl
+        SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'ZSTD(1)'
+        RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'ZSTD(1)'"
+insert_and_show_codecs ts_default_codec
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec"
