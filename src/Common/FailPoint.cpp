@@ -412,6 +412,7 @@ namespace DB
     PAUSEABLE(backup_from_snapshot_pause_before_collecting_snapshot_file) \
     PAUSEABLE_ONCE(backup_pause_before_writing_file) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
+    PAUSEABLE_ONCE(backup_pause_before_collecting_table_data) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
     ONCE(backup_metadata_finder_fail_to_track_task) \
