@@ -793,7 +793,10 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     if (reads_recursive_cte_table)
         mutable_context->addOrUpdateExternalTable(temporary_table_name, std::move(external_storage_holder));
     else
+    {
+        pipeline.finalizeWriteInQueryResultCache();
         mutable_context->addExternalTable(temporary_table_name, std::move(external_storage_holder));
+    }
 
     return temporary_table_expression_node;
 }
