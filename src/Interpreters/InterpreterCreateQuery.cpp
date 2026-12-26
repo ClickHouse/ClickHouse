@@ -1930,6 +1930,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         return {};
     }
+    else if (create.isView())
+        throw Exception(
+            ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", create.is_materialized_view ? "MaterializedView" : "View");
     else if (!create.storage || !create.storage->engine)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected application state. CREATE query is missing either its storage or engine.");
     /// We can have queries like "CREATE TABLE <table> ENGINE=<engine>" if <engine>
@@ -2944,7 +2947,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
 
-    if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
+    if (!isStubAttach(create) && !create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
     /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
@@ -3049,6 +3052,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto query = database->getCreateTableQuery(create.getTable(), getContext());
         FunctionNameNormalizer::visit(query.get());
         auto create_query = query->as<ASTCreateQuery &>();
+
+        if (create.isView() && !create_query.isView())
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot ATTACH VIEW {}.{}, it is not a View",
+                backQuoteIfNeed(database_name), backQuoteIfNeed(create.getTable()));
 
         /// Set replicated or not replicated MergeTree engine in metadata and query
         if (create.attach_as_replicated.has_value())
@@ -5083,6 +5091,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     else if (create.is_dictionary)
     {
         required_access.emplace_back(AccessType::CREATE_DICTIONARY, create.getDatabase(), create.getTable());
+    }
+    else if (create.isView() && create.attach && !create.select && !create.isTemporary())
+    {
+        /// The short form attaches the stored definition of any kind, so it needs what `ATTACH TABLE` needs.
+        required_access.emplace_back(AccessType::CREATE_TABLE, create.getDatabase(), create.getTable());
     }
     else if (create.isView())
     {
