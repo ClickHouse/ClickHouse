@@ -5,6 +5,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
@@ -16,25 +17,36 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/FormatFactory.h>
+#include <IO/ReadHelpers.h>
+#include <IO/ReadSettings.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
+
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 
 #include <base/scope_guard.h>
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 
 #include <charconv>
+#include <ranges>
 
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCOMPATIBLE_COLUMNS;
+    extern const int UNKNOWN_STATUS_OF_TRANSACTION;
     extern const int NETWORK_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::FailPoints
 {
+    extern const char delta_lake_commit_response_lost[];
+    extern const char delta_lake_commit_request_lost[];
     extern const char delta_lake_commit_fail_before_log_write[];
 }
 
@@ -110,6 +122,39 @@ WriteMetadata getWriteMetadata(
     return result;
 }
 
+/// Whether the log entry of `version` adds any of `files`. Returns `nullopt` if there is no such entry.
+std::optional<bool> logEntryAddsAnyOf(
+    const DB::IObjectStorage & object_storage,
+    const std::string & table_prefix,
+    UInt64 version,
+    const std::vector<WriteTransaction::CommitFile> & files)
+{
+    const DB::StoredObject entry(fmt::format("{}_delta_log/{:020}.json", table_prefix, version));
+    if (!object_storage.exists(entry))
+        return std::nullopt;
+
+    std::unordered_set<std::string> paths;
+    for (const auto & file : files)
+        paths.insert(file.file_name);
+
+    auto buf = object_storage.readObject(entry, DB::getReadSettingsForMetadata());
+    std::string line;
+    while (!buf->eof())
+    {
+        line.clear();
+        DB::readStringUntilNewlineInto(line, *buf);
+        DB::skipToNextLineOrEOF(*buf);
+        if (line.empty())
+            continue;
+
+        Poco::JSON::Parser parser;
+        const auto action = parser.parse(line).extract<Poco::JSON::Object::Ptr>();
+        if (action && action->has("add") && paths.contains(action->getObject("add")->getValue<std::string>("path")))
+            return true;
+    }
+    return false;
+}
+
 /// The Delta default of `delta.checkpointInterval`.
 constexpr UInt64 default_checkpoint_interval = 10;
 
@@ -128,6 +173,27 @@ void visitCheckpointInterval(void * context, ::KernelStringSlice key, ::KernelSt
     if (ec == std::errc{} && end == text.data() + text.size() && interval > 0
         && interval <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
         *static_cast<UInt64 *>(context) = interval;
+}
+
+/// Rejects the tables that the writer does not write correctly, before any data file is written.
+void checkWriteIsSupported(::SharedSnapshot * snapshot, ::SharedExternEngine * engine)
+{
+    /// The writer emits logical names, not the physical field names/ids that column mapping requires.
+    /// TODO: support it (delta-kernel-rs#1124).
+    if (!DeltaLake::getTableSchemaFromSnapshot(snapshot, engine).physical_names_map.empty())
+        throw DB::Exception(
+            DB::ErrorCodes::NOT_IMPLEMENTED, "Writing to DeltaLake tables with column mapping enabled is not supported");
+
+    /// The kernel requires the statistics of the clustering columns, and the writer only writes `numRecords`.
+    const auto clustering_columns = DeltaLake::KernelUtils::unwrapResult(
+        ::visit_clustering_columns(
+            snapshot,
+            engine,
+            /* engine_context */ nullptr,
+            [](::NullableCvoid, ::KernelStringSlice, ::KernelStringSlice, uint8_t, uint8_t, uint8_t) {}),
+        "visit_clustering_columns");
+    if (clustering_columns.tag == decltype(clustering_columns)::Tag::Some && clustering_columns.some._0 > 0)
+        throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Writing to clustered DeltaLake tables is not supported");
 }
 
 }
@@ -185,6 +251,8 @@ void WriteTransaction::create(const DB::Names & partition_columns)
         "get_snapshot_builder");
     /// `snapshot_builder_build` consumes the builder on both success and failure.
     KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
+    checkWriteIsSupported(snapshot.get(), engine.get());
+    commit_version = ::version(snapshot.get()) + 1;
 
     KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
         ::new_update_table_txn_builder(
@@ -252,7 +320,7 @@ void WriteTransaction::validateSchema(const DB::Block & header) const
     }
 }
 
-void WriteTransaction::commit(const std::vector<CommitFile> & files)
+void WriteTransaction::commit(const std::vector<CommitFile> & files, const DB::IObjectStorage & object_storage)
 {
     assertTransactionCreated();
 
@@ -312,16 +380,73 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
 
-    using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
-    KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
-        ::update_table_txn_commit(transaction.release(), engine.get()),
-        "update_table_txn_commit"));
-    auto * committed_handle = committed.get();
-    auto version = ::committed_transaction_version(&committed_handle);
+    commit_outcome_unknown = true;
+    try
+    {
+        fiu_do_on(DB::FailPoints::delta_lake_commit_request_lost, {
+            throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a lost commit request enabled");
+        });
 
-    LOG_TEST(log, "Commit version: {}", version);
+        using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
+        KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
+            ::update_table_txn_commit(transaction.release(), engine.get()),
+            "update_table_txn_commit"));
 
-    writeCheckpointIfDue(committed_handle, version);
+        fiu_do_on(DB::FailPoints::delta_lake_commit_response_lost, {
+            throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a lost commit response enabled");
+        });
+
+        auto * committed_handle = committed.get();
+        auto version = ::committed_transaction_version(&committed_handle);
+
+        LOG_TEST(log, "Commit version: {}", version);
+
+        writeCheckpointIfDue(committed_handle, version);
+    }
+    catch (...)
+    {
+        /// The commit creates the log entry of `commit_version` if there is none. Data file names are unique, so an
+        /// existing entry is this commit's own iff it adds our files.
+        std::optional<bool> took_effect;
+        try
+        {
+            took_effect = logEntryAddsAnyOf(object_storage, path_prefix, commit_version, files);
+        }
+        catch (...)
+        {
+            DB::tryLogCurrentException(log, fmt::format("Cannot read the DeltaLake log entry of version {}", commit_version));
+        }
+
+        if (took_effect.has_value())
+        {
+            commit_outcome_unknown = false;
+            if (!*took_effect)
+                throw;
+
+            LOG_WARNING(
+                log, "DeltaLake commit reported an error, but the log entry of version {} adds its data files, so it took effect: {}",
+                commit_version, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+            return;
+        }
+
+        /// `file_name` is the URI-encoded `add.path`, not the object key for partitioned tables.
+        LOG_WARNING(
+            log,
+            "DeltaLake commit outcome is unknown, keeping the {} data file(s) written for it under {}: {}",
+            files.size(),
+            path_prefix,
+            fmt::join(
+                files | std::views::transform([](const auto & file) { return DB::unescapeForFileName(file.file_name); }),
+                ", "));
+
+        throw DB::Exception(
+            DB::ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
+            "Cannot tell whether the DeltaLake commit succeeded. The data files written for it are kept, "
+            "because deleting them would destroy the rows if the commit did take effect: check the table "
+            "before retrying the INSERT. Original error: {}",
+            DB::getCurrentExceptionMessage(/* with_stacktrace */false));
+    }
+    commit_outcome_unknown = false;
 }
 
 void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const

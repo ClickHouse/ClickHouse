@@ -893,15 +893,6 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     auto snapshot = getKernelTableSnapshot(snapshot_version);
     Names partition_columns = snapshot->getPartitionColumns();
 
-    /// Reject column-mapped tables (snapshot exposes physical names): the writer emits logical
-    /// names, not the required physical field names/ids. TODO: support it (delta-kernel-rs#1124).
-    if (!snapshot->getPhysicalNamesMap().empty())
-    {
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "Writing to DeltaLake tables with column mapping enabled is not supported");
-    }
-
     auto write_object_storage = object_storage_;
     auto write_kernel_helper = kernel_helper;
     if (catalog && object_storage_->hasCredentialsRefreshCallback())

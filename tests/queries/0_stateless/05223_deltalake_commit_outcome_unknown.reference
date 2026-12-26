@@ -1,0 +1,53 @@
+==== Case A, plain: the commit reached the log and only the response was lost ====
+the commit reported an error: yes
+found in the log: yes
+INSERT succeeded: yes
+sum(c0) after reopen: 15 (expected 15)
+rows after reopen: [0,1,2,3,4,5] (expected [0,1,2,3,4,5])
+data files kept: 1 (expected 1)
+commits in log: 2 (expected 2)
+==== Case B, plain: the commit was not started ====
+INSERT succeeded: no
+failed for the injected reason: yes
+reported as unknown outcome: no
+data files removed: 0 (expected 0)
+commits in log: 1 (expected 1)
+rows readable: [] (expected [])
+==== Case C, plain: the commit reported an error and there is no log entry ====
+INSERT succeeded: no
+reported as unknown outcome: yes
+original error chained: yes
+retained files logged: yes
+retained files named: 1 (expected 1)
+data files kept: 1 (expected 1)
+commits in log: 1 (expected 1)
+rows readable: [] (expected [])
+==== Case A, partitioned: the commit reached the log and only the response was lost ====
+the commit reported an error: yes
+found in the log: yes
+INSERT succeeded: yes
+sum(c0) after reopen: 15 (expected 15)
+rows after reopen: [0,1,2,3,4,5] (expected [0,1,2,3,4,5])
+data files kept: 2 (expected 2)
+commits in log: 2 (expected 2)
+==== Case B, partitioned: the commit was not started ====
+INSERT succeeded: no
+failed for the injected reason: yes
+reported as unknown outcome: no
+data files removed: 0 (expected 0)
+commits in log: 1 (expected 1)
+rows readable: [] (expected [])
+==== Case C, partitioned: the commit reported an error and there is no log entry ====
+INSERT succeeded: no
+reported as unknown outcome: yes
+original error chained: yes
+retained files logged: yes
+retained files named: 2 (expected 2)
+retained files carry the physical partition dirs: yes/yes, encoded form absent: no
+data files kept: 2 (expected 2)
+commits in log: 1 (expected 1)
+rows readable: [] (expected [])
+==== control: an INSERT with no failpoint commits and reads back ====
+control: sum(c0): 15 (expected 15)
+control: data files: 1 (expected 1)
+control: commits in log: 2 (expected 2)
