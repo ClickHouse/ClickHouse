@@ -3170,6 +3170,33 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     return res;
 }
 
+void MergeTreeData::MergingParams::checkNestedArraySizes(
+    const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const
+{
+    /// Merges of the other modes keep whole rows.
+    if ((mode != Aggregating && mode != Summing && mode != Coalescing) || !settings[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    Block nested_arrays;
+    for (const auto & column : stored_columns)
+        if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+            nested_arrays.insert(merged_block.getByName(column.name));
+
+    try
+    {
+        Nested::validateArraySizes(nested_arrays);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "while merging rows of {}MergeTree. A merge calculates each array on its own, but the arrays of a Nested structure "
+            "share their sizes in a data part, so the part is not written. If an array has a DEFAULT of another size, remove it with "
+            "ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT. Otherwise, copy the data with INSERT SELECT into a table with setting "
+            "share_nested_offsets = 0", getModeName());
+        throw;
+    }
+}
+
 String MergeTreeData::MergingParams::getModeName() const
 {
     switch (mode)
@@ -5152,6 +5179,14 @@ catch (...)
 }
 
 void MergeTreeData::loadOutdatedDataParts(bool is_async)
+{
+    std::exception_ptr sync_retryable_exception;
+    loadOutdatedDataPartsImpl(is_async, sync_retryable_exception);
+    if (sync_retryable_exception)
+        std::rethrow_exception(sync_retryable_exception);
+}
+
+void MergeTreeData::loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception)
 try
 {
     /// Started before the metadata commit of a `table_readonly` 1 -> 0 `ALTER`, see `StorageMergeTree::alter`.
@@ -5403,9 +5438,13 @@ try
 
     if (has_retryable_exception)
     {
-        /// Synchronous loading (on table drop) has no task to retry with, so it fails fast as before.
+        /// Synchronous loading (on table drop) has no task to retry with, so the caller gets the error.
+        /// It is not rethrown here: the handler below terminates the server.
         if (!is_async)
-            std::rethrow_exception(retryable_exception);
+        {
+            sync_retryable_exception = retryable_exception;
+            return;
+        }
 
         LOG_WARNING(log, "Loading of outdated data parts was interrupted by a retryable error, will retry later. "
             "Loaded {} parts, {} left unloaded. Error: {}",
@@ -14421,10 +14460,10 @@ void MergeTreeData::optimizeDryRun(
     {
         auto part = getPartIfExists(part_info, {MergeTreeDataPartState::Active});
 
-        if (!part)
+        if (!part || !part->version->isVisibleByLatestSnapshot())
         {
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
-                "Part {} not found in table {}",
+                "Part {} not found or not visible in table {}",
                 part_info.getPartNameForLogs(), getStorageID().getNameForLogs());
         }
 
@@ -14466,7 +14505,7 @@ void MergeTreeData::optimizeDryRun(
     /// Reads at a snapshot covering the sources' commits, as a real merge does; rolled back on destruction.
     MergeTreeTransactionHolder unique_key_txn_holder;
     if (metadata_snapshot->hasUniqueKey())
-        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
+        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN");
 
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);

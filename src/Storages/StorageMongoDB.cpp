@@ -19,6 +19,7 @@
 #include <Common/StringUtils.h>
 #include <Common/parseAddress.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
@@ -28,6 +29,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -857,6 +859,55 @@ static BSON::Document stringColumnFilter(
     return BSON::DocumentBuilder().addArray("$or", filters.build()).build();
 }
 
+/// MongoDB compares the stored value, and the column holds it without the digits below the scale, so the filter matches a superset.
+/// A MongoDB comparison with a number does not match the values of other types, so `$not` keeps them.
+static BSON::Document decimalColumnFilter(
+    const String & column_name, const DataTypePtr & column_type, const std::string & func_name, const Field & constant)
+{
+    const bool is_equality = func_name == "$eq" || func_name == "$in";
+    const bool has_lower_bound = is_equality || func_name == "$gt" || func_name == "$gte";
+    const bool has_upper_bound = is_equality || func_name == "$lt" || func_name == "$lte";
+    if (!has_lower_bound && !has_upper_bound)
+        return {};
+
+    const auto decimal_type = removeNullable(column_type);
+    /// The dropped digits are less than one unit of the last digit. The conversions to `Float64` are off by a few units of 2^-53.
+    const Float64 absolute_margin = 2 * std::pow(10.0, -static_cast<Float64>(getDecimalScale(*decimal_type)));
+    constexpr Float64 relative_margin = 1e-14;
+
+    Float64 lower_bound = std::numeric_limits<Float64>::infinity();
+    Float64 upper_bound = -std::numeric_limits<Float64>::infinity();
+    for (auto & member : listMembers(constant))
+    {
+        /// A string is compared as a value of the column's type.
+        if (member.getType() == Field::Types::String)
+            member = tryConvertFieldToType(member, *decimal_type);
+        if (member.isNull())
+            return {};
+
+        const Float64 number = applyVisitor(FieldVisitorConvertToNumber<Float64>(), member);
+        if (!std::isfinite(number))
+            return {};
+
+        const Float64 margin = absolute_margin + std::abs(number) * relative_margin;
+        lower_bound = std::min(lower_bound, number - margin);
+        upper_bound = std::max(upper_bound, number + margin);
+    }
+
+    BSON::ArrayBuilder conditions;
+    auto exclude = [&](std::string_view comparison, Float64 bound)
+    {
+        const auto excluded = BSON::DocumentBuilder().addDouble(comparison, bound).build();
+        conditions.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addDocument("$not", excluded).build()).build());
+    };
+    if (has_lower_bound)
+        exclude("$lt", lower_bound);
+    if (has_upper_bound)
+        exclude("$gt", upper_bound);
+    return BSON::DocumentBuilder().addArray("$and", conditions.build()).build();
+}
+
 /// Appends a constant of the query as an element of a document (with the name) or of an array (without it).
 template <typename Builder, typename... Name>
 static void appendFieldAsBSON(Builder & builder, const Field & field, const DataTypePtr & nullable_type, bool is_oid, Name &&... name)
@@ -1022,6 +1073,12 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     if (invert_comparison)
     {
         func_name = invertMongoComparison(func_name);
+    }
+
+    if (isDecimal(removeNullable(column_node->getResultType())))
+    {
+        is_superset = true;
+        return decimalColumnFilter(column_node->getColumnName(), column_node->getResultType(), func_name, const_node->getValue());
     }
 
     auto const_type = const_node->getResultType();
@@ -1760,10 +1817,11 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 
 | MongoDB                 | ClickHouse                                                            |
 |-------------------------|-----------------------------------------------------------------------|
-| bool, int32, int64      | *any numeric type except Decimals*, Boolean, String                   |
-| double                  | Float64, String                                                       |
+| bool, int32, int64      | *any numeric type*, Boolean, String                                   |
+| double                  | Float64, Decimal, String                                              |
+| Decimal128              | Decimal, Float32, Float64, String                                     |
 | date                    | Date, Date32, DateTime, DateTime64, String                            |
-| string                  | String, *any numeric type(except Decimals) if formatted correctly*    |
+| string                  | String, *any numeric type if formatted correctly*                     |
 | document                | String(as JSON)                                                       |
 | array                   | Array, String(as JSON)                                                |
 | oid                     | String                                                                |
@@ -1772,6 +1830,10 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 | *any other*             | String                                                                |
 
 If key is not found in MongoDB document (for example, column name doesn't match), default value or `NULL` (if the column is nullable) will be inserted.
+
+`Decimal` columns, and `Decimal128` values in `Float` columns and inside documents, are supported since version 27.1.
+Digits below the scale of a `Decimal` column are dropped.
+For a `Decimal` column, a value that does not fit, `NaN` and `Infinity` are errors.
 
 ### OID {#oid}
 
@@ -1836,6 +1898,12 @@ ClickHouse also handles `ORDER BY` and any accompanying `LIMIT` locally because 
 
 To allow unsupported expressions, set [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query) to `0`.
 ClickHouse may then need to read the entire collection to evaluate the query.
+
+A filter on a `Decimal` column is sent to MongoDB as a wider range, and ClickHouse checks the rows again.
+`LIMIT` is then applied by ClickHouse.
+
+To filter by a `Decimal128` field, use a `Decimal` column.
+On a `Float` column MongoDB compares the exact stored value, and the decimal `0.1` is not equal to the `Float64` `0.1`.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\

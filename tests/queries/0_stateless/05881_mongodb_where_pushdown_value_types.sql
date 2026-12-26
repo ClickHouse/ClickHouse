@@ -40,10 +40,10 @@ SETTINGS max_rows_to_read = 0;
 
 -- A constant whose type has no BSON counterpart is refused by the conversion itself, so it is reported
 -- even when the restriction on unsupported queries is switched off.
-SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 'dec_05881 Decimal32(2)')
-WHERE dec_05881 = 1.5::Decimal32(2)
+SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 'ip_05881 IPv6')
+WHERE ip_05881 = '::1'::IPv6
 SETTINGS mongodb_throw_on_unsupported_query = 1; -- { serverError NOT_IMPLEMENTED }
 
-SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 'dec_05881 Decimal32(2)')
-WHERE dec_05881 = 1.5::Decimal32(2)
+SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c', 'ip_05881 IPv6')
+WHERE ip_05881 = '::1'::IPv6
 SETTINGS mongodb_throw_on_unsupported_query = 0; -- { serverError NOT_IMPLEMENTED }
