@@ -2287,6 +2287,18 @@ size_t StorageDistributed::getShardCount() const
     return getCluster()->getShardCount();
 }
 
+bool StorageDistributed::needsDistributedProductMode() const
+{
+    const auto cluster = getCluster();
+    const auto & shards_info = cluster->getShardsInfo();
+    if (shards_info.size() >= 2)
+        return true;
+
+    /// A table with a table-function target (`Remote('host', numbers(10))`) has no remote database and table
+    /// to substitute in `distributed_product_mode = 'local'`, so a single shard of it is left as is.
+    return shards_info.size() == 1 && !shards_info.front().isLocal() && !remote_table_function_ptr;
+}
+
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
