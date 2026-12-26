@@ -122,6 +122,7 @@ struct FormatSettings : FormatSettingsEnums
     bool with_names_use_header = false;
     bool with_types_use_header = false;
     bool write_statistics = true;
+    bool write_utf8_bom = false;
     bool into_outfile_create_parent_directories = false;
     bool import_nested_json = false;
     bool null_as_default = true;
