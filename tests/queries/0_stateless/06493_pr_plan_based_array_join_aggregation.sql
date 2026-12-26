@@ -12,10 +12,9 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0,
     parallel_replicas_local_plan = 1;
 
--- The aggregation is below `Union`: every replica aggregates the rows of its own reads.
-SELECT replaceRegexpAll(explain, '[│└─├]', ' ') FROM (
-    EXPLAIN description = 0 SELECT arrayJoin(labels) AS l, count() FROM t_array_join GROUP BY l)
-WHERE match(explain, '^[ │└─├]*(Union|Aggregating|MergingAggregated|ArrayJoin)$');
+-- Every replica aggregates the rows of its own reads, and the initiator merges the partial results.
+SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0 SELECT arrayJoin(labels) AS l, count() FROM t_array_join GROUP BY l)
+WHERE step IN ('MergingAggregated', 'Union', 'Aggregating', 'ArrayJoin');
 
 SELECT 'arrayJoin';
 SELECT arrayJoin(labels) AS l, count() FROM t_array_join GROUP BY l ORDER BY l;

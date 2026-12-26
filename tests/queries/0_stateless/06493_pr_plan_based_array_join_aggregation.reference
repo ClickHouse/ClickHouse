@@ -1,7 +1,7 @@
 MergingAggregated
-   Union
-      Aggregating
-         ArrayJoin
+Union
+Aggregating
+ArrayJoin
 arrayJoin
 bug0	3000
 bug1	3000
