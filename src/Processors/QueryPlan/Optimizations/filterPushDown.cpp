@@ -1887,6 +1887,27 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (dependsOnItsBlock(filter->getExpression()))
             return 0;
 
+        /// A pushed filter can merge with the expressions computing aggregate arguments. For example,
+        /// in `sum(blockSize())` the surviving rows must still see the size of the original block.
+        if (aggregating)
+        {
+            const auto * node = child_node;
+            while (node->children.size() == 1)
+            {
+                node = node->children.front();
+                const ActionsDAG * actions = nullptr;
+                if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+                    actions = &expression->getExpression();
+                else if (const auto * input_filter = typeid_cast<const FilterStep *>(node->step.get()))
+                    actions = &input_filter->getExpression();
+                else
+                    break;
+
+                if (dependsOnItsBlock(*actions))
+                    return 0;
+            }
+        }
+
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
             return updated_steps;
     }
