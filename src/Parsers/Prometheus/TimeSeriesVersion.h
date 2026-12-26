@@ -74,8 +74,7 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///       The generated codecs of the timestamps and values of the "samples" and "recent samples" tables end in `Default`.
-///       Versions 11 to 15 end them in `ZSTD(3)` for the timestamps and `ZSTD(4)` for the values, the earlier versions in `ZSTD(3)`.
+///       The generated codecs of the timestamps and values of the "samples" and "recent samples" tables end in `Default`, not `ZSTD`.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.

@@ -629,8 +629,7 @@ namespace
         }
     }
 
-    /// The last codec of the generated codecs of the samples tables. `Default` depends on the size of the part,
-    /// so small parts, which are merged soon, are not compressed with ZSTD.
+    /// `Default` depends on the size of the part: small parts, which are merged soon, are not compressed with ZSTD.
     ASTPtr getGeneralPurposeCodecOfSamples(const TimeSeriesSettings & settings, UInt64 zstd_level_of_earlier_versions)
     {
         if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_DEFAULT_CODEC_OF_SAMPLES)
@@ -638,9 +637,8 @@ namespace
         return makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level_of_earlier_versions));
     }
 
-    /// The codecs of the generated columns of the samples tables: `Delta`, `T64`, `Default` for the timestamps (the columns `bucket`,
-    /// `min_time` and `max_time` of a table with buckets of samples get it too), `ALP`, `Default` for the values. The earlier versions
-    /// have `ZSTD` instead of `Default`. Near-monotonic timestamps barely compress under generic codecs.
+    /// The codec of the timestamps, also of the columns `bucket`, `min_time` and `max_time` of a table with buckets of samples.
+    /// Near-monotonic timestamps barely compress under generic codecs.
     ASTPtr getDefaultTimestampCodec(const TimeSeriesSettings & settings)
     {
         return makeASTFunction(
@@ -1737,8 +1735,7 @@ namespace
 
                 if (time_series_settings.hasBucketedSamples())
                 {
-                    /// The generated `samples` column gets the generated codecs of the timestamps and values, declared for the elements
-                    /// of its tuples; a declared column keeps the user's codecs.
+                    /// The codecs are declared for the elements of the tuples of `samples`; a declared column keeps the user's codecs.
                     auto samples_type = makeSamplesType(resolved_types.timestamp_type, resolved_types.value_type);
                     if (add_column_if_missing(TimeSeriesColumnNames::Samples, makeSimpleAggregate("timeSeriesGroupArray", samples_type)))
                     {
