@@ -26,6 +26,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -204,6 +205,11 @@ bool MutatePlainMergeTreeTask::executeStep()
                         rows_in_place.insert(source_part_index.data(), source_part_index.data() + batch);
                     }
                     rows_in_place.flush();
+
+                    /// `KILL MUTATION` can cancel the task after the pipeline finishes. Removing the
+                    /// mutation entry does not roll back the implicit `UNIQUE KEY` transaction.
+                    if ((*merge_list_entry)->is_cancelled)
+                        throw Exception(ErrorCodes::ABORTED, "Cancelled mutating parts");
 
                     UniqueKeyTxnCommit::merge(
                         storage,
