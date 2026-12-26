@@ -20,6 +20,7 @@
 #include <Core/ConstantValue.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -887,11 +888,22 @@ private:
         return nodes_of_saved_inputs.contains(position);
     }
 
+    /// The server plans each node as a query of its own, and a query cannot return a column of the type `Nothing`.
+    static void checkNodeCanReturnColumn(const String & name, const DataTypePtr & type)
+    {
+        if (isNothing(type))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the plan has the column '{}' of the type `Nothing`, such as an element of the empty array `[]`, "
+                "which has no form in a plan document. Give the array a type, for example `[]::Array(UInt8)`", name);
+    }
+
     Relation exportStep(const QueryPlan::Node & plan_node)
     {
         checkStackSize();
 
         const auto & step = *plan_node.step;
+        for (const auto & column : *step.getOutputHeader())
+            checkNodeCanReturnColumn(column.name, column.type);
         if (typeid_cast<const SaveSubqueryResultToBufferStep *>(&step) || typeid_cast<const CommonSubplanStep *>(&step))
             return exportSavedInput(plan_node);
         /// The plan of a document that was not optimized has this step in the place of the one that reads the saved rows.
@@ -2170,6 +2182,11 @@ private:
         if (array_join.hasElementFilter())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: an `ARRAY JOIN` step with a filter of the elements has no form in a plan document");
+
+        /// The node returns the elements also when the step does not.
+        for (const auto & column : array_join.getColumns())
+            if (const auto * array = typeid_cast<const DataTypeArray *>(array_join.getInputHeaders().front()->getByName(column).type.get()))
+                checkNodeCanReturnColumn(column, array->getNestedType());
 
         auto columns = columnNames(array_join.getColumns(), input, "an `ARRAY JOIN`");
         input = withArraysOfSizes(array_join, std::move(input));

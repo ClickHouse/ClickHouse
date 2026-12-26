@@ -1,0 +1,19 @@
+-- an empty array with a type
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["dummy", "_CAST([], \'Array(UInt8)\') AS element_1"]},
+  {"id": "array_join_3", "op": "array_join", "input": "project_2", "columns": ["element_1"], "left": true},
+  {"id": "project_4", "op": "project", "input": "array_join_3", "columns": ["dummy", "element_1 AS a"]}]}
+0	0
+-- the elements of an empty map are tuples, which a node can return
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST([], \'Map(Nothing, Nothing)\') AS element_1"]},
+  {"id": "array_join_3", "op": "array_join", "input": "project_2", "columns": ["element_1"], "left": true},
+  {"id": "aggregate_4", "op": "aggregate", "input": "array_join_3", "aggregates": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS `count()`"]}]}
+1
+-- NULL and an empty array as values
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(NULL, \'Nullable(Nothing)\') AS x", "_CAST([], \'Array(Nothing)\') AS y"]}]}
