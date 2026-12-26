@@ -1,0 +1,46 @@
+-- 1. a join with a small table, then GROUP BY the key of the big table
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression (Before GROUP BY)
+              JoinLogical (Broadcast HashJoin )
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (PartitionedRead default.t_star_facts)
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (ReplicatedRead default.t_star_dimension)
+1600	16000	1600
+1600	16000	1600
+-- 2. the same with a LEFT join
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression (Before GROUP BY)
+              JoinLogical (Broadcast HashJoin )
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (PartitionedRead default.t_star_facts)
+                Expression (Change column names to column identifiers)
+                  ReadFromMergeTree (ReplicatedRead default.t_star_dimension)
+2000	20000	2000
+2000	20000	2000
+-- 3. a join with a small table, then a join of the big tables
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by modulo(cityHash64(#0), 8)) )
+            JoinLogical (Broadcast HashJoin )
+              Expression (Change column names to column identifiers)
+                ReadFromMergeTree (PartitionedRead default.t_star_facts)
+              Expression (Change column names to column identifiers)
+                ReadFromMergeTree (ReplicatedRead default.t_star_dimension)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_star_groups)
+16000	159976000	47990	7
+16000	159976000	47990	7

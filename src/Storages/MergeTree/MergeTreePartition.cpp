@@ -531,19 +531,31 @@ void MergeTreePartition::create(const StorageMetadataPtr & metadata_snapshot, Bl
     }
 }
 
-NamesAndTypesList MergeTreePartition::executePartitionByExpression(const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context)
+NamesAndTypesList MergeTreePartition::executePartitionByExpression(
+    const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context, std::optional<size_t> key_element)
 {
     auto adjusted_partition_key = adjustPartitionKey(metadata_snapshot, context);
+    auto expression = adjusted_partition_key.expression;
+    auto key_columns = adjusted_partition_key.sample_block.getNamesAndTypesList();
+    if (key_element)
+    {
+        const auto & element_name = adjusted_partition_key.column_names.at(*key_element);
+        const auto & element_node = expression->getActionsDAG().findInOutputs(element_name);
+        key_columns = NamesAndTypesList{NameAndTypePair(element_name, element_node.result_type)};
+        expression = std::make_shared<ExpressionActions>(
+            ActionsDAG::cloneSubDAG({&element_node}, /*remove_aliases=*/ false), expression->getSettings());
+    }
+
     /// Materialize subcolumns that the partition key expression needs.
     /// The block may contain only parent columns (e.g. a Tuple or JSON column),
     /// while the expression requires individual subcolumns as separate inputs.
-    for (const auto & required_column : adjusted_partition_key.expression->getRequiredColumns())
+    for (const auto & required_column : expression->getRequiredColumns())
     {
         if (!block.has(required_column))
             block.insert(metadata_snapshot->getColumns().getSubcolumnFromBlock(block, required_column));
     }
-    adjusted_partition_key.expression->execute(block);
-    return adjusted_partition_key.sample_block.getNamesAndTypesList();
+    expression->execute(block);
+    return key_columns;
 }
 
 KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr & metadata_snapshot, ContextPtr context)

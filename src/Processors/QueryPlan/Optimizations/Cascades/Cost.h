@@ -149,7 +149,8 @@ struct CostInputs
     /// input group has no derived statistics.
     VectorWithMemoryTracking<const ExpressionStatistics *> input_stats;
     /// The count of the nodes that share the work. Partitioned = the nodes that can get rows, which is less than
-    /// `node_count` if the distribution columns have only a few values; replicated = 1 (each node does the full work).
+    /// `node_count` if the distribution columns have only a few values or if a read by partition value gives most rows
+    /// to a few nodes; replicated = 1 (each node does the full work).
     Float64 parallelism = 1.0;
     /// Node count of the expression's own distribution property.
     Float64 node_count = 1.0;
