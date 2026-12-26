@@ -52,3 +52,17 @@ SELECT
     arrayLevenshteinDistance(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))')),
     arrayLevenshteinDistanceWeighted(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))'), arrayMap(x -> 1, range(1000001)), CAST([], 'Array(UInt8)')),
     arraySimilarity(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))'), arrayMap(x -> 1, range(1000001)), CAST([], 'Array(UInt8)'));
+
+DROP TABLE IF EXISTS levenshtein_decimal_empty;
+CREATE TABLE levenshtein_decimal_empty (a Array(Decimal(76, 0)), b Array(Decimal(76, 1)), a_weights Array(UInt8), b_weights Array(UInt8)) ENGINE = Memory;
+INSERT INTO levenshtein_decimal_empty SELECT arrayMap(x -> toDecimal256(x, 0), range(1000000)), [], arrayMap(x -> 1, range(1000000)), [];
+
+SELECT
+    arrayLevenshteinDistance(a, b),
+    arrayLevenshteinDistance(b, a),
+    arrayLevenshteinDistanceWeighted(a, b, a_weights, b_weights),
+    arraySimilarity(b, a, b_weights, a_weights)
+FROM levenshtein_decimal_empty
+SETTINGS max_memory_usage = 33554432;
+
+DROP TABLE levenshtein_decimal_empty;

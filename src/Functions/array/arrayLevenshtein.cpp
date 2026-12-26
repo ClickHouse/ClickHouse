@@ -125,8 +125,15 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
             VectorWithMemoryTracking<ScaleAlignedElement<N>> to;
             for (size_t row = 0; row < from_array.size(); row++)
             {
-                alignScale<N>(column_from->getData().data() + from_array.getOffset(row), from_array.getSize(row), from_divisor, from);
-                alignScale<N>(column_to->getData().data() + to_array.getOffset(row), to_array.getSize(row), to_divisor, to);
+                const size_t from_size = from_array.getSize(row);
+                const size_t to_size = to_array.getSize(row);
+                if (from_size == 0 || to_size == 0)
+                {
+                    res_values[row] = static_cast<UInt32>(from_size + to_size);
+                    continue;
+                }
+                alignScale<N>(column_from->getData().data() + from_array.getOffset(row), from_size, from_divisor, from);
+                alignScale<N>(column_to->getData().data() + to_array.getOffset(row), to_size, to_divisor, to);
                 res_values[row] = static_cast<UInt32>(levenshteinDistance<ScaleAlignedElement<N>>(from, to));
             }
             return true;
@@ -286,8 +293,13 @@ public:
 
     LevenshteinArrays get(size_t row) override
     {
-        alignScale<N>(from_data + from_array.getOffset(row), from_array.getSize(row), from_divisor, from);
-        alignScale<N>(to_data + to_array.getOffset(row), to_array.getSize(row), to_divisor, to);
+        const size_t from_size = from_array.getSize(row);
+        const size_t to_size = to_array.getSize(row);
+        /// With an empty array the elements are not compared, so they are not aligned.
+        if (from_size == 0 || to_size == 0)
+            return LevenshteinArrays::comparedByRows<N>({from_data + from_array.getOffset(row), from_size}, {to_data + to_array.getOffset(row), to_size});
+        alignScale<N>(from_data + from_array.getOffset(row), from_size, from_divisor, from);
+        alignScale<N>(to_data + to_array.getOffset(row), to_size, to_divisor, to);
         return LevenshteinArrays::comparedByRows<ScaleAlignedElement<N>>(from, to);
     }
 
