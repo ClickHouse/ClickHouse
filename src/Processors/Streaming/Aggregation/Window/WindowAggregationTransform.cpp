@@ -57,8 +57,8 @@ void finalizeWindowChunk(
     Chunk & chunk)
 {
     const size_t rows = chunk.getNumRows();
-    const Int64 window_end = addTimeUnits(window_start, grid.size);
-    const Int64 time_attribute = addTimeUnits(window_end, -1);
+    const Int64 window_end = windowEnd(grid, window_start);
+    const Int64 time_attribute = windowTimeAttribute(grid, window_start);
 
     finalizeChunk(chunk, aggregates_mask, params.finalized_header);
     const auto finalized_columns = chunk.detachColumns();

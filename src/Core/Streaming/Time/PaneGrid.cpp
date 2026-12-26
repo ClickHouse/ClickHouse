@@ -90,4 +90,33 @@ Int64 paneStart(const PaneGrid & grid, Int64 value)
         return rounded_to_zero;
 }
 
+Int64 paneEnd(const PaneGrid & grid, Int64 pane_start)
+{
+    return addTimeUnits(pane_start, grid.pane);
+}
+
+Int64 firstWindowStart(const PaneGrid & grid, Int64 value)
+{
+    const Int64 rounded_to_zero = value / grid.slide * grid.slide;
+    if (rounded_to_zero > value)
+        return addTimeUnits(rounded_to_zero, -grid.size);
+    else
+        return addTimeUnits(rounded_to_zero, grid.slide - grid.size);
+}
+
+Int64 nextWindowStart(const PaneGrid & grid, Int64 window_start)
+{
+    return addTimeUnits(window_start, grid.slide);
+}
+
+Int64 windowEnd(const PaneGrid & grid, Int64 window_start)
+{
+    return addTimeUnits(window_start, grid.size);
+}
+
+Int64 windowTimeAttribute(const PaneGrid & grid, Int64 window_start)
+{
+    return addTimeUnits(window_start, grid.size - 1);
+}
+
 }
