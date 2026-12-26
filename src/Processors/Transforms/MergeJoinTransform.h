@@ -88,7 +88,8 @@ public:
     MatchedRanges matched;
 };
 
-/// Accumulate blocks with same key and cross-join them
+/// Rows of one key on both sides, joined as each left range with every right row. Once one side has all its rows of the
+/// key, the other side is joined and dropped range by range where this keeps the order of the joined rows.
 class AllJoinState : boost::noncopyable
 {
 public:
@@ -120,6 +121,7 @@ public:
 
     void addRange(size_t source_num, Chunk chunk, size_t begin, size_t length)
     {
+        num_rows[source_num] += length;
         if (source_num == 0)
             left.emplace_back(std::move(chunk), begin, length);
         else
@@ -142,13 +144,32 @@ public:
     }
 
     [[nodiscard]] bool finished() const { return lidx >= left.size(); }
+    [[nodiscard]] bool empty() const { return left.empty() || right.empty(); }
 
+    void dropIncompleteSide()
+    {
+        chassert(complete[0] != complete[1]);
+        size_t side = complete[0] ? 1 : 0;
+        (side == 0 ? left : right).clear();
+        num_rows[side] = 0;
+        lidx = 0;
+        ridx = 0;
+    }
+
+    [[nodiscard]] size_t numRows(size_t source_num) const { return num_rows[source_num]; }
+    [[nodiscard]] size_t numRanges(size_t source_num) const { return source_num == 0 ? left.size() : right.size(); }
     [[nodiscard]] size_t blocksStored() const { return left.size() + right.size(); }
     [[nodiscard]] const Range & getLeft() const { return left[lidx]; }
     [[nodiscard]] const Range & getRight() const { return right[ridx]; }
 
     /// Left and right types can be different because of nullable
     JoinKeyRow keys[2];
+
+    bool complete[2] = {false, false};
+
+    /// The block being filled, kept while the next range of the key is read.
+    MutableColumns output;
+    size_t output_rows = 0;
 
 private:
     bool nextLeft()
@@ -176,6 +197,7 @@ private:
     }
     VectorWithMemoryTracking<Range> left;
     VectorWithMemoryTracking<Range> right;
+    size_t num_rows[2] = {0, 0};
 
     size_t lidx = 0;
     size_t ridx = 0;
