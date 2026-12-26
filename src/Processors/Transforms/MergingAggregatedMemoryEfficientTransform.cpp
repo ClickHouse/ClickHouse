@@ -402,13 +402,10 @@ void GroupingAggregatedTransform::work()
         auto rows = src.chunk.getNumRows();
         auto columns = src.chunk.detachColumns();
         single_level_chunks.pop_back();
-        auto split_chunks = params->aggregator.convertBlockToTwoLevel(columns, rows);
+        auto split_chunks = params->aggregator.convertBlockToTwoLevel(std::move(columns), rows);
 
         for (auto & agg_chunk : split_chunks)
         {
-            if (agg_chunk.chunk.empty())
-                continue;
-
             Int32 bucket = agg_chunk.bucket_num;
             auto chunk_info = std::make_shared<AggregatedChunkInfo>();
             chunk_info->bucket_num = bucket;
