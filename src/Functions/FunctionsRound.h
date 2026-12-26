@@ -260,17 +260,41 @@ inline BFloat16 roundWithMode(BFloat16 x, RoundingMode mode)
 template <typename T, RoundingMode rounding_mode, ScaleMode scale_mode>
 struct FloatRoundingComputation
 {
-    static T prepare(int digits)
+    static constexpr bool is_directed
+        = std::is_same_v<T, Float64> && scale_mode != ScaleMode::Zero && rounding_mode != RoundingMode::Round;
+
+    struct Scales
     {
-        return T(intExp10(digits));
+        Float64 scale;
+        Float64 inverse;
+    };
+
+    static auto prepare(int digits)
+    {
+        if constexpr (is_directed)
+        {
+            static constexpr auto scales = []
+            {
+                std::array<Scales, std::numeric_limits<UInt64>::digits10 + 1> res;
+                for (int i = 0; auto & item : res)
+                {
+                    item.scale = static_cast<Float64>(intExp10(i++));
+                    item.inverse = 1.0 / item.scale;
+                }
+                return res;
+            }();
+            return scales[digits];
+        }
+        else
+            return T(intExp10(digits));
     }
 
-    static ALWAYS_INLINE T compute(T val, T scale)
+    static ALWAYS_INLINE T compute(T val, auto scale)
     {
         if constexpr (scale_mode == ScaleMode::Zero)
             return roundWithMode(val, rounding_mode);
-        else if constexpr (std::is_same_v<T, Float64> && rounding_mode != RoundingMode::Round)
-            return computeDirected(val, scale);
+        else if constexpr (is_directed)
+            return computeDirected(val, scale.scale, scale.inverse);
         else if constexpr (scale_mode == ScaleMode::Positive)
         {
             /// `val * scale` overflows only if `val` has no digits after the N-th decimal place.
@@ -289,14 +313,14 @@ struct FloatRoundingComputation
 private:
     /// `floor(val)` is the largest value not above `val` among all `k / scale` (`k * scale` for a negative `N`) rounded to `Float64`.
     /// `ceil` is the smallest value not below `val`, and `trunc` is `floor` of the magnitude.
-    static ALWAYS_INLINE Float64 computeDirected(Float64 val, Float64 scale)
+    static ALWAYS_INLINE Float64 computeDirected(Float64 val, Float64 scale, Float64 inverse)
     {
         const Float64 argument = rounding_mode == RoundingMode::Trunc ? std::abs(val) : val;
-        const Float64 scaled = scale_mode == ScaleMode::Positive ? argument * scale : divide(argument, scale);
+        const Float64 scaled = scale_mode == ScaleMode::Positive ? argument * scale : divide(argument, scale, inverse);
 
         /// Half of the distance between `val` and the next `Float64`, in steps.
         const Float64 power_of_two = std::bit_cast<Float64>(std::bit_cast<UInt64>(val) & 0x7FF0000000000000ULL);
-        const Float64 half_gap = power_of_two * ((scale_mode == ScaleMode::Positive ? scale : 1.0 / scale) * 0x1p-53);
+        const Float64 half_gap = power_of_two * ((scale_mode == ScaleMode::Positive ? scale : inverse) * 0x1p-53);
 
         /// The rounding of `scaled` moves it by less than a step, so the result is at `k` or one step further in the rounding direction.
         Float64 k;
@@ -310,7 +334,7 @@ private:
             k = std::ceil(scaled);
             k -= isBeyond(k, argument, scale, half_gap) ? 1.0 : 0.0;
         }
-        const Float64 res = scale_mode == ScaleMode::Positive ? divide(k, scale) : k * scale;
+        const Float64 res = scale_mode == ScaleMode::Positive ? divide(k, scale, inverse) : k * scale;
 
         /// If the next `Float64` is a step away or more, `val` is one of these values.
         /// Otherwise the result is `res` with the sign of `val`, which matters for a zero.
@@ -339,10 +363,9 @@ private:
 
     /// `a / scale` without a division. It is correctly rounded for an integer `a` up to 2^53: `scale` is `10^N` with `5^N < 2^45`,
     /// so the remainder is exact and the quotient is never close to the middle between two `Float64`.
-    static ALWAYS_INLINE Float64 divide(Float64 a, Float64 scale)
+    static ALWAYS_INLINE Float64 divide(Float64 a, Float64 scale, [[maybe_unused]] Float64 inverse)
     {
 #if defined(__FMA__) || defined(__FP_FAST_FMA)
-        const Float64 inverse = 1.0 / scale;
         const Float64 quotient = a * inverse;
         return std::fma(std::fma(-quotient, scale, a), inverse, quotient);
 #else
@@ -568,7 +591,7 @@ public:
             }
         }
 
-        const T scale_value = Op::prepare(digits);
+        const auto scale_value = Op::prepare(digits);
         for (size_t i = 0; i < size; ++i)
             p_out[i] = Op::compute(p_in[i], scale_value);
     }
