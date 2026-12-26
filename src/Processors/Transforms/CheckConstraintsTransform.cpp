@@ -7,13 +7,11 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Common/UTF8Helpers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 
 
@@ -26,21 +24,6 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
-namespace
-{
-
-/// TODO: analyze constraints with the analyzer and pass the restriction as an argument.
-ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
-{
-    if (!context->isCompoundTableIdentifierQualificationAllowed())
-        return context;
-    auto copy = Context::createCopy(context);
-    copy->setAllowCompoundTableIdentifierQualification(false);
-    return copy;
-}
-
-}
-
 CheckConstraintsTransform::CheckConstraintsTransform(
     const StorageID & table_id_,
     SharedHeader header,
@@ -49,13 +32,9 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     : ExceptionKeepingTransform(header, header)
     , table_id(table_id_)
     , constraints_to_check(constraints_.filterConstraints(ConstraintsDescription::ConstraintType::CHECK))
-    /// Constraints are stored SQL: read table names in them as written.
-    , context(makeStoredDefinitionContext(context_))
-    , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList()))
+    , expressions(constraints_.getExpressions(context_, header->getNamesAndTypesList()))
+    , context(std::move(context_))
 {
-    input_positions.reserve(expressions.size());
-    for (const auto & expression : expressions)
-        input_positions.push_back(expression->getInputPositions(*header));
 }
 
 
@@ -88,10 +67,11 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
             for (const auto & expression : expressions)
                 VirtualColumnUtils::buildSetsForDAG(expression->getActionsDAG(), context);
 
+        Block block_to_calculate = getInputPort().getHeader().cloneWithColumns(chunk.getColumns());
         for (size_t i = 0; i < expressions.size(); ++i)
         {
             /// A cancellation could have landed while the previous constraint was being validated.
-            /// `ExpressionActions::executeOnColumns` polls the cancellation flag only after its first action,
+            /// `ExpressionActions::execute` polls the cancellation flag only after its first action,
             /// so without this guard the next constraint would still evaluate one whole action, and
             /// that action can be an arbitrarily long-running function.
             if (isCancelled())
@@ -101,11 +81,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
             }
 
             auto constraint_expr = expressions[i];
-            size_t num_rows = chunk.getNumRows();
-            Columns result_columns = constraint_expr->executeOnColumns(
-                chunk.getColumns(), getInputPort().getHeader(), input_positions[i], num_rows, /*dry_run=*/ false, &getCancellationFlag());
+            constraint_expr->execute(block_to_calculate, false, false, &getCancellationFlag());
 
-            /// `executeOnColumns` stops between actions when cancelled, so the result column of the
+            /// `execute` stops between actions when cancelled, so the result column of the
             /// constraint is not necessarily there any more.
             if (isCancelled())
             {
@@ -115,16 +93,15 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
 
             auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
 
-            const auto & result_header = constraint_expr->getSampleBlock();
-            size_t result_position = result_header.getPositionByName(constraint_ptr->expr->getColumnName());
+            ColumnWithTypeAndName res_column = block_to_calculate.getByName(constraint_ptr->expr->getColumnName());
 
-            auto result_type = removeNullable(removeLowCardinality(result_header.getByPosition(result_position).type));
+            auto result_type = removeNullable(removeLowCardinality(res_column.type));
 
             if (!isUInt8(result_type))
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Constraint {} does not return a value of type UInt8",
                     backQuote(constraint_ptr->name));
 
-            auto result_column = result_columns[result_position]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+            auto result_column = res_column.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
 
             /// A constraint is checked row by row: the result is scanned for the first value that is not
             /// 1, and the block's own columns are then read at that index to report the offending row. So
@@ -149,9 +126,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 const auto & nested_column = column_nullable->getNestedColumnPtr();
 
                 /// Check if constraint value is nullable
-                auto null_map_data = column_nullable->tryGetNullMapData();
-                bool null_map_contains_null = null_map_data
-                    && !memoryIsZero(null_map_data->data(), 0, null_map_data->size() * sizeof(UInt8));
+                const auto & null_map = column_nullable->getNullMapColumn();
+                const PaddedPODArray<UInt8> & null_map_data = null_map.getData();
+                bool null_map_contains_null = !memoryIsZero(null_map_data.raw_data(), 0, null_map_data.size() * sizeof(UInt8));
 
                 if (null_map_contains_null)
                     throw Exception(
@@ -197,9 +174,6 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                     String value = applyVisitor(FieldVisitorToString(), column[row_idx]);
                     /// Limit the length, as we don't want too long exception messages.
                     static constexpr size_t max_value_length = 100;
-                    /// Masked before it is cut: the masking of the whole message does not find a cut secret.
-                    if (value.size() > max_value_length)
-                        maskMessageText(value);
                     size_t value_max_bytes = UTF8::computeBytesBeforeWidth(
                         reinterpret_cast<const UInt8 *>(value.data()), value.size(), 0, max_value_length);
                     if (value_max_bytes < value.size())

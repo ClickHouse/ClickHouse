@@ -1,7 +1,6 @@
 #include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Core/Settings.h>
-#include <Core/SettingsFields.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
 
@@ -18,19 +17,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
-/// Serializations are shared between threads (see `SerializationObjectPool`), so copies of the same pointer made by different
-/// threads would contend on one reference counter. The thread-local caches hold a pointer with a control block of their own.
-SerializationPtr withOwnReferenceCounter(SerializationPtr serialization)
-{
-    const ISerialization * object = serialization.get();
-    return SerializationPtr(object, [holder = std::move(serialization)](const ISerialization *) {});
-}
-
-}
-
 SimpleDataTypesCache::SimpleDataTypesCache()
 {
     addSimpleType(BinaryTypeIndex::Nothing, "Nothing");
@@ -40,14 +26,12 @@ SimpleDataTypesCache::SimpleDataTypesCache()
     addSimpleType(BinaryTypeIndex::UInt64, "UInt64");
     addSimpleType(BinaryTypeIndex::UInt128, "UInt128");
     addSimpleType(BinaryTypeIndex::UInt256, "UInt256");
-    addSimpleType(BinaryTypeIndex::UInt512, "UInt512");
     addSimpleType(BinaryTypeIndex::Int8, "Int8");
     addSimpleType(BinaryTypeIndex::Int16, "Int16");
     addSimpleType(BinaryTypeIndex::Int32, "Int32");
     addSimpleType(BinaryTypeIndex::Int64, "Int64");
     addSimpleType(BinaryTypeIndex::Int128, "Int128");
     addSimpleType(BinaryTypeIndex::Int256, "Int256");
-    addSimpleType(BinaryTypeIndex::Int512, "Int512");
     addSimpleType(BinaryTypeIndex::BFloat16, "BFloat16");
     addSimpleType(BinaryTypeIndex::Float32, "Float32");
     addSimpleType(BinaryTypeIndex::Float64, "Float64");
@@ -63,7 +47,7 @@ SimpleDataTypesCache::SimpleDataTypesCache()
 void SimpleDataTypesCache::addSimpleType(BinaryTypeIndex index, const String & type_name)
 {
     auto type = DataTypeFactory::instance().get(type_name);
-    Element element{type_name, type, withOwnReferenceCounter(type->getDefaultSerialization())};
+    Element element{type_name, type, type->getDefaultSerialization()};
     by_index[static_cast<uint8_t>(index)] = element;
     by_name.emplace(type_name, std::move(element));
 }
@@ -159,12 +143,6 @@ SerializationPtr DataTypesCache::getSerialization(const String & type_name, cons
 
 void DataTypesCache::clearIfQueryContextChanged()
 {
-    /// Checks that nothing changed without the lock below, which writes a reference counter shared by all threads of the query.
-    const UInt64 current_timezone_value_version = SettingFieldTimezone::getValueVersion();
-    if (current_timezone_value_version == timezone_value_version && !query_context.expired()
-        && CurrentThread::isQueryContext(query_context))
-        return;
-
     ContextPtr current_query_context = CurrentThread::tryGetQueryContext();
 
     /// Owner-based identity comparison. It does not lock the weak_ptr, and since we hold
@@ -182,28 +160,18 @@ void DataTypesCache::clearIfQueryContextChanged()
         = current_session_timezone ? *current_session_timezone == session_timezone : session_timezone.empty();
 
     if (same_query_context && same_session_timezone)
-    {
-        timezone_value_version = current_timezone_value_version;
         return;
-    }
 
     /// The thread is now serving a different query, or `session_timezone` changed in place
     /// on the same context. Cached types/serializations may depend on the previous query's
     /// context (e.g. `session_timezone` captured by DateTime types), so they must not be reused.
-    /// The copy is the only step that can throw; nothing is changed before it, so the next lookup repeats this check.
-    String new_session_timezone = current_session_timezone ? *current_session_timezone : String();
     cache.clear();
     query_context = current_query_context;
-    session_timezone = std::move(new_session_timezone);
-    timezone_value_version = current_timezone_value_version;
+    session_timezone = current_session_timezone ? *current_session_timezone : String();
 }
 
 const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & type_name, const DataTypePtr * known_type)
 {
-    if (auto it = cache.find(type_name); it != cache.end() && !it->second.depends_on_session_time_zone && !query_context.expired()
-        && CurrentThread::isQueryContext(query_context))
-        return it->second;
-
     clearIfQueryContextChanged();
 
     auto it = cache.find(type_name);
@@ -215,8 +183,7 @@ const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & t
         cache.clear();
 
     auto type = known_type ? *known_type : DataTypeFactory::instance().get(type_name);
-    const bool depends_on_session_time_zone = type->getName().contains("DateTime");
-    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization()), depends_on_session_time_zone}).first;
+    it = cache.emplace(type_name, Element{type, type->getDefaultSerialization()}).first;
     return it->second;
 }
 

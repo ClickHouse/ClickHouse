@@ -1,4 +1,3 @@
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionUnaryArithmetic.h>
 #include <DataTypes/NumberTraits.h>
@@ -19,12 +18,6 @@ struct BitNotImpl
 {
     using ResultType = typename NumberTraits::ResultOfBitNot<A>::Type;
     static constexpr bool allow_string_or_fixed_string = true;
-    /// `NativeNumber` does not cover the 128-, 256- and 512-bit integers, but `bitNot` supports them
-    /// (`~` over the whole value), so they are listed explicitly.
-    static constexpr auto signature =
-        "(A : NativeNumber | UInt128 | Int128 | UInt256 | Int256 | UInt512 | Int512) -> nativeNumber(maxBits(A), anySigned(A), 0)"
-        " OR (F : FixedString) -> F"
-        " OR (String) -> String";
 
     static ResultType NO_SANITIZE_UNDEFINED apply(A a)
     {
@@ -46,13 +39,6 @@ struct BitNotImpl
 struct NameBitNot { static constexpr auto name = "bitNot"; };
 using FunctionBitNot = FunctionUnaryArithmetic<BitNotImpl, NameBitNot, true>;
 
-}
-
-template <>
-bool FunctionBitNot::isInjective(const ColumnsWithTypeAndName & sample_columns) const
-{
-    /// Floating-point arguments are converted to integers before flipping the bits.
-    return !sample_columns.empty() && !isFloat(removeLowCardinalityAndNullable(sample_columns.front().type));
 }
 
 template <> struct FunctionUnaryArithmeticMonotonicity<NameBitNot>

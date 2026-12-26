@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Formats/ParsedTemplateFormatString.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/PeekableReadBuffer.h>
@@ -48,8 +47,6 @@ public:
 
     using EscapingRule = FormatSettings::EscapingRule;
 
-    void setDataTypes(const DataTypes & types) override;
-
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
     void skipField(size_t /*file_column*/) override { skipField(); }
@@ -72,20 +69,20 @@ public:
     bool parseRowBetweenDelimiterWithDiagnosticInfo(WriteBuffer & out) override;
     bool tryParseSuffixWithDiagnosticInfo(WriteBuffer & out) override;
 
-    VectorWithMemoryTracking<String> readNames() override { return readHeaderRow(); }
-    VectorWithMemoryTracking<String> readTypes() override { return readHeaderRow(); }
-    VectorWithMemoryTracking<String> readHeaderRow() {return readRowImpl<ReadFieldMode::AS_STRING>(); }
+    std::vector<String> readNames() override { return readHeaderRow(); }
+    std::vector<String> readTypes() override { return readHeaderRow(); }
+    std::vector<String> readHeaderRow() {return readRowImpl<ReadFieldMode::AS_STRING>(); }
 
-    VectorWithMemoryTracking<String> readRow() { return readRowImpl<ReadFieldMode::AS_FIELD>(); }
+    std::vector<String> readRow() { return readRowImpl<ReadFieldMode::AS_FIELD>(); }
 
-    VectorWithMemoryTracking<String> readRowForHeaderDetection() override { return readRowImpl<ReadFieldMode::AS_POSSIBLE_STRING>(); }
+    std::vector<String> readRowForHeaderDetection() override { return readRowImpl<ReadFieldMode::AS_POSSIBLE_STRING>(); }
 
     bool checkForEndOfRow() override;
 
     bool checkForSuffixImpl(bool check_eof);
     void skipSpaces() { if (ignore_spaces) skipWhitespaceIfAny(*buf, true); }
 
-    [[nodiscard]] EscapingRule getEscapingRule() const override { return format_settings.custom.escaping_rule; }
+    EscapingRule getEscapingRule() const override { return format_settings.custom.escaping_rule; }
 
     void setReadBuffer(ReadBuffer & in_) override;
 
@@ -98,7 +95,7 @@ private:
     };
 
     template <ReadFieldMode mode>
-    VectorWithMemoryTracking<String> readRowImpl();
+    std::vector<String> readRowImpl();
 
     template <ReadFieldMode mode>
     String readFieldIntoString(bool is_first, bool is_last, bool is_unknown);
@@ -108,8 +105,6 @@ private:
     PeekableReadBuffer * buf;
     bool ignore_spaces;
     size_t columns = 0;
-    const char default_csv_delimiter;
-    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class CustomSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
@@ -118,15 +113,13 @@ public:
     CustomSeparatedSchemaReader(ReadBuffer & in_, bool with_names_, bool with_types_, bool ignore_spaces_, const FormatSettings & format_setting_);
 
 private:
-    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return format_settings.custom.allow_variable_number_of_columns; }
+    bool allowVariableNumberOfColumns() const override { return format_settings.custom.allow_variable_number_of_columns; }
 
     std::optional<DataTypes> readRowAndGetDataTypesImpl() override;
 
-    std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> readRowAndGetFieldsAndDataTypes() override;
+    std::optional<std::pair<std::vector<String>, DataTypes>> readRowAndGetFieldsAndDataTypes() override;
 
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
-    void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
-    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     CustomSeparatedFormatReader reader;

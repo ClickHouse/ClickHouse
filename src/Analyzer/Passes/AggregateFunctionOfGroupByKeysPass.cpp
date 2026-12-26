@@ -4,9 +4,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -15,14 +13,11 @@
 
 #include <Functions/IFunctionAdaptors.h>
 
-#include <algorithm>
-
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
 }
@@ -42,7 +37,7 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<EliminateFunctionVisitor>;
     using Base::Base;
 
-    using GroupByKeysStack = std::vector<QueryTreeNodePtrWithLocalHashSet>;
+    using GroupByKeysStack = std::vector<QueryTreeNodePtrWithHashSet>;
 
     bool collecting_output_nodes = true;
 
@@ -91,30 +86,15 @@ public:
             /// Keep aggregator if group by is with totals/cube/rollup.
             group_by_keys_stack.push_back({});
         }
-        else if (std::ranges::any_of(query_node->getOrderBy().getNodes(), [](const QueryTreeNodePtr & sort_node)
-        {
-            return sort_node->as<SortNode &>().withFill();
-        }))
-        {
-            /// `WITH FILL` gives aggregates their default values in synthesized rows.
-            /// Replacing an aggregate with a fill key would give it the generated key value.
-            group_by_keys_stack.push_back({});
-        }
         else if (query_node->isGroupByWithGroupingSets() && getSettings()[Setting::group_by_use_nulls])
         {
             /// With `group_by_use_nulls` the keys of grouping sets become `Nullable` in the aggregation's output,
             /// while the argument of the aggregate function keeps its type, so the replacement would not match it.
             group_by_keys_stack.push_back({});
         }
-        else if (!getSettings()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
-        {
-            /// With constant keys the query returns a row for an empty input only while it has aggregate functions,
-            /// and later passes can make a key constant, so keep the aggregators.
-            group_by_keys_stack.push_back({});
-        }
         else
         {
-            QueryTreeNodePtrWithLocalHashSet group_by_keys;
+            QueryTreeNodePtrWithHashSet group_by_keys;
             bool first_grouping_set = true;
             for (auto & group_key : query_node->getGroupBy().getNodes())
             {
@@ -129,7 +109,7 @@ public:
                     }
                     else
                     {
-                        QueryTreeNodePtrWithLocalHashSet common_keys_set;
+                        QueryTreeNodePtrWithHashSet common_keys_set;
                         for (auto & group_elem : list->getNodes())
                         {
                             if (group_by_keys.contains(group_elem))
@@ -194,7 +174,7 @@ public:
                     node = foldConstantCast(createCastFunction(key_node, std::move(original_type), getContext()));
                 }
             }
-            else if (filter_root && function_node->isOrdinaryCall())
+            else if (filter_root && function_node->isOrdinaryFunction())
             {
                 reresolveIfArgumentsRetyped(node);
             }
@@ -268,13 +248,13 @@ private:
         return adaptor->getFunction()->useDefaultImplementationForLowCardinalityColumns();
     }
 
-    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & group_by_keys)
+    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & group_by_keys)
     {
         if (group_by_keys.empty())
             return false;
 
         auto * function = node->as<FunctionNode>();
-        if (!function || !function->isAggregationCall())
+        if (!function || !function->isAggregateFunction())
             return false;
 
         /// Every aggregate here returns an actual element of its input column, so over a group where
@@ -321,10 +301,6 @@ private:
             candidates.pop_back();
 
             bool found = group_by_keys.contains(candidate);
-
-            /// One group can hold different values of such a key, like `0.` and `-0.`, and outputs one of them.
-            if (found && equalKeysCanDiffer(candidate->getResultType()))
-                return false;
 
             switch (candidate->getNodeType())
             {
