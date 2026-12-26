@@ -2,7 +2,8 @@
 -- `ReadFromMergeTree::serialize` ships to the replicas just like `PREWHERE`. When that set took the
 -- destructive in-place build (its subquery source is non-clonable - here a nested `IN`), its query plan is
 -- gone, and shipping the fragment threw `Cannot serialize FutureSetFromSubquery with no query plan`.
--- Such a fragment has to stay local instead.
+-- Such a set is built with its values on the initiator, so it is shipped as the values, unless it is bigger than
+-- `max_rows_to_transfer`: then the fragment stays local.
 
 DROP ROW POLICY IF EXISTS t_rp_pol ON t_rp_main;
 DROP ROW POLICY IF EXISTS t_rp_pol_plain ON t_rp_main;
@@ -34,9 +35,15 @@ SET automatic_parallel_replicas_mode = 0;
 -- value CI randomizes it to.
 SELECT count(), min(k), max(k) FROM t_rp_main;
 
--- The read stays local: the fragment cannot be serialized, so the split marker is left unconverted.
-SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') = 0 AS stayed_local
+-- The set is shipped as its values. Its subquery is not a part of the plan anymore, so a `ReadFromParallelReplicas` is
+-- the read of the table.
+SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS shipped_as_values
 FROM (EXPLAIN optimize = 1, description = 0 SELECT count() FROM t_rp_main);
+
+-- The set of 25 rows is bigger than `max_rows_to_transfer`, and its plan is gone: the read stays local.
+SELECT count(), min(k), max(k) FROM t_rp_main SETTINGS max_rows_to_transfer = 10;
+SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') = 0 AS stayed_local
+FROM (EXPLAIN optimize = 1, description = 0 SELECT count() FROM t_rp_main SETTINGS max_rows_to_transfer = 10);
 
 -- A policy whose subquery source is clonable keeps its plan and is still distributed.
 DROP ROW POLICY t_rp_pol ON t_rp_main;

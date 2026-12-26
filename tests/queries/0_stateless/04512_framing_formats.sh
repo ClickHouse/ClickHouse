@@ -117,7 +117,7 @@ echo '--- None framing format works as if no framing is used'
 ${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=None" -d "SELECT number FROM numbers(3) FORMAT JSONEachRow"
 
 echo '--- unknown framing format'
-${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=Unknown" -d "SELECT 1" | grep -o -m1 'Unknown framing format Unknown'
+${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=Unknown" -d "SELECT 1" | grep -o -m1 "Unexpected value of FramingOutputFormat: 'Unknown'"
 
 echo '--- exception is written as a packet (streaming)'
 ${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&max_block_size=1" \

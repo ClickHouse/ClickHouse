@@ -1,7 +1,8 @@
 <clickhouse>
-    <!-- Every test sets the limit it needs (see `set_max_entry_size_in_bytes` in the test), this is only the placeholder it replaces. -->
+    <!-- Every test sets the limits it needs (see `set_max_entry_size_in_bytes` / `set_max_entry_size_in_rows` in the test), these are only the placeholders they replace. -->
     <query_cache>
         <max_entry_size_in_bytes>1</max_entry_size_in_bytes>
+        <max_entry_size_in_rows>30000000</max_entry_size_in_rows>
     </query_cache>
     <filesystem_caches>
         <cache_for_query_results>

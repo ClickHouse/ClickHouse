@@ -117,6 +117,8 @@ The samples can be passed in one of three forms:
 
 If several samples have the same timestamp, only one of them is used: the sample with the greatest value. A NaN value loses to any other value, so a NaN value is used only if all samples at this timestamp are NaN.
 
+The average is finite when the sum of the samples in a window does not fit into `Float64` while their average does, like in Prometheus.
+
 <Warning>
 This function is in private preview, enable it by setting `enable_time_series_aggregate_functions=true`.
 </Warning>

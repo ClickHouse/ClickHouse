@@ -112,11 +112,19 @@ void IFileCachePriority::check(const CacheStateGuard::Lock & lock) const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cache became inconsistent. There must be a bug");
 }
 
-std::unordered_map<std::string, IFileCachePriority::UsageStat> IFileCachePriority::getUsageStatPerClient()
+std::unordered_map<IFileCachePriority::UserID, IFileCachePriority::UsageStat> IFileCachePriority::getUsageStatPerClient()
 {
     throw Exception(
         ErrorCodes::NOT_IMPLEMENTED,
         "getUsageStatPerClient() is not implemented for {} policy",
+        magic_enum::enum_name(getType()));
+}
+
+std::optional<IFileCachePriority::UsageStat> IFileCachePriority::tryGetUsageStat(const UserID &)
+{
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "tryGetUsageStat() is not implemented for {} policy",
         magic_enum::enum_name(getType()));
 }
 

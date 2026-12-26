@@ -49,8 +49,7 @@ def changed_tests(changed_files) -> list:
 # which cannot run the official-images global tests, keyed by the image name and its variant.
 SHELL_FREE_TESTS = {
     ("clickhouse-server", "scratch"): "clickhouseScratchTests",
-    ("clickhouse-server", "distroless"): "clickhouseDistrolessSafeTests",
-    ("clickhouse-keeper", "distroless"): "keeperDistrolessSafeTests",
+    ("clickhouse-keeper", "scratch"): "keeperScratchTests",
 }
 
 
@@ -61,7 +60,7 @@ def shell_free_tests_variable(docker_image: str, image_os: str):
 
 def get_official_images_variant(docker_image: str) -> str:
     # The official-images test runner derives its lookup variant from the final
-    # tag suffix. For example, head-distroless-amd64 is looked up as repo:amd64.
+    # tag suffix. For example, head-scratch-amd64 is looked up as repo:amd64.
     _, tag = docker_image.rsplit(":", 1)
     return tag.rsplit("-", 1)[-1]
 
@@ -71,7 +70,7 @@ def write_shell_free_docker_library_config(
 ) -> Path:
     """Map an arch-suffixed tag of a shell-free image to the tests in the `config.sh` variable `tests_var`."""
     # Generate a short config fragment for local arch-suffixed CI tags. The runner derives tags like
-    # head-distroless-amd64 and head-amd64 alike as repo:amd64, so the key cannot be in `config.sh`:
+    # head-scratch-amd64 and head-amd64 alike as repo:amd64, so the key cannot be in `config.sh`:
     # it is generated for one image at a time.
     repo, _ = docker_image.rsplit(":", 1)
     variant = get_official_images_variant(docker_image)

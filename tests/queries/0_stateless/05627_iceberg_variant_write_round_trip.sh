@@ -73,6 +73,14 @@ ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_suspicious_types_in_o
 " 2>&1 | grep -o -m1 "the Iceberg type \`variant\` cannot be a partition source"
 find "${PARTITIONED_TABLE_PATH}" -name '*.metadata.json' 2>/dev/null | wc -l
 
+echo "--- Percent in JSON keys"
+${CLICKHOUSE_CLIENT} --json_type_escape_dots_in_keys=1 --query "
+    INSERT INTO FUNCTION file('${PARQUET_FILE}', Parquet, 'v Dynamic')
+    SELECT ('{\"a.b\": 1, \"a%2Eb\": 2, \"a%25b\": 3, \"a%b\": 4}'::JSON)::Dynamic
+    SETTINGS engine_file_truncate_on_insert = 1;
+    SELECT v, arraySort(JSONAllPaths(v::JSON)) FROM file('${PARQUET_FILE}', Parquet);
+"
+
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE IF EXISTS t_variant_round_trip;
     DROP TABLE IF EXISTS t_variant_round_trip_partitioned;
