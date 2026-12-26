@@ -1,6 +1,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
+#include <Formats/FormatFactory.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ApplyWithGlobalVisitor.h>
 #include <Interpreters/Context.h>
@@ -164,13 +165,14 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     const auto query_context = context->hasQueryContext() ? context->getQueryContext() : context;
     const auto & query_parameters = query_context->getQueryParameters();
     const auto & scope_parameters = context->getQueryParameters();
+    const FormatSettings format_settings = getFormatSettings(query_context);
     auto substitute_query_parameters = [&](ASTPtr & ast)
     {
         ASTPtr with_scope_parameters = scope_parameters == query_parameters ? nullptr : ast->clone();
-        ReplaceQueryParameterVisitor(query_parameters).visit(ast);
+        ReplaceQueryParameterVisitor(query_parameters, format_settings).visit(ast);
         if (!with_scope_parameters)
             return;
-        ReplaceQueryParameterVisitor(scope_parameters).visit(with_scope_parameters);
+        ReplaceQueryParameterVisitor(scope_parameters, format_settings).visit(with_scope_parameters);
         if (with_scope_parameters->getTreeHash(/*ignore_aliases=*/ false) != ast->getTreeHash(/*ignore_aliases=*/ false))
             throw Exception(
                 ErrorCodes::UNKNOWN_QUERY_PARAMETER,

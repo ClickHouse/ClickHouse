@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <Formats/FormatFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -116,7 +117,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
         ast->setAlias("constant_expression");
     }
 
-    ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters());
+    ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters(), getFormatSettings(context));
     param_visitor.visit(ast);
 
     String result_name;
