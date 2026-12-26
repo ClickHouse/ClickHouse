@@ -147,7 +147,7 @@ SELECT count() FROM my_table WHERE value = 42 SETTINGS workload = 'production'
 SELECT count() FROM my_table WHERE value = 13 SETTINGS workload = 'development'
 ```
 
-It is possible to assign a `workload` setting for background activities. Merges and mutations take the `workload` setting from the [profile of background operations](/concepts/features/configuration/settings/settings-profiles): the `background` profile, or the profile named by the `background_profile` server setting. Without such a profile, they use the `system_profile`, which is the `default` profile unless configured otherwise. The value can be overridden for specific tables using the `merge_workload` and `mutation_workload` merge tree settings.
+It is possible to assign a `workload` setting for background activities. Since version 27.1, merges and mutations take the `workload` setting from the [profile of background operations](/concepts/features/configuration/settings/settings-profiles): the `background` profile, or the profile named by the `background_profile` server setting. If there is no such profile, or it does not set `workload`, the `workload` of the `system_profile` applies, which is the `default` profile unless configured otherwise. To keep merges and mutations in their own workload, set `workload` in the `background` profile:
 
 ```xml
 <clickhouse>
@@ -158,6 +158,10 @@ It is possible to assign a `workload` setting for background activities. Merges 
     </profiles>
 </clickhouse>
 ```
+
+The `merge_workload` and `mutation_workload` merge tree settings override this value. Use them for specific tables, or in the `merge_tree` section of the server configuration to give merges and mutations of all tables different workloads. A change of the `merge_tree` section requires a server restart.
+
+In earlier versions, merges and mutations ignore the `workload` of the profile and use the `merge_workload` and `mutation_workload` server settings, which have no effect since version 27.1.
 
 ## CPU scheduling {#cpu_scheduling}
 
