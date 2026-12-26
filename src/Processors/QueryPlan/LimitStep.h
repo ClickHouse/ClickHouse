@@ -44,8 +44,6 @@ public:
     [[nodiscard]] size_t getLimitForSorting() const { return getLimitWithOffset().value_or(0); }
 
     [[nodiscard]] bool withTies() const { return with_ties; }
-    /// the sort order that with ties compares rows by
-    [[nodiscard]] const SortDescription & getTiesDescription() const { return description; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
     void markAsShardLimit() { is_shard_limit = true; }
@@ -64,8 +62,6 @@ public:
     [[nodiscard]] bool canRemoveUnusedColumns() const override { return true; }
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
-
-    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
 
     /// A `Limit` at the replica-output boundary is a shard limit, so its output is replicated, not
     /// partitioned: every replica emits up to `limit` rows and ships all of them.

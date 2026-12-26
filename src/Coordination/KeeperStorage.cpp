@@ -5,6 +5,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <boost/algorithm/string.hpp>
+#include <Poco/SHA1Engine.h>
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
@@ -15,7 +16,6 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/Hex.h>
-#include <Common/OpenSSLHelpers.h>
 #include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -79,6 +79,14 @@ namespace FailPoints
 
 namespace
 {
+String getSHA1(const String & userdata)
+{
+    Poco::SHA1Engine engine;
+    engine.update(userdata);
+    const auto & digest_id = engine.digest();
+    return String{digest_id.begin(), digest_id.end()};
+}
+
 void incrementTriggeredWatchProfileEvent(Coordination::Event event_type, size_t count)
 {
     if (count == 0)
@@ -891,7 +899,7 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
         }
     }
 
-    addToDigest(nodes_digest, digest_change);
+    nodes_digest += digest_change;
 
     return Coordination::Error::ZOK;
 }
@@ -1042,7 +1050,7 @@ KeeperDigest KeeperStorage::getNodesDigest(bool committed, bool lock_transaction
 int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 {
     auto result = session_id_counter++;
-    session_and_timeout.insert_or_assign(result, session_timeout_ms);
+    session_and_timeout.emplace(result, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(result, session_timeout_ms);
     return result;
 }
@@ -1050,7 +1058,7 @@ int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 /// Add session id. Used when restoring KeeperStorage from snapshot.
 void KeeperStorage::addSessionID(int64_t session_id, int64_t session_timeout_ms)
 {
-    session_and_timeout.insert_or_assign(session_id, session_timeout_ms);
+    session_and_timeout.emplace(session_id, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(session_id, session_timeout_ms);
 }
 
@@ -1405,32 +1413,25 @@ String KeeperStorage::generateDigest(const String & userdata)
 {
     std::vector<String> user_password;
     boost::split(user_password, userdata, [](char character) { return character == ':'; });
-    return user_password[0] + ":" + base64Encode(encodeSHA1(userdata));
+    return user_password[0] + ":" + base64Encode(getSHA1(userdata));
 }
 
-bool KeeperStorage::containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type, int64_t session_id) const
+bool KeeperStorage::containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type) const
 {
     using enum Coordination::CheckWatchRequest::CheckWatchType;
-
-    const auto has_session = [&](const auto & watch_map)
-    {
-        auto it = watch_map.find(path);
-        return it != watch_map.end() && it->second.contains(session_id);
-    };
-
     switch (check_type)
     {
         case ANY:
-            return containsWatch(path, DATA, session_id) || containsWatch(path, CHILDREN, session_id)
-                || containsWatch(path, PERSISTENT, session_id) || containsWatch(path, PERSISTENT_RECURSIVE, session_id);
+            return containsWatch(path, DATA) || containsWatch(path, CHILDREN) || containsWatch(path, PERSISTENT)
+                || containsWatch(path, PERSISTENT_RECURSIVE);
         case DATA:
-            return has_session(watches);
+            return watches.contains(path);
         case CHILDREN:
-            return has_session(list_watches) || has_session(list_with_data_watches);
+            return list_watches.contains(path) || list_with_data_watches.contains(path);
         case PERSISTENT:
-            return has_session(persistent_watches) || has_session(persistent_list_watches);
+            return persistent_watches.contains(path) || persistent_list_watches.contains(path);
         case PERSISTENT_RECURSIVE:
-            return has_session(persistent_recursive_watches);
+            return persistent_recursive_watches.contains(path);
     }
 }
 
@@ -1494,8 +1495,6 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
         responses.push_back(KeeperResponseForSession{.session_id = session_id, .response = std::move(watch_response)});
     };
 
-    SharedLockGuard storage_lock(storage_mutex);
-
     for (const auto & path : watches_paths)
     {
         KeeperNodeStats stats;
@@ -1518,7 +1517,7 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
                 add_watch(path, list_watches, WatchType::LIST_WATCH);
         }
         else
-            add_watch_response(path, Coordination::Event::CHILD);
+            add_watch_response(path, Coordination::Event::CHANGED);
     }
 
     for (const auto & path : exist_watches_paths)

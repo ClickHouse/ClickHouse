@@ -48,7 +48,7 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 }
 
 /// Auxiliary header at the start of the fuzz input:
-///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
+///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, 255)
 ///   [1]    flags: bit 3 = decode_types_in_binary_format, bit 4 = limit_binary_type_complexity
 ///   [2..9] rows: uint64_t LE, capped at 65536
 ///
@@ -75,7 +75,7 @@ static size_t selectMaxTypes(uint8_t selector)
         case 1:  return 4;
         case 2:  return 16;
         case 3:
-        default: return ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT;
+        default: return 255;
     }
 }
 
@@ -99,7 +99,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const bool limit_binary_type_complexity = (aux->flags & 16) != 0;
         const size_t max_dynamic_types = selectMaxTypes(aux->max_types_selector);
 
-        auto dynamic_type = DB::make_intrusive<DataTypeDynamic>(max_dynamic_types);
+        auto dynamic_type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
         auto serialization = dynamic_type->getDefaultSerialization();
 
         size -= sizeof(AuxiliaryRandomData);

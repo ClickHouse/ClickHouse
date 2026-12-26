@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -8,11 +9,9 @@
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 
-#include <atomic>
-#include <condition_variable>
 #include <functional>
-#include <mutex>
 #include <roaring/roaring.hh>
 
 namespace DB
@@ -23,9 +22,24 @@ using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
 
+/// The readers of the skip indexes evaluated at read time over one part, by index name, kept by a thread that reads tasks
+/// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
+/// A struct, not an alias of the map, so that `MergeTreeReadTask.h` can declare it without including the map.
+struct SkipIndexReadersOfPart
+{
+    /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
+    /// later tasks skip it without looking for the file again.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+};
+
 struct SkipIndexReadResult
 {
-    std::vector<bool> granules_selected; /// granules selected by skip index(es) at read time
+    /// Granules selected by skip index(es) at read time, from `first_mark` on: those of a part, or of the ranges of a
+    /// read task that evaluates the indexes itself.
+    std::vector<bool> granules_selected;
+    size_t first_mark = 0;
+    /// Evaluated over the ranges of one read task, which reads no mark outside them.
+    bool for_task = false;
     std::shared_ptr<MergeTreeIndexBulkGranulesMinMax> min_max_index_for_top_k;
     TopKThresholdTrackerPtr threshold_tracker;
 
@@ -41,11 +55,6 @@ struct SkipIndexReadResult
     /// Whether granules may be dropped by something other than the primary-key top-K check above: skip indexes
     /// (the `minmax` top-K one included) or JOIN runtime filters.
     bool may_skip_granules_besides_top_k_primary_key = true;
-    /// Built while some JOIN runtime filter was not ready yet, so it does not prune by it.
-    bool built_before_runtime_filters = false;
-    /// Whether `RuntimeFilterGranulesConsidered` counts the granules of the part already: a build without any ready
-    /// filter does not.
-    bool runtime_filter_granules_considered = false;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
 };
@@ -61,12 +70,8 @@ public:
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
 
-    /// Whether all JOIN runtime filters the dynamic predicates are built from are ready.
-    using RuntimeFiltersReadyCheck = std::function<bool()>;
-
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
-        IndexReadTasks index_read_tasks_,
         ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template_,
         bool use_for_disjunctions_,
         MarkCachePtr mark_cache_,
@@ -80,21 +85,24 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
-    /// With `result_before_runtime_filters`, a result of the part built before the JOIN runtime filters were ready, builds
-    /// it again: prunes its selected granules by the filters and keeps the rest of it, without reading the skip indexes
-    /// of the query condition again.
+    /// `readers_of_part`: given when the input is the ranges of one read task, not those of the part, with the readers
+    /// kept by the previous tasks of the part.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns,
-        const SkipIndexReadResult * result_before_runtime_filters = nullptr);
+        SkipIndexReadersOfPart * readers_of_part = nullptr);
 
-    /// Whether `read` prunes by JOIN runtime filters. It takes the filters published when it runs, fail-open: a filter
-    /// that is not ready yet prunes nothing. Unless the result is built again (see `setRuntimeFiltersReadyCheck`), it
-    /// must not be built before the build side has published the filters.
+    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
+    /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
+
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, or 0 if it also prunes by top-K, by JOIN runtime
+    /// filters or by a text index, which are evaluated per part. `read` decides each mark of its input by the index
+    /// granules of that mark alone, so each task of a part can call it over its own ranges.
+    size_t getMaxGranularityOfPlainSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -104,20 +112,10 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
-    /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
-    /// is never rebuilt. Only the tasks of the part that start after the filters are ready see the rebuilt result: the
-    /// ranges of the tasks that already started are not narrowed, and a part whose last task started before is not
-    /// pruned by the filters at all.
-    void setRuntimeFiltersReadyCheck(RuntimeFiltersReadyCheck check) { runtime_filters_ready = std::move(check); }
-
-    /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
-    bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const;
-
     void cancel() noexcept { is_cancelled = true; }
 
 private:
     UsefulSkipIndexes skip_indexes;
-    IndexReadTasks index_read_tasks;
     ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template;
     bool use_for_disjunctions;
     MarkCachePtr mark_cache;
@@ -134,7 +132,6 @@ private:
     ExpressionActionsPtr global_row_index_key_expression;
     MergeTreeIndices dynamic_skip_indexes;
     DynamicSkipIndexFilter dynamic_skip_index_filter;
-    RuntimeFiltersReadyCheck runtime_filters_ready;
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;
@@ -148,6 +145,7 @@ using MergeTreeSkipIndexReaderPtr = std::shared_ptr<MergeTreeSkipIndexReader>;
 
 struct ProjectionIndexBitmap;
 using ProjectionIndexBitmapPtr = std::shared_ptr<ProjectionIndexBitmap>;
+using ProjectionIndexBitmaps = std::vector<ProjectionIndexBitmapPtr>;
 
 /// A bitmap wrapper for either 32-bit or 64-bit Roaring bitmaps, used in projection index processing.
 struct ProjectionIndexBitmap
@@ -179,7 +177,6 @@ struct ProjectionIndexBitmap
     static ProjectionIndexBitmapPtr create64();
 
     void intersectWith(const ProjectionIndexBitmap & other);
-    void unionWith(const ProjectionIndexBitmap & other);
     [[nodiscard]] size_t cardinality() const;
     [[nodiscard]] bool empty() const;
 
@@ -221,8 +218,7 @@ public:
         const ExpressionActionsSettings & actions_settings,
         const MergeTreeReaderSettings & reader_settings);
 
-    /// Reads the mark ranges of the projection part `ranges` and keeps the offsets that fall into `parent_ranges`.
-    ProjectionIndexBitmapPtr read(const RangesInDataPart & ranges, const PartOffsetRanges & parent_ranges);
+    ProjectionIndexBitmapPtr read(const RangesInDataPart & ranges);
 
     void cancel() noexcept;
 
@@ -233,85 +229,17 @@ private:
 
 using ProjectionIndexReaderByName = std::unordered_map<String, SingleProjectionIndexReader>;
 
-/// The read of one projection part, cut into tasks of consecutive mark ranges that several threads can run.
-class ProjectionIndexReadTasks
-{
-public:
-    ProjectionIndexReadTasks(SingleProjectionIndexReader & reader_, const RangesInDataPart & ranges, size_t num_tasks);
-
-    /// Runs tasks until none is left or one of them failed.
-    void run() noexcept;
-
-    /// Called when no thread runs the tasks. Rethrows the first exception of a task, returns nullptr if a task returned
-    /// no bitmap, otherwise the union of the bitmaps of the tasks.
-    ProjectionIndexBitmapPtr finish();
-
-private:
-    SingleProjectionIndexReader & reader;
-    const PartOffsetRanges & parent_ranges;
-    std::vector<RangesInDataPart> tasks;
-    std::vector<ProjectionIndexBitmapPtr> bitmaps;
-    std::atomic<size_t> next_task = 0;
-    std::atomic<bool> failed = false;
-    std::mutex exception_mutex;
-    std::exception_ptr exception;
-};
-
-/// Lets the threads that wait for the index read result of a part run the tasks of its projection parts.
-class ProjectionIndexReadSharing
-{
-public:
-    explicit ProjectionIndexReadSharing(size_t max_helpers_) : max_helpers(max_helpers_) {}
-
-    /// The building thread: makes `tasks` available, runs them together with the helpers, returns when none runs them.
-    void run(ProjectionIndexReadTasks & tasks);
-
-    /// The building thread, on every exit: the result is built or failed, the helpers stop waiting.
-    void finish();
-
-    /// A waiting thread: runs the published tasks until `finish`. Returns at once if `max_helpers` threads already help.
-    void help();
-
-private:
-    std::mutex mutex;
-    /// Helpers wait on it for new tasks or `finish`.
-    std::condition_variable helpers_cv;
-    /// The building thread waits on it for `running == 0`.
-    std::condition_variable builder_cv;
-    ProjectionIndexReadTasks * current = nullptr;
-    size_t generation = 0;
-    size_t running = 0;
-    size_t helpers = 0;
-    const size_t max_helpers;
-    bool finished = false;
-};
-
 class MergeTreeProjectionIndexReader
 {
 public:
-    MergeTreeProjectionIndexReader(
-        ProjectionIndexReaderByName projection_index_readers_,
-        size_t min_rows_for_concurrent_read_,
-        size_t min_bytes_for_concurrent_read_,
-        size_t min_read_task_size_);
+    explicit MergeTreeProjectionIndexReader(ProjectionIndexReaderByName projection_index_readers_);
 
-    /// The number of threads that may read the projection parts of one part. Set once, while the pipeline is built.
-    void setMaxThreadsPerPart(size_t value) { max_threads_per_part = value; }
-    [[nodiscard]] size_t maxThreadsPerPart() const { return max_threads_per_part; }
-
-    ProjectionIndexBitmapPtr read(const RangesInDataParts & projection_parts, ProjectionIndexReadSharing & sharing);
+    ProjectionIndexBitmapPtr read(const RangesInDataParts & projection_parts);
 
     void cancel() noexcept;
 
 private:
-    ProjectionIndexBitmapPtr readProjectionPart(
-        SingleProjectionIndexReader & reader, const RangesInDataPart & ranges, ProjectionIndexReadSharing & sharing) const;
-
     ProjectionIndexReaderByName projection_index_readers;
-    const size_t min_rows_for_concurrent_read;
-    const size_t min_bytes_for_concurrent_read;
-    const size_t min_read_task_size;
-    size_t max_threads_per_part = 1;
 };
 
 using MergeTreeProjectionIndexReaderPtr = std::shared_ptr<MergeTreeProjectionIndexReader>;
@@ -342,7 +270,7 @@ using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
 /// Key Responsibilities:
 /// - Serves as the unified access point for reading index data in a multi-threaded environment.
 /// - Lazily builds the MergeTreeIndexReadResult for a part on-demand, ensuring that only one thread performs
-///   the construction, while the others wait for the result via shared futures, or help read its projection indexes.
+///   the construction, while others wait for the result via shared futures.
 /// - Stores granule filters in a shared registry keyed by data part identity (raw pointer),
 ///   allowing concurrent tasks to reuse the result efficiently.
 /// - Handles cleanup of granule filters once the last read task for a part completes, releasing associated resources.
@@ -358,20 +286,16 @@ public:
     {
         std::shared_ptr<std::promise<MergeTreeIndexReadResultPtr>> promise;
         std::shared_future<MergeTreeIndexReadResultPtr> future;
-        /// Set whenever there is a projection index reader.
-        std::shared_ptr<ProjectionIndexReadSharing> sharing;
 
-        explicit IndexReadResultEntry(std::shared_ptr<ProjectionIndexReadSharing> sharing_)
+        IndexReadResultEntry()
             : promise(std::make_shared<std::promise<MergeTreeIndexReadResultPtr>>())
             , future(promise->get_future().share())
-            , sharing(std::move(sharing_))
         {
         }
     };
 
     /// Lazily constructs and caches the MergeTreeIndexReadResult for a given data part. If it is already being built by
-    /// another thread, waits for its result. Throws if the builder fails. A result built before the JOIN runtime filters
-    /// were ready is built again once they are, for the tasks of the part that start after that.
+    /// another thread, waits for its result. Throws if the builder fails.
     ///
     /// This map is keyed by `part_index_in_query`, which is unique and stable for the query.
     MergeTreeIndexReadResultPtr getOrBuildIndexReadResult(
@@ -387,10 +311,26 @@ public:
     /// Should be called when the last task for the part has finished.
     void clear(size_t part_index);
 
+    /// Builds the skip-index result of `input` alone, in the calling thread, and keeps nothing: for a read whose tasks
+    /// each evaluate the skip indexes over their own ranges (see `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`).
+    MergeTreeIndexReadResultPtr buildSkipIndexReadResult(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        SkipIndexReadersOfPart * readers_of_part) const;
+
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
-    /// Whether index read results depend on JOIN runtime filters (see `MergeTreeSkipIndexReader::hasRuntimeFilters`).
+    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
+    size_t getMaxGranularityOfPlainSkipIndexes() const
+    {
+        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
+    }
+
+    /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
     bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }
 
     void cancel() noexcept;
@@ -402,8 +342,6 @@ private:
     /// Stores MergeTreeIndexReadResult instances per part to avoid redundant construction.
     std::unordered_map<size_t, IndexReadResultEntry> index_read_result_registry;
     SharedMutex index_read_result_registry_mutex;
-
-    LoggerPtr log;
 };
 
 using MergeTreeIndexReadResultPoolPtr = std::shared_ptr<MergeTreeIndexReadResultPool>;

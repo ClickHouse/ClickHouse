@@ -1,3 +1,5 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: Ring, Polygon and MultiPolygon are encoded through the wagyu contrib, which is disabled in the fast-test (ENABLE_LIBRARIES=0) build.
 -- Tests the per-geometry-type dispatch of MVTEncodeGeom: MultiPoint clipping, Ring and MultiLineString
 -- inputs, every discriminator of the `Geometry` variant, and the limit on the `buffer` argument.
 -- Expected behaviour: the FunctionDocumentation block of src/Functions/MVTEncodeGeom.cpp - the supported

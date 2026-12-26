@@ -16,7 +16,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <base/sort.h>
 
 
@@ -179,7 +179,7 @@ QueryPipeline InterpreterShowGrantsQuery::executeImpl()
     if (desc.starts_with(prefix))
         desc = desc.substr(prefix.length()); /// `desc` always starts with "SHOW ", so we can trim this prefix.
 
-    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), make_intrusive<DataTypeString>(), desc}})));
+    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), std::make_shared<DataTypeString>(), desc}})));
 }
 
 
@@ -229,10 +229,7 @@ ASTs InterpreterShowGrantsQuery::getGrantQueries() const
     const auto & show_query = query_ptr->as<const ASTShowGrantsQuery &>();
     ASTs grant_queries;
     for (const auto & entity : entities)
-    {
-        auto entity_grant_queries = getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final);
-        grant_queries.insert(grant_queries.end(), entity_grant_queries.begin(), entity_grant_queries.end());
-    }
+        boost::range::push_back(grant_queries, getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final));
 
     return grant_queries;
 }

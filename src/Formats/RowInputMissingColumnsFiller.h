@@ -4,8 +4,6 @@
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -20,7 +18,11 @@ public:
     /// Makes a column filler which checks nested structures while adding default values to columns.
     explicit RowInputMissingColumnsFiller(const NamesAndTypesList & names_and_types);
     RowInputMissingColumnsFiller(const Names & names, const DataTypes & types);
-    RowInputMissingColumnsFiller(size_t count, const std::string_view * names, const DataTypePtr * types, bool check_nested = true);
+    RowInputMissingColumnsFiller(size_t count, const std::string_view * names, const DataTypePtr * types);
+
+    /// Default constructor makes a column filler which doesn't check nested structures while
+    /// adding default values to columns.
+    RowInputMissingColumnsFiller();
 
     /// Adds default values to some columns.
     /// For each column the function checks the number of rows and if it's less than (row_num + 1)
@@ -30,15 +32,14 @@ public:
     [[nodiscard]] const NamesAndTypesList & getNamesAndTypes() const;
 
 private:
-    void setNestedGroups(UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> && nested_groups, size_t num_columns);
+    void setNestedGroups(std::unordered_map<std::string_view, std::vector<size_t>> && nested_groups, size_t num_columns);
 
     struct ColumnInfo
     {
-        std::shared_ptr<VectorWithMemoryTracking<size_t>> nested_group;
+        std::shared_ptr<std::vector<size_t>> nested_group;
     };
-    VectorWithMemoryTracking<ColumnInfo> column_infos;
+    std::vector<ColumnInfo> column_infos;
     NamesAndTypesList names_and_types;
-    DataTypes types;
 };
 
 }

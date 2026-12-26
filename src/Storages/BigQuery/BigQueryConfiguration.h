@@ -32,14 +32,7 @@ struct BigQueryConfiguration
     /// Optional project to attribute quota and billing to (sent as the `X-Goog-User-Project` header).
     String billing_project;
     /// REST API endpoint, can be overridden for tests and emulators.
-    static constexpr auto default_base_url = "https://bigquery.googleapis.com";
-    String base_url = default_base_url;
-    /// The endpoint of the BigQuery Storage Read API (a gRPC service), which is another host than the REST API.
-    /// When empty, it is the Google endpoint, unless `base_url` is overridden: the Storage Read API of an emulator
-    /// is not known from its REST endpoint, and the credentials must not be sent to Google instead.
-    /// An `http://` URL means a connection without TLS (for tests and emulators).
-    static constexpr auto default_storage_api_url = "https://bigquerystorage.googleapis.com";
-    String storage_api_url;
+    String base_url = "https://bigquery.googleapis.com";
     /// OAuth token endpoint override for tests and emulators.
     /// When empty, the `token_uri` of the service account key or the Google OAuth endpoint is used.
     String token_url;
@@ -68,10 +61,6 @@ struct BigQueryConfiguration
 
     /// Validates the user-supplied values sent as HTTP headers with `HTTPHeaderFilter`.
     void checkHeaders(const ContextPtr & context) const;
-
-    /// The endpoint of the BigQuery Storage Read API to use, or an empty string if it is not known
-    /// (`base_url` is overridden and `storage_api_url` is not specified).
-    [[nodiscard]] String getStorageApiUrl() const;
 };
 
 }

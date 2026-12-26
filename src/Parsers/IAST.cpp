@@ -1,5 +1,6 @@
 #include <Parsers/IAST.h>
 
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
@@ -19,7 +20,6 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -174,7 +174,7 @@ void IAST::updateTreeHashImpl(SipHash & hash_state, bool /*ignore_aliases*/) con
 
 size_t IAST::checkDepthImpl(size_t max_depth) const
 {
-    VectorWithMemoryTracking<std::pair<ASTPtr, size_t>> stack;
+    std::vector<std::pair<ASTPtr, size_t>> stack;
     stack.reserve(children.size());
 
     for (const auto & i: children)
@@ -404,7 +404,6 @@ void IAST::FormatSettings::writeIdentifier(WriteBuffer & ostr, const String & na
             break;
         }
         case IdentifierQuotingStyle::BackticksSQLite:
-        case IdentifierQuotingStyle::BackticksMySQLRemote:
             if (must_quote)
                 writeBackQuotedStringSQLite(name, ostr);
             else

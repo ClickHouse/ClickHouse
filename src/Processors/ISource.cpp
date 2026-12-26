@@ -1,8 +1,5 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/StreamLocalLimits.h>
-#include <base/arithmeticOverflow.h>
-
-#include <limits>
 
 
 namespace DB
@@ -78,20 +75,14 @@ void ISource::progress(size_t read_rows, size_t read_bytes)
     //std::cerr << "========= Progress " << read_rows << " from " << getName() << std::endl << StackTrace().toString() << std::endl;
     read_progress_was_set = true;
     std::lock_guard lock(read_progress_mutex);
-    /// Saturates: the progress reported by a remote source can be arbitrarily large.
-    if (common::addOverflow(read_progress.read_rows, static_cast<uint64_t>(read_rows), read_progress.read_rows))
-        read_progress.read_rows = std::numeric_limits<uint64_t>::max();
-    if (common::addOverflow(read_progress.read_bytes, static_cast<uint64_t>(read_bytes), read_progress.read_bytes))
-        read_progress.read_bytes = std::numeric_limits<uint64_t>::max();
+    read_progress.read_rows += read_rows;
+    read_progress.read_bytes += read_bytes;
 }
 
 std::optional<ISource::ReadProgress> ISource::getReadProgress()
 {
     std::lock_guard lock(read_progress_mutex);
-    /// A finished source may still have rows to report without bytes, e.g. the rows that `PREWHERE` filtered out of the last
-    /// row groups of a Parquet file, if the file has none of the columns that the query reads.
-    if (finished && read_progress.read_rows == 0 && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0
-        && read_progress.total_bytes == 0)
+    if (finished && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0)
         return {};
 
     ReadProgressCounters res_progress;

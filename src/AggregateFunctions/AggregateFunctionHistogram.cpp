@@ -26,7 +26,6 @@
 #include <queue>
 #include <cmath>
 #include <cstddef>
-#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -118,7 +117,6 @@ private:
     /**
      * Repeatedly fuse most close values until max_bins bins left
      */
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void compress(UInt32 max_bins)
     {
         auto cmp = [](const WeightedValue & a, const WeightedValue & b){ return a.mean < b.mean; };
@@ -349,8 +347,8 @@ public:
     static DataTypePtr createResultType()
     {
         DataTypes types;
-        auto mean = make_intrusive<DataTypeNumber<Data::Mean>>();
-        auto weight = make_intrusive<DataTypeNumber<Data::Weight>>();
+        auto mean = std::make_shared<DataTypeNumber<Data::Mean>>();
+        auto weight = std::make_shared<DataTypeNumber<Data::Weight>>();
 
         // lower bound
         types.emplace_back(mean);
@@ -359,8 +357,8 @@ public:
         // weight
         types.emplace_back(weight);
 
-        auto tuple = make_intrusive<DataTypeTuple>(types);
-        return make_intrusive<DataTypeArray>(tuple);
+        auto tuple = std::make_shared<DataTypeTuple>(types);
+        return std::make_shared<DataTypeArray>(tuple);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

@@ -204,7 +204,6 @@ DatabaseTablesIteratorPtr DatabaseMySQL::getTablesIterator(ContextPtr local_cont
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseMySQL::getDetachedTablesIterator(
     ContextPtr /* context */, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::getDetachedTablesIterator");
     SnapshotDetachedTables snapshot;
     std::lock_guard lock(mutex);
     for (const auto & table_name : remove_or_detach_tables)
@@ -338,7 +337,6 @@ void DatabaseMySQL::fetchTablesIntoLocalCache(ContextPtr local_context) const
 
 void DatabaseMySQL::destroyLocalCacheExtraTables(const std::map<String, UInt64> & tables_with_modification_time) const
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::destroyLocalCacheExtraTables");
     for (auto iterator = local_tables_cache.begin(); iterator != local_tables_cache.end();)
     {
         if (tables_with_modification_time.contains(iterator->first))
@@ -439,8 +437,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { make_intrusive<DataTypeString>(),   "table_name" },
-        { make_intrusive<DataTypeDateTime>(), "modification_time" },
+        { std::make_shared<DataTypeString>(),   "table_name" },
+        { std::make_shared<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;
@@ -510,7 +508,6 @@ void DatabaseMySQL::drop(ContextPtr)
 void DatabaseMySQL::cleanOutdatedTables()
 {
     DB::setThreadName(ThreadName::MYSQL_DATABASE_CLEANUP);
-    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::cleanOutdatedTables");
 
     std::unique_lock lock{mutex};
 
@@ -704,7 +701,6 @@ void DatabaseMySQL::detachTablePermanently(ContextPtr local_context, const Strin
     if (!persistent)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for non-persistent MySQL database");
 
-    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::detachTablePermanently");
     auto db_disk = getDisk();
     std::lock_guard lock{mutex};
 
@@ -781,7 +777,7 @@ void DatabaseMySQL::createTable(ContextPtr local_context, const String & table_n
 
     const auto & create = create_query->as<ASTCreateQuery>();
 
-    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+    if (!create->attach)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "MySQL database engine does not support create table. "
                         "for tables that were detach or dropped before, you can use attach "
@@ -825,9 +821,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 /*dependent_table_id=*/ nullptr,
                 engine_define->settings))
         {
-            configuration = StorageMySQL::processNamedCollectionResult(
-                *named_collection, *mysql_settings, args.context,
-                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table_or_query=*/ false);
+            configuration = StorageMySQL::processNamedCollectionResult(*named_collection, *mysql_settings, args.context, false);
         }
         else
         {
@@ -849,8 +843,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
             if (engine_name == "MySQL")
             {
                 size_t max_addresses = args.context->getSettingsRef()[Setting::glob_expansion_max_elements];
-                configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-                    host_port, max_addresses, 3306, globCaller(fmt::format("Database engine '{}'", engine_name)));
+                configuration.addresses = parseRemoteDescriptionForExternalDatabase(host_port, max_addresses, 3306);
             }
             else
             {
@@ -865,15 +858,15 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         }
 
         /// Same policy as the `PostgreSQL` database engine: skip only the server's own metadata replay.
-        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
+        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
         {
             for (const auto & address : configuration.addresses)
                 args.context->getRemoteHostFilter().checkHostAndPort(address.first, toString(address.second));
         }
 
         /// On `RESTORE` we don't use the session context: it may contain a conflicting `mysql_datatypes_support_level`
-        /// setting and make the `RESTORE` fail. A short `ATTACH` keeps the stored definition, as on startup.
-        if (!args.is_restore_from_backup && !args.create_query.attach_short_syntax)
+        /// setting and make the `RESTORE` fail.
+        if (!args.is_restore_from_backup)
             mysql_settings->loadFromQueryContext(args.context, *engine_define);
         if (engine_define->settings)
             mysql_settings->loadFromQuery(*engine_define);
@@ -890,7 +883,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 configuration.database,
                 std::move(mysql_settings),
                 std::move(mysql_pool),
-                args.create_query.attach, // STYLE_CHECK_ALLOW_ATTACH_FLAG
+                args.create_query.attach,
                 args.uuid);
         }
         catch (...)
@@ -904,7 +897,6 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         .supports_settings = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
-        .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(
@@ -932,7 +924,7 @@ ENGINE = MySQL('host:port', ['database' | database], 'user', 'password')
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
 - `database` — Remote database name.
 - `user` — MySQL user.
 - `password` — User password.

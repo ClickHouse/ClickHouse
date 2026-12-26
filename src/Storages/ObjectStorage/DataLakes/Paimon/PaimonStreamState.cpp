@@ -15,6 +15,8 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 
+#include <sstream>
+
 namespace DB
 {
 
@@ -36,7 +38,10 @@ String PaimonSnapshotIdentity::toJSON() const
     object.set("timeMillis", time_millis);
     object.set("baseManifestList", base_manifest_list);
     object.set("deltaManifestList", delta_manifest_list);
-    return Poco::JSON::Stringifier::stringify(object);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(object, oss);
+    return oss.str();
 }
 
 PaimonSnapshotIdentity PaimonSnapshotIdentity::fromJSON(const String & json)
