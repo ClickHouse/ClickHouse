@@ -939,6 +939,8 @@ MutationsInterpreter::MutationsInterpreter(
     /// the source reads.
     new_context->setSetting("query_plan_convert_join_to_in", Field(0));
 
+    new_context->setMutation(true);
+
     context = std::move(new_context);
 }
 

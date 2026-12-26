@@ -104,6 +104,7 @@ namespace Setting
     extern const SettingsBool check_conversion_from_numbers_to_enum;
     extern const SettingsBool precise_float_parsing;
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
+    extern const SettingsBool validate_mutation_query;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
@@ -143,6 +144,7 @@ struct FunctionConvertSettings
     const bool check_conversion_from_numbers_to_enum;
     const bool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     const bool cast_keep_nullable;
+    const bool inside_validated_mutation;
     const bool json_use_optimized_type_conversion;
     const FormatSettings::DateTimeInputFormat cast_string_to_date_time_mode;
     FormatSettings format_settings;
@@ -170,6 +172,7 @@ struct FunctionConvertSettings
         , check_conversion_from_numbers_to_enum(context ? context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum] : internal_settings.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(context && context->getSettingsRef()[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands])
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
+        , inside_validated_mutation(context && context->isMutation() && context->getSettingsRef()[Setting::validate_mutation_query])
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
@@ -219,6 +222,7 @@ struct FunctionConvertSettings
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
               base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
+        , inside_validated_mutation(base.inside_validated_mutation)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
@@ -248,6 +252,7 @@ struct FunctionConvertSettings
         hash.update(check_conversion_from_numbers_to_enum);
         hash.update(date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands);
         hash.update(cast_keep_nullable);
+        hash.update(inside_validated_mutation);
         hash.update(json_use_optimized_type_conversion);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);

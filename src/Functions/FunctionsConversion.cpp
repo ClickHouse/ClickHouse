@@ -5332,6 +5332,14 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
     {
         /// Conversion from Nullable to non-Nullable.
 
+        /// A conversion asked to report its failures as NULL does not drop NULL values (see below),
+        /// so only a conversion that would throw on NULL or lose them is prevented.
+        if (settings.inside_validated_mutation && !report_failures_as_null)
+            throw Exception(
+                ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
+                "Prevent converting Nullable type to non-Nullable type inside mutation. Use assumeNotNull() or set "
+                "validate_mutation_query to 0 to allow.");
+
         return [wrapper, skip_not_null_check, report_failures_as_null, exclude_source_nulls]
             (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count) -> ColumnPtr
         {
