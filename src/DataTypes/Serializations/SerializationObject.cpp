@@ -55,6 +55,34 @@ void throwIfInvalidNumberOfBuckets(size_t num_buckets)
             num_buckets, MAX_OBJECT_SHARED_DATA_BUCKETS);
 }
 
+/// Paths in shared data must be sorted and unique in each row, and must not repeat a typed path.
+void checkSharedDataPaths(const ColumnObject & column_object, size_t offset)
+{
+    const auto & typed_paths = column_object.getTypedPaths();
+    const auto shared_data_offsets = column_object.getSharedDataOffsets();
+    const auto * shared_data_paths = column_object.getSharedDataPathsAndValues().first;
+    for (size_t i = offset; i < shared_data_offsets.size(); ++i)
+    {
+        size_t start = shared_data_offsets[static_cast<ssize_t>(i) - 1];
+        size_t end = shared_data_offsets[i];
+        for (size_t j = start; j < end; ++j)
+        {
+            auto path = shared_data_paths->getDataAt(j);
+            if (!typed_paths.empty() && typed_paths.contains(path))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Path {} is present in shared data of an Object column, but it is a typed path in the type of the column",
+                    path);
+
+            if (j > start && shared_data_paths->getDataAt(j - 1) >= path)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Paths in shared data of an Object column are not sorted or have duplicates (at path {})",
+                    path);
+        }
+    }
+}
+
 }
 
 SerializationObject::SerializationObject(
@@ -1215,7 +1243,10 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
             throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {}. Expected size {}", path, path_column->size(), expected_size);
     }
 
-    column_object.repairDuplicatesInDynamicPathsAndSharedData(shared_data_previous_size);
+    if (settings.native_format)
+        checkSharedDataPaths(column_object, shared_data_previous_size);
+
+    column_object.repairDuplicatesInDynamicPathsAndSharedData(shared_data_previous_size, settings.native_format);
 }
 
 void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ostr, const DB::FormatSettings & settings) const
