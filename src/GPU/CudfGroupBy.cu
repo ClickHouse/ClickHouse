@@ -4,6 +4,7 @@
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
+#include <cudf/column/column_factories.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/concatenate.hpp>
 #include <cudf/copying.hpp>
@@ -15,6 +16,9 @@
 #include <cudf/unary.hpp>
 
 #include <rmm/device_buffer.hpp>
+#include <rmm/exec_policy.hpp>
+
+#include <thrust/tabulate.h>
 
 #include <algorithm>
 #include <limits>
@@ -29,7 +33,8 @@
 
 /// A batch is aggregated into a table of partial results: the keys, then a column per partial. The partial tables are
 /// split by a hash of the keys into parts, and the tables of a part are merged as they pile up. A merger takes one part
-/// of every lane, and merges and finishes it: an `avg`, a `sum` and a `count` until then, is divided at the end.
+/// of every lane, and merges and finishes it: an `avg`, a `sum` and a `count` until then, is divided at the end, and so is
+/// a variance, which is a sum of squares too.
 ///
 /// The first batch chooses how the batches are aggregated:
 ///     SortedRuns  the batch is sorted by the keys, runs of equal keys are aggregated by a sort-based groupby
@@ -100,9 +105,91 @@ __host__ std::unique_ptr<cudf::groupby_aggregation> cudfAggregationOf(GPUAggrega
         case GPUAggregationKind::Min: return cudf::make_min_aggregation<cudf::groupby_aggregation>();
         case GPUAggregationKind::Max: return cudf::make_max_aggregation<cudf::groupby_aggregation>();
         case GPUAggregationKind::Count: return cudf::make_count_aggregation<cudf::groupby_aggregation>(cudf::null_policy::INCLUDE);
-        case GPUAggregationKind::Mean: break;
+        case GPUAggregationKind::SumSquares: return cudf::make_sum_of_squares_aggregation<cudf::groupby_aggregation>();
+        case GPUAggregationKind::Mean:
+        case GPUAggregationKind::VarPop:
+        case GPUAggregationKind::VarSamp:
+        case GPUAggregationKind::StddevPop:
+        case GPUAggregationKind::StddevSamp: break;
     }
     throwGPUError(("no partial aggregation " + std::to_string(static_cast<int>(aggregation))).c_str());
+}
+
+__host__ GPUAggregationKind mergingAggregationOf(GPUAggregationKind aggregation)
+{
+    switch (aggregation)
+    {
+        case GPUAggregationKind::Sum:
+        case GPUAggregationKind::SumSquares:
+        case GPUAggregationKind::Count: return GPUAggregationKind::Sum;
+        case GPUAggregationKind::Min: return GPUAggregationKind::Min;
+        case GPUAggregationKind::Max: return GPUAggregationKind::Max;
+        case GPUAggregationKind::Mean:
+        case GPUAggregationKind::VarPop:
+        case GPUAggregationKind::VarSamp:
+        case GPUAggregationKind::StddevPop:
+        case GPUAggregationKind::StddevSamp: break;
+    }
+    throwGPUError(("no merge of partial aggregation " + std::to_string(static_cast<int>(aggregation))).c_str());
+}
+
+template <typename Result>
+struct FinishVariance
+{
+    const double * sums;
+    const double * sums_of_squares;
+    const int64_t * counts;
+    bool sample;
+    bool deviation;
+
+    __device__ Result operator()(cudf::size_type group) const
+    {
+        const double count = static_cast<double>(counts[group]);
+        const double divisor = sample ? count - 1 : count;
+        if (divisor <= 0)
+            return cuda::std::numeric_limits<Result>::quiet_NaN();
+        const double variance = (sums_of_squares[group] - sums[group] * sums[group] / count) / divisor;
+        const double trimmed = variance < 0 ? 0 : variance;
+        return static_cast<Result>(deviation ? sqrt(trimmed) : trimmed);
+    }
+};
+
+__host__ std::unique_ptr<cudf::column> varianceOf(
+    const GPUGroupByAggregate & aggregate,
+    const cudf::column_view & sums,
+    const cudf::column_view & sums_of_squares,
+    const cudf::column_view & counts,
+    cuda::stream_ref stream)
+{
+    if (sums.type().id() != cudf::type_id::FLOAT64 || sums_of_squares.type().id() != cudf::type_id::FLOAT64
+        || counts.type().id() != cudf::type_id::INT64)
+        throwGPUError("a variance of partial results other than sums of `Float64` and counts of `Int64`");
+
+    const auto finish = [&]<typename Result>(cudf::type_id type)
+    {
+        auto result = cudf::make_numeric_column(cudf::data_type{type}, sums.size(), cudf::mask_state::UNALLOCATED, stream);
+        Result * values = result->mutable_view().template data<Result>();
+        thrust::tabulate(
+            rmm::exec_policy_nosync(stream),
+            values,
+            values + sums.size(),
+            FinishVariance<Result>{
+                .sums = sums.data<double>(),
+                .sums_of_squares = sums_of_squares.data<double>(),
+                .counts = counts.data<int64_t>(),
+                .sample = aggregate.aggregation == GPUAggregationKind::VarSamp || aggregate.aggregation == GPUAggregationKind::StddevSamp,
+                .deviation = aggregate.aggregation == GPUAggregationKind::StddevPop || aggregate.aggregation == GPUAggregationKind::StddevSamp});
+        return result;
+    };
+    switch (aggregate.result_type)
+    {
+        case GPUElementType::Float32:
+            return finish.template operator()<float>(cudf::type_id::FLOAT32);
+        case GPUElementType::Float64:
+            return finish.template operator()<double>(cudf::type_id::FLOAT64);
+        default:
+            throwGPUError(("a variance of result type " + std::to_string(static_cast<int>(aggregate.result_type))).c_str());
+    }
 }
 
 }
@@ -129,6 +216,11 @@ public:
                     .count = add(GPUAggregationKind::Count, GPUGroupByAggregate::no_column)});
             else if (aggregate.aggregation == GPUAggregationKind::Sum)
                 sources.push_back({.partial = add(GPUAggregationKind::Sum, summed(aggregate.column))});
+            else if (isVariance(aggregate.aggregation))
+                sources.push_back({
+                    .partial = add(GPUAggregationKind::Sum, asFloat64(aggregate.column)),
+                    .count = add(GPUAggregationKind::Count, GPUGroupByAggregate::no_column),
+                    .sum_squares = add(GPUAggregationKind::SumSquares, asFloat64(aggregate.column))});
             else
                 sources.push_back({.partial = add(aggregate.aggregation, aggregate.column)});
         }
@@ -138,8 +230,8 @@ public:
 
     __host__ const std::vector<cudf::size_type> & keyIndices() const { return key_indices; }
 
-    /// Appends to the `columns` of a batch, the keys then the values, a `Float64` copy of each `Float32` value that is summed,
-    /// which the partials take in place of the value. The copies must live until the batch is aggregated.
+    /// Appends to the `columns` of a batch, the keys then the values, a `Float64` copy of each value that
+    /// `asFloat64` widens, which the partials take in place of the value. The copies must live until the batch is aggregated.
     __host__ std::vector<std::unique_ptr<cudf::column>> appendWidened(std::vector<cudf::column_view> & columns) const
     {
         if (columns.size() != num_keys + values.size())
@@ -151,7 +243,7 @@ public:
         widened.reserve(widened_values.size());
         for (const uint32_t value : widened_values)
         {
-            widened.push_back(guarded("widening a summed `Float32` to a `Float64`", [&]
+            widened.push_back(guarded("widening a value to a `Float64`", [&]
             {
                 return cudf::cast(columns[num_keys + value], cudf::data_type{cudf::type_id::FLOAT64}, stream);
             }));
@@ -182,10 +274,23 @@ public:
     __host__ std::unique_ptr<cudf::table> aggregate(const std::vector<cudf::column_view> & columns, cudf::sorted sorted) const
     {
         std::vector<cudf::groupby::aggregation_request> requests(partials.size());
+        std::vector<std::unique_ptr<cudf::column>> squares;
         for (size_t i = 0; i < partials.size(); ++i)
         {
             requests[i].values = columns[static_cast<size_t>(columnOf(partials[i]))];
-            requests[i].aggregations.push_back(cudfAggregationOf(partials[i].aggregation));
+            GPUAggregationKind aggregation = partials[i].aggregation;
+            /// The groupby of cuDF of sorted rows has no sum of squares.
+            if (aggregation == GPUAggregationKind::SumSquares && sorted == cudf::sorted::YES)
+            {
+                const cudf::column_view & x = requests[i].values;
+                squares.push_back(guarded("squaring the values of a sorted batch", [&]
+                {
+                    return cudf::binary_operation(x, x, cudf::binary_operator::MUL, cudf::data_type{cudf::type_id::FLOAT64}, stream);
+                }));
+                requests[i].values = squares.back()->view();
+                aggregation = GPUAggregationKind::Sum;
+            }
+            requests[i].aggregations.push_back(cudfAggregationOf(aggregation));
         }
 
         const cudf::table_view keys(std::vector<cudf::column_view>(columns.begin(), columns.begin() + num_keys));
@@ -207,7 +312,7 @@ public:
         {
             const GPUAggregationKind kind = partials[i].aggregation;
             requests[i].values = all.column(static_cast<cudf::size_type>(num_keys + i));
-            requests[i].aggregations.push_back(cudfAggregationOf(kind == GPUAggregationKind::Count ? GPUAggregationKind::Sum : kind));
+            requests[i].aggregations.push_back(cudfAggregationOf(mergingAggregationOf(kind)));
         }
 
         cudf::groupby::groupby by_keys(all.select(key_indices), cudf::null_policy::EXCLUDE);
@@ -236,7 +341,7 @@ public:
         std::vector<std::unique_ptr<cudf::column>> columns = merged->release();
         const auto partial = [&](size_t index) -> std::unique_ptr<cudf::column> & { return columns[num_keys + index]; };
 
-        /// The `avg`s first: the other aggregates take the partials, the last one of each without a copy.
+        /// The `avg`s and the variances first: the other aggregates take the partials, the last one of each without a copy.
         std::vector<std::unique_ptr<cudf::column>> results(aggregates.size());
         std::vector<size_t> last_taker(partials.size(), aggregates.size());
         for (size_t i = 0; i < aggregates.size(); ++i)
@@ -251,6 +356,14 @@ public:
             if (isUnsigned(values[aggregates[i].column]) && sums.type().id() == cudf::type_id::INT64)
                 sums = cudf::bit_cast(sums, cudf::data_type{cudf::type_id::UINT64});
             const cudf::column_view counts = partial(*sources[i].count)->view();
+            if (sources[i].sum_squares)
+            {
+                results[i] = guarded("finishing a variance", [&]
+                {
+                    return varianceOf(aggregates[i], sums, partial(*sources[i].sum_squares)->view(), counts, stream);
+                });
+                continue;
+            }
             results[i] = guarded("dividing the sums of an `avg` by its counts", [&]
             {
                 return cudf::binary_operation(sums, counts, cudf::binary_operator::TRUE_DIV, cudf::data_type{cudf::type_id::FLOAT64}, stream);
@@ -281,20 +394,30 @@ private:
         bool operator==(const Partial &) const = default;
     };
 
-    /// Of an aggregate: its partial, or of an `avg`, its `sum` and its `count`.
+    /// Of an aggregate: its partial, or of an `avg`, its `sum` and its `count`, and of a variance, the sum of squares too.
     struct Sources
     {
         size_t partial;
-        std::optional<size_t> count;
+        std::optional<size_t> count = std::nullopt;
+        std::optional<size_t> sum_squares = std::nullopt;
     };
 
     /// The column that a `sum` of the value `column` takes: cuDF sums a `Float32` into a `Float32`, where ClickHouse sums it into
-    /// a `Float64`, so of a `Float32`, its `Float64` copy, after the values, see `appendWidened`.
+    /// a `Float64`, so of a `Float32`, its `Float64` copy.
     __host__ uint32_t summed(uint32_t column)
     {
         if (column >= values.size())
             throwGPUError(("a sum of value " + std::to_string(column) + " of " + std::to_string(values.size())).c_str());
-        if (values[column] != GPUElementType::Float32)
+        return values[column] == GPUElementType::Float32 ? asFloat64(column) : column;
+    }
+
+    /// The value `column` as `Float64`: itself, or its copy after the values, see `appendWidened`. A variance takes it of any
+    /// number: cuDF sums the squares of integers into an `Int64`, which overflows.
+    __host__ uint32_t asFloat64(uint32_t column)
+    {
+        if (column >= values.size())
+            throwGPUError(("value " + std::to_string(column) + " of " + std::to_string(values.size()) + " as `Float64`").c_str());
+        if (values[column] == GPUElementType::Float64)
             return column;
         const auto it = std::find(widened_values.begin(), widened_values.end(), column);
         const size_t position = it - widened_values.begin();
@@ -326,7 +449,7 @@ private:
     std::vector<cudf::size_type> key_indices;
     std::vector<Partial> partials;
     std::vector<Sources> sources;
-    /// The `Float32` values that are summed, of which a batch has `Float64` copies after its values.
+    /// The values of which a batch has `Float64` copies after its values, see `asFloat64`.
     std::vector<uint32_t> widened_values;
 };
 
