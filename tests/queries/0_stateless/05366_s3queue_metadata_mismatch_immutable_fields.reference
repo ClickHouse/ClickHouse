@@ -19,6 +19,8 @@ tq_b	1
 1
 tq_s1	keep
 tq_s2	keep
+tq_s1	keep
+tq_s3	keep
 keep
 tag
 keep	keep
