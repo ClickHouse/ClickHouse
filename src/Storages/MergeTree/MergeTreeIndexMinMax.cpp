@@ -302,8 +302,7 @@ buildIntersectsAndContains(
     const std::vector<std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>> & minmax_input_nodes,
     ContextPtr context)
 {
-    if (element.relaxed
-        || !element.monotonic_functions_chain.empty()
+    if (!element.monotonic_functions_chain.empty()
         || element.bloom_filter_data.has_value()
         || element.argument_num_of_space_filling_curve.has_value()
         || element.key_columns.size() != 1
@@ -531,17 +530,24 @@ ExpressionActionsPtr tryBuildMinMaxActions(
 }
 
 MergeTreeIndexConditionMinMax::MergeTreeIndexConditionMinMax(
-    const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
-    : index_data_types(index.data_types)
-    , condition(buildCondition(index, filter_dag, context))
+    const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context_)
+    : WithContext(context_)
+    , index_data_types(index.data_types)
+    , condition(buildCondition(index, filter_dag, context_))
 {
-    /// Built before the NaN relaxation below, which `tryBuildMinMaxActions` mirrors itself: a relaxed
-    /// atom is rejected there because the relaxation may come from a transformed constant.
-    if (context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering] && !alwaysUnknownOrTrue())
-        minmax_actions = tryBuildMinMaxActions(condition, index_data_types, context);
-
     /// The granule bound comes from `getExtremes`, which skips NaN.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
+}
+
+bool MergeTreeIndexConditionMinMax::supportsBulkFiltering() const
+{
+    std::call_once(init_minmax_actions, [this]
+    {
+        const auto query_context = getContext();
+        if (query_context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering] && !alwaysUnknownOrTrue())
+            minmax_actions = tryBuildMinMaxActions(condition, index_data_types, query_context);
+    });
+    return minmax_actions != nullptr;
 }
 
 bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
@@ -1070,7 +1076,7 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
 {
     const auto & bulk = assert_cast<const MergeTreeIndexBulkGranulesMinMaxColumnar &>(*idx_granules);
 
-    if (!minmax_actions)
+    if (!supportsBulkFiltering())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Minmax index condition {} does not support bulk filtering", getDescription());
     if (index_data_types.size() != bulk.cols.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,

@@ -7290,7 +7290,9 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
     if (!atom_it->second(element, const_value))
         return std::nullopt;
 
-    if (preserve_direct_comparisons)
+    /// Only preserve exact comparisons. `relaxAtomsOverNaNHidingColumns` can later mark even an
+    /// exact comparison as relaxed, which the bulk minmax expression handles separately.
+    if (preserve_direct_comparisons && !element.relaxed)
         setDirectComparison(
             element, func_name, direct_comparison_value.isNull() ? const_value : direct_comparison_value, const_type);
 

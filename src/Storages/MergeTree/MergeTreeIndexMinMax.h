@@ -4,6 +4,7 @@
 #include <Formats/FormatSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <mutex>
 
 namespace DB
 {
@@ -52,13 +53,13 @@ struct MergeTreeIndexAggregatorMinMax final : IMergeTreeIndexAggregator
 
 struct MergeTreeIndexConditionMinMaxTestAccess;
 
-class MergeTreeIndexConditionMinMax final : public IMergeTreeIndexCondition
+class MergeTreeIndexConditionMinMax final : public IMergeTreeIndexCondition, WithContext
 {
 public:
     MergeTreeIndexConditionMinMax(
         const IndexDescription & index,
         const ActionsDAGWithInversionPushDown & filter_dag,
-        ContextPtr context);
+        ContextPtr context_);
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
 
@@ -69,8 +70,7 @@ public:
     /// Evaluate a columnar batch and return its surviving granule numbers.
     [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const override;
 
-    /// Only when the RPN is lowered to `minmax_actions`, which requires `use_minmax_index_bulk_filtering`.
-    [[nodiscard]] bool supportsBulkFiltering() const override { return minmax_actions != nullptr; }
+    [[nodiscard]] bool supportsBulkFiltering() const override;
 
     /// Bulk omits per-leaf partial-disjunction bits. A rejected granule is reported with all owned leaves `false`,
     /// which excludes it in the final merge only when this index owns no leaf below an `OR` or a `NOT`.
@@ -85,8 +85,9 @@ public:
 private:
     friend struct MergeTreeIndexConditionMinMaxTestAccess;
 
-    /// Bulk expression over paired min/max columns; null when the RPN cannot be lowered.
-    ExpressionActionsPtr minmax_actions;
+    /// Parts share the condition. Build the expression only when a reader requests bulk filtering.
+    mutable std::once_flag init_minmax_actions;
+    mutable ExpressionActionsPtr minmax_actions;
     DataTypes index_data_types;
     KeyCondition condition;
 };
