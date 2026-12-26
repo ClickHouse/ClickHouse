@@ -1019,6 +1019,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
         block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+        data.merging_params.checkNestedArraySizes(block, columns, *data_settings);
 
         /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
         /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.

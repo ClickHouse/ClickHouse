@@ -84,6 +84,8 @@ class TestCodexSession(unittest.TestCase):
             message('user', 'Keep'), message('assistant', 'Kept answer'), usage(10),
             message('user', 'Discard'), message('assistant', 'Discarded answer'), usage(20),
             message('user', '<turn_aborted>Interrupted</turn_aborted>'),
+            message('user', 'Warning: apply_patch was requested via exec_command. '
+                            'Use the apply_patch tool instead of exec_command.'),
             ('event_msg', dict(type='thread_rolled_back', num_turns=1)),
             message('user', 'Replacement'), message('assistant', 'New answer'), usage(30),
         ]
