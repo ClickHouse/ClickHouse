@@ -1,0 +1,12 @@
+SELECT number AS {a:Identifier}, (number + 1) AS {b:Identifier} FROM numbers(2) AS {t:Identifier}	1
+SELECT 1 LIMIT AFTER (settings = 1) AS {p:Identifier}	1
+SELECT 1 AS {a:Identifier}
+SELECT 1 AS {$p:Identifier}
+SELECT countIf(number > 0 AS p) FROM numbers(3)	1
+SELECT countIf(number > 0 AS {p:Identifier}) FROM numbers(3)	1
+SELECT * FROM t INNER JOIN u ON (t.a = u.a AS {p:Identifier})	1
+SELECT [1 AS {p:Identifier}, 2], (1 AS {p:Identifier}, 2)	1
+SELECT x FROM t ORDER BY x ASC WITH FILL INTERPOLATE (`y` AS (y + 1 AS {p:Identifier}))	1
+ALTER TABLE t (DROP PARTITION (1 AS {p:Identifier}))	1
+ALTER TABLE t (UPDATE  c = (1 AS {p:Identifier}) WHERE 1)	1
+CREATE TABLE t (`a` UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory	1

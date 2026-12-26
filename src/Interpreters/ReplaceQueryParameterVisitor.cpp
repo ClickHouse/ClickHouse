@@ -39,6 +39,18 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_QUERY_PARAMETER;
     extern const int BAD_QUERY_PARAMETER;
+    extern const int NOT_IMPLEMENTED;
+}
+
+static bool hasParametrisedAlias(const IAST & ast)
+{
+    checkStackSize();
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast); with_alias && with_alias->parametrised_alias)
+        return true;
+    for (const auto & child : ast.children)
+        if (hasParametrisedAlias(*child))
+            return true;
+    return false;
 }
 
 /// It is important to keep in mind that in the case of ASTIdentifier, we are changing the shared object itself,
@@ -124,6 +136,11 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
         {
             if (create_query->isParameterizedView())
             {
+                /// Reject a query parameter alias, `expr AS {name:Identifier}`, in the query of a parameterized view.
+                if (hasParametrisedAlias(*create_query->select))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "A query parameter as an alias (`expr AS {{name:Identifier}}`) is not supported in a parameterized view");
+
                 /// For a parameterized view the SELECT body contains query parameters that
                 /// form the view's parameterizable interface; they are substituted at
                 /// view-call time and must be preserved here. Other parts of the query
@@ -391,6 +408,9 @@ void ReplaceQueryParameterVisitor::resolveParameterizedAlias(ASTPtr & ast)
         return;
 
     if (ast_with_alias->parametrised_alias)
+    {
         setAlias(ast, getParamValue(ast_with_alias->parametrised_alias->name));
+        ast_with_alias->parametrised_alias.reset();
+    }
 }
 }

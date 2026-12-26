@@ -75,7 +75,7 @@ bool arePlainValuesAST(const ASTs & elements)
 {
     return std::ranges::all_of(elements, [](const ASTPtr & element)
     {
-        return (element->as<ASTLiteral>() || element->as<ASTIdentifier>()) && element->tryGetAlias().empty();
+        return (element->as<ASTLiteral>() || element->as<ASTIdentifier>()) && !element->hasAlias();
     });
 }
 

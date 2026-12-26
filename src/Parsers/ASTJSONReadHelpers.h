@@ -280,6 +280,7 @@ public:
                 node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(param_ast);
                 if (!node.parametrised_alias)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected ASTQueryParameter for 'parametrised_alias' during AST JSON deserialization");
+                checkParametrisedAlias(*node.parametrised_alias);
             }
         }
     }
@@ -360,6 +361,8 @@ private:
 
     /// `readExpressionChild`'s screen, for the template above.
     static void screenArgumentlessFunctions(const IAST & ast, const char * key);
+
+    static void checkParametrisedAlias(const ASTQueryParameter & parameter);
 
     const Poco::JSON::Object & obj;
 };
