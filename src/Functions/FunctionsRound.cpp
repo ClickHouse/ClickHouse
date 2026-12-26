@@ -107,6 +107,7 @@ REGISTER_FUNCTION(Round)
     {
         FunctionDocumentation::Description description = R"(
 Returns the largest rounded number less than or equal to `x`, where the rounded number is a multiple of `10^-N` (`0.01` for `N = 2`), or the nearest number of the appropriate data type if that multiple isn't exact.
+For a `Float32` or `BFloat16` argument with `N`, the result can be one multiple too low: `floor(toFloat32(0.53), 2)` returns `0.52`.
 
 Integer arguments may be rounded with a negative `N` argument.
 With non-negative `N` the function returns `x`.
