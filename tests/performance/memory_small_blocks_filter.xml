@@ -1,0 +1,20 @@
+<test>
+    <!-- A `Memory` table of 100000 small blocks. Planning a query with a filter asks the table for its column sizes,
+         to order the conditions moved to PREWHERE, and computing them walks every block and column. The query with
+         LIMIT reads almost nothing, so its time is the planning. -->
+    <create_query>
+        CREATE TABLE memory_small_blocks (c0 UInt8, c1 UInt8, c2 UInt8, c3 UInt8, c4 UInt8, c5 UInt8, c6 UInt8, c7 UInt8, c8 UInt8, c9 UInt8)
+        ENGINE = Memory
+    </create_query>
+    <fill_query>
+        INSERT INTO memory_small_blocks
+        SELECT number, number % 7, number % 11, number % 13, number % 17, number % 19, number % 23, number % 29, number % 31, number % 37
+        FROM numbers(2000000)
+        SETTINGS max_block_size = 20, min_insert_block_size_rows = 20, min_insert_block_size_bytes = 0, max_insert_block_size = 20
+    </fill_query>
+
+    <query short="1">SELECT c0 FROM memory_small_blocks WHERE c1 = 3 AND c2 = 5 LIMIT 10 FORMAT Null</query>
+    <query>SELECT count() FROM memory_small_blocks WHERE c1 = 3 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS memory_small_blocks</drop_query>
+</test>
