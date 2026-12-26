@@ -41,9 +41,11 @@ SELECT n.b FROM t_arrays ORDER BY x;
 SELECT 'an array that only the parts store';
 CREATE TABLE t_alias (a UInt32, `n.a` Array(UInt32), x UInt32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias VALUES (1, [1, 2, 3], 1), (1, [1], 2), (1, [], 3);
-ALTER TABLE t_alias MODIFY COLUMN `n.a` Array(UInt32) ALIAS range(x);
+SYSTEM STOP MERGES t_alias;
+ALTER TABLE t_alias MODIFY COLUMN `n.a` Array(UInt32) ALIAS range(x) SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t_alias ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b); -- { serverError BAD_ARGUMENTS }
 -- A merge writes a part without the array.
+SYSTEM START MERGES t_alias;
 OPTIMIZE TABLE t_alias FINAL;
 ALTER TABLE t_alias ADD COLUMN `n.b` Array(UInt32), MODIFY ORDER BY (a, n.b);
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_alias';
