@@ -1,0 +1,8 @@
+<clickhouse>
+    <startup_scripts>
+        <throw_on_error>false</throw_on_error>
+        <scripts>
+            <query>CREATE QUOTA q_no_user TO CURRENT_USER</query>
+        </scripts>
+    </startup_scripts>
+</clickhouse>
