@@ -46,6 +46,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool async_insert;
+    extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
 }
 
@@ -289,18 +290,22 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
 
             io.resetPipeline(/*cancel=*/ true);
 
-            /// `ASYNC_INSERT_FLUSH_TIMEOUT` is returned to the client as HTTP 503: the remote-write protocol
-            /// treats 4xx statuses (other than 429) as permanent failures and drops the data without a retry,
-            /// while the data here is still in the queue and its fate is unknown, so the status must be retryable.
-            const auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::wait_for_async_insert_timeout].totalMilliseconds());
-            if (result.future.wait_for(timeout) == std::future_status::timeout)
-                throw Exception(ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT, "Wait for asynchronous insert timeout ({} ms) exceeded", timeout.count());
-
-            const auto progress = result.future.get();
-            if (auto process_list_element = context->getProcessListElement())
+            const auto & settings = context->getSettingsRef();
+            if (settings[Setting::wait_for_async_insert])
             {
-                process_list_element->updateProgressIn(Progress(ReadProgress(progress.rows, progress.bytes)));
-                process_list_element->updateProgressOut(Progress(WriteProgress(progress.rows, progress.bytes)));
+                /// `ASYNC_INSERT_FLUSH_TIMEOUT` is returned to the client as HTTP 503: the remote-write protocol
+                /// treats 4xx statuses (other than 429) as permanent failures and drops the data without a retry,
+                /// while the data here is still in the queue and its fate is unknown, so the status must be retryable.
+                const auto timeout = saturatedMilliseconds(settings[Setting::wait_for_async_insert_timeout].totalMilliseconds());
+                if (result.future.wait_for(timeout) == std::future_status::timeout)
+                    throw Exception(ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT, "Wait for asynchronous insert timeout ({} ms) exceeded", timeout.count());
+
+                const auto progress = result.future.get();
+                if (auto process_list_element = context->getProcessListElement())
+                {
+                    process_list_element->updateProgressIn(Progress(ReadProgress(progress.rows, progress.bytes)));
+                    process_list_element->updateProgressOut(Progress(WriteProgress(progress.rows, progress.bytes)));
+                }
             }
         }
         else
