@@ -104,6 +104,7 @@ struct ColumnContext
     ContextPtr context;
     SubcolumnSupportCache & subcolumn_support_cache;
     bool in_correlated_subquery = false;
+    bool is_outer_joined = false;
 };
 
 /// A column source is either a TableNode (`FROM t`) or a TableFunctionNode (`FROM file(...)`).
@@ -630,6 +631,47 @@ void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode 
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
+/// An outer join fills a read subcolumn with the default of its own type, and `getSubcolumn` over a filled column gives
+/// the subcolumn of the default column. They differ for null maps: 0 and 1.
+bool isDefaultOfSubcolumnSameAsOfColumn(const IDataType & type, const String & subcolumn_name, const IDataType & subcolumn_type)
+{
+    auto column = type.createColumn();
+    type.insertDefaultInto(*column);
+    return (*type.getSubcolumn(subcolumn_name, std::move(column)))[0] == subcolumn_type.getDefault();
+}
+
+void optimizeGetSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    /// Replace `getSubcolumn(argument, 'name')` with `argument.name`. `argument` may be of any type.
+
+    const auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return;
+
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node || second_argument_constant_node->getValue().getType() != Field::Types::String)
+        return;
+
+    /// A grant on an `ALIAS` column does not allow to read the column behind it, see optimizeArrayTupleElementToSubcolumn.
+    const auto * first_argument_column_node = function_arguments_nodes[0]->as<ColumnNode>();
+    if (!first_argument_column_node || first_argument_column_node->hasExpression())
+        return;
+
+    const auto & subcolumn_name = second_argument_constant_node->getValue().safeGet<String>();
+    NameAndTypePair column{ctx.column.name + "." + subcolumn_name, function_node.getResultType()};
+
+    /// The function can name any subcolumn, so it is enough that the storage resolves the name inside of this column.
+    auto is_expected_subcolumn = [](const ISerialization::SubstreamPath &) { return true; };
+    if (sourceHasColumn(ctx.column_source, column.name)
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        return;
+
+    if (ctx.is_outer_joined && !isDefaultOfSubcolumnSameAsOfColumn(*ctx.column.type, subcolumn_name, *column.type))
+        return;
+
+    node = std::make_shared<ColumnNode>(column, ctx.column_source);
+}
+
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupUniqArrayArray(json.__special_subcolumn_name_for_distinct_paths_calculation))
@@ -973,6 +1015,17 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Object, "arrayElement"}, optimizeFunctionArrayElementForJSON,
     },
 };
+
+/// Returns an empty function if there is no transformer for the function over a column of the type.
+NodeToSubcolumnTransformer getNodeTransformer(const std::pair<TypeIndex, String> & transformer_key)
+{
+    /// Unlike the other functions, `getSubcolumn` is optimized for columns of all types.
+    if (transformer_key.second == "getSubcolumn")
+        return optimizeGetSubcolumn;
+
+    auto it = node_transformers.find(transformer_key);
+    return it == node_transformers.end() ? NodeToSubcolumnTransformer{} : it->second;
+}
 
 /// Transformers that can be safely applied even when the column is used in
 /// primary key, partition key, or secondary index expressions. The rewritten
@@ -1852,7 +1905,7 @@ private:
             return;
 
         auto transformer_key = std::make_pair(column.type->getTypeId(), function_node.getFunctionName());
-        if (node_transformers.contains(transformer_key))
+        if (getNodeTransformer(transformer_key))
         {
             if (isMap(column.type) && !maps_on_storages_rejecting_subcolumns_in_prewhere.contains(qualified_name)
                 && storageRejectsMapSubcolumnsInPrewhere(column_source, subcolumn_support_cache))
@@ -2102,13 +2155,15 @@ public:
                 return;
 
             auto result_type = function_node->getResultType();
-            auto transformer_it = node_transformers.find(transformer_key);
+            const auto transformer = getNodeTransformer(transformer_key);
+            const bool is_outer_joined = outer_joined_tables.contains(column_source.get());
 
-            if (transformer_it != node_transformers.end()
-                && (transformer_it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(column_source.get())))
+            if (transformer && (transformer_key.first != TypeIndex::Nullable || !is_outer_joined))
             {
-                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
-                transformer_it->second(node, *function_node, ctx);
+                ColumnContext ctx{
+                    std::move(column), column_source, getContext(), subcolumn_support_cache,
+                    correlated_columns.innermostIsCorrelated(), is_outer_joined};
+                transformer(node, *function_node, ctx);
 
                 if (!result_type->equals(*node->getResultType()))
                     node = buildCastFunction(node, result_type, getContext());
