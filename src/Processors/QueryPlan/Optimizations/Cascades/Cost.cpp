@@ -275,11 +275,9 @@ Cost ParallelReadStrategy::estimateOperatorCost(const CostInputs & inputs) const
 
 Cost PartitionedReadStrategy::estimateOperatorCost(const CostInputs & inputs) const
 {
-    /// The node with the largest bucket finishes last.
+    /// The node with the largest bucket finishes last, and `parallelism` includes that.
     Cost cost = fullReadCost(inputs);
-    const auto * read_step = typeid_cast<const ReadFromMergeTree *>(inputs.step);
-    const Float64 largest_bucket_share = read_step ? read_step->getLargestDistributedReadBucketShare() : 0;
-    cost.work *= largest_bucket_share > 0 ? largest_bucket_share : 1.0 / inputs.node_count;
+    cost.work /= inputs.parallelism;
     /// With equal buckets the cost would be equal to the cost of `ParallelRead`, and the order of the rules would
     /// select one of them. A plan that does not use the layout must take `ParallelRead`, which balances the
     /// nodes by marks, so this read costs a little more.
@@ -534,6 +532,45 @@ static Float64 estimateNodesWithRows(const GroupExpression & expression, const C
     return std::min(inputs.node_count, value_combinations.value_or(inputs.node_count));
 }
 
+/// See `GroupExpression::largest_node_share`. Inputs of a join that are divided by one partition function have
+/// their buckets on the same nodes. The largest buckets of the inputs can be on different nodes, so the average
+/// weighted by rows is an upper bound, and it is exact when they are on one node.
+static std::optional<Float64> estimateLargestNodeShare(
+    const GroupExpression & expression, const CostInputs & inputs, const VectorWithMemoryTracking<ExpressionWithCost> & selected_inputs)
+{
+    if (typeid_cast<const PartitionedReadStrategy *>(expression.strategy.get()))
+    {
+        const auto * read_step = typeid_cast<const ReadFromMergeTree *>(inputs.step);
+        const Float64 share = read_step ? read_step->getLargestDistributedReadBucketShare() : 0;
+        return share > 0 ? std::optional(share) : std::nullopt;
+    }
+
+    /// An exchange divides the rows again.
+    if (dynamic_cast<const LogicalExchangeStep *>(inputs.step))
+        return std::nullopt;
+
+    bool has_uneven_input = false;
+    Float64 total_rows = 0;
+    Float64 largest_node_rows = 0;
+    Float64 largest_share = 0;
+    for (size_t i = 0; i < selected_inputs.size(); ++i)
+    {
+        const auto & input = selected_inputs[i].expression;
+        /// Each node has all rows of a replicated input, so it does not change which node has the most work.
+        if (!input || input->properties.distribution.is_replicated)
+            continue;
+        const Float64 share = input->largest_node_share.value_or(1.0 / inputs.node_count);
+        const Float64 rows = inputs.input_stats[i] ? inputs.input_stats[i]->estimated_row_count : 0;
+        has_uneven_input |= input->largest_node_share.has_value();
+        total_rows += rows;
+        largest_node_rows += rows * share;
+        largest_share = std::max(largest_share, share);
+    }
+    if (!has_uneven_input)
+        return std::nullopt;
+    return total_rows > 0 ? largest_node_rows / total_rows : largest_share;
+}
+
 String Cost::dump(const CostConfig & config) const
 {
     return fmt::format("work={} network={} sequential={} total={}", work, network, sequential, total(config));
@@ -599,6 +636,11 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
     /// Partitioned = 1/N per node with rows; replicated = full work per node.
     if (!expression->properties.distribution.is_replicated)
         inputs.parallelism = estimateNodesWithRows(*expression, inputs);
+
+    /// The node with the most rows finishes last.
+    expression->largest_node_share = estimateLargestNodeShare(*expression, inputs, selected_inputs);
+    if (expression->largest_node_share && !expression->properties.distribution.is_replicated)
+        inputs.parallelism = std::min(inputs.parallelism, 1.0 / *expression->largest_node_share);
 
     /// A partial top-N emits at most L rows on each of its nodes, while the group statistics are
     /// trimmed to the final L. Record the physical output for parents; the input statistics are
