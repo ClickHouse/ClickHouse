@@ -87,6 +87,8 @@ public:
     MergeTreeIndexConditionPtr createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
+    [[nodiscard]] bool mayBeUsefulForFilter(const NameSet & filter_leaf_names) const override;
+
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}; }
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(

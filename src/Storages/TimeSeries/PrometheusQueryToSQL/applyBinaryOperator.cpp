@@ -2,7 +2,6 @@
 
 #include <Common/Exception.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorAnd.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMathBinaryOperator.h>
@@ -34,11 +33,11 @@ SQLQueryPiece applyBinaryOperator(
     if (isBinaryOperatorAnd(operator_name))
         return applyBinaryOperatorAnd(operator_node, std::move(left_argument), std::move(right_argument), context);
 
-    if (isBinaryOperatorOr(operator_name))
-        return applyBinaryOperatorOr(operator_node, std::move(left_argument), std::move(right_argument), context);
-
     if (isBinaryOperatorUnless(operator_name))
         return applyBinaryOperatorUnless(operator_node, std::move(left_argument), std::move(right_argument), context);
+
+    /// The operator `or` isn't handled here: the converter applies a chain of such operators
+    /// at once by calling `applyBinaryOperatorOr`.
 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} is not implemented", operator_node->getTypeAndName());
 }

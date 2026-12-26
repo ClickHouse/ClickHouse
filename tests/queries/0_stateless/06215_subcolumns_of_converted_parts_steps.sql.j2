@@ -39,7 +39,7 @@ FROM (SELECT toString(groupArray(tuple(*))) AS b FROM (SELECT {{ select }} FROM 
 
 {% for kind, kind_settings in kinds %}
 {% for c in cases %}
-{% for variant in ['onfly', 'onfly_patch'] %}
+{% for variant in ['onfly', 'onfly_patch', 'onfly_column'] %}
 {% set x = 'x_' ~ c[0] %}
 {% for side in ['before', 'after'] %}
 DROP TABLE IF EXISTS t_{{ side }};
@@ -50,6 +50,7 @@ INSERT INTO t_{{ side }} (id, {{ x }}) VALUES (1, {{ c[3][0] }}), (2, {{ c[3][1]
 ALTER TABLE t_{{ side }} MODIFY COLUMN {{ x }} {{ c[2] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }}, enable_json_lazy_type_hints = {{ c[7] }};
 ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE {{ c[5].replace('@', x) }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
 {% if variant == 'onfly_patch' %}UPDATE t_{{ side }} SET {{ x }} = {{ c[6] }} WHERE id = 2;{% endif %}
+{% if variant == 'onfly_column' %}ALTER TABLE t_{{ side }} UPDATE {{ x }} = {{ c[6] }} WHERE id = 2 SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};{% endif %}
 {% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
 {% endfor %}
 {% set label = kind ~ ' ' ~ variant %}
@@ -57,6 +58,20 @@ ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE {{ c[5].replace('@', x) }} SETTINGS 
 {{ q(label ~ ' ' ~ c[0], 'k', 't_before', 't_after', 'id, k', '') }}
 {% endfor %}
 {% endfor %}
+{% endfor %}
+
+-- The step of the first mutation reads `t.a`, the source of `t.a.null`, before the second mutation updates `t`.
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt8, k UInt8 DEFAULT 0, t Tuple(a UInt32)) ENGINE = MergeTree ORDER BY id SETTINGS {{ kind_settings }};
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} (id, t) VALUES (1, tuple(7)), (2, tuple(77)), (3, tuple(0));
+ALTER TABLE t_{{ side }} MODIFY COLUMN t Tuple(a Nullable(UInt32)) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE t.a = 77 SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE t_{{ side }} UPDATE t = tuple(NULL) WHERE id = 2 SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+{% endfor %}
+{{ q(kind ~ ' onfly_source', 'e0', 't_before', 't_after', 'id, k, t.a.null AS v', '') }}
 {% endfor %}
 
 -- A missing column whose default reads a subcolumn that is extracted from its source, with a pending `MODIFY COLUMN`:

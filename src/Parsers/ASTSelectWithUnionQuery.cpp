@@ -401,4 +401,29 @@ void ASTSelectWithUnionQuery::readJSON(const Poco::JSON::Object & json)
     readOutputOptionsJSON(r);
 }
 
+ASTPtr makeASTUnionAll(ASTs && selects)
+{
+    chassert(!selects.empty());
+
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    list_of_selects->children.reserve(selects.size());
+
+    for (auto & select : selects)
+    {
+        const auto * select_with_union = select->as<ASTSelectWithUnionQuery>();
+        if (select_with_union && (select_with_union->list_of_selects->children.size() == 1))
+            list_of_selects->children.push_back(select_with_union->list_of_selects->children.front());
+        else
+            list_of_selects->children.push_back(std::move(select));
+    }
+
+    auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    union_query->union_mode = SelectUnionMode::UNION_ALL;
+    union_query->is_normalized = true;
+    union_query->list_of_selects = list_of_selects;
+    union_query->children.push_back(std::move(list_of_selects));
+
+    return union_query;
+}
+
 }

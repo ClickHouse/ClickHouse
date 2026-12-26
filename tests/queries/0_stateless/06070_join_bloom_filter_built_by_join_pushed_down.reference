@@ -1,0 +1,11 @@
+at the join input	2000
+through a union	4000
+through a union with an aggregation	22000
+below another join	2000
+below an aggregation	2000
+-- profile events: registered, left to the join, built from the hash table, initial decline at the join input
+join_bloom_pushed_at_input	1	1	1	1
+join_bloom_pushed_below_aggregation	1	0	0	\N
+join_bloom_pushed_below_join	2	0	0	\N
+join_bloom_pushed_union	1	1	1	\N
+join_bloom_pushed_union_aggregation	1	0	0	\N

@@ -53,6 +53,8 @@ public:
 
     [[nodiscard]] const Block & getSampleBlock() const;
     [[nodiscard]] bool isCurrentRangeFinished() const;
+    /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
+    [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
     /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
@@ -73,7 +75,8 @@ private:
         const ReadResult & result,
         const Block & previous_header,
         Columns & columns,
-        const NameSet & unconverted_columns = {}) const;
+        const NameSet & unconverted_columns = {},
+        const NameSet & subcolumns_of_computed_columns = {}) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -131,6 +134,8 @@ private:
     /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
     NameSet columns_consumed_by_chain_actions;
 
+    NameSet columns_computed_by_mutation_steps;
+
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user
     /// predicate), `survived` (a row survived the user predicate), and `contaminated` (a synthesized dynamic
@@ -163,6 +168,7 @@ private:
     MarkRanges prewhere_dropped_marks;
 
     bool is_initialized = false;
+    bool prewhere_evaluation_failed = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();
 };
 
