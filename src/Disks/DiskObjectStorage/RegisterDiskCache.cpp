@@ -4,11 +4,11 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
-#include <Common/assert_cast.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskFactory.h>
+#include <Disks/ReadOnlyDiskWrapper.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 
 namespace DB
@@ -147,20 +147,31 @@ void registerDiskCache(DiskFactory & factory, bool global_skip_access_check)
 
         auto [cache, cache_settings] = getCache(config, config_prefix, context, name, attach, custom_disk);
         auto disk = disk_it->second;
+
+        /// The cache is put below the read-only wrapper of a disk with `read_only`, and the result is wrapped again.
+        const bool is_read_only_disk = dynamic_cast<const ReadOnlyDiskWrapper *>(disk.get()) != nullptr;
+        if (is_read_only_disk)
+            disk = disk->getDelegateDiskIfExists();
+
         if (!dynamic_cast<const DiskObjectStorage *>(disk.get()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wrap disk `{}` with cache layer `{}`: cached disk is allowed only on top of object storage",
                 disk_name, name);
 
         auto cached_disk_object_storage = std::dynamic_pointer_cast<DiskObjectStorage>(disk)->wrapWithCache(cache, cache_settings, name, config, config_prefix);
-        cached_disk_object_storage->startup(skip_access_check);
+
+        DiskPtr cached_disk = cached_disk_object_storage;
+        if (is_read_only_disk)
+            cached_disk = std::make_shared<ReadOnlyDiskWrapper>(cached_disk);
+
+        cached_disk->startup(skip_access_check);
 
         LOG_INFO(
             getLogger("DiskCache"),
             "Registered cached disk (`{}`) with structure: {}",
-            name, assert_cast<DiskObjectStorage *>(cached_disk_object_storage.get())->getStructure());
+            name, cached_disk_object_storage->getStructure());
 
-        return cached_disk_object_storage;
+        return cached_disk;
     };
 
     factory.registerDiskType("cache", creator, Documentation{

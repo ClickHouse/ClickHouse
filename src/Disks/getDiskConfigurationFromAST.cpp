@@ -9,7 +9,6 @@
 #include <Core/ServerSettings.h>
 #include <Disks/DiskFactory.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <Disks/ReadOnlyDiskWrapper.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
@@ -769,17 +768,10 @@ void validateResolvedS3DiskCredentials(
 /// the creating session had to opt in, such as a backend added by an `include`, as recorded by the
 /// `_server_credentials_allowed` marker of its definition. A disk from the server configuration may use them, so
 /// the walk stops there.
-///
-/// A disk with `read_only = 1` is a `ReadOnlyDiskWrapper` around the object storage disk built from the same
-/// definition, and only the outer wrapper is marked as custom. So the inner disk of such a wrapper belongs to the
-/// same custom disk and is inspected although it is not marked itself.
 static bool customDiskUsesGCSServerCredentials(DiskPtr disk)
 {
-    bool inner_disk_of_custom_disk = false;
-    for (; disk && (disk->isCustomDisk() || inner_disk_of_custom_disk); disk = disk->getDelegateDiskIfExists())
+    for (; disk && disk->isCustomDisk(); disk = disk->getDelegateDiskIfExists())
     {
-        inner_disk_of_custom_disk = dynamic_cast<const ReadOnlyDiskWrapper *>(disk.get()) != nullptr;
-
         auto * object_storage_disk = dynamic_cast<DiskObjectStorage *>(disk.get());
         if (!object_storage_disk)
             continue;

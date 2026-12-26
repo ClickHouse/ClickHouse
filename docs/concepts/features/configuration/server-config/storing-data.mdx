@@ -189,7 +189,7 @@ The `MergeTree` setting `refresh_parts_interval` enables periodic refresh on rea
 
 - **With a globally defined disk** (e.g. `disk = 's3'` in `storage_configuration`) and default local metadata, each replica has its own metadata state. Even though blobs may be in S3, the storage is not considered shared for the purpose of `refresh_parts_interval`, and new parts created outside ClickHouse or on another replica will not be detected.
 
-For automatic part refreshing, ensure the reader can see the writer's metadata and uses a read-only disk. Sharing an S3 bucket alone does not share locally stored metadata.
+For automatic part refreshing, ensure the reader can see the writer's metadata and uses a read-only disk. Sharing an S3 bucket alone does not share locally stored metadata. A [`cache` disk](#using-local-cache) on top of the read-only disk keeps the data that was read on the local filesystem, and new parts are still found.
 
 <Note>
 `refresh_parts_interval` is not used for ReplicatedMergeTree tables.
@@ -919,6 +919,8 @@ Example of disk configuration:
 ### Using local cache {#using-local-cache}
 
 A `cache` disk wraps an object-storage disk, such as S3, Azure, or `web`, and stores cached data on the local filesystem. It cannot wrap an ordinary `local` disk or an `encrypted` wrapper. Define the underlying disk before the cache disk.
+
+If the underlying disk has `read_only` set to `true`, the `cache` disk is read-only as well. Use this to cache data on servers that only read a table written by another server, see [`refresh_parts_interval` and `table_disk`](#refresh-parts-interval-and-table-disk).
 
 Recommended configuration for current versions:
 
