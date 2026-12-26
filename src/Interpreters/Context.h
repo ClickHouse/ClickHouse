@@ -983,6 +983,7 @@ public:
         MAX_ATTACHED_DATABASES,
         MAX_ATTACHED_DICTIONARIES,
         MAX_ATTACHED_TABLES,
+        MAX_ATTACHED_REPLICATED_TABLES,
         MAX_ATTACHED_VIEWS,
         MAX_NAMED_COLLECTIONS,
         MAX_NUM_THREADS_LOWER_THAN_LIMIT,
@@ -1643,6 +1644,7 @@ public:
 #define APPLY_FOR_CONTEXT_LIMITED_ENTITIES_WITH_WARNING(M) \
     M(named_collection, NamedCollection, 1000lu, max_named_collection_num_to_warn, "max_named_collection_num_to_warn") \
     M(table, Table, 5000lu, max_table_num_to_warn, "max_table_num_to_warn") \
+    M(replicated_table, ReplicatedTable, 3000lu, max_replicated_table_num_to_warn, "max_replicated_table_num_to_warn") \
     M(view, View, 10000lu, max_view_num_to_warn, "max_view_num_to_warn") \
     M(dictionary, Dictionary, 1000lu, max_dictionary_num_to_warn, "max_dictionary_num_to_warn") \
     M(database, Database, 1000lu, max_database_num_to_warn, "max_database_num_to_warn")
@@ -2218,6 +2220,9 @@ public:
     size_t getMaxPartitionSizeToDrop() const;
     void checkPartitionCanBeDropped(const String & database, const String & table, const size_t & partition_size) const;
     void checkPartitionCanBeDropped(const String & database, const String & table, const size_t & partition_size, const size_t & max_partition_size_to_drop) const;
+    /// How many size checks on the current thread have passed by consuming the `force_drop_table` flag.
+    /// Comparing the value before and after a check tells whether that particular check consumed the flag.
+    static size_t getForceDropFlagConsumptionsInCurrentThread();
     /// Only for system.server_settings, actual value is stored in ConfigReloader
     void setConfigReloaderInterval(size_t value_ms);
     size_t getConfigReloaderInterval() const;

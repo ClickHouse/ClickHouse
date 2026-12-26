@@ -301,6 +301,7 @@ namespace CurrentMetrics
     extern const Metric BuildVectorSimilarityIndexThreadsActive;
     extern const Metric BuildVectorSimilarityIndexThreadsScheduled;
     extern const Metric AttachedTable;
+    extern const Metric AttachedReplicatedTable;
     extern const Metric AttachedView;
     extern const Metric AttachedDictionary;
     extern const Metric AttachedDatabase;
@@ -438,6 +439,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_with_distributed_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsDouble weight;
     extern const SettingsDouble weight_lowering_factor;
     extern const SettingsDouble weight_lowering_age_seconds;
@@ -1987,6 +1989,25 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
                     "The number of attached tables ({}) exceeds the warning limit of {}. You will not be able to create new tables once "
                     "the "
                     "limit of {} is reached.",
+                    attached_count,
+                    warn_limit,
+                    throw_limit);
+            });
+        check_entity_limit(
+            CurrentMetrics::get(CurrentMetrics::AttachedReplicatedTable),
+            &ContextSharedPart::max_replicated_table_num_to_warn,
+            &ContextSharedPart::max_replicated_table_num_to_throw,
+            WarningType::MAX_ATTACHED_REPLICATED_TABLES,
+            [](auto attached_count, auto warn_limit)
+            {
+                return PreformattedMessage::create(
+                    "The number of attached replicated tables ({}) exceeds the warning limit of {}.", attached_count, warn_limit);
+            },
+            [](auto attached_count, auto warn_limit, auto throw_limit)
+            {
+                return PreformattedMessage::create(
+                    "The number of attached replicated tables ({}) exceeds the warning limit of {}. You will not be able to create new "
+                    "replicated tables once the limit of {} is reached.",
                     attached_count,
                     warn_limit,
                     throw_limit);
@@ -4939,6 +4960,8 @@ void Context::makeQueryContext()
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
+    /// A merge or mutation is suspended between steps and would keep its CPU slots while it does not run, see #111347.
+    (*settings)[Setting::use_concurrency_control] = false;
     /// Without the table setting, the merge keeps the `workload` of this context,
     /// which for a background merge is the background profile's.
     if (const String & workload = merge_tree_settings[MergeTreeSetting::merge_workload].value; !workload.empty())
@@ -4948,6 +4971,7 @@ void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_sett
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    (*settings)[Setting::use_concurrency_control] = false; /// See makeQueryContextForMerge
     /// Without the table setting, the mutation keeps the `workload` of this context,
     /// which for a background mutation is the background profile's.
     if (const String & workload = merge_tree_settings[MergeTreeSetting::mutation_workload].value; !workload.empty())
@@ -9536,6 +9560,13 @@ const AzureSettingsByEndpoint & Context::getStorageAzureSettings() const
     return *shared->storage_azure_settings;
 }
 
+static thread_local size_t force_drop_flag_consumptions_in_current_thread = 0;
+
+size_t Context::getForceDropFlagConsumptionsInCurrentThread()
+{
+    return force_drop_flag_consumptions_in_current_thread;
+}
+
 void Context::checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const
 {
     if (!max_size_to_drop || size <= max_size_to_drop)
@@ -9548,8 +9579,14 @@ void Context::checkCanBeDropped(const String & database, const String & table, c
     {
         try
         {
-            fs::remove(force_file);
-            return;
+            /// The flag permits a single drop: only the check that actually removed the file may pass.
+            if (fs::remove(force_file))
+            {
+                ++force_drop_flag_consumptions_in_current_thread;
+                return;
+            }
+            /// A concurrent check has consumed the flag.
+            force_file_exists = false;
         }
         catch (...)
         {

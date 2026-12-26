@@ -171,7 +171,7 @@ CREATE WORKLOAD all SETTINGS max_concurrent_threads = 100
 When ClickHouse server executes many concurrent queries with [multiple threads](/reference/settings/session-settings/max-threads#max_threads) and all CPU slots are in use the overload state is reached. In the overload state every released CPU slot is rescheduled to proper workload according to scheduling policies. For queries sharing the same workload, slots are allocated using round-robin. For queries in separate workloads, slots are allocated according to weights, priorities, and limits specified for workloads.
 
 CPU time is consumed by threads when they are not blocked and work on CPU-intensive tasks. For scheduling purpose, two kinds of threads are distinguished:
-* Master thread — the first thread that starts working on a query or background activity like a merge or a mutation.
+* Master thread — the first thread that starts working on a query.
 * Worker thread — the additional threads that master can spawn to work on CPU-intensive tasks.
 
 It may be desirable to use separate resources for master and worker threads to achieve better responsiveness. A high number of worker threads can easily monopolize CPU resource when high `max_threads` query setting values are used. Then incoming queries should block and wait for a CPU slot so their master threads can start execution. To avoid this the following configuration could be used:
@@ -407,7 +407,7 @@ The server settings `workloads_respect_server_cpu_limit` and `workloads_respect_
 With `workloads_respect_server_memory_limit`, the root workload also gets a soft memory limit: its `max_memory_to_spill_ratio` is set to the server setting `workloads_server_memory_to_spill_ratio` (`0.8` by default, `0` disables it). When the memory reserved by all workloads together exceeds this fraction of the budget, queries are asked to spill reclaimable memory to disk, see [Spilling reclaimable memory](#spilling-reclaimable-memory). Workloads can still define their own soft limits.
 
 <Note>
-Enable `implicit_default_workload` together with them, or define a `default` workload. Only queries classified into a workload are limited by these budgets. Without a `default` workload, queries using the default `workload` setting value, and merges and mutations of the default workload, are not CPU-limited at all, because the built-in concurrency control no longer applies once CPU is scheduled by the workload scheduler. Background merges and mutations, `BACKUP` and `RESTORE` do not reserve memory from workloads, so their memory is not part of the memory budget.
+Enable `implicit_default_workload` together with them, or define a `default` workload. Only queries classified into a workload are limited by these budgets. Without a `default` workload, queries using the default `workload` setting value are not CPU-limited at all, because the built-in concurrency control no longer applies once CPU is scheduled by the workload scheduler. Merges and mutations do not take CPU slots, so the CPU budget does not limit them. Background merges and mutations, `BACKUP` and `RESTORE` do not reserve memory from workloads, so their memory is not part of the memory budget.
 </Note>
 
 ## Workloads and resources storage {#workload_entity_storage}
