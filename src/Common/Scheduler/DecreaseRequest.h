@@ -36,14 +36,19 @@ public:
     /// is being removed. Normal decreases never set this — an allocation may stay alive at zero.
     bool removing_allocation = false;
 
+    /// For a removal: whether the allocation is counted in `allocations` of the hierarchy. A zero-size allocation
+    /// is counted only when its first increase is approved, so one removed before that is not.
+    bool counted = true;
+
     explicit DecreaseRequest(ResourceAllocation & allocation_)
         : allocation(allocation_)
     {}
 
-    void prepare(ResourceCost size_, bool removing_allocation_)
+    void prepare(ResourceCost size_, bool removing_allocation_, bool counted_ = true)
     {
         size = size_;
         removing_allocation = removing_allocation_;
+        counted = counted_;
     }
 };
 
