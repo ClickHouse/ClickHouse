@@ -11,6 +11,8 @@
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/addMissingDefaults.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -48,6 +50,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 
 namespace DB
@@ -99,6 +102,7 @@ static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -645,6 +649,68 @@ size_t StorageNATS::getMaxBlockSize() const
 }
 
 
+/// The messages do not contain the MATERIALIZED columns: compute the ones `header` needs from their expressions.
+static void addMaterializedColumns(Pipe & pipe, const Block & header, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    const auto & pipe_header = pipe.getHeader();
+    bool has_missing = false;
+    const String * missing_with_expression = nullptr;
+    for (const auto & column : header)
+    {
+        if (pipe_header.has(column.name))
+            continue;
+        has_missing = true;
+        if (!missing_with_expression && columns.hasDefault(column.name))
+            missing_with_expression = &column.name;
+    }
+    if (!has_missing)
+        return;
+
+    /// A context without a user has full access, so nothing could authorize the expressions.
+    if (missing_with_expression && !context->getUserID())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot compute the MATERIALIZED column {} of a NATS table without a user, because a context without one has full access. "
+            "A table computes its MATERIALIZED columns while consuming into materialized views only with SQL SECURITY DEFINER, "
+            "with the rights of the definer",
+            backQuote(*missing_with_expression));
+
+    /// A virtual column that an ALIAS column overrides is not an input of the expressions: they read the ALIAS.
+    Block input;
+    Block overridden;
+    for (const auto & column : pipe_header)
+    {
+        if (columns.has(column.name) && !columns.tryGetColumn(GetColumnsOptions::Ordinary, column.name))
+            overridden.insert(column);
+        else
+            input.insert(column);
+    }
+    NamesAndTypesList computed;
+    for (const auto & column : header)
+        if (!overridden.has(column.name))
+            computed.emplace_back(column.name, column.type);
+
+    auto adding_missing_defaults_dag = addMissingDefaults(input, computed, columns, context);
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(input, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
+    auto dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag));
+
+    std::unordered_map<String, const ActionsDAG::Node *> overridden_inputs;
+    for (const auto & column : overridden)
+        overridden_inputs.emplace(column.name, &dag.addInput(column.name, column.type));
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & column : header)
+    {
+        auto it = overridden_inputs.find(column.name);
+        outputs.push_back(it != overridden_inputs.end() ? it->second : &dag.findInOutputs(column.name));
+    }
+    dag.getOutputs() = std::move(outputs);
+
+    auto actions = std::make_shared<ExpressionActions>(std::move(dag));
+    pipe.addSimpleTransform(
+        [&](const SharedHeader & stream_header) { return std::make_shared<ExpressionTransform>(stream_header, actions); });
+}
+
+
 void StorageNATS::read(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -689,17 +755,17 @@ void StorageNATS::read(
         nats_source->setTimeLimit(modified_context->getSettingsRef()[Setting::rabbitmq_max_wait_ms]);
         nats_source->setWaitForFlushInterval(true);
 
+        Pipe pipe(std::move(nats_source));
+        addMaterializedColumns(pipe, sample_block, storage_snapshot->metadata->getColumns(), local_context);
+
         auto converting_dag = ActionsDAG::makeConvertingActions(
-            nats_source->getPort().getHeader().getColumnsWithTypeAndName(),
+            pipe.getHeader().getColumnsWithTypeAndName(),
             sample_block.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Name,
             local_context);
-
         auto converting = std::make_shared<ExpressionActions>(std::move(converting_dag));
-        auto converting_transform = std::make_shared<ExpressionTransform>(nats_source->getPort().getSharedHeader(), std::move(converting));
-
-        pipes.emplace_back(std::move(nats_source));
-        pipes.back().addTransform(std::move(converting_transform));
+        pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ExpressionTransform>(header, converting); });
+        pipes.emplace_back(std::move(pipe));
     }
 
     LOG_DEBUG(log, "Starting reading {} streams", pipes.size());
@@ -1051,10 +1117,11 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
     FailPointInjection::pauseFailPoint(FailPoints::nats_pause_before_building_insert_pipeline);
 
     // Only insert into dependent views and expect that input blocks contain virtual columns
+    // and the MATERIALIZED columns, which addMaterializedColumns computes
     InterpreterInsertQuery interpreter(
         insert,
         new_context,
-        /* allow_materialized */ false,
+        /* allow_materialized */ true,
         /* no_squash */ true,
         /* no_destination */ true,
         /* async_isnert */ false);
@@ -1113,7 +1180,10 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         source->setBackgroundStreaming(true);
     }
 
-    block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
+    auto pipe = Pipe::unitePipes(std::move(pipes));
+    if (!pipe.empty())
+        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), metadata_snapshot->getColumns(), parsing_context);
+    block_io.pipeline.complete(std::move(pipe));
     /// Read all consumers in parallel when CPU slots are available, as Kafka and RabbitMQ do.
     /// Each NATSSource measures its flush deadline from when its own read begins in generateImpl,
     /// so consumers also make progress when concurrency control limits available slots.
@@ -1773,6 +1843,14 @@ ATTACH TABLE consumer;
 ```
 
 If you want to change the target table by using `ALTER`, we recommend disabling the material view to avoid discrepancies between the target table and the data from the view.
+
+## MATERIALIZED columns {#materialized-columns}
+
+The messages do not contain the `MATERIALIZED` columns of the table. Since version 27.1, the table computes them from their expressions:
+
+- A direct `SELECT` computes them with the rights of the user who runs it.
+- The consumption into materialized views computes them with the rights of the definer, so the table needs `SQL SECURITY DEFINER` (see [SQL security](#sql-security)). Without it, the consumption fails with `ACCESS_DENIED`.
+- With `nats_handle_error_mode = 'stream'`, they are also computed for the row of a message that failed to parse. That row has the default values of its other columns, so the expressions must not fail on those values.
 
 ## Virtual columns {#virtual-columns}
 
