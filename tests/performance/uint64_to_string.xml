@@ -3,8 +3,6 @@
          practice: identifiers and hashes over the whole range, timestamps, row numbers and small
          enumeration-like values. -->
 
-    <create_query>CREATE TABLE uint64_to_string_tsv (x UInt64) ENGINE = File(TSV, '/dev/null')</create_query>
-
     <query>SELECT count() FROM zeros(50000000) WHERE NOT ignore(toString(rand64())) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(50000000) WHERE NOT ignore(toString(reinterpret(rand64(), 'Int64'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(50000000) WHERE NOT ignore(toString(1700000000 + rand() % 100000000)) SETTINGS max_threads = 1</query>
@@ -14,11 +12,6 @@
     <!-- A value of a different length on every row, which defeats branch prediction -->
     <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(toString(intDiv(rand64(), pow(10, rand() % 20)::UInt64 + 1))) SETTINGS max_threads = 1</query>
 
-    <!-- `formatRow` runs the whole output format once per row, so this measured that more than the conversion -->
-    <query disabled="1">SELECT count() FROM zeros(20000000) WHERE NOT ignore(formatRow('TSV', rand64())) SETTINGS max_threads = 1</query>
-
-    <!-- Through an output format rather than through toString, into `/dev/null` in one thread -->
-    <query>INSERT INTO uint64_to_string_tsv SELECT rand64() FROM zeros(20000000) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
-
-    <drop_query>DROP TABLE IF EXISTS uint64_to_string_tsv</drop_query>
+    <!-- Through an output format rather than through toString -->
+    <query>SELECT count() FROM zeros(20000000) WHERE NOT ignore(formatRow('TSV', rand64())) SETTINGS max_threads = 1</query>
 </test>

@@ -1,6 +1,7 @@
 ---
 description: 'Dataset containing 400 million images with English image captions'
 sidebarTitle: 'Laion-400M dataset'
+slug: /getting-started/example-datasets/laion-400m-dataset
 title: 'Laion-400M dataset'
 doc_type: 'guide'
 keywords: ['example dataset', 'laion', 'image embeddings', 'sample data', 'machine learning']
@@ -9,8 +10,6 @@ keywords: ['example dataset', 'laion', 'image embeddings', 'sample data', 'machi
 The [Laion-400M dataset](https://laion.ai/blog/laion-400-open-dataset/) contains 400 million images with English image captions. Laion nowadays provides [an even larger dataset](https://laion.ai/blog/laion-5b/) but working with it will be similar.
 
 The dataset contains the image URL, embeddings for both the image and the image caption, a similarity score between the image and the image caption, as well as metadata, e.g. the image width/height, the licence and a NSFW flag. We can use the dataset to demonstrate [approximate nearest neighbor search](/reference/engines/table-engines/mergetree-family/annindexes) in ClickHouse.
-
-To see how the choice of model affects image similarity, compare CLIP and SigLIP2 embeddings of the same photos in the [Embeddings Explorer](https://embeddings.info/). The presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) explains how models embed images and captions in a shared space.
 
 ## Data preparation {#data-preparation}
 
@@ -237,7 +236,7 @@ You can now simply use:
 ```sql
 SELECT encode_text('cat');
 ```
-The first run will be slow because it loads the model, but repeated runs will be fast. We can then copy the output to `SET param_target=...` and can easily write queries. Alternatively, the `encode_text()` function can directly be used as an argument to the `cosineDistance` function :
+The first run will be slow because it loads the model, but repeated runs will be fast. We can then copy the output to `SET param_target=...` and can easily write queries. Alternatively, the `encode_text()` function can directly be used as a argument to the `cosineDistance` function :
 
 ```SQL
 SELECT url
