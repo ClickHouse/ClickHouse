@@ -1,0 +1,13 @@
+<test>
+    <!-- `uniqExact` with GROUP BY and a few large groups: the sets are two-level, and their buckets are in the Robin Hood mode,
+         filled up to 0.9. Every insert is a cache miss unless the cell is prefetched. -->
+    <settings>
+        <max_threads>4</max_threads>
+    </settings>
+
+    <query>SELECT number % 1000 = 0 AS k, uniqExact(reinterpretAsUUID(sipHash128(number))) FROM numbers_mt(56000000) GROUP BY k FORMAT Null</query>
+    <query>SELECT number % 1000 = 0 AS k, uniqExact(intHash64(number)) FROM numbers_mt(56000000) GROUP BY k FORMAT Null</query>
+
+    <!-- Many small groups: the sets are small, and nothing is prefetched. -->
+    <query>SELECT number % 100000 AS k, uniqExact(intHash64(number % 20000000)) FROM numbers_mt(30000000) GROUP BY k FORMAT Null</query>
+</test>

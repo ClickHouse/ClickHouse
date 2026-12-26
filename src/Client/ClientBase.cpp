@@ -1173,6 +1173,25 @@ void ClientBase::resynchronizeConnectionAfterError()
 }
 
 
+std::unique_ptr<Exception> ClientBase::getCurrentExceptionForClient() const
+{
+    try
+    {
+        throw;
+    }
+    catch (const Exception & e)
+    {
+        if (e.isRemoteException())
+            return std::make_unique<Exception>(Exception::createDeprecated(
+                getCurrentExceptionMessage(print_stack_trace), e.code(), /*remote_=*/ true));
+    }
+    catch (...) // NOLINT(bugprone-empty-catch) Ok: only a DB::Exception can be remote
+    {
+    }
+    return std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+}
+
+
 void ClientBase::armResynchronizationAndSendQuery(std::function<void()> send_query, const NameSet & settings_always_sent)
 {
     /// The settings the caller relies on are sent with this query whatever their values are - see
@@ -1581,13 +1600,15 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
-void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+void ClientBase::checkPagerIsSupported(const String & pager_command)
 {
 #if defined(OS_WINDOWS)
     /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
     /// when it is set rather than at the first query result.
     if (!pager_command.empty())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#else
+    UNUSED(pager_command);
 #endif
 }
 
@@ -2728,8 +2749,7 @@ void ClientBase::resetOutput()
     {
         if (!have_error)
         {
-            client_exception
-                = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
         }
     };
@@ -3497,7 +3517,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     }
 }
 
-bool ClientBase::sendCancel(std::exception_ptr exception_ptr)
+bool ClientBase::sendCancel(const std::exception_ptr & exception_ptr)
 {
     if (!connection->isConnected())
     {
@@ -3624,11 +3644,11 @@ void ClientBase::processParsedSingleQuery(
                 /// and it can lead to data race with `setSettings`
                 resetOutput();
             }
-            catch (...)
+            catch (...) // Ok: saved as `client_exception`
             {
                 if (!have_error)
                 {
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
             }
@@ -4416,7 +4436,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         is_async_insert_with_inlined_data,
                         insert_query_without_data_length);
                 }
-                catch (...)
+                catch (...) // Ok: saved as `client_exception`
                 {
                     // Surprisingly, this is a client error. A server error would
                     // have been reported without throwing (see onReceiveExceptionFromServer()).
@@ -4425,7 +4445,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                     // so a purely local failure before anything has been sent to the server does
                     // not force a round trip - and a possible reconnection that would lose the
                     // session state - before the next query.
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
 

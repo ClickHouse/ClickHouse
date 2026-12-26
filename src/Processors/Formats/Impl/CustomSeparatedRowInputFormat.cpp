@@ -37,7 +37,7 @@ CustomSeparatedRowInputFormat::CustomSeparatedRowInputFormat(
     bool ignore_spaces_,
     const FormatSettings & format_settings_)
     : CustomSeparatedRowInputFormat(
-        header_, std::make_unique<PeekableReadBuffer>(in_buf_), params_, with_names_, with_types_, ignore_spaces_, format_settings_)
+        std::move(header_), std::make_unique<PeekableReadBuffer>(in_buf_), params_, with_names_, with_types_, ignore_spaces_, format_settings_)
 {
 }
 
@@ -50,7 +50,7 @@ CustomSeparatedRowInputFormat::CustomSeparatedRowInputFormat(
     bool ignore_spaces_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *buf_,
         params_,
         false,
@@ -332,11 +332,20 @@ void CustomSeparatedFormatReader::updateFormatSettings(bool is_last_column)
     }
 }
 
-bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t /*column_index*/)
+void CustomSeparatedFormatReader::setDataTypes(const DataTypes & types)
+{
+    null_as_default_for_field.resize(types.size());
+    for (size_t i = 0; i != types.size(); ++i)
+        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+}
+
+bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t column_index)
 {
     skipSpaces();
     updateFormatSettings(is_last_file_column);
-    return deserializeFieldByEscapingRule(type, serialization, column, *buf, format_settings.custom.escaping_rule, format_settings);
+    chassert(column_index < null_as_default_for_field.size());
+    return deserializeFieldByEscapingRule(
+        type, serialization, column, *buf, format_settings.custom.escaping_rule, format_settings, format_settings.null_as_default && null_as_default_for_field[column_index]);
 }
 
 bool CustomSeparatedFormatReader::checkForSuffixImpl(bool check_eof)
@@ -493,7 +502,7 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
             factory.registerInputFormat(format_name, [=](
                 ReadBuffer & buf,
                 const Block & sample,
-                IRowInputFormat::Params params,
+                const IRowInputFormat::Params & params,
                 const FormatSettings & settings)
             {
                 return std::make_shared<CustomSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, params, with_names, with_types, ignore_spaces, settings);
