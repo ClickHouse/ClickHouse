@@ -33,6 +33,10 @@ FROM numbers(4);
 -- A comparison with NULL or NaN is not true, for elements and for needles.
 SELECT lowerBoundAssumeSorted([1, 2, NULL], NULL), upperBoundAssumeSorted([1, 2, NULL], 5), upperBoundAssumeSorted(arraySort([nan, 2., 1.]), [inf, nan]);
 
+-- `Nullable` columns without NULLs, which can have no null map.
+SELECT lowerBoundAssumeSorted(CAST(materialize([1, 2, 3]) AS Array(Nullable(UInt8))), toNullable(materialize(2))),
+    upperBoundAssumeSorted(CAST(materialize([1, 2, 3]) AS Array(Nullable(UInt8))), materialize([toNullable(2), 3]));
+
 -- A constant needle is compared as a constant, which converts a string to the type of the elements, and `Variant` elements.
 SELECT lowerBoundAssumeSorted([toDate('2020-01-01'), toDate('2020-01-03')], '2020-01-02'), lowerBoundAssumeSorted(arraySort(CAST([1, 2, 3], 'Array(Variant(UInt8, String))')), 2);
 
