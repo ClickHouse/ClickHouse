@@ -5,6 +5,7 @@
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/projectionPartCanFillDefault.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -1983,9 +1984,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// selected by the projection was re-pointed by ALTER; see projectionPartHasRequiredColumns).
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
-        /// not count.
+        /// not count, unless its default cannot be filled from the projection part.
+        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
+        /// A missed column whose late-add default cannot be filled from the projection part: merging it
+        /// throws instead of yielding a stale-but-valid part, so it must rebuild in every mode.
+        bool projection_part_default_unfillable = false;
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
@@ -1995,13 +2000,20 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
                 projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
+                projection_part_default_unfillable |= std::ranges::any_of(projection_columns, [&](const auto & column)
+                {
+                    return !it->second->tryGetColumnForTable(column.name, parent_table_columns)
+                        && !projectionPartCanFillDefault(*it->second, *part, projection, parent_table_columns, column.name);
+                });
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))
                 ++parts_with_unloaded_projection;
         }
 
-        if (projection_part_misses_column && (mode != DeduplicateMergeProjectionMode::IGNORE || can_merge_with_drops))
+        /// An unfillable default rebuilds in every mode.
+        if (projection_part_misses_column
+            && (projection_part_default_unfillable || mode != DeduplicateMergeProjectionMode::IGNORE || can_merge_with_drops))
         {
             LOG_DEBUG(
                 ctx->log,

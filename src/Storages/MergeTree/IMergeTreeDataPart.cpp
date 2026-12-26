@@ -61,6 +61,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/projectionPartCanFillDefault.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/JSON.h>
 #include <base/getThreadId.h>
@@ -4594,15 +4595,16 @@ bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projec
     if (it == projection_parts.end())
         return false;
 
-    /// A table column that this part lacks too was added later, and the default fill is correct for it.
+    /// A table column that this part lacks too was added later, and the default fill is correct for it if the
+    /// projection part can evaluate the default.
     return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
     {
         if (it->second->tryGetColumnForTable(column.name, table_columns))
             return false;   /// the projection part has it
-        if (tryGetColumnForTable(column.name, table_columns))
+        if (partStoresColumn(*this, table_columns, column.name))
             return true;    /// the parent part has it, the projection part does not
         if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
-            return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+            return !projectionPartCanFillDefault(*it->second, *this, projection, table_columns, column.name); /// late `ADD COLUMN`
         return true;        /// not a table column, e.g. `sum(plus(d, 1))`
     });
 }
