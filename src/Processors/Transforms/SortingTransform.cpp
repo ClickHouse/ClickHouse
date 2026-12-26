@@ -65,6 +65,18 @@ void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t st
     merged.insertRangeFrom(*recursiveRemoveSparse(column.cut(start, length)), 0, length);
 }
 
+/// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
+bool holdsReplicated(const IColumn & column)
+{
+    if (column.isReplicated())
+        return true;
+    const auto * tuple = checkAndGetColumn<ColumnTuple>(&column);
+    return tuple && std::any_of(tuple->getColumns().begin(), tuple->getColumns().end(), [](const ColumnPtr & element)
+    {
+        return element->isReplicated();
+    });
+}
+
 }
 
 MergeSorter::MergeSorter(
@@ -127,6 +139,9 @@ MergeSorter::MergeSorter(
     }
 
     chunks.swap(nonempty_chunks);
+
+    column_count = header->columns();
+    replicated_sources.assign(cursors.size() * column_count, ColumnPtr());
 
     if (preferred_block_bytes && !chunks.empty())
     {
@@ -252,8 +267,9 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
     {
         if (range_length == 0)
             return;
+        const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
         for (size_t i = 0; i < merged_columns.size(); ++i)
-            insertRowsMaterializing(*merged_columns[i], *current->all_columns[i], range_start, range_length);
+            insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
         inserted_rows += range_length;
         range_length = 0;
     };
@@ -485,6 +501,19 @@ size_t MergeSorter::byteSizeOfMergedRows(
         });
 }
 
+const IColumn & MergeSorter::sourceOf(size_t cursor, size_t position)
+{
+    /// The column of a cursor as the merge inserts from it: one holding a sparse column under `Replicated` is
+    /// converted once, its indexes kept, so that the merged column goes on reusing the nested rows.
+    const IColumn * column = cursors[cursor].all_columns[position];
+    if (!recursiveHasSparse(column->getPtr()) || !holdsReplicated(*column))
+        return *column;
+    ColumnPtr & converted = replicated_sources[cursor * column_count + position];
+    if (!converted)
+        converted = recursiveRemoveSparse(column->getPtr());
+    return *converted;
+}
+
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
 Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 {
@@ -527,7 +556,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     /// Runs of rows that are not inserted into `other_columns` yet. Each column inserts them with one call.
     struct OtherColumnsRun
     {
-        const ColumnRawPtrs * columns = nullptr;
+        size_t cursor = 0;
         size_t start = 0;
         size_t length = 0;
     };
@@ -548,7 +577,8 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 for (size_t i = first_full; i < last_full; ++i)
                 {
                     const auto & run = other_columns_runs[i];
-                    other_column_ranges[i - first_full] = {.column = (*run.columns)[position], .start = run.start, .length = run.length};
+                    const IColumn & source = sourceOf(run.cursor, position);
+                    other_column_ranges[i - first_full] = {.column = &source, .start = run.start, .length = run.length};
                 }
                 if (last_full > first_full)
                     merged_columns[position]->insertRangesFrom({other_column_ranges.data(), last_full - first_full});
@@ -556,11 +586,12 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
-                if (recursiveHasSparse((*run.columns)[position]->getPtr()))
+                const IColumn & source = sourceOf(run.cursor, position);
+                if (recursiveHasSparse(source.getPtr()))
                 {
                     insert_full_runs(i);
                     first_full = i + 1;
-                    insertRowsMaterializing(*merged_columns[position], *(*run.columns)[position], run.start, run.length);
+                    insertRowsMaterializing(*merged_columns[position], source, run.start, run.length);
                 }
             }
             insert_full_runs(num_other_columns_runs);
@@ -676,7 +707,8 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
                 if (!other_columns.empty())
                 {
-                    other_columns_runs[num_other_columns_runs++] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
+                    const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
+                    other_columns_runs[num_other_columns_runs++] = {.cursor = cursor_index, .start = row, .length = rows_to_insert};
                     if (num_other_columns_runs == max_other_columns_runs)
                         insert_other_columns_runs();
                 }

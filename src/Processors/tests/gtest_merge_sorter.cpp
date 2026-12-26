@@ -753,3 +753,58 @@ TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotMaterializeSparsePayload)
         measured.join();
     }
 }
+
+TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
+{
+    /// Two chunks reference one payload row each, their keys interleaved: the merged column must reuse the rows as a
+    /// merge over the chunks converted beforehand does, not grow a value per row.
+    constexpr size_t rows_in_chunk = 2000;
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(2048), "payload")});
+    const auto make_chunk = [&](size_t parity)
+    {
+        auto key = ColumnUInt64::create();
+        auto indexes = ColumnUInt8::create();
+        for (size_t row = 0; row < rows_in_chunk; ++row)
+        {
+            key->insertValue(2 * row + parity);
+            indexes->insertValue(0);
+        }
+        auto payload = ColumnSparse::create(ColumnFixedString::create(2048));
+        payload->insert(std::string(2048, static_cast<char>('a' + parity)));
+        ColumnPtr payload_column = ColumnReplicated::create(ColumnPtr(std::move(payload)), ColumnPtr(std::move(indexes)));
+        return Chunk(Columns{std::move(key), std::move(payload_column)}, rows_in_chunk);
+    };
+    Chunks lazy, converted;
+    for (size_t parity = 0; parity < 2; ++parity)
+    {
+        lazy.push_back(make_chunk(parity));
+        converted.push_back(make_chunk(parity));
+    }
+    MergeSorter lazy_sorter(header, std::move(lazy), ascending(), 1000, 2 * rows_in_chunk);
+    MergeSorter converted_sorter(header, std::move(converted), ascending(), 1000, 0);
+
+    /// The rows with the first byte of their payload, and the values the merged column keeps behind them.
+    const auto read_rows = [](MergeSorter & sorter) -> std::pair<std::vector<std::string>, size_t>
+    {
+        std::vector<std::string> rows;
+        size_t values = 0;
+        while (auto chunk = sorter.read())
+        {
+            for (const auto & column : chunk.getColumns())
+                EXPECT_FALSE(recursiveHasSparse(column));
+            values += assert_cast<const ColumnReplicated &>(*chunk.getColumns()[1]).getNestedColumn()->size();
+            for (size_t row = 0; row < chunk.getNumRows(); ++row)
+                rows.push_back(std::string(payloadAt(*chunk.getColumns()[1], row).substr(0, 1))
+                    + std::to_string(chunk.getColumns()[0]->getUInt(row)));
+        }
+        return std::pair(rows, values);
+    };
+    const auto [lazy_rows, lazy_values] = read_rows(lazy_sorter);
+    const auto [converted_rows, converted_values] = read_rows(converted_sorter);
+    ASSERT_EQ(converted_rows.size(), 2 * rows_in_chunk);
+    EXPECT_EQ(lazy_rows, converted_rows);
+    EXPECT_LT(converted_values, converted_rows.size() / 64);
+    EXPECT_EQ(lazy_values, converted_values);
+}

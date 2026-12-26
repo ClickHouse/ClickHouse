@@ -100,6 +100,14 @@ private:
     /// Output data of `fixed_size_columns` in the current call of `mergeBatchImpl`.
     VectorWithMemoryTracking<char *> fixed_size_output;
 
+    /// For every cursor and column: the column to insert from when it holds a sparse one under `Replicated`, converted
+    /// once with its indexes kept. Empty for the others.
+    VectorWithMemoryTracking<ColumnPtr> replicated_sources;
+    size_t column_count = 0;
+
+    /// The column of a cursor as the merge inserts from it.
+    const IColumn & sourceOf(size_t cursor, size_t position);
+
     void initFixedSizeColumns();
 
     template <Mode merge_mode, typename TSortingQueue>
