@@ -288,3 +288,17 @@ TEST(HTTPHeaderFilter, RejectsCarriageReturnAndNewline)
     EXPECT_TRUE(rejects("Bad\nName", "value"));
     EXPECT_FALSE(rejects("Authorization", "Bearer good-token"));
 }
+
+/// `isForbidden` answers without throwing, with the same case-insensitive exact and regexp matching as `checkHeaders`.
+TEST(HTTPHeaderFilter, IsForbidden)
+{
+    HTTPHeaderFilter filter;
+    configure(filter, "<clickhouse><http_forbid_headers><header>TraceState</header><header_regexp>^trace.*$</header_regexp></http_forbid_headers></clickhouse>");
+
+    EXPECT_TRUE(filter.isForbidden("tracestate"));
+    EXPECT_TRUE(filter.isForbidden("TRACESTATE"));
+    EXPECT_TRUE(filter.isForbidden("traceparent"));
+    EXPECT_TRUE(filter.isForbidden("TraceParent"));
+    EXPECT_FALSE(filter.isForbidden("x-trace"));
+    EXPECT_FALSE(filter.isForbidden("authorization"));
+}
