@@ -198,6 +198,9 @@ CursorTreeNodePtr buildCursorTree(const Map & collapsed_tree)
     for (const auto & leaf : collapsed_tree)
     {
         const auto & tuple = leaf.safeGet<Tuple>();
+        if (tuple.size() != 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cursor element must be a (String, integer) tuple, got a tuple of size {}", tuple.size());
+
         const auto & dotted_path = tuple.at(0).safeGet<String>();
 
         const auto path = getCursorPath(dotted_path);
